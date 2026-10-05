@@ -1,0 +1,95 @@
+# Patchbay
+
+Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, in git worktrees, through workflows designed as graphs. A human comes back only when an agent needs them, through one attention queue.
+
+`ARCHITECTURE.md` is the source of truth: decisions (D1–D31), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained.
+
+## Crates
+
+| Crate | Job | May depend on |
+| --- | --- | --- |
+| `pb-core` | Domain types, workflow model + validation, decider, autonomy rules. No I/O, async, GPUI or SQLite. | nothing internal |
+| `pb-proto` | JSON-RPC types, JSON Schema, protocol version | `pb-core` |
+| `pb-store` | SQLite event log, projections, migrations, upcasters | `pb-core` |
+| `pb-git` | Worktrees, branches, diffs; shells out to `git` | `pb-core` |
+| `pb-pty` | PTY sessions (`SessionHost`), recorder | `pb-core` |
+| `pb-harness` | Claude Code / Codex / ACP adapters | `pb-core`, `pb-proto` |
+| `pb-devices` | Device manifests, plugin script runner | `pb-core` |
+| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
+| `pb-cli` | `patchbay`: hook, statusline, init, status, attach, export | `pb-proto`, `pb-harness` |
+| `pb-theme` | Generated from `design/tokens.json` | nothing internal |
+| `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
+| `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC. | `pb-proto`, `pb-theme`, `pb-term` |
+
+Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/tokens2rust`, and `tools/xtask` (repo checks).
+
+**Dependency rule.** The "May depend on" column is enforced by `cargo xtask check-deps` (rules in `tools/xtask/src/deps.rs`). Adding an edge means editing that file and § Crates in `ARCHITECTURE.md` in the same PR, with a reason. Ports live with their adapters: each adapter crate defines its trait and an in-memory fake behind a `fake` feature (D21).
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `just test` | nextest for the whole workspace |
+| `just test-touched` | nextest for crates changed vs `origin/main`, plus their dependents |
+| `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
+| `just gen` | Regenerate `pb-theme` and `schema/` |
+| `just ui` / `just gallery` | Run the app / the component gallery |
+| `just e2e` | Real Claude Code against `mock-anthropic` |
+| `cargo check -p <crate>` | Fast feedback on one crate |
+
+Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-touched` and blocks on failures.
+
+## How to work an issue
+
+One issue = one crate (two at most), one behaviour, about 200–500 lines including tests. One PR per issue, and one open PR at a time.
+
+`/ship <n>` takes an issue to a PR. It plans with you, then the `ship-stages` workflow (`.claude/workflows/`) runs each later stage as a fresh agent in the issue's worktree:
+
+| Stage | Does | Writes |
+| --- | --- | --- |
+| `/plan` | Reads the issue, interviews you on open decisions, creates the worktree | `.work/plan.md` |
+| `/build` | Red tests first, under the issue's names; then the least code that passes; refactor; `just lint` | commits, `.work/build.md` |
+| `/qa` | Fresh context. Edge-case tests, uncommitted; failing ones `#[ignore = "qa: …"]` | `.work/qa.md` |
+| `/inspect` | Fresh context. Reviews the diff against the issue, this file and `ARCHITECTURE.md`. Read-only | `.work/inspect.md` |
+| `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test` green, opens the PR. Big fixes go back through qa and inspect first | commits, PR |
+
+Stages hand over only through `.work/` in the worktree (git-ignored), never through a shared conversation. You can run any stage by hand from a session in the worktree. Worktrees live in `.worktrees/<n>-<slug>`: `just wt-new <n>` makes one from `origin/main`, `just wt-done <n>` removes it after the merge.
+
+## PR checklist
+
+- [ ] Tests came first; the issue's acceptance tests exist under their names. (CI fails a PR that changes `src/` without tests unless labelled `no-tests-needed`.)
+- [ ] One issue per PR; nothing from "Out of scope".
+- [ ] `just lint` and `just test` pass.
+- [ ] No new internal dependency edge, or `deps.rs` and `ARCHITECTURE.md` updated together.
+- [ ] Public enums are `#[non_exhaustive]`; protocol/schema snapshots updated with `cargo insta review` when they change on purpose.
+- [ ] UI changes: screenshots in both themes, and the gallery entry.
+
+## CUPID (the review checklist)
+
+- **Composable**: small crates, narrow `pub` surfaces. Make it `pub` only when another crate needs it.
+- **Unix**: one job per crate and per CLI subcommand.
+- **Predictable**: the engine is deterministic; time and IDs come in through commands. Tests are the spec.
+- **Idiomatic**: rustfmt, `clippy -D warnings`.
+- **Domain-based**: Track, Step, Run, Session, Lane, Handoff, Attention item, Device, Harness. Never `Manager`, `Handler`, `Util`, `Helper`.
+
+## Rust conventions
+
+- Edition 2024; toolchain pinned in `rust-toolchain.toml`. Exact versions for GPUI crates (`gpui-component =0.7.1`); add dependencies through `[workspace.dependencies]`.
+- Errors: `thiserror` in libraries, `anyhow` only in binaries and tools. No `unwrap`/`expect` outside tests (clippy denies them); return errors with `?`.
+- Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>` and `evolve(state, event) -> state`; it emits effect events and never calls I/O.
+- Actors over locks: one Tokio task per track owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.
+- Types that rule out bugs: newtype IDs (`TrackId(Uuid)`), typestate lifecycles, parse don't validate.
+- Events carry `type` and `v`; never change a stored event's shape, add a version and an upcaster in `pb-store`.
+- Prefer plain, readable code: owned values and `.clone()` over lifetime puzzles, small functions, comments that say why.
+- Logging with `tracing`: spans `track{id}` > `step{id,run}`.
+
+## GPUI conventions
+
+The `gpui` skill holds them; it loads on its own when you touch `pb-ui`, `pb-term`, `pb-theme` or `design/`. In short: build on gpui-component, entities hold view state only, style only through `pb-theme` tokens.
+
+## Never
+
+- Edit generated files: `crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`. Change the input and run `just gen`.
+- Edit `~/.claude` or anything outside the repo and its worktrees.
+- Add markdown files beyond `ARCHITECTURE.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` (D26). Document code with rustdoc, formats with JSON Schema.
+- Skip or weaken a test, a lint or a hook to get green.

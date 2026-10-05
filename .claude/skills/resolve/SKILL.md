@@ -1,0 +1,44 @@
+---
+name: resolve
+description: Fix the findings in .work/qa.md and .work/inspect.md on a Patchbay issue branch, get lint and tests green, then push and open the PR. Last stage of /ship.
+disable-model-invocation: true
+---
+
+# resolve
+
+## Input
+
+- The issue's worktree: the path you were given, or the current directory.
+- `.work/plan.md`, `.work/build.md`, `.work/qa.md`, `.work/inspect.md`.
+
+## Steps
+
+1. Commit qa's uncommitted tests as they are: `test(<crate>): edge cases from qa`.
+2. For each case under qa's **Failing**: remove its `#[ignore = "qa: …"]`, fix the code until it passes, commit `fix(<crate>): <what>`.
+3. For each inspect finding: fix it and commit `fix(<crate>): …` or `refactor(<crate>): …`. If a finding is wrong or out of scope, leave it and note why for the PR's **Notes**.
+4. Never edit, skip or weaken a test to make it pass.
+5. `just lint` and `just test` must pass, and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
+6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
+7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck`.
+8. **One PR at a time.** `gh pr list --state open`. If another PR is open, push the branch, write the handoff, and report `blocked`: the PR to wait for.
+9. `git push -u origin HEAD`, then `gh pr create`:
+   - Title `<crate>: <behaviour>`, as in the issue.
+   - Body: `Closes #<n>`; **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Notes**: findings left unfixed and why, follow-ups. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+10. Write the handoff and report the PR URL.
+
+## Handoff
+
+Write `.work/resolve.md` (overwrite):
+
+```markdown
+## What I did
+## Decisions and why
+## Known gaps
+## For the next step
+```
+
+## Never
+
+- Force-push or rewrite history.
+- Widen scope beyond `plan.md` and the findings.
+- Open a PR while another one is open, or with lint or tests red.

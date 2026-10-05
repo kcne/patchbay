@@ -57,14 +57,14 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D16 | Plugins v1: **TOML manifest + script** (JSON in/out). v2: **WASM** (WIT, wasmtime). | Easy for agents to write; v2 sandboxes |
 | D17 | Dual **Apache-2.0 / MIT**. Repo `kcne/patchbay` is private until stable. | — |
 | D18 | **TDD and CUPID** from day one | — |
-| D19 | Built by agents (planner, test-writer, implementer, reviewer) run locally in Claude Code, with human review. One PR per issue. Actions run CI and the PR review agent only. | Human in the loop; low cost |
+| D19 | Built locally in Claude Code through stage skills: `plan` → `build` → `qa` → `inspect` → `resolve`. `/ship <issue>` plans with the human, then a saved workflow runs each later stage as a fresh agent in the issue's worktree; `resolve` opens the PR. One PR per issue, one open at a time. Actions run CI and the PR review agent only. | Human in the loop; nothing reviews its own work; low cost |
 | D20 | Claude Code gets Patchbay's hooks and statusline per run via `--settings <file>`. `~/.claude` is never edited. The user's own hooks still run, so Patchbay detects and shows them. | Nothing to undo; no surprises |
 | D21 | **Ports live with their adapters.** Each adapter crate defines its trait and ships an in-memory fake behind a `fake` feature. `pb-core` has no ports. | The decider emits effects; it never calls I/O |
 | D22 | **Edges route on outcomes** (`on`). `max` = times that edge may be taken per track. | Human and branch steps have more than two exits |
 | D23 | **Stop gate cap:** at most 2 blocks per run, then the agent may stop and the engine records `HandoffMissing`. | Claude Code has no Stop-loop protection |
 | D24 | Worktrees live under App Support. Handoffs are excluded via the repo's `.git/info/exclude`. | No changes to the user's committed files |
 | D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. | Schema can evolve without rewriting history |
-| D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/agents/*`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
+| D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/skills/*/SKILL.md`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
 | D27 | **The plan lives on GitHub.** Milestones M0–M3; epic issues with native sub-issues; blocked-by links; a Projects board with Status (Todo, Ready, In progress, Review, Done), Lane (Engine, UI) and Size (S, M, L). Issues are self-contained: spec, types, acceptance test names. Open questions are settled by the issue that needs the answer, which edits this table. | One place to see what's next; agents need no private links |
 | D28 | **Two lanes.** Engine and UI run in parallel. The UI lane starts once `pb-proto` lands, against a mock daemon. | UI and protocol meet early |
 | D29 | **CI split.** ubuntu runs fmt, clippy and nextest for non-UI crates. macOS runs `pb-theme`, `pb-term`, `pb-ui` and e2e, only when those paths change or on `main`. | Private-repo macOS minutes cost 10x |
@@ -115,7 +115,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 
 **Tools:** `tools/fake-agent` (scripted agent firing hook events from YAML) · `tools/mock-anthropic` (scripted Messages API for e2e) · `tools/mock-daemon` (serves scripted `pb-proto` events on a socket, so the UI lane runs without the real daemon) · `tools/tokens2rust` (codegen for `pb-theme`).
 
-**Other top-level paths:** `ARCHITECTURE.md` (this doc) · `CLAUDE.md` + `AGENTS.md` symlink · `design/tokens.json` (design tokens, input to `tokens2rust`) · `schema/` (generated JSON Schema) · `.claude/agents/` · `.github/` · `.patchbay/` (dogfooding from M1).
+**Other top-level paths:** `ARCHITECTURE.md` (this doc) · `CLAUDE.md` + `AGENTS.md` symlink · `design/tokens.json` (design tokens, input to `tokens2rust`) · `schema/` (generated JSON Schema) · `.claude/skills/` + `.claude/workflows/` · `.github/` · `.patchbay/` (dogfooding from M1).
 
 ## Protocol
 
@@ -439,11 +439,12 @@ Agents build Patchbay through the same gates Patchbay puts on its own agents. On
 | Piece | Content |
 | --- | --- |
 | `CLAUDE.md` + `AGENTS.md` symlink | Under \~150 lines: what Patchbay is, crate map, dependency rule, TDD order, CUPID, `just` commands, "never edit generated files", the Rust and GPUI conventions agents need, and a pointer to `ARCHITECTURE.md` |
-| `.claude/agents/` | `planner` (issue → plan + test list, no code) · `test-writer` (failing tests only) · `implementer` (green, minimal) · `reviewer` (fresh context; CUPID, dependency rule, test quality, naming; outputs a checklist) · `ui-builder` (GPUI + gpui-component, tokens only) |
+| `.claude/skills/` | Stages: `plan` (issue → `.work/plan.md`, interviews the human, no code) · `build` (red tests, then green, then refactor) · `qa` (fresh context; edge-case tests) · `inspect` (fresh context; CUPID, dependency rule, test quality, naming; findings only) · `resolve` (fixes qa and inspect findings, opens the PR). `ship` chains them. `gpui` holds the UI rules and loads on UI paths. Stages hand over through `.work/` in the worktree, in the handoff format of § Runs and handoffs. |
+| `.claude/workflows/ship-stages.js` | Runs `build` → `qa` → `inspect` → `resolve` as fresh agents. When `resolve` makes a large fix, `qa` and `inspect` run once more before the PR. |
 | `.claude/settings.json` | PostToolUse on `*.rs` → `cargo check -p <crate>`. Stop → `just test-touched` must pass, or block with the failures. |
 | `.github/` | Issue form `ISSUE_TEMPLATE/task.yml` (Behaviour, Spec, Acceptance tests, Crates, Out of scope, Design reference) · labels `crate:*`, `epic`, `ui` · CI workflows (D29) · PR review agent. No PR template: the PR checklist lives in `CLAUDE.md`, and CI checks that a PR adds tests. |
 | GitHub Project | Board fields Status, Lane, Size (D27). An issue moves to Ready when its blockers are closed. |
-| `justfile` | `test`, `test-touched`, `e2e`, `ui`, `gallery`, `gen` (tokens, schema), `lint` |
+| `justfile` | `test`, `test-touched`, `e2e`, `ui`, `gallery`, `gen` (tokens, schema), `lint`, `wt-new` / `wt-done` (worktree per issue in `.worktrees/`) |
 | Dogfooding (M1+) | `.patchbay/workflows/patchbay-dev.toml`: Plan → Tests (red) → Implement → nextest → Review agent → You → PR |
 
 When dogfooding, the repo's own Stop hook runs alongside Patchbay's handoff gate (D20). Both must pass for a run to finish.
@@ -583,6 +584,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-05 | Stage skills replace the four build agents: `/ship` runs plan, build, qa, inspect and resolve, each later stage a fresh agent in its own worktree (D19, D26). |
 | 2026-10-05 | Planning session: lean docs, no ADR folder (D26); plan on GitHub (D27); two lanes and `tools/mock-daemon` (D28); CI split (D29); design system port by screen + gallery (D30); Patchbay naming (D31); local agents (D19). Milestones rewritten as epics. |
 | 2026-10-05 | Applied the [architecture review](https://claude.ai/artifact/KWzdnD7T8E6xW1hozM3TtK): ports live with adapters (D21); outcome-routed edges and per-edge `max` (D22); Stop-gate cap (D23); worktree location and `info/exclude` (D24); event versioning (D25); raw-byte recordings (D9); content-hash workflow versions (D10); daemon-down hook policy, absolute hook paths and user-hook detection (D7, D20); portable-pty 0.9; Codex spike before M1. Tokens renamed from RACK to Patchbay, with fonts listed. |
 | 2026-10-05 | First version, from the original architecture draft. |
