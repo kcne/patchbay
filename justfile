@@ -27,7 +27,8 @@ lint:
     cargo xtask check-deps
     cargo xtask licences
     cargo deny check licenses bans
-    cargo machete
+    # Called directly: cargo-machete 0.9 reads the `machete` arg from `cargo machete` as a path.
+    cargo-machete
 
 # Regenerate generated files: pb-theme from design/tokens.json, schema/
 gen:
