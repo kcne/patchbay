@@ -156,4 +156,66 @@ mod tests {
 
         assert_eq!(found, [violation("pb-new", "pb-core")]);
     }
+
+    #[test]
+    #[ignore = "qa: product crate with no ALLOWED row and no deps is not reported"]
+    fn unknown_product_crate_without_deps_is_reported() {
+        // ALLOWED's doc says a new crate fails until it gets a row.
+        let members = [product("pb-core", &[]), product("pb-new", &[])];
+
+        let found = violations(&members);
+
+        assert!(!found.is_empty(), "pb-new has no row in ALLOWED");
+    }
+
+    #[test]
+    fn every_disallowed_edge_of_one_crate_is_listed() {
+        let members = [
+            product("pb-core", &[]),
+            product("pb-proto", &["pb-core"]),
+            product("pb-theme", &[]),
+            product("pb-ui", &["pb-core", "pb-proto", "pb-theme", "pb-daemon"]),
+            product("pb-daemon", &["pb-core"]),
+        ];
+
+        let found = violations(&members);
+
+        assert_eq!(
+            found,
+            [
+                violation("pb-ui", "pb-core"),
+                violation("pb-ui", "pb-daemon")
+            ]
+        );
+    }
+
+    #[test]
+    fn daemon_may_not_depend_on_ui_crates() {
+        let members = [product("pb-daemon", &["pb-theme", "pb-term", "pb-ui"])];
+
+        let found = violations(&members);
+
+        assert_eq!(
+            found,
+            [
+                violation("pb-daemon", "pb-theme"),
+                violation("pb-daemon", "pb-term"),
+                violation("pb-daemon", "pb-ui"),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_product_crate_in_workspace_has_a_row() {
+        let members = workspace::load(&workspace::root()).unwrap();
+
+        let missing: Vec<&str> = members
+            .iter()
+            .filter(|m| is_product(m))
+            .map(|m| m.name.as_str())
+            .filter(|name| !ALLOWED.iter().any(|(n, _)| n == name))
+            .collect();
+
+        assert_eq!(missing, Vec::<&str>::new());
+    }
 }

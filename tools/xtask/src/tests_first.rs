@@ -215,4 +215,224 @@ Binary files a/design/logo.png and b/design/logo.png differ
 
         assert_eq!(untested, ["pb-git"]);
     }
+
+    fn member(dir: &str, name: &str) -> Member {
+        Member {
+            name: name.into(),
+            dir: dir.into(),
+            license: None,
+            internal_deps: vec![],
+        }
+    }
+
+    #[test]
+    #[ignore = "qa: #[tokio::test(...)] with arguments is not a test marker"]
+    fn tokio_test_with_arguments_counts_as_test() {
+        let members = members();
+        let changed = [
+            code_change("crates/pb-git/src/lib.rs"),
+            file(
+                "crates/pb-git/src/actor.rs",
+                &["#[tokio::test(start_paused = true)]"],
+            ),
+        ];
+
+        let untested = untested_crates(&members, &changed);
+
+        assert!(untested.is_empty(), "got {untested:?}");
+    }
+
+    #[test]
+    fn no_changes_reports_nothing() {
+        let members = members();
+
+        assert!(untested_crates(&members, &[]).is_empty());
+    }
+
+    #[test]
+    fn sibling_dir_with_shared_prefix_is_not_the_same_member() {
+        let members = [
+            member("crates/pb-git", "pb-git"),
+            member("crates/pb-gitx", "pb-gitx"),
+        ];
+        let changed = [
+            code_change("crates/pb-git/src/lib.rs"),
+            code_change("crates/pb-gitx/tests/x.rs"),
+        ];
+
+        let untested = untested_crates(&members, &changed);
+
+        assert_eq!(untested, ["pb-git"]);
+    }
+
+    #[test]
+    fn snapshot_in_another_crate_does_not_count() {
+        let members = members();
+        let changed = [
+            code_change("crates/pb-git/src/lib.rs"),
+            file("crates/pb-proto/src/snapshots/a.snap", &["{}"]),
+        ];
+
+        let untested = untested_crates(&members, &changed);
+
+        assert_eq!(untested, ["pb-git"]);
+    }
+
+    #[test]
+    fn tool_src_change_needs_a_test_too() {
+        let members = [member("tools/xtask", "xtask")];
+        let changed = [code_change("tools/xtask/src/main.rs")];
+
+        let untested = untested_crates(&members, &changed);
+
+        assert_eq!(untested, ["xtask"]);
+    }
+
+    #[test]
+    fn several_untested_crates_are_all_reported_in_member_order() {
+        let members = members();
+        let changed = [
+            code_change("crates/pb-git/src/lib.rs"),
+            code_change("crates/pb-core/src/lib.rs"),
+        ];
+
+        let untested = untested_crates(&members, &changed);
+
+        assert_eq!(untested, ["pb-core", "pb-git"]);
+    }
+
+    #[test]
+    fn removed_test_line_counts_as_test_change() {
+        let members = members();
+        let changed = [file(
+            "crates/pb-git/src/lib.rs",
+            &["pub fn x() {}", "#[test]", "fn old_case() {}"],
+        )];
+
+        assert!(untested_crates(&members, &changed).is_empty());
+    }
+
+    #[test]
+    fn src_file_named_tests_rs_is_not_a_tests_dir() {
+        let members = members();
+        let changed = [code_change("crates/pb-git/src/tests.rs")];
+
+        assert_eq!(untested_crates(&members, &changed), ["pb-git"]);
+    }
+
+    #[test]
+    fn parse_diff_new_file_uses_new_path() {
+        let diff = "\
+diff --git a/crates/pb-git/src/new.rs b/crates/pb-git/src/new.rs
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/crates/pb-git/src/new.rs
+@@ -0,0 +1 @@
++pub fn new() {}
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-git/src/new.rs", &["pub fn new() {}"])]
+        );
+    }
+
+    #[test]
+    fn parse_diff_rename_with_edits_uses_new_path() {
+        let diff = "\
+diff --git a/crates/pb-git/src/old.rs b/crates/pb-git/src/new.rs
+similarity index 90%
+rename from crates/pb-git/src/old.rs
+rename to crates/pb-git/src/new.rs
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/old.rs
++++ b/crates/pb-git/src/new.rs
+@@ -1 +1 @@
+-pub fn a() {}
++pub fn b() {}
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file(
+                "crates/pb-git/src/new.rs",
+                &["pub fn a() {}", "pub fn b() {}"]
+            )]
+        );
+    }
+
+    #[test]
+    fn parse_diff_skips_pure_rename_and_mode_change() {
+        let diff = "\
+diff --git a/crates/pb-git/src/old.rs b/crates/pb-git/src/new.rs
+similarity index 100%
+rename from crates/pb-git/src/old.rs
+rename to crates/pb-git/src/new.rs
+diff --git a/scripts/run.sh b/scripts/run.sh
+old mode 100644
+new mode 100755
+diff --git a/crates/pb-core/src/lib.rs b/crates/pb-core/src/lib.rs
+index 1111111..2222222 100644
+--- a/crates/pb-core/src/lib.rs
++++ b/crates/pb-core/src/lib.rs
+@@ -1 +1 @@
+-a
++b
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-core/src/lib.rs", &["a", "b"])]
+        );
+    }
+
+    #[test]
+    fn parse_diff_ignores_no_newline_marker_and_header_like_content() {
+        let diff = "\
+diff --git a/crates/pb-git/src/lib.rs b/crates/pb-git/src/lib.rs
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/lib.rs
++++ b/crates/pb-git/src/lib.rs
+@@ -1 +1 @@
+-old
+\\ No newline at end of file
++++ b/fake/path.rs
+@@ -5,0 +6 @@
++--- a/fake/path.rs
+\\ No newline at end of file
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file(
+                "crates/pb-git/src/lib.rs",
+                &["old", "++ b/fake/path.rs", "--- a/fake/path.rs"]
+            )]
+        );
+    }
+
+    #[test]
+    fn parse_diff_of_empty_input_is_empty() {
+        assert!(parse_diff("").is_empty());
+    }
+
+    #[test]
+    fn parse_diff_lines_that_are_only_a_sign_become_empty_lines() {
+        let diff = "\
+diff --git a/crates/pb-git/src/lib.rs b/crates/pb-git/src/lib.rs
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/lib.rs
++++ b/crates/pb-git/src/lib.rs
+@@ -1 +1,2 @@
+-
++
++x
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-git/src/lib.rs", &["", "", "x"])]
+        );
+    }
 }
