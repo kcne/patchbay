@@ -43,7 +43,7 @@ Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`
 
 One issue = one crate (two at most), one behaviour, about 200–500 lines including tests. One PR per issue, and one open PR at a time.
 
-`/ship <n>` takes an issue to a PR. It plans with you, then the `ship-stages` workflow (`.claude/workflows/`) runs each later stage as a fresh agent in the issue's worktree:
+`/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 
 | Stage | Does | Writes |
 | --- | --- | --- |
