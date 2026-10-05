@@ -33,19 +33,5 @@ fn workspace_has_every_crate() {
 #[test]
 fn each_crate_has_licence_field() {
     let members = workspace::load(&workspace::root()).unwrap();
-    let licensed: Vec<&str> = members
-        .iter()
-        .filter(|m| m.license.as_deref() == Some(licence::LICENCE))
-        .map(|m| m.name.as_str())
-        .collect();
-
-    let unlicensed: Vec<&str> = CRATES
-        .into_iter()
-        .filter(|c| !licensed.contains(c))
-        .collect();
-    assert!(
-        unlicensed.is_empty(),
-        "crates without the licence: {unlicensed:?}"
-    );
     assert_eq!(licence::missing_licence(&members), Vec::<&str>::new());
 }

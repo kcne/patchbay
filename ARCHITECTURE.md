@@ -413,7 +413,7 @@ Tests come first in every PR, and CUPID is the review checklist.
 2. Decider + event sourcing. Projections are pure folds over events.
 3. Actors over locks: one Tokio task per track owns its state. No `Arc<Mutex<…>>` around domain state.
 4. Types that rule out bugs: newtype IDs; typestate lifecycles (`Session<Running>` → `Session<Exited>`); `#[non_exhaustive]` public enums; parse, don't validate.
-5. Errors: `thiserror` in libraries, `anyhow` only in binaries. No `unwrap`/`expect` outside tests and `main` (clippy-enforced).
+5. Errors: `thiserror` in libraries, `anyhow` only in binaries and `tools/*` (dev tooling, never linked into the product). No `unwrap`/`expect` outside tests and `main` (clippy-enforced).
 6. Observability: `tracing` spans `track{id}` > `step{id,run}`; JSON logs; `patchbay doctor` dumps them.
 7. UI is a projection: GPUI entities hold view state only; domain state comes from subscriptions; styling only through `pb-theme` tokens.
 8. Config: typed `serde` structs with defaults; one settings file, one schema.
