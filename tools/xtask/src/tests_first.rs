@@ -506,4 +506,64 @@ index 1111111..0000000
             [file("crates/pb-git/src/gone.rs", &["pub fn gone() {}"])]
         );
     }
+
+    #[test]
+    fn parse_diff_deleted_file_with_space_drops_trailing_tab() {
+        // Real `git diff` output: only the old side carries the tab; the new side is /dev/null.
+        let diff = "\
+diff --git a/crates/pb-git/src/old one.rs b/crates/pb-git/src/old one.rs
+deleted file mode 100644
+index 1111111..0000000
+--- a/crates/pb-git/src/old one.rs\t
++++ /dev/null
+@@ -1 +0,0 @@
+-a
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-git/src/old one.rs", &["a"])]
+        );
+    }
+
+    #[test]
+    fn parse_diff_new_file_with_space_drops_trailing_tab() {
+        let diff = "\
+diff --git a/crates/pb-git/tests/new one.rs b/crates/pb-git/tests/new one.rs
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/crates/pb-git/tests/new one.rs\t
+@@ -0,0 +1 @@
++a
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-git/tests/new one.rs", &["a"])]
+        );
+    }
+
+    #[test]
+    fn snapshot_with_space_in_name_counts_as_test_end_to_end() {
+        let members = members();
+        let diff = "\
+diff --git a/crates/pb-git/src/lib.rs b/crates/pb-git/src/lib.rs
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/lib.rs
++++ b/crates/pb-git/src/lib.rs
+@@ -1 +1 @@
+-pub fn a() {}
++pub fn b() {}
+diff --git a/crates/pb-git/src/snapshots/my case.snap b/crates/pb-git/src/snapshots/my case.snap
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/snapshots/my case.snap\t
++++ b/crates/pb-git/src/snapshots/my case.snap\t
+@@ -1 +1 @@
+-a
++b
+";
+
+        assert!(untested_crates(&members, &parse_diff(diff)).is_empty());
+    }
 }
