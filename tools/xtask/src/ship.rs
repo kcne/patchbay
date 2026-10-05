@@ -81,14 +81,57 @@ pub const RECHECK_ROUNDS: u32 = 2;
 /// Runs the stages from `from` to `resolve`; reruns `qa`, `inspect` and
 /// `resolve` when `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
 pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
-    let _ = (runner, from);
-    bail!("not yet")
+    let mut pending: Vec<Stage> = Stage::ALL
+        .into_iter()
+        .skip_while(|&stage| stage != from)
+        .collect();
+    for round in 1..=RECHECK_ROUNDS {
+        for &stage in &pending {
+            let result = runner.run(stage, round)?;
+            match (stage, result.status) {
+                (_, Status::Blocked) => {
+                    return Ok(Outcome::Blocked {
+                        stage,
+                        summary: result.summary,
+                    });
+                }
+                (Stage::Resolve, Status::Done) => {
+                    return Ok(Outcome::PrOpened {
+                        pr_url: result.pr_url,
+                        summary: result.summary,
+                    });
+                }
+                // Only resolve's recheck sends the run back; other stages carry on.
+                _ => {}
+            }
+        }
+        pending = vec![Stage::Qa, Stage::Inspect, Stage::Resolve];
+    }
+    Ok(Outcome::RecheckLimit)
 }
 
 /// The issue's worktree under `<root>/.worktrees/<issue>-*`; it must hold `.work/plan.md`.
 pub fn planned_worktree(root: &Path, issue: u32) -> Result<PathBuf> {
-    let _ = (root, issue);
-    bail!("not yet")
+    let prefix = format!("{issue}-");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root.join(".worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    found.sort();
+    let Some(worktree) = found.into_iter().next() else {
+        bail!("no worktree .worktrees/{prefix}*: plan the issue first with /ship {issue}");
+    };
+    if !worktree.join(".work/plan.md").is_file() {
+        bail!(
+            "{} has no .work/plan.md: plan the issue first with /ship {issue}",
+            worktree.display()
+        );
+    }
+    Ok(worktree)
 }
 
 #[cfg(test)]
@@ -183,7 +226,9 @@ mod tests {
 
         assert_eq!(
             runner.ran(),
-            ["build", "qa", "inspect", "resolve", "qa", "inspect", "resolve"]
+            [
+                "build", "qa", "inspect", "resolve", "qa", "inspect", "resolve"
+            ]
         );
         assert_eq!(runner.ran.last(), Some(&(Stage::Resolve, 2)));
         assert!(matches!(outcome, Outcome::PrOpened { .. }));
