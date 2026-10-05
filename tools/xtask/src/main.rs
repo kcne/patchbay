@@ -45,6 +45,9 @@ fn main() -> Result<ExitCode> {
                     "--no-color",
                     "--no-ext-diff",
                     "--unified=0",
+                    // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
                     &format!("{base}...HEAD"),
                 ],
             )?;
