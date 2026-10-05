@@ -118,7 +118,7 @@ pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
         .skip_while(|&stage| stage != from)
         .collect();
     for round in 1..=RECHECK_ROUNDS {
-        for &stage in &pending {
+        for stage in pending.clone() {
             let result = runner.run(stage, round)?;
             match (stage, result.status) {
                 (_, Status::Blocked) => {
@@ -133,11 +133,19 @@ pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
                         summary: result.summary,
                     });
                 }
+                (Stage::Resolve, Status::Recheck) => {
+                    pending = match result.recheck {
+                        Some(RecheckScope::Inspect) => vec![Stage::Inspect, Stage::Resolve],
+                        Some(RecheckScope::Full) | None => {
+                            vec![Stage::Qa, Stage::Inspect, Stage::Resolve]
+                        }
+                    };
+                    break;
+                }
                 // Only resolve's recheck sends the run back; other stages carry on.
                 _ => {}
             }
         }
-        pending = vec![Stage::Qa, Stage::Inspect, Stage::Resolve];
     }
     Ok(Outcome::RecheckLimit)
 }
@@ -145,21 +153,60 @@ pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
 /// The stage result from a `claude -p --output-format stream-json` transcript:
 /// the `structured_output` of its final `result` event.
 pub fn finished_stage(stream: &str) -> Result<Finished> {
-    let _ = stream;
-    todo!()
+    let Some(event) = stream
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["type"] == "result")
+    else {
+        bail!("the stage ended without a result event");
+    };
+    let structured = &event["structured_output"];
+    if structured.is_null() {
+        bail!(
+            "no structured result: {}",
+            event["result"].as_str().unwrap_or("no result text")
+        );
+    }
+    Ok(Finished {
+        result: serde_json::from_value(structured.clone())?,
+        cost_usd: event["total_cost_usd"].as_f64().unwrap_or(0.0),
+        duration_ms: event["duration_ms"].as_u64().unwrap_or(0),
+    })
 }
 
 /// `<logs>/run-<k>` for the next free `k`, so a resume never overwrites an
 /// earlier run's logs.
 pub fn next_run_dir(logs: &Path) -> PathBuf {
-    let _ = logs;
-    todo!()
+    let last = std::fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            name.to_str()?.strip_prefix("run-")?.parse::<u32>().ok()
+        })
+        .max()
+        .unwrap_or(0);
+    logs.join(format!("run-{}", last + 1))
 }
 
 /// One line per stage with status, cost and minutes, then the totals.
 pub fn summary(reports: &[StageReport]) -> String {
-    let _ = reports;
-    todo!()
+    let line = |label: &str, status: &str, cost: f64, ms: u64| {
+        let cost = format!("${cost:.2}");
+        let minutes = format!("{:.1} min", ms as f64 / 60_000.0);
+        format!("{label:<12} {status:<8} {cost:>8} {minutes:>10}\n")
+    };
+    let mut text = String::new();
+    for report in reports {
+        let status = format!("{:?}", report.status).to_lowercase();
+        text += &line(&report.label, &status, report.cost_usd, report.duration_ms);
+    }
+    let cost = reports.iter().map(|r| r.cost_usd).sum();
+    let ms = reports.iter().map(|r| r.duration_ms).sum();
+    text += &line("total", "", cost, ms);
+    text
 }
 
 /// The issue's worktree under `<root>/.worktrees/<issue>-*`; it must hold `.work/plan.md`.

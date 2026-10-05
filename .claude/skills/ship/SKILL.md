@@ -16,8 +16,8 @@ Take issue #$issue from plan to PR. You plan with the owner here; the stages aft
 2. **No worktree, or no `.work/plan.md` in it:** follow `.claude/skills/plan/SKILL.md` for issue $issue up to writing `plan.md` (skip its last step). Start from `build`.
 3. **`plan.md` exists:** show the owner its Goal and which handoffs exist in `.work/`. Ask where to start, recommending the stage after the newest handoff: none → `build`, `build.md` → `qa`, `qa.md` → `inspect`, `inspect.md` → `resolve`, `resolve.md` → `resolve`. Re-planning is also an option.
 4. From the main checkout, run `just ship-stages $issue <stage>` with Bash in the background (`run_in_background`). It runs each stage as a fresh headless `claude -p` and exits 0 only when the PR is open.
-5. Tell the owner it runs in the background, and that each stage's full output lands in `<worktree>/.work/logs/<stage>-<round>.json`.
-6. When it exits, relay its last lines: the PR URL, or the stage it stopped at, why, and what to do next. `/ship $issue` resumes.
+5. Tell the owner it runs in the background, and that each stage streams into `<worktree>/.work/logs/run-<k>/<stage>-<round>.jsonl` (`tail -f` follows it). A fresh branch with no commits is moved to `origin/main` before `build`.
+6. When it exits, relay its last lines: the per-stage cost and time summary, and the PR URL, or the stage it stopped at, why, and what to do next. `/ship $issue` resumes.
 
 ## Never
 

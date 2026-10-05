@@ -19,7 +19,7 @@ disable-model-invocation: true
 4. Never edit, skip or weaken a test to make it pass.
 5. `just lint` and `just test` must pass, and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
 6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
-7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck`.
+7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck` with a scope: `inspect` when the production change is a few lines and alters no behaviour a qa test covers (only inspect reruns), otherwise `full` (qa and inspect rerun).
 8. **One PR at a time.** `gh pr list --state open`. If another PR is open, push the branch, write the handoff, and report `blocked`: the PR to wait for.
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
