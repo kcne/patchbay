@@ -24,7 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny,cargo-machete
+          tool: cargo-nextest,cargo-deny,cargo-machete,just
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui --all-targets -- -D warnings
       - run: cargo nextest run --no-tests=warn --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui
