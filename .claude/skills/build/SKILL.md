@@ -53,6 +53,7 @@ Where qa and inspect should look hardest.
 
 ## Never
 
+- Read `.work/logs/`: the runner's transcripts, for humans only. Hand over through the `.work/*.md` reports.
 - Push or open a PR.
 - Add scope beyond `plan.md`.
 - Skip the red step.

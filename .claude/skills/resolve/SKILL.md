@@ -39,6 +39,7 @@ Write `.work/resolve.md` (overwrite):
 
 ## Never
 
+- Read `.work/logs/`: the runner's transcripts, for humans only. Hand over through the `.work/*.md` reports.
 - Force-push or rewrite history.
 - Widen scope beyond `plan.md` and the findings.
 - Open a PR while another one is open, or with lint or tests red.
