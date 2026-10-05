@@ -1,0 +1,35 @@
+# The UI crates on macOS (D29): on every push to main, and on PRs that touch them.
+name: ci-macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - crates/pb-theme/**
+      - crates/pb-term/**
+      - crates/pb-ui/**
+      - tools/tokens2rust/**
+      - design/**
+      - .github/workflows/ci-macos.yml
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy -p pb-theme -p pb-term -p pb-ui --all-targets -- -D warnings
+      - run: cargo nextest run --no-tests=warn -p pb-theme -p pb-term -p pb-ui
