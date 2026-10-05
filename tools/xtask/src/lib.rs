@@ -4,4 +4,5 @@
 //! against fixtures; `main.rs` loads the real workspace and prints the result.
 
 pub mod licence;
+pub mod touched;
 pub mod workspace;

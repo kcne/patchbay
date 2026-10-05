@@ -20,7 +20,9 @@ mod tests {
     fn member(name: &str, license: Option<&str>) -> Member {
         Member {
             name: name.into(),
+            dir: format!("crates/{name}").into(),
             license: license.map(Into::into),
+            internal_deps: vec![],
         }
     }
 
