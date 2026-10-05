@@ -107,7 +107,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 | `pb-pty` | PTY sessions (portable-pty; shim in M2), recorder | `pb-core` | `SessionHost` |
 | `pb-harness` | `claude/` (M0), `codex/` (M1), `acp/` (M2); settings and hook generation | `pb-core`, `pb-proto` | `Harness`, `LimitSource` |
 | `pb-devices` | Device manifests, parameter model, plugin script runner | `pb-core` | `DeviceRunner` |
-| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
+| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
 | `pb-cli` | `patchbay`: hook and statusline shims, recording export, `init`, `status`, `attach` | `pb-proto`, `pb-harness` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
 | `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
