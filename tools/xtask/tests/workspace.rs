@@ -1,6 +1,6 @@
 //! Checks against the real workspace (issue #40).
 
-use xtask::{licence, workspace};
+use xtask::{deps, licence, workspace};
 
 const CRATES: [&str; 16] = [
     "pb-core",
@@ -48,4 +48,28 @@ fn each_crate_has_licence_field() {
         "crates without the licence: {unlicensed:?}"
     );
     assert_eq!(licence::missing_licence(&members), Vec::<&str>::new());
+}
+
+// Issue #41: the dependency rule.
+
+#[test]
+fn ci_rejects_disallowed_internal_dependency() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/disallowed-edge");
+    let members = workspace::load(&fixture).unwrap();
+
+    assert_eq!(
+        deps::violations(&members),
+        [deps::Violation::Disallowed {
+            from: "pb-core".into(),
+            to: "pb-ui".into(),
+        }]
+    );
+}
+
+#[test]
+fn ci_accepts_current_workspace() {
+    let members = workspace::load(&workspace::root()).unwrap();
+
+    assert_eq!(deps::violations(&members), []);
 }

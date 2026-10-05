@@ -1,0 +1,5 @@
+# Fixture for ci_rejects_disallowed_internal_dependency: pb-core may not
+# depend on pb-ui.
+[workspace]
+resolver = "3"
+members = ["pb-core", "pb-ui"]

@@ -3,5 +3,7 @@
 //! Each check is a pure function over [`workspace::Member`]s so it can be tested
 //! against fixtures; `main.rs` loads the real workspace and prints the result.
 
+pub mod deps;
 pub mod licence;
+pub mod tests_first;
 pub mod workspace;
