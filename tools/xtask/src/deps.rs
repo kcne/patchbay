@@ -1,7 +1,38 @@
 //! The dependency rule: the "May depend on" column of ARCHITECTURE.md § Crates.
 //! Changing an allowed edge means editing [`ALLOWED`] and that table together.
 
+use std::path::Path;
+
 use crate::workspace::Member;
+
+/// Each product crate and the internal crates it may depend on.
+/// A product crate missing here may depend on nothing, so a new crate
+/// fails the check until it gets a row (here and in § Crates).
+const ALLOWED: &[(&str, &[&str])] = &[
+    ("pb-core", &[]),
+    ("pb-proto", &["pb-core"]),
+    ("pb-store", &["pb-core"]),
+    ("pb-git", &["pb-core"]),
+    ("pb-pty", &["pb-core"]),
+    ("pb-harness", &["pb-core", "pb-proto"]),
+    ("pb-devices", &["pb-core"]),
+    (
+        "pb-daemon",
+        &[
+            "pb-core",
+            "pb-proto",
+            "pb-store",
+            "pb-git",
+            "pb-pty",
+            "pb-harness",
+            "pb-devices",
+        ],
+    ),
+    ("pb-cli", &["pb-proto", "pb-harness"]),
+    ("pb-theme", &[]),
+    ("pb-term", &["pb-theme"]),
+    ("pb-ui", &["pb-proto", "pb-theme", "pb-term"]),
+];
 
 /// An internal dependency the rule in ARCHITECTURE.md § Crates forbids.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,8 +43,32 @@ pub struct Violation {
 
 /// Every edge in `members` that § Crates does not allow; empty when the workspace obeys the rule.
 pub fn violations(members: &[Member]) -> Vec<Violation> {
-    let _ = members;
-    todo!()
+    // Tools (under `tools/`) may depend on anything; they are never linked into the product.
+    members
+        .iter()
+        .filter(|m| is_product(m))
+        .flat_map(|m| {
+            m.internal_deps
+                .iter()
+                .filter(|dep| !allowed(&m.name).contains(&dep.as_str()))
+                .map(|dep| Violation {
+                    from: m.name.clone(),
+                    to: dep.clone(),
+                })
+        })
+        .collect()
+}
+
+fn is_product(member: &Member) -> bool {
+    member.dir.starts_with(Path::new("crates"))
+}
+
+fn allowed(name: &str) -> &'static [&'static str] {
+    ALLOWED
+        .iter()
+        .find(|(crate_name, _)| *crate_name == name)
+        .map(|(_, deps)| *deps)
+        .unwrap_or(&[])
 }
 
 #[cfg(test)]
