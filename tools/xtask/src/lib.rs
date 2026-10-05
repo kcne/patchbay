@@ -5,5 +5,6 @@
 
 pub mod deps;
 pub mod licence;
+pub mod tests_first;
 pub mod touched;
 pub mod workspace;
