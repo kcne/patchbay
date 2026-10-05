@@ -1,0 +1,20 @@
+[package]
+name = "pb-ui"
+description = "Patchbay.app views and components. Talks only RPC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "patchbay-app"
+path = "src/main.rs"
+
+[dependencies]
+pb-proto.workspace = true
+pb-theme.workspace = true
+pb-term.workspace = true
+
+[lints]
+workspace = true

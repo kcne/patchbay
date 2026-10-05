@@ -1,0 +1,13 @@
+[package]
+name = "fake-agent"
+description = "Scripted agent that fires hook events from a YAML script."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

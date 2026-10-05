@@ -1,0 +1,13 @@
+[package]
+name = "tokens2rust"
+description = "Generates pb-theme from design/tokens.json."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
