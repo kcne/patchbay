@@ -2,16 +2,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
+use xtask::ship::{self, Outcome, Stage, StageResult, StageRunner};
 use xtask::{deps, licence, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | tests-first <base> | touched>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
-    let command = std::env::args().nth(1);
-    let root = workspace::root();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = workspace::root().canonicalize()?;
+    if args.first().map(String::as_str) == Some("ship") {
+        return run_ship(&root, &args[1..]);
+    }
     let members = workspace::load(&root)?;
 
-    match command.as_deref() {
+    match args.first().map(String::as_str) {
         Some("check-deps") => {
             let violations = deps::violations(&members);
             if violations.is_empty() {
@@ -26,7 +30,7 @@ fn main() -> Result<ExitCode> {
             Ok(ExitCode::FAILURE)
         }
         Some("tests-first") => {
-            let Some(base) = std::env::args().nth(2) else {
+            let Some(base) = args.get(1) else {
                 bail!(USAGE)
             };
             // Three dots: diff against the merge base, so only this branch's changes count.
@@ -109,4 +113,159 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+/// `ship <issue> [--from <stage>]`: runs the stages and prints how they ended.
+fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
+    let (issue, from) = match args {
+        [issue] => (issue, "build"),
+        [issue, flag, from] if flag == "--from" => (issue, from.as_str()),
+        _ => bail!(USAGE),
+    };
+    let issue: u32 = issue
+        .parse()
+        .with_context(|| format!("issue must be a number: {issue}"))?;
+    let from = Stage::parse(from).with_context(|| format!("unknown stage {from}\n{USAGE}"))?;
+    // Worktrees live under the main checkout, also when `ship` runs from a worktree.
+    let common_dir = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let repo = Path::new(common_dir.trim()).parent().unwrap_or(root);
+    let worktree = ship::planned_worktree(repo, issue)?;
+
+    let mut runner = ClaudeStage {
+        issue,
+        checkout: root.to_path_buf(),
+        worktree: worktree.clone(),
+        permission_mode: std::env::var("SHIP_PERMISSION_MODE").unwrap_or_else(|_| "auto".into()),
+    };
+    match ship::ship(&mut runner, from)? {
+        Outcome::PrOpened { pr_url, summary } => {
+            println!(
+                "PR opened: {}\n{summary}",
+                pr_url.as_deref().unwrap_or("(see summary)")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Outcome::Blocked { stage, summary } => {
+            println!("Blocked at {}: {summary}", stage.name());
+            println!("Resume with: just ship-stages {issue} {}", stage.name());
+            Ok(ExitCode::FAILURE)
+        }
+        Outcome::RecheckLimit => {
+            println!(
+                "resolve still asks for another review after {} rounds. Read {}/.work/ and resume with: just ship-stages {issue} qa",
+                ship::RECHECK_ROUNDS,
+                worktree.display()
+            );
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// A stage run as a fresh headless `claude -p` process in the issue's worktree.
+struct ClaudeStage {
+    issue: u32,
+    /// Where the skills are read from: the checkout `ship` was started in.
+    checkout: PathBuf,
+    worktree: PathBuf,
+    permission_mode: String,
+}
+
+impl ClaudeStage {
+    fn prompt(&self, stage: Stage) -> String {
+        let (name, issue, worktree, checkout) = (
+            stage.name(),
+            self.issue,
+            self.worktree.display(),
+            self.checkout.display(),
+        );
+        format!(
+            "You are the {name} stage for Patchbay issue #{issue}, running unattended.
+
+Worktree: {worktree}
+- Start every shell command with `cd {worktree} &&`.
+- Read and edit the issue's files only under that path, by absolute path.
+
+Read {checkout}/.claude/skills/{name}/SKILL.md and follow it exactly.
+Nobody can answer questions. Where the skill says to stop or ask, stop and return status \"blocked\" with the question in summary.
+Return status \"done\" when the skill's work is complete. Only resolve returns \"recheck\", under its recheck rule."
+        )
+    }
+}
+
+impl StageRunner for ClaudeStage {
+    fn run(&mut self, stage: Stage, round: u32) -> Result<StageResult> {
+        let label = format!("{}-{round}", stage.name());
+        let logs = self.worktree.join(".work/logs");
+        std::fs::create_dir_all(&logs)?;
+        let log = logs.join(format!("{label}.json"));
+        eprintln!(
+            "ship #{}: {label} started, log {}",
+            self.issue,
+            log.display()
+        );
+
+        let output = Command::new("claude")
+            .current_dir(&self.worktree)
+            .arg("-p")
+            .arg(self.prompt(stage))
+            .args(["--output-format", "json"])
+            .args(["--json-schema", ship::RESULT_SCHEMA])
+            .args(["--permission-mode", &self.permission_mode])
+            .arg("--add-dir")
+            .arg(&self.checkout)
+            // A stage started from inside a Claude Code session is still a fresh session.
+            .env_remove("CLAUDECODE")
+            .env("PATH", path_with_cargo())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("running claude; is Claude Code installed and on PATH?")?;
+        std::fs::write(&log, &output.stdout)?;
+
+        let reply: serde_json::Value =
+            serde_json::from_slice(&output.stdout).with_context(|| {
+                format!(
+                    "{label}: claude printed no JSON (exit {}); see {}",
+                    output.status,
+                    log.display()
+                )
+            })?;
+        let Some(structured) = reply.get("structured_output").filter(|v| !v.is_null()) else {
+            bail!(
+                "{label}: no structured result ({}); see {}",
+                reply
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("no result text"),
+                log.display()
+            );
+        };
+        let result: StageResult = serde_json::from_value(structured.clone())?;
+        eprintln!(
+            "ship #{}: {label} {:?}: {}",
+            self.issue, result.status, result.summary
+        );
+        Ok(result)
+    }
+}
+
+/// `PATH` with cargo's own directory first, so stage agents find `cargo`,
+/// `just`'s cargo tools and nextest even when the caller's shell lacks them.
+fn path_with_cargo() -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(cargo_dir) = std::env::var_os("CARGO")
+        .map(PathBuf::from)
+        .and_then(|cargo| cargo.parent().map(Path::to_path_buf))
+    {
+        dirs.push(cargo_dir);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".cargo/bin"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
 }

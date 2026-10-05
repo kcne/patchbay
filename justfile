@@ -80,6 +80,10 @@ wt-new issue slug="":
     if [[ -d target ]]; then cp -cR target "$dir/target" 2>/dev/null || true; fi
     cd "$dir" && pwd
 
+# Run build → qa → inspect → resolve for planned issue <issue>, each a fresh headless agent
+ship-stages issue from="build":
+    cargo xtask ship {{issue}} --from {{from}}
+
 # Remove issue <issue>'s worktree and branch once its PR is merged
 wt-done issue:
     #!/usr/bin/env bash

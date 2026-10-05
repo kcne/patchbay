@@ -23,7 +23,7 @@ disable-model-invocation: true
 8. **One PR at a time.** `gh pr list --state open`. If another PR is open, push the branch, write the handoff, and report `blocked`: the PR to wait for.
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
-   - Body: `Closes #<n>`; **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Notes**: findings left unfixed and why, follow-ups. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+   - Body: `Closes #<n>`; **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Notes**: findings left unfixed and why, follow-ups; then a collapsed `<details><summary>Plan and review</summary>` block with `plan.md`'s Design notes and the qa and inspect findings, so they outlive the worktree. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 10. Write the handoff and report the PR URL.
 
 ## Handoff
