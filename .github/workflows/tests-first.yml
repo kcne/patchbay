@@ -1,0 +1,27 @@
+# Fails a PR that changes a crate's src/ without changing a test in that
+# crate. Label the PR `no-tests-needed` to skip.
+name: Tests first
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: tests-first-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-first:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-tests-needed') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Every crate with src/ changes has test changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: cargo xtask tests-first "origin/$BASE_REF"

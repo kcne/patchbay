@@ -1,0 +1,23 @@
+# cargo deny check licenses bans
+# The internal dependency rule lives in tools/xtask/src/deps.rs (`cargo xtask check-deps`).
+
+[licenses]
+confidence-threshold = 0.9
+# Licences GPUI and the terminal stack will need; fine if unused today.
+unused-allowed-license = "allow"
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Internal path dependencies have no version; every crate is publish = false.
+allow-wildcard-paths = true

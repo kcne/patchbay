@@ -1,0 +1,43 @@
+# macOS CI for the GPUI crates, only when they change or on main (D29):
+# private-repo macOS minutes cost 10x.
+name: CI macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - crates/pb-theme/**
+      - crates/pb-term/**
+      - crates/pb-ui/**
+      - tools/tokens2rust/**
+      - design/**
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/ci-macos.yml
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  UI: --package pb-theme --package pb-term --package pb-ui
+
+jobs:
+  ui:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: clippy
+        run: cargo clippy $UI --all-targets -- -D warnings
+      - name: build
+        run: cargo build $UI
+      - name: nextest
+        run: cargo nextest run $UI --no-tests=warn

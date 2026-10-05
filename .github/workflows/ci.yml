@@ -1,0 +1,43 @@
+# Linux CI for every crate except the GPUI ones (D29).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NON_UI: --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-machete
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy $NON_UI --all-targets -- -D warnings
+      - name: build
+        run: cargo build $NON_UI
+      - name: nextest
+        run: cargo nextest run $NON_UI
+      - name: dependency rule
+        run: cargo xtask check-deps
+      - name: licence field
+        run: cargo xtask licences
+      - name: cargo-deny
+        run: cargo deny check licenses bans
+      - name: cargo-machete
+        run: cargo machete

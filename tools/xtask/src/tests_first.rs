@@ -1,7 +1,7 @@
 //! Tests first: a PR that changes a crate's `src/` must also change a test
 //! in that crate. CI skips this check for PRs labelled `no-tests-needed`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::workspace::Member;
 
@@ -15,12 +15,57 @@ pub struct FileChange {
 
 /// Parses `git diff --unified=0` output into the files it touches.
 pub fn parse_diff(diff: &str) -> Vec<FileChange> {
-    todo!("{}", diff.len())
+    let mut changes: Vec<FileChange> = Vec::new();
+    for line in diff.lines() {
+        if let Some(paths) = line.strip_prefix("diff --git a/") {
+            // "a/<old> b/<new>": keep the new path.
+            let path = paths.rsplit_once(" b/").map_or(paths, |(_, new)| new);
+            changes.push(FileChange {
+                path: path.into(),
+                adds_test: false,
+            });
+        } else if line.starts_with('+')
+            && !line.starts_with("+++")
+            && TEST_MARKERS.iter().any(|marker| line.contains(marker))
+            && let Some(change) = changes.last_mut()
+        {
+            change.adds_test = true;
+        }
+    }
+    changes
 }
 
 /// Members whose `src/` changed while none of their tests did.
 pub fn crates_missing_tests<'a>(members: &'a [Member], changes: &[FileChange]) -> Vec<&'a str> {
-    todo!("{} {}", members.len(), changes.len())
+    members
+        .iter()
+        .filter(|member| {
+            let src = member.dir.join("src");
+            let changed_src = changes
+                .iter()
+                .any(|c| c.path.starts_with(&src) && !is_test_file(&c.path));
+            let changed_test = changes
+                .iter()
+                .any(|c| c.path.starts_with(&member.dir) && (c.adds_test || is_test_file(&c.path)));
+            changed_src && !changed_test
+        })
+        .map(|member| member.name.as_str())
+        .collect()
+}
+
+/// Lines that add a test.
+const TEST_MARKERS: &[&str] = &["#[test]", "#[tokio::test", "#[gpui::test", "proptest!"];
+
+/// Files under `tests/` or `snapshots/`, `tests.rs`, `*_tests.rs` and `.snap` files.
+fn is_test_file(path: &Path) -> bool {
+    let in_test_dir = path
+        .components()
+        .any(|c| c.as_os_str() == "tests" || c.as_os_str() == "snapshots");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    in_test_dir
+        || file_name == "tests.rs"
+        || file_name.ends_with("_tests.rs")
+        || file_name.ends_with(".snap")
 }
 
 #[cfg(test)]

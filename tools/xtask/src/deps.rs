@@ -66,7 +66,24 @@ impl std::fmt::Display for Violation {
 
 /// Every internal edge that `RULES` doesn't allow.
 pub fn violations(members: &[Member]) -> Vec<Violation> {
-    todo!("{}", members.len())
+    let mut found = Vec::new();
+    for member in members {
+        let Some((_, allowed)) = RULES.iter().find(|(name, _)| *name == member.name) else {
+            found.push(Violation::Unlisted {
+                name: member.name.clone(),
+            });
+            continue;
+        };
+        for dep in &member.internal_deps {
+            if !allowed.contains(&dep.as_str()) {
+                found.push(Violation::Disallowed {
+                    from: member.name.clone(),
+                    to: dep.clone(),
+                });
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
