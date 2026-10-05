@@ -1,8 +1,9 @@
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
-use xtask::ship::{self, Outcome, Stage, StageResult, StageRunner};
+use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{deps, licence, tests_first, touched, workspace};
 
 const USAGE: &str = "usage: cargo xtask <check-deps | licences | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
@@ -140,14 +141,27 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
     )?;
     let repo = Path::new(common_dir.trim()).parent().unwrap_or(root);
     let worktree = ship::planned_worktree(repo, issue)?;
+    if from == Stage::Build {
+        fast_forward_fresh_branch(&worktree)?;
+    }
 
+    let run_dir = ship::next_run_dir(&worktree.join(".work/logs"));
+    std::fs::create_dir_all(&run_dir)?;
+    eprintln!(
+        "ship #{issue}: logs in {} (tail -f to follow)",
+        run_dir.display()
+    );
     let mut runner = ClaudeStage {
         issue,
         checkout: root.to_path_buf(),
         worktree: worktree.clone(),
+        run_dir,
         permission_mode: std::env::var("SHIP_PERMISSION_MODE").unwrap_or_else(|_| "auto".into()),
+        reports: Vec::new(),
     };
-    match ship::ship(&mut runner, from)? {
+    let outcome = ship::ship(&mut runner, from);
+    print!("{}", ship::summary(&runner.reports));
+    match outcome? {
         Outcome::PrOpened { pr_url, summary } => {
             println!(
                 "PR opened: {}\n{summary}",
@@ -171,13 +185,34 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
     }
 }
 
+/// Moves a branch that has no commits of its own and no upstream up to
+/// `origin/main`, so `build` starts from the latest main instead of meeting
+/// conflicts in review. Anything else is left alone.
+fn fast_forward_fresh_branch(worktree: &Path) -> Result<()> {
+    if git(worktree, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_ok() {
+        return Ok(());
+    }
+    git(worktree, &["fetch", "--quiet", "origin", "main"])?;
+    let own = git(worktree, &["rev-list", "--count", "origin/main..HEAD"])?;
+    if own.trim() != "0" {
+        return Ok(());
+    }
+    git(worktree, &["merge", "--quiet", "--ff-only", "origin/main"])?;
+    eprintln!("ship: {} is now at origin/main", worktree.display());
+    Ok(())
+}
+
 /// A stage run as a fresh headless `claude -p` process in the issue's worktree.
 struct ClaudeStage {
     issue: u32,
     /// Where the skills are read from: the checkout `ship` was started in.
     checkout: PathBuf,
     worktree: PathBuf,
+    /// This run's log directory, `.work/logs/run-<k>`.
+    run_dir: PathBuf,
     permission_mode: String,
+    /// One per finished stage, for the summary.
+    reports: Vec<StageReport>,
 }
 
 impl ClaudeStage {
@@ -197,7 +232,7 @@ Worktree: {worktree}
 
 Read {checkout}/.claude/skills/{name}/SKILL.md and follow it exactly.
 Nobody can answer questions. Where the skill says to stop or ask, stop and return status \"blocked\" with the question in summary.
-Return status \"done\" when the skill's work is complete. Only resolve returns \"recheck\", under its recheck rule."
+Return status \"done\" when the skill's work is complete. Only resolve returns \"recheck\", under its recheck rule, with \"recheck\" set to the scope the rule names."
         )
     }
 }
@@ -205,20 +240,19 @@ Return status \"done\" when the skill's work is complete. Only resolve returns \
 impl StageRunner for ClaudeStage {
     fn run(&mut self, stage: Stage, round: u32) -> Result<StageResult> {
         let label = format!("{}-{round}", stage.name());
-        let logs = self.worktree.join(".work/logs");
-        std::fs::create_dir_all(&logs)?;
-        let log = logs.join(format!("{label}.json"));
+        let log = self.run_dir.join(format!("{label}.jsonl"));
         eprintln!(
             "ship #{}: {label} started, log {}",
             self.issue,
             log.display()
         );
 
-        let output = Command::new("claude")
+        let mut child = Command::new("claude")
             .current_dir(&self.worktree)
             .arg("-p")
             .arg(self.prompt(stage))
-            .args(["--output-format", "json"])
+            // stream-json needs --verbose in print mode.
+            .args(["--output-format", "stream-json", "--verbose"])
             .args(["--json-schema", ship::RESULT_SCHEMA])
             .args(["--permission-mode", &self.permission_mode])
             .arg("--add-dir")
@@ -226,35 +260,38 @@ impl StageRunner for ClaudeStage {
             // A stage started from inside a Claude Code session is still a fresh session.
             .env_remove("CLAUDECODE")
             .env("PATH", path_with_cargo())
-            .stdin(std::process::Stdio::null())
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
             .context("running claude; is Claude Code installed and on PATH?")?;
-        std::fs::write(&log, &output.stdout)?;
 
-        let reply: serde_json::Value =
-            serde_json::from_slice(&output.stdout).with_context(|| {
-                format!(
-                    "{label}: claude printed no JSON (exit {}); see {}",
-                    output.status,
-                    log.display()
-                )
-            })?;
-        let Some(structured) = reply.get("structured_output").filter(|v| !v.is_null()) else {
-            bail!(
-                "{label}: no structured result ({}); see {}",
-                reply
-                    .get("result")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("no result text"),
-                log.display()
-            );
-        };
-        let result: StageResult = serde_json::from_value(structured.clone())?;
+        // Append each event as it arrives, so `tail -f` follows the stage.
+        let mut file = std::fs::File::create(&log)?;
+        let mut stream = String::new();
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines() {
+                let line = line?;
+                writeln!(file, "{line}")?;
+                file.flush()?;
+                stream.push_str(&line);
+                stream.push('\n');
+            }
+        }
+        let status = child.wait()?;
+
+        let finished = ship::finished_stage(&stream)
+            .with_context(|| format!("{label} (claude exit {status}); see {}", log.display()))?;
         eprintln!(
             "ship #{}: {label} {:?}: {}",
-            self.issue, result.status, result.summary
+            self.issue, finished.result.status, finished.result.summary
         );
-        Ok(result)
+        self.reports.push(StageReport {
+            label,
+            status: finished.result.status,
+            cost_usd: finished.cost_usd,
+            duration_ms: finished.duration_ms,
+        });
+        Ok(finished.result)
     }
 }
 

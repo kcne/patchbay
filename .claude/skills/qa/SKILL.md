@@ -37,6 +37,7 @@ Only test cases that can happen. No tests for states the types already rule out.
 
 ## Never
 
+- Read `.work/logs/`: the runner's transcripts, for humans only. Hand over through the `.work/*.md` reports.
 - Commit or push.
 - Change production code: report the bug instead.
 - Edit or weaken an existing test.
