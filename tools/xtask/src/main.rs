@@ -18,8 +18,12 @@ fn main() -> Result<ExitCode> {
     match args.first().map(String::as_str) {
         Some("check-deps") => {
             let violations = deps::violations(&members);
-            if violations.is_empty() {
+            let unlisted = deps::unlisted(&members);
+            if violations.is_empty() && unlisted.is_empty() {
                 return Ok(ExitCode::SUCCESS);
+            }
+            for name in unlisted {
+                eprintln!("{name}: no row in tools/xtask/src/deps.rs and ARCHITECTURE.md § Crates");
             }
             for v in violations {
                 eprintln!(

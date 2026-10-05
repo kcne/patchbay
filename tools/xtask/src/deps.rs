@@ -6,8 +6,8 @@ use std::path::Path;
 use crate::workspace::Member;
 
 /// Each product crate and the internal crates it may depend on.
-/// A product crate missing here may depend on nothing, so a new crate
-/// fails the check until it gets a row (here and in § Crates).
+/// A product crate missing here may depend on nothing, and [`unlisted`] reports it,
+/// so a new crate fails the check until it gets a row (here and in § Crates).
 const ALLOWED: &[(&str, &[&str])] = &[
     ("pb-core", &[]),
     ("pb-proto", &["pb-core"]),
@@ -56,6 +56,16 @@ pub fn violations(members: &[Member]) -> Vec<Violation> {
                     to: dep.clone(),
                 })
         })
+        .collect()
+}
+
+/// Names of product crates with no row in [`ALLOWED`], so § Crates can't be missing one.
+pub fn unlisted(members: &[Member]) -> Vec<&str> {
+    members
+        .iter()
+        .filter(|m| is_product(m))
+        .map(|m| m.name.as_str())
+        .filter(|name| !ALLOWED.iter().any(|(listed, _)| listed == name))
         .collect()
 }
 
@@ -158,14 +168,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: product crate with no ALLOWED row and no deps is not reported"]
     fn unknown_product_crate_without_deps_is_reported() {
         // ALLOWED's doc says a new crate fails until it gets a row.
-        let members = [product("pb-core", &[]), product("pb-new", &[])];
+        let members = [
+            product("pb-core", &[]),
+            product("pb-new", &[]),
+            tool("xtask", &[]),
+        ];
 
-        let found = violations(&members);
+        let found = unlisted(&members);
 
-        assert!(!found.is_empty(), "pb-new has no row in ALLOWED");
+        assert_eq!(found, ["pb-new"], "pb-new has no row in ALLOWED");
     }
 
     #[test]
@@ -209,13 +222,6 @@ mod tests {
     fn every_product_crate_in_workspace_has_a_row() {
         let members = workspace::load(&workspace::root()).unwrap();
 
-        let missing: Vec<&str> = members
-            .iter()
-            .filter(|m| is_product(m))
-            .map(|m| m.name.as_str())
-            .filter(|name| !ALLOWED.iter().any(|(n, _)| n == name))
-            .collect();
-
-        assert_eq!(missing, Vec::<&str>::new());
+        assert_eq!(unlisted(&members), Vec::<&str>::new());
     }
 }
