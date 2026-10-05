@@ -12,10 +12,36 @@ pub struct ChangedFile {
     pub lines: Vec<String>,
 }
 
+/// Text on a changed line that marks it as test code.
+const TEST_MARKERS: &[&str] = &["#[test]", "#[tokio::test]", "proptest!"];
+
 /// Names of members whose `src/` changed without any test change in the same member.
 pub fn untested_crates<'a>(members: &'a [Member], changed: &[ChangedFile]) -> Vec<&'a str> {
-    let _ = (members, changed);
-    todo!()
+    members
+        .iter()
+        .filter(|m| {
+            let in_member: Vec<&ChangedFile> = changed
+                .iter()
+                .filter(|file| file.path.starts_with(&m.dir))
+                .collect();
+            let src_changed = in_member
+                .iter()
+                .any(|file| file.path.starts_with(m.dir.join("src")));
+            let tests_changed = in_member.iter().any(|file| is_test_change(m, file));
+            src_changed && !tests_changed
+        })
+        .map(|m| m.name.as_str())
+        .collect()
+}
+
+/// A file under `tests/`, an insta snapshot, or a line with a test attribute.
+fn is_test_change(member: &Member, file: &ChangedFile) -> bool {
+    file.path.starts_with(member.dir.join("tests"))
+        || file.path.extension().is_some_and(|ext| ext == "snap")
+        || file
+            .lines
+            .iter()
+            .any(|line| TEST_MARKERS.iter().any(|marker| line.contains(marker)))
 }
 
 #[cfg(test)]
