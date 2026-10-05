@@ -47,11 +47,15 @@ pub fn parse_diff(diff: &str) -> Vec<ChangedFile> {
             in_header = true;
             old_path = None;
         } else if in_header {
+            // git ends a path that contains a space with a tab.
             if let Some(path) = line.strip_prefix("--- a/") {
-                old_path = Some(path);
+                old_path = Some(path.trim_end_matches('\t'));
             } else if let Some(rest) = line.strip_prefix("+++ ") {
                 // A deleted file's new side is /dev/null; name it by its old path.
-                let path = rest.strip_prefix("b/").or(old_path);
+                let path = rest
+                    .strip_prefix("b/")
+                    .map(|path| path.trim_end_matches('\t'))
+                    .or(old_path);
                 if let Some(path) = path {
                     files.push(ChangedFile {
                         path: path.into(),
@@ -464,7 +468,6 @@ index 1111111..2222222 100644
     }
 
     #[test]
-    #[ignore = "qa: git ends ---/+++ paths containing a space with a tab; parse_diff keeps it"]
     fn parse_diff_drops_trailing_tab_after_path_with_space() {
         // Real `git diff` output: a path with a space gets a tab after it on the ---/+++ lines.
         let diff = "\
