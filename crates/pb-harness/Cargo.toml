@@ -1,0 +1,15 @@
+[package]
+name = "pb-harness"
+description = "Agent CLI adapters (Claude Code, Codex, ACP): launch specs, settings and hook mapping."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pb-core.workspace = true
+pb-proto.workspace = true
+
+[lints]
+workspace = true
