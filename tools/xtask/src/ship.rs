@@ -44,16 +44,47 @@ pub enum Status {
     Blocked,
 }
 
+/// How much review `resolve`'s fix needs before the PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecheckScope {
+    /// Rerun `qa`, `inspect` and `resolve`.
+    Full,
+    /// A small fix no qa test covers: rerun only `inspect` and `resolve`.
+    Inspect,
+}
+
 /// A stage agent's structured result.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StageResult {
     pub status: Status,
     pub summary: String,
     pub pr_url: Option<String>,
+    /// With `recheck`; missing means [`RecheckScope::Full`].
+    #[serde(default)]
+    pub recheck: Option<RecheckScope>,
+}
+
+/// A finished stage: its result plus what it cost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub result: StageResult,
+    pub cost_usd: f64,
+    pub duration_ms: u64,
+}
+
+/// One line of the run summary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageReport {
+    /// `<stage>-<round>`, as in the log file name.
+    pub label: String,
+    pub status: Status,
+    pub cost_usd: f64,
+    pub duration_ms: u64,
 }
 
 /// JSON Schema the stage agent's final answer must match.
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"},"recheck":{"type":"string","enum":["full","inspect"],"description":"With status recheck: inspect when the fix is a few lines and changes no behaviour a qa test covers, else full"}}}"#;
 
 /// Runs one stage as a fresh agent and returns its result.
 pub trait StageRunner {
@@ -75,11 +106,12 @@ pub enum Outcome {
     RecheckLimit,
 }
 
-/// Rounds of `qa` → `inspect` → `resolve` before giving up on rechecks.
-pub const RECHECK_ROUNDS: u32 = 2;
+/// Review rounds before giving up on rechecks.
+pub const RECHECK_ROUNDS: u32 = 3;
 
 /// Runs the stages from `from` to `resolve`; reruns `qa`, `inspect` and
-/// `resolve` when `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
+/// `resolve` (or only `inspect` and `resolve`, see [`RecheckScope`]) when
+/// `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
 pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
     let mut pending: Vec<Stage> = Stage::ALL
         .into_iter()
@@ -108,6 +140,26 @@ pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
         pending = vec![Stage::Qa, Stage::Inspect, Stage::Resolve];
     }
     Ok(Outcome::RecheckLimit)
+}
+
+/// The stage result from a `claude -p --output-format stream-json` transcript:
+/// the `structured_output` of its final `result` event.
+pub fn finished_stage(stream: &str) -> Result<Finished> {
+    let _ = stream;
+    todo!()
+}
+
+/// `<logs>/run-<k>` for the next free `k`, so a resume never overwrites an
+/// earlier run's logs.
+pub fn next_run_dir(logs: &Path) -> PathBuf {
+    let _ = logs;
+    todo!()
+}
+
+/// One line per stage with status, cost and minutes, then the totals.
+pub fn summary(reports: &[StageReport]) -> String {
+    let _ = reports;
+    todo!()
 }
 
 /// The issue's worktree under `<root>/.worktrees/<issue>-*`; it must hold `.work/plan.md`.
@@ -152,12 +204,26 @@ mod tests {
                     status,
                     summary: format!("{status:?}"),
                     pr_url: (status == Status::Done).then(|| "https://pr/1".into()),
+                    recheck: None,
                 })
                 .collect();
             Scripted {
                 results,
                 ran: vec![],
             }
+        }
+
+        /// Like [`Scripted::new`], with `resolve`'s rechecks scoped as given, in order.
+        fn with_scopes(statuses: &[Status], scopes: &[RecheckScope]) -> Self {
+            let mut scripted = Scripted::new(statuses);
+            let rechecks = scripted
+                .results
+                .iter_mut()
+                .filter(|r| r.status == Status::Recheck);
+            for (result, &scope) in rechecks.zip(scopes) {
+                result.recheck = Some(scope);
+            }
+            scripted
         }
 
         fn ran(&self) -> Vec<&str> {
@@ -235,12 +301,43 @@ mod tests {
     }
 
     #[test]
-    fn stops_after_two_recheck_rounds() {
-        let mut runner = Scripted::new(&[Recheck, Done, Done, Recheck]);
+    fn inspect_recheck_reruns_only_inspect_and_resolve() {
+        let mut runner =
+            Scripted::with_scopes(&[Done, Recheck, Done, Done], &[RecheckScope::Inspect]);
+
+        let outcome = ship(&mut runner, Stage::Inspect).unwrap();
+
+        assert_eq!(runner.ran(), ["inspect", "resolve", "inspect", "resolve"]);
+        assert!(matches!(outcome, Outcome::PrOpened { .. }));
+    }
+
+    #[test]
+    fn full_recheck_reruns_qa_inspect_resolve() {
+        let mut runner = Scripted::with_scopes(&[Recheck, Done, Done, Done], &[RecheckScope::Full]);
+
+        ship(&mut runner, Stage::Resolve).unwrap();
+
+        assert_eq!(runner.ran(), ["resolve", "qa", "inspect", "resolve"]);
+    }
+
+    #[test]
+    fn stops_after_three_recheck_rounds() {
+        let mut runner = Scripted::with_scopes(
+            &[Recheck, Done, Recheck, Done, Done, Recheck],
+            &[
+                RecheckScope::Inspect,
+                RecheckScope::Full,
+                RecheckScope::Inspect,
+            ],
+        );
 
         let outcome = ship(&mut runner, Stage::Resolve).unwrap();
 
-        assert_eq!(runner.ran(), ["resolve", "qa", "inspect", "resolve"]);
+        assert_eq!(
+            runner.ran(),
+            ["resolve", "inspect", "resolve", "qa", "inspect", "resolve"]
+        );
+        assert_eq!(runner.ran.last(), Some(&(Stage::Resolve, 3)));
         assert_eq!(outcome, Outcome::RecheckLimit);
     }
 
@@ -286,6 +383,73 @@ mod tests {
         std::fs::write(worktree.join(".work/plan.md"), "Issue: #7").unwrap();
 
         assert_eq!(planned_worktree(&root, 7).unwrap(), worktree);
+    }
+
+    #[test]
+    fn resume_writes_logs_to_a_new_run_dir() {
+        let logs = temp_root("runs");
+        assert_eq!(next_run_dir(&logs), logs.join("run-1"));
+
+        std::fs::create_dir_all(logs.join("run-1")).unwrap();
+        std::fs::create_dir_all(logs.join("run-2")).unwrap();
+        std::fs::write(logs.join("build-1.json"), "{}").unwrap();
+
+        assert_eq!(next_run_dir(&logs), logs.join("run-3"));
+    }
+
+    #[test]
+    fn missing_logs_dir_starts_at_run_one() {
+        let logs = temp_root("no-logs").join("logs");
+
+        assert_eq!(next_run_dir(&logs), logs.join("run-1"));
+    }
+
+    #[test]
+    fn result_comes_from_the_final_stream_event() {
+        let stream = [
+            r#"{"type":"system","subtype":"init"}"#,
+            r#"{"type":"assistant","message":{}}"#,
+            r#"{"type":"result","subtype":"success","total_cost_usd":0.42,"duration_ms":90000,"structured_output":{"status":"recheck","summary":"fixed","recheck":"inspect"}}"#,
+        ]
+        .join("\n");
+
+        let finished = finished_stage(&stream).unwrap();
+
+        assert_eq!(finished.result.status, Status::Recheck);
+        assert_eq!(finished.result.recheck, Some(RecheckScope::Inspect));
+        assert_eq!(finished.cost_usd, 0.42);
+        assert_eq!(finished.duration_ms, 90000);
+    }
+
+    #[test]
+    fn stream_without_structured_result_is_an_error() {
+        let stream = r#"{"type":"result","subtype":"error_max_turns","result":"ran out of turns"}"#;
+
+        let err = finished_stage(stream).unwrap_err();
+
+        assert!(err.to_string().contains("ran out of turns"), "{err}");
+    }
+
+    #[test]
+    fn summary_totals_cost_and_minutes() {
+        let report = |label: &str, status, cost_usd, minutes: u64| StageReport {
+            label: label.into(),
+            status,
+            cost_usd,
+            duration_ms: minutes * 60_000,
+        };
+        let reports = [
+            report("build-1", Done, 1.25, 3),
+            report("qa-1", Done, 0.5, 1),
+            report("resolve-1", Recheck, 0.25, 2),
+        ];
+
+        let text = summary(&reports);
+
+        assert!(text.contains("build-1"), "{text}");
+        assert!(text.contains("recheck"), "{text}");
+        assert!(text.contains("$2.00"), "{text}");
+        assert!(text.contains("6.0 min"), "{text}");
     }
 
     #[test]
