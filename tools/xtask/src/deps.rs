@@ -224,4 +224,24 @@ mod tests {
 
         assert_eq!(unlisted(&members), Vec::<&str>::new());
     }
+
+    #[test]
+    fn several_unlisted_crates_are_reported_in_member_order() {
+        let members = [
+            product("pb-zeta", &[]),
+            product("pb-core", &[]),
+            product("pb-alpha", &[]),
+        ];
+
+        assert_eq!(unlisted(&members), ["pb-zeta", "pb-alpha"]);
+    }
+
+    #[test]
+    fn unlisted_crate_with_deps_is_also_a_violation() {
+        // check-deps prints both, so a new crate's edges are visible before its row exists.
+        let members = [product("pb-core", &[]), product("pb-new", &["pb-core"])];
+
+        assert_eq!(unlisted(&members), ["pb-new"]);
+        assert_eq!(violations(&members), [violation("pb-new", "pb-core")]);
+    }
 }

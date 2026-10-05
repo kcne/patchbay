@@ -435,4 +435,72 @@ index 1111111..2222222 100644
             [file("crates/pb-git/src/lib.rs", &["", "", "x"])]
         );
     }
+
+    #[test]
+    fn rustfmt_wrapped_tokio_test_counts_as_test() {
+        let members = members();
+        let changed = [file(
+            "crates/pb-git/src/actor.rs",
+            &[
+                "#[tokio::test(",
+                "    flavor = \"multi_thread\",",
+                ")]",
+                "async fn runs() {}",
+            ],
+        )];
+
+        assert!(untested_crates(&members, &changed).is_empty());
+    }
+
+    #[test]
+    fn cfg_test_alone_is_not_a_test_change() {
+        let members = members();
+        let changed = [file(
+            "crates/pb-git/src/lib.rs",
+            &["#[cfg(test)]", "mod tests {}"],
+        )];
+
+        assert_eq!(untested_crates(&members, &changed), ["pb-git"]);
+    }
+
+    #[test]
+    #[ignore = "qa: git ends ---/+++ paths containing a space with a tab; parse_diff keeps it"]
+    fn parse_diff_drops_trailing_tab_after_path_with_space() {
+        // Real `git diff` output: a path with a space gets a tab after it on the ---/+++ lines.
+        let diff = "\
+diff --git a/crates/pb-git/src/snapshots/my case.snap b/crates/pb-git/src/snapshots/my case.snap
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/snapshots/my case.snap\t
++++ b/crates/pb-git/src/snapshots/my case.snap\t
+@@ -1 +1 @@
+-a
++b
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file(
+                "crates/pb-git/src/snapshots/my case.snap",
+                &["a", "b"]
+            )]
+        );
+    }
+
+    #[test]
+    fn parse_diff_deleted_src_file_is_named_by_old_path() {
+        let diff = "\
+diff --git a/crates/pb-git/src/gone.rs b/crates/pb-git/src/gone.rs
+deleted file mode 100644
+index 1111111..0000000
+--- a/crates/pb-git/src/gone.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-pub fn gone() {}
+";
+
+        assert_eq!(
+            parse_diff(diff),
+            [file("crates/pb-git/src/gone.rs", &["pub fn gone() {}"])]
+        );
+    }
 }
