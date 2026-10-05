@@ -12,8 +12,9 @@ pub struct ChangedFile {
     pub lines: Vec<String>,
 }
 
-/// Text on a changed line that marks it as test code.
-const TEST_MARKERS: &[&str] = &["#[test]", "#[tokio::test]", "proptest!"];
+/// Text on a changed line that marks it as test code. The attributes are
+/// prefixes so argument forms such as `#[tokio::test(start_paused = true)]` count.
+const TEST_MARKERS: &[&str] = &["#[test", "#[tokio::test", "proptest!"];
 
 /// Names of members whose `src/` changed without any test change in the same member.
 pub fn untested_crates<'a>(members: &'a [Member], changed: &[ChangedFile]) -> Vec<&'a str> {
@@ -226,7 +227,6 @@ Binary files a/design/logo.png and b/design/logo.png differ
     }
 
     #[test]
-    #[ignore = "qa: #[tokio::test(...)] with arguments is not a test marker"]
     fn tokio_test_with_arguments_counts_as_test() {
         let members = members();
         let changed = [
