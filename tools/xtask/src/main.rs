@@ -3,10 +3,9 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageResult, StageRunner};
-use xtask::{licence, touched, workspace};
+use xtask::{deps, licence, tests_first, touched, workspace};
 
-const USAGE: &str =
-    "usage: cargo xtask <licences | touched | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,6 +16,53 @@ fn main() -> Result<ExitCode> {
     let members = workspace::load(&root)?;
 
     match args.first().map(String::as_str) {
+        Some("check-deps") => {
+            let violations = deps::violations(&members);
+            let unlisted = deps::unlisted(&members);
+            if violations.is_empty() && unlisted.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            for name in unlisted {
+                eprintln!("{name}: no row in tools/xtask/src/deps.rs and ARCHITECTURE.md § Crates");
+            }
+            for v in violations {
+                eprintln!(
+                    "{} -> {}: not allowed by ARCHITECTURE.md § Crates",
+                    v.from, v.to
+                );
+            }
+            Ok(ExitCode::FAILURE)
+        }
+        Some("tests-first") => {
+            let Some(base) = args.get(1) else {
+                bail!(USAGE)
+            };
+            // Three dots: diff against the merge base, so only this branch's changes count.
+            let diff = git(
+                &root,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--unified=0",
+                    // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    &format!("{base}...HEAD"),
+                ],
+            )?;
+            let changed = tests_first::parse_diff(&diff);
+            let untested = tests_first::untested_crates(&members, &changed);
+            if untested.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            for name in untested {
+                eprintln!(
+                    "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
+                );
+            }
+            Ok(ExitCode::FAILURE)
+        }
         Some("licences") => {
             let missing = licence::missing_licence(&members);
             if missing.is_empty() {

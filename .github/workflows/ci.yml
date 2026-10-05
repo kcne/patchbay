@@ -1,0 +1,48 @@
+# Non-UI crates on Linux (D29). The UI crates build on macOS in ci-macos.yml.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-machete
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui --all-targets -- -D warnings
+      - run: cargo nextest run --no-tests=warn --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui
+      - run: cargo xtask check-deps
+      - run: cargo xtask licences
+      - run: cargo deny check licenses bans
+      # Called directly: cargo-machete 0.9 reads the `machete` arg from `cargo machete` as a path.
+      - run: cargo-machete
+
+  tests-first:
+    # A PR that changes a crate's src/ changes its tests too, unless labelled no-tests-needed.
+    if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-tests-needed') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the check diffs against the merge base with the PR's base.
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask tests-first ${{ github.event.pull_request.base.sha }}

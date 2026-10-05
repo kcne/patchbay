@@ -96,7 +96,7 @@ One daemon per user owns every agent, so agents keep running when the window clo
 
 ## Crates
 
-A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 crates. The **May depend on** column is the dependency rule, enforced in CI by `cargo-deny` bans plus a check script. Each port trait lives in the crate that implements it, with an in-memory fake behind a `fake` feature (D21).
+A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 crates. The **May depend on** column is the dependency rule, enforced in CI by `cargo xtask check-deps`. Each port trait lives in the crate that implements it, with an in-memory fake behind a `fake` feature (D21).
 
 | Crate | Job | May depend on | Ports it owns |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 | `pb-pty` | PTY sessions (portable-pty; shim in M2), recorder | `pb-core` | `SessionHost` |
 | `pb-harness` | `claude/` (M0), `codex/` (M1), `acp/` (M2); settings and hook generation | `pb-core`, `pb-proto` | `Harness`, `LimitSource` |
 | `pb-devices` | Device manifests, parameter model, plugin script runner | `pb-core` | `DeviceRunner` |
-| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
+| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
 | `pb-cli` | `patchbay`: hook and statusline shims, recording export, `init`, `status`, `attach` | `pb-proto`, `pb-harness` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
 | `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
@@ -430,7 +430,7 @@ Tests come first in every PR, and CUPID is the review checklist.
 
 - **E2E isolation:** `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`, `CLAUDE_CONFIG_DIR=<tmp>`, `DISABLE_TELEMETRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, a canary API key, `NO_PROXY=127.0.0.1`, hooks via `--settings`, sanitised `PATH`.
 - **`mock-anthropic`:** keys conversations by assistant turn plus tool results, checks each `tool_result` before advancing, and has a record mode (passthrough proxy) that turns a real session into a script.
-- **CI** (GitHub Actions; ubuntu for non-UI crates, macOS for pb-theme, pb-term, pb-ui and e2e on path change or main, D29): `fmt`, `clippy -D warnings`, `nextest`, `cargo-deny` (licences, bans, dependency rule), schema and protocol snapshots, the e2e job, `cargo-machete`.
+- **CI** (GitHub Actions; ubuntu for non-UI crates, macOS for pb-theme, pb-term, pb-ui and e2e on path change or main, D29): `fmt`, `clippy -D warnings`, `nextest`, `cargo-deny` (licences, bans), `cargo xtask check-deps` (dependency rule), schema and protocol snapshots, the e2e job, `cargo-machete`.
 
 ## Agent development framework
 
