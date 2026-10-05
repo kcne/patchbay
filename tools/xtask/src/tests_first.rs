@@ -34,6 +34,41 @@ pub fn untested_crates<'a>(members: &'a [Member], changed: &[ChangedFile]) -> Ve
         .collect()
 }
 
+/// Reads the output of `git diff --unified=0` into one [`ChangedFile`] per file
+/// with content changes. Binary files and pure renames carry no lines and are skipped.
+pub fn parse_diff(diff: &str) -> Vec<ChangedFile> {
+    let mut files: Vec<ChangedFile> = Vec::new();
+    let mut in_header = false;
+    let mut old_path: Option<&str> = None;
+
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            in_header = true;
+            old_path = None;
+        } else if in_header {
+            if let Some(path) = line.strip_prefix("--- a/") {
+                old_path = Some(path);
+            } else if let Some(rest) = line.strip_prefix("+++ ") {
+                // A deleted file's new side is /dev/null; name it by its old path.
+                let path = rest.strip_prefix("b/").or(old_path);
+                if let Some(path) = path {
+                    files.push(ChangedFile {
+                        path: path.into(),
+                        lines: vec![],
+                    });
+                }
+            } else if line.starts_with("@@") {
+                in_header = false;
+            }
+        } else if let Some(file) = files.last_mut()
+            && (line.starts_with('+') || line.starts_with('-'))
+        {
+            file.lines.push(line[1..].to_string());
+        }
+    }
+    files
+}
+
 /// A file under `tests/`, an insta snapshot, or a line with a test attribute.
 fn is_test_change(member: &Member, file: &ChangedFile) -> bool {
     file.path.starts_with(member.dir.join("tests"))
@@ -131,6 +166,41 @@ mod tests {
         let untested = untested_crates(&members, &changed);
 
         assert!(untested.is_empty());
+    }
+
+    #[test]
+    fn parse_diff_reads_paths_and_changed_lines() {
+        let diff = "\
+diff --git a/crates/pb-git/src/lib.rs b/crates/pb-git/src/lib.rs
+index 1111111..2222222 100644
+--- a/crates/pb-git/src/lib.rs
++++ b/crates/pb-git/src/lib.rs
+@@ -1 +1,2 @@
+-pub fn old() {}
++pub fn new() {}
++--- not a header
+diff --git a/crates/pb-git/tests/gone.rs b/crates/pb-git/tests/gone.rs
+deleted file mode 100644
+--- a/crates/pb-git/tests/gone.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-#[test]
+diff --git a/design/logo.png b/design/logo.png
+Binary files a/design/logo.png and b/design/logo.png differ
+";
+
+        let files = parse_diff(diff);
+
+        assert_eq!(
+            files,
+            [
+                file(
+                    "crates/pb-git/src/lib.rs",
+                    &["pub fn old() {}", "pub fn new() {}", "--- not a header"]
+                ),
+                file("crates/pb-git/tests/gone.rs", &["#[test]"]),
+            ]
+        );
     }
 
     #[test]
