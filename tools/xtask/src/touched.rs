@@ -1,7 +1,7 @@
 //! Crates to test after a change: the crates whose files changed, plus every
 //! crate that depends on them. Used by `just test-touched` and the Stop hook.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::workspace::Member;
 
@@ -16,7 +16,41 @@ const SHARED: &[&str] = &[
 
 /// Names of the members to test, in `members` order.
 pub fn touched_crates<'a>(members: &'a [Member], changed: &[PathBuf]) -> Vec<&'a str> {
-    todo!("{} {} {}", members.len(), changed.len(), SHARED.len())
+    let shared_changed = changed
+        .iter()
+        .any(|path| SHARED.iter().any(|shared| path == Path::new(shared)));
+    if shared_changed {
+        return members.iter().map(|m| m.name.as_str()).collect();
+    }
+
+    let mut selected: Vec<&str> = members
+        .iter()
+        .filter(|m| changed.iter().any(|path| path.starts_with(&m.dir)))
+        .map(|m| m.name.as_str())
+        .collect();
+
+    // Add dependents of selected crates until a pass adds nothing new.
+    loop {
+        let before = selected.len();
+        for member in members {
+            let depends_on_selected = member
+                .internal_deps
+                .iter()
+                .any(|dep| selected.contains(&dep.as_str()));
+            if depends_on_selected && !selected.contains(&member.name.as_str()) {
+                selected.push(&member.name);
+            }
+        }
+        if selected.len() == before {
+            break;
+        }
+    }
+
+    members
+        .iter()
+        .map(|m| m.name.as_str())
+        .filter(|name| selected.contains(name))
+        .collect()
 }
 
 #[cfg(test)]

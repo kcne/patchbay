@@ -1,0 +1,53 @@
+name: Task
+description: One behaviour in one crate (two at most), about 200–500 lines including tests.
+title: "<crate>: <behaviour>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are self-contained: an agent should be able to do the work from this issue and `ARCHITECTURE.md` alone. Add a `crate:*` label, and `ui` for UI work.
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Behaviour
+      description: What changes for the user or the caller, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: Types, signatures, rules and formats. Name the crates touched.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Design
+      description: UI only. Design system component or screen, its rules, props as the Rust API, and tokens.
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance tests
+      description: Test names, written first and red in the first commit.
+      value: |
+        Write these first, red, in the first commit.
+
+        - `test_name`
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+    validations:
+      required: false
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: "`ARCHITECTURE.md` sections and decisions (D…)."
+    validations:
+      required: false

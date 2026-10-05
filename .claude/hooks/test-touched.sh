@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Stop: `just test-touched` must pass before Claude stops. Exit 2 blocks the
+# stop and sends the failures back to Claude.
+set -uo pipefail
+export PATH="$HOME/.cargo/bin:$PATH"
+
+# Already continuing because of this hook: let Claude stop instead of looping.
+# The failures are still in the transcript, and CI runs the same tests.
+if [[ "$(jq -r '.stop_hook_active // false')" == "true" ]]; then
+    exit 0
+fi
+
+if ! out=$(cd "$CLAUDE_PROJECT_DIR" && just test-touched 2>&1); then
+    echo "just test-touched failed. Fix these before stopping:" >&2
+    echo "$out" | tail -60 >&2
+    exit 2
+fi

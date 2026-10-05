@@ -1,9 +1,9 @@
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
-use xtask::{deps, licence, tests_first, workspace};
+use xtask::{deps, licence, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <licences | check-deps | tests-first <base>>";
+const USAGE: &str = "usage: cargo xtask <licences | check-deps | tests-first <base> | touched>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,6 +39,16 @@ fn main() -> Result<ExitCode> {
                 })
                 .collect()
         }
+        Some("touched") => {
+            // Prints `--package` flags for nextest; nothing when no crate changed.
+            let changed = changed_since_main(&root)?;
+            let flags: Vec<String> = touched::touched_crates(&members, &changed)
+                .into_iter()
+                .map(|name| format!("--package {name}"))
+                .collect();
+            println!("{}", flags.join(" "));
+            Vec::new()
+        }
         _ => bail!(USAGE),
     };
 
@@ -62,4 +72,22 @@ fn git(root: &std::path::Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Committed, uncommitted and untracked files that differ from where this
+/// branch left `origin/main` (or `main` when there is no remote).
+fn changed_since_main(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    let base = if git(root, &["rev-parse", "--verify", "--quiet", "origin/main"]).is_ok() {
+        "origin/main"
+    } else {
+        "main"
+    };
+    let merge_base = git(root, &["merge-base", "HEAD", base])?;
+    let diffed = git(root, &["diff", "--name-only", merge_base.trim()])?;
+    let untracked = git(root, &["ls-files", "--others", "--exclude-standard"])?;
+    Ok(diffed
+        .lines()
+        .chain(untracked.lines())
+        .map(std::path::PathBuf::from)
+        .collect())
 }
