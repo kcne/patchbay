@@ -4,3 +4,5 @@
 .patchbay/handoffs/
 *.pbrec
 *.pbrec.zst
+.worktrees/
+.work/

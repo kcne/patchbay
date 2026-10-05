@@ -1,0 +1,99 @@
+# Patchbay: one way to build, test and pick up work. `just` lists the recipes.
+
+nextest := "cargo nextest run --no-tests=warn"
+
+default:
+    @just --list
+
+# Run every test in the workspace
+test:
+    {{nextest}} --workspace
+
+# Test crates changed vs origin/main, plus the crates that depend on them
+test-touched:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=$(cargo xtask touched)
+    if [ -z "$packages" ]; then
+        echo "test-touched: no crate changed"
+        exit 0
+    fi
+    {{nextest}} $packages
+
+# fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
+lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo xtask check-deps
+    cargo xtask licences
+    cargo deny check licenses bans
+    cargo machete
+
+# Regenerate generated files: pb-theme from design/tokens.json, schema/
+gen:
+    cargo run --quiet --package tokens2rust
+    @echo "gen: schema generation arrives with pb-proto (#54)"
+
+# Run Patchbay.app
+ui:
+    cargo run --package pb-ui --bin patchbay-app
+
+# Open the component gallery
+gallery:
+    @echo "gallery: arrives with the gallery binary (#80)" && exit 1
+
+# End-to-end tests: real Claude Code on mock-anthropic
+e2e:
+    @echo "e2e: arrives with the E2E epic (#13)" && exit 1
+
+# Worktree for issue <issue> at .worktrees/<issue>-<slug>, branched from origin/main. Prints its path.
+wt-new issue slug="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+    cd "$root"
+    shopt -s nullglob
+    existing=(.worktrees/{{issue}}-*/)
+    if (( ${#existing[@]} )); then
+        cd "${existing[0]}" && pwd
+        exit 0
+    fi
+    branch=$(git branch --list '{{issue}}-*' --format '%(refname:short)' | head -1)
+    if [[ -n "$branch" ]]; then
+        dir=".worktrees/$branch"
+        git worktree add --quiet "$dir" "$branch"
+    else
+        slug="{{slug}}"
+        if [[ -z "$slug" ]]; then
+            title=$(gh issue view {{issue}} --json title --jq .title)
+            slug=$(echo "${title#*: }" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | cut -d- -f1-4 | sed 's/-$//')
+        fi
+        branch="{{issue}}-$slug"
+        dir=".worktrees/$branch"
+        git fetch --quiet origin main
+        git worktree add --quiet --no-track -b "$branch" "$dir" origin/main
+    fi
+    mkdir -p "$dir/.work"
+    # Seed the build cache with an APFS clone of target/: no extra disk, and
+    # dependencies don't rebuild. Each worktree keeps its own target/ after that.
+    if [[ -d target ]]; then cp -cR target "$dir/target" 2>/dev/null || true; fi
+    cd "$dir" && pwd
+
+# Remove issue <issue>'s worktree and branch once its PR is merged
+wt-done issue:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+    cd "$root"
+    shopt -s nullglob
+    dirs=(.worktrees/{{issue}}-*/)
+    (( ${#dirs[@]} == 1 )) || { echo "wt-done: expected one worktree for #{{issue}}, found ${#dirs[@]}" >&2; exit 1; }
+    dir="${dirs[0]%/}"
+    branch=$(git -C "$dir" branch --show-current)
+    [[ -z "$(git -C "$dir" status --porcelain)" ]] || { echo "wt-done: $dir has uncommitted changes" >&2; exit 1; }
+    state=$(gh pr view "$branch" --json state --jq .state 2>/dev/null || echo NONE)
+    [[ "$state" == MERGED ]] || { echo "wt-done: PR for $branch is $state, not MERGED" >&2; exit 1; }
+    git worktree remove --force "$dir"
+    git branch -D "$branch"
+    git fetch --quiet --prune origin
+    echo "wt-done: removed $dir and $branch"
