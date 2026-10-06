@@ -1,0 +1,95 @@
+//! The workflow model: a `.patchbay/workflows/<id>.toml` file read into steps,
+//! edges and layout, written back, and fingerprinted (D10, D22).
+
+mod error;
+mod fingerprint;
+mod step;
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Outcome, StepId, WorkflowId};
+
+pub use error::WorkflowError;
+pub use fingerprint::WorkflowFingerprint;
+pub use step::{
+    AgentStep, Devices, Effort, FanoutMode, FanoutStep, HandoffSpec, LaneSpec, LanesFrom, MergeBy,
+    MergeStep, OnConflict, OnLaneFail, Permissions, PickStep, Picker, ReviewStep, RouteStep,
+    ShellStep, Step, Verdict,
+};
+
+/// A workflow: steps joined by edges, read from `.patchbay/workflows/<id>.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workflow {
+    /// The file stem; never written into the file.
+    pub id: WorkflowId,
+    /// Display label.
+    pub name: String,
+    /// The step a patch starts at.
+    pub start: StepId,
+    /// The `[[step]]` entries, in file order.
+    pub steps: Vec<Step>,
+    /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
+    pub edges: Vec<Edge>,
+    /// Canvas positions; editor only.
+    pub layout: Layout,
+}
+
+/// A link from one step to the next, taken when `from` ends with the edge's outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    /// The step the edge leaves.
+    pub from: StepId,
+    /// The step the edge enters.
+    pub to: StepId,
+    /// The outcome it routes on, as written; `None` takes the source step kind's
+    /// default (see [`Workflow::edge_outcome`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Outcome>,
+    /// How many times a loop edge may be taken in one patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_cap: Option<u32>,
+    /// Text drawn on the edge in the editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Canvas positions of steps; editor only, not part of the fingerprint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Layout(pub BTreeMap<StepId, [i32; 2]>);
+
+impl Workflow {
+    /// Parses a workflow file; `id` is its file stem. Unknown keys fail with their TOML path.
+    pub fn from_toml(id: WorkflowId, text: &str) -> Result<Self, WorkflowError> {
+        todo!("parse workflow `{id}` ({} bytes)", text.len())
+    }
+
+    /// Writes the workflow as TOML (`[[step]]`, `[[edge]]`, `[layout]`); the id is not written.
+    pub fn to_toml(&self) -> Result<String, WorkflowError> {
+        todo!()
+    }
+
+    /// sha256 of the normalized model without layout or id (D10).
+    pub fn fingerprint(&self) -> WorkflowFingerprint {
+        todo!()
+    }
+
+    /// The outcome an edge routes on: its `on`, or its source step kind's default.
+    pub fn edge_outcome(&self, edge: &Edge) -> Option<Outcome> {
+        todo!("{edge:?}")
+    }
+
+    /// The step with this id, if the workflow has one.
+    pub fn step(&self, id: &StepId) -> Option<&Step> {
+        self.steps.iter().find(|step| step.id() == id)
+    }
+}
+
+/// JSON Schema of a workflow file (for `cargo xtask schema` and the snapshot test).
+pub fn workflow_schema() -> serde_json::Value {
+    todo!()
+}

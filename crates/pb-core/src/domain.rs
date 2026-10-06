@@ -1,10 +1,12 @@
 //! The words of a workflow and a patch: step kinds, outcomes, statuses, asks,
 //! autonomy and harnesses.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::ParseError;
@@ -171,6 +173,20 @@ impl fmt::Display for Outcome {
             Self::Custom(on) => on.as_str(),
         };
         f.write_str(on)
+    }
+}
+
+impl JsonSchema for Outcome {
+    fn schema_name() -> Cow<'static, str> {
+        "Outcome".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "`success`, `fail`, `approve`, `changes`, `discard`, or a route step's custom outcome.",
+            "type": "string",
+            "minLength": 1
+        })
     }
 }
 
@@ -364,5 +380,19 @@ impl fmt::Display for HarnessId {
             Self::Codex => f.write_str("codex"),
             Self::Acp(name) => write!(f, "acp:{name}"),
         }
+    }
+}
+
+impl JsonSchema for HarnessId {
+    fn schema_name() -> Cow<'static, str> {
+        "HarnessId".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "`claude-code`, `codex` or `acp:<name>`.",
+            "type": "string",
+            "pattern": "^(claude-code|codex|acp:.+)$"
+        })
     }
 }
