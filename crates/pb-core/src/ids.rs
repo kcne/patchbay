@@ -20,18 +20,18 @@ macro_rules! uuid_id {
         impl $name {
             /// Wraps an id the daemon generated.
             pub fn from_uuid(id: Uuid) -> Self {
-                todo!("{id}")
+                Self(id)
             }
 
             /// The underlying [`Uuid`].
             pub fn as_uuid(&self) -> Uuid {
-                todo!()
+                self.0
             }
         }
 
         impl fmt::Display for $name {
-            fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                todo!()
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
             }
         }
     };
@@ -65,13 +65,16 @@ macro_rules! text_id {
         impl $name {
             /// Parses an id; fails on the empty string.
             pub fn new(id: impl Into<String>) -> Result<Self, ParseError> {
-                let _ = id.into();
-                todo!()
+                let id = id.into();
+                if id.is_empty() {
+                    return Err(ParseError::EmptyId { kind: $kind });
+                }
+                Ok(Self(id))
             }
 
             /// The id as written in the workflow.
             pub fn as_str(&self) -> &str {
-                todo!()
+                &self.0
             }
         }
 
@@ -84,14 +87,14 @@ macro_rules! text_id {
         }
 
         impl From<$name> for String {
-            fn from(_id: $name) -> Self {
-                todo!()
+            fn from(id: $name) -> Self {
+                id.0
             }
         }
 
         impl fmt::Display for $name {
-            fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                todo!()
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
             }
         }
     };
@@ -119,17 +122,19 @@ impl RunNumber {
 
     /// Parses a run number; fails on 0.
     pub fn new(n: u32) -> Result<Self, ParseError> {
-        todo!("{n}")
+        NonZeroU32::new(n).map(Self).ok_or(ParseError::ZeroRunNumber)
     }
 
     /// The run number as a plain integer.
     pub fn get(self) -> u32 {
-        todo!()
+        self.0.get()
     }
 
     /// The run a loop starts when it enters the step again.
+    ///
+    /// Saturates at `u32::MAX`; a loop cap stops a patch long before that.
     pub fn next(self) -> Self {
-        todo!()
+        Self(self.0.saturating_add(1))
     }
 }
 
@@ -148,8 +153,8 @@ impl From<RunNumber> for u32 {
 }
 
 impl fmt::Display for RunNumber {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -166,18 +171,18 @@ macro_rules! index_id {
         impl $name {
             /// Wraps a position in the list.
             pub fn new(index: u32) -> Self {
-                todo!("{index}")
+                Self(index)
             }
 
             /// The position as a plain integer.
             pub fn get(self) -> u32 {
-                todo!()
+                self.0
             }
         }
 
         impl fmt::Display for $name {
-            fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                todo!()
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
             }
         }
     };
