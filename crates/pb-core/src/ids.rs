@@ -122,7 +122,9 @@ impl RunNumber {
 
     /// Parses a run number; fails on 0.
     pub fn new(n: u32) -> Result<Self, ParseError> {
-        NonZeroU32::new(n).map(Self).ok_or(ParseError::ZeroRunNumber)
+        NonZeroU32::new(n)
+            .map(Self)
+            .ok_or(ParseError::ZeroRunNumber)
     }
 
     /// The run number as a plain integer.

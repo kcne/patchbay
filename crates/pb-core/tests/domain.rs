@@ -18,9 +18,15 @@ fn roundtrip<T>(value: &T) -> (Value, T)
 where
     T: Serialize + DeserializeOwned,
 {
-    let json = serde_json::to_value(value).unwrap();
-    let back = serde_json::from_value(json.clone()).unwrap();
-    (json, back)
+    // Helpers are not `#[test]` fns, so clippy's test allowance for `unwrap` skips them.
+    let json = match serde_json::to_value(value) {
+        Ok(json) => json,
+        Err(error) => panic!("serialize failed: {error}"),
+    };
+    match serde_json::from_value(json.clone()) {
+        Ok(back) => (json, back),
+        Err(error) => panic!("deserialize {json} failed: {error}"),
+    }
 }
 
 fn assert_roundtrips_as<T>(value: T, expected: Value)
