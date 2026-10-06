@@ -45,8 +45,17 @@ impl StepKind {
 }
 
 impl fmt::Display for StepKind {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Agent => "agent",
+            Self::Shell => "shell",
+            Self::Review => "review",
+            Self::Route => "route",
+            Self::Fanout => "fanout",
+            Self::Pick => "pick",
+            Self::Merge => "merge",
+        };
+        f.write_str(name)
     }
 }
 
@@ -130,8 +139,16 @@ pub enum PatchStatus {
 }
 
 impl fmt::Display for PatchStatus {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::NeedsYou => "needs-you",
+            Self::Paused => "paused",
+            Self::Failed => "failed",
+            Self::Done => "done",
+        };
+        f.write_str(name)
     }
 }
 
@@ -161,8 +178,19 @@ pub enum AskKind {
 }
 
 impl fmt::Display for AskKind {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Review => "review",
+            Self::Pick => "pick",
+            Self::Halted => "halted",
+            Self::Overlap => "overlap",
+            Self::Limit => "limit",
+            Self::Idle => "idle",
+            Self::Timeout => "timeout",
+        };
+        f.write_str(name)
     }
 }
 
@@ -180,8 +208,13 @@ pub enum Autonomy {
 }
 
 impl fmt::Display for Autonomy {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+            Self::Bypass => "bypass",
+        };
+        f.write_str(name)
     }
 }
 
@@ -201,8 +234,15 @@ pub enum HarnessId {
 impl FromStr for HarnessId {
     type Err = ParseError;
 
-    fn from_str(_text: &str) -> Result<Self, Self::Err> {
-        todo!()
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "claude-code" => Ok(Self::ClaudeCode),
+            "codex" => Ok(Self::Codex),
+            _ => match text.strip_prefix("acp:") {
+                Some(name) if !name.is_empty() => Ok(Self::Acp(name.to_string())),
+                _ => Err(ParseError::UnknownHarness(text.to_string())),
+            },
+        }
     }
 }
 
@@ -221,7 +261,11 @@ impl From<HarnessId> for String {
 }
 
 impl fmt::Display for HarnessId {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ClaudeCode => f.write_str("claude-code"),
+            Self::Codex => f.write_str("codex"),
+            Self::Acp(name) => write!(f, "acp:{name}"),
+        }
     }
 }
