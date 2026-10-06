@@ -38,6 +38,8 @@ serde_path_to_error = "0.1"
 sha2 = "0.10"
 schemars = "=1.2.2"
 insta = { version = "1", features = ["json"] }
+# Property tests for validation rules (pb-core).
+proptest = "1"
 # No generator features: IDs are created by the daemon and passed in, never by pb-core.
 uuid = { version = "1", default-features = false, features = ["serde"] }
 

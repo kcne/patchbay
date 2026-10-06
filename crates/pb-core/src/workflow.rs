@@ -5,6 +5,7 @@ mod error;
 mod file;
 mod fingerprint;
 mod step;
+mod validate;
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,7 @@ pub use step::{
     MergeStep, OnConflict, OnLaneFail, Permissions, PickStep, Picker, ReviewStep, RouteStep,
     ShellStep, Step, Verdict,
 };
+pub use validate::{Diagnostic, DiagnosticId, Severity, ValidWorkflow};
 
 /// A workflow: steps joined by edges, read from `.patchbay/workflows/<id>.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
