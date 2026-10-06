@@ -5,6 +5,7 @@
 
 pub mod deps;
 pub mod licence;
+pub mod schema;
 pub mod ship;
 pub mod tests_first;
 pub mod touched;

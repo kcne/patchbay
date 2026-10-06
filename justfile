@@ -33,7 +33,8 @@ lint:
 # Regenerate generated files: pb-theme from design/tokens.json, schema/
 gen:
     cargo run --quiet --package tokens2rust
-    @echo "gen: schema generation arrives with pb-proto (#54)"
+    # pb-proto's protocol schemas join schema/ in the same subcommand (#54).
+    cargo xtask schema
 
 # Run Patchbay.app
 ui:
