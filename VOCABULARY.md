@@ -8,7 +8,7 @@ Each entry says what the thing is, then its names in code, and the words to avoi
 
 **Workflow**
 A graph of steps joined by edges, stored as TOML in `.patchbay/workflows/`. A recipe; it never runs by itself.
-Code: `Workflow`, `ValidWorkflow`. _Avoid:_ recipe, playbook, pipeline.
+Code: `Workflow`, `ValidWorkflow`, `WorkflowError` (a file that can't be read or written). _Avoid:_ recipe, playbook, pipeline.
 
 **Workflow id**
 The stable name that says "this is the same workflow" across edits: the file stem, so `feature.toml` is `feature`. The `name =` field is a display label only, so rewording it never splits History.
@@ -33,7 +33,7 @@ What a step does:
 - **Pick step** (`pick`): waits for a takes fan-out's lanes, then a person or a judge picks one take.
 - **Merge step** (`merge`): waits for a parts fan-out's lanes, then merges the parts, by git or by handoffs.
 
-Code: `StepKind`. _Avoid:_ node kind; the kinds human, command, branch, switch, join.
+Code: `StepKind`; each kind's settings are `AgentStep`, `ShellStep`, `ReviewStep`, `RouteStep`, `FanoutStep`, `PickStep`, `MergeStep`. _Avoid:_ node kind; the kinds human, command, branch, switch, join.
 
 **`prompt`**
 What a step asks of whoever does it: the agent's prompt for an agent step, the text shown to the reviewer for a review step.
@@ -75,7 +75,7 @@ Code: `loop_cap = 3`, `LoopCapReached`. _Avoid:_ max, max_loops, loop limit.
 The step a patch enters first. Code: `start = "plan"`.
 
 **Layout**
-Where steps sit on the editor canvas. Not part of the workflow fingerprint. Code: `[layout]`.
+Where steps sit on the editor canvas. Not part of the workflow fingerprint. Code: `[layout]`, `Layout`.
 
 **Diagnostic**
 One result of validating a workflow, with a severity: error, warning or info. The editor lists them.
@@ -120,7 +120,7 @@ The markdown a run leaves for the next step. Agents write their own; Patchbay wr
 Code: `Handoff`. _Avoid:_ summary, report, notes, context.
 
 **Handoff section**
-A required `##` heading in a handoff. A handoff is valid when every required section exists and isn't empty. Code: `handoff.required`.
+A required `##` heading in a handoff. A handoff is valid when every required section exists and isn't empty. Code: `handoff.required`, `HandoffSpec`.
 
 **Handoff gate**
 A run doesn't finish until its handoff is valid. For Claude Code it blocks the Stop hook, at most twice per run (D23); after that the run ends with **handoff missing** (`HandoffMissing`) and raises a halted ask.
@@ -134,19 +134,24 @@ Code: `TookOver`, `HandedBack`.
 
 **Lane**
 One parallel line of work inside a fan-out, with its own worktree, harness and model: `lanes = [{ harness = "codex", model = "gpt-5.3" }, …]`.
-Code: `Lane`, `LaneId`. _Avoid:_ lane for anything else (see Workstream and Row), worker, fork.
+Code: `Lane`, `LaneId`, `LaneSpec` (a lane's harness and model, also a judge's). _Avoid:_ lane for anything else (see Workstream and Row), worker, fork.
 
 **Takes mode / take**
 Every lane does the same work with a different agent. Each lane's result is a take, and a pick step picks one.
-Code: `mode = "takes"`, `TakePicked`.
+Code: `mode = "takes"` (`FanoutMode`), `TakePicked`.
 
 **Parts mode / part**
 The work is divided across lanes, one part per lane, and a merge step merges the parts. A clash while merging is a **merge conflict**.
+The lanes come from a handoff section (`lanes_from = { step, section }`, `LanesFrom`) or a `count`. The merge step merges by `git` or `handoffs` (`MergeBy`) and on a merge conflict asks or lets an agent resolve it (`on_conflict`, `OnConflict`).
 Code: `mode = "parts"`, `Part`, `PartsMerged`, `MergeConflict`. _Avoid:_ split mode.
 
 **Judge**
 An agent that compares takes against criteria and picks one for a pick step.
-Code: `judge = { harness = "claude-code", model = "opus" }`.
+Code: `picker = "judge"` (`Picker`; a person is `picker = "human"`), `judge = { harness = "claude-code", model = "opus" }`, `criteria`.
+
+**Lane failure**
+What a fan-out does when one lane fails: keep the others going (`continue`) or run the lane once more (`retry_once`).
+Code: `on_lane_fail`, `OnLaneFail`.
 
 ## Asks and autonomy
 
@@ -200,7 +205,7 @@ A harness with a model and effort, at work in a terminal for an agent step, a la
 _Avoid:_ bot, assistant.
 
 **`harness` / `model` / `effort`**
-The fields that name an agent: which harness, which model it runs, how hard it thinks (`low`, `medium`, `high`).
+The fields that name an agent: which harness, which model it runs, how hard it thinks (`low`, `medium`, `high`; `Effort`).
 _Avoid:_ `agent =` for the harness field, `"harness:model"` strings.
 
 **Hook**
@@ -233,7 +238,7 @@ Code: `LimitWindow`, `LimitReading`, `LimitReached`. _Avoid:_ quota, LimitHit.
 
 **Device**
 A block in a step's chain that shapes or checks the step: Model, Context, Limits, Permissions, Handoff, Command, Review, or a plugin. Its settings are **params**, each drawn as a **control** (knob, segmented, meter).
-Code: `Device`, `[[param]]`, `control`. _Avoid:_ module, middleware.
+Code: `Device`, `[[param]]`, `control`; a step's devices are `devices.<name>` in its workflow (`Devices`; the Permissions device is `Permissions`). _Avoid:_ module, middleware.
 
 **Chain**
 A step's ordered devices.
