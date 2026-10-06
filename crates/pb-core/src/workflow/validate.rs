@@ -1,6 +1,6 @@
 //! Validating a workflow's graph into the diagnostics the editor shows (D22).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Edge, Workflow};
 use crate::{EdgeId, Outcome, StepId};
@@ -76,7 +76,13 @@ impl Workflow {
     /// errors are reported: the graph checks would only add noise.
     pub fn validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>> {
         let mut diagnostics = shape_errors(&self);
-        let loop_edges = Vec::new();
+        let mut loop_edges = Vec::new();
+        if diagnostics.is_empty()
+            && let Some(graph) = Graph::new(&self)
+        {
+            loop_edges = graph.loop_edges();
+            diagnostics.extend(graph.diagnostics(&loop_edges));
+        }
         diagnostics.sort_by(|a, b| (a.severity, &a.step).cmp(&(b.severity, &b.step)));
         if diagnostics
             .iter()
@@ -122,6 +128,14 @@ impl Diagnostic {
             message,
             step: step.cloned(),
         }
+    }
+
+    fn warning(id: DiagnosticId, step: Option<&StepId>, message: String) -> Self {
+        Self::new(id, Severity::Warning, step, message)
+    }
+
+    fn info(id: DiagnosticId, step: Option<&StepId>, message: String) -> Self {
+        Self::new(id, Severity::Info, step, message)
     }
 
     fn error(id: DiagnosticId, step: Option<&StepId>, message: String) -> Self {
@@ -182,4 +196,171 @@ fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
         ));
     }
     errors
+}
+
+/// A workflow's steps as indexes into `workflow.steps`, with each step's
+/// outgoing edges; built only once the shape checks pass.
+struct Graph<'a> {
+    workflow: &'a Workflow,
+    start: usize,
+    /// Per edge, the index of the step it enters.
+    to: Vec<usize>,
+    /// Per step, the indexes of its edges in the order the DFS visits them.
+    outgoing: Vec<Vec<usize>>,
+}
+
+impl<'a> Graph<'a> {
+    /// None when start or an edge's step is missing.
+    fn new(workflow: &'a Workflow) -> Option<Self> {
+        let index: BTreeMap<&StepId, usize> = workflow
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(at, step)| (step.id(), at))
+            .collect();
+        let start = *index.get(&workflow.start)?;
+        let mut to = Vec::with_capacity(workflow.edges.len());
+        let mut outgoing = vec![Vec::new(); workflow.steps.len()];
+        for (at, edge) in workflow.edges.iter().enumerate() {
+            outgoing[*index.get(&edge.from)?].push(at);
+            to.push(*index.get(&edge.to)?);
+        }
+        for edges in &mut outgoing {
+            // Stable: equal ranks keep file order.
+            edges.sort_by_key(|at| visit_rank(workflow, &workflow.edges[*at]));
+        }
+        Some(Self {
+            workflow,
+            start,
+            to,
+            outgoing,
+        })
+    }
+
+    fn id(&self, step: usize) -> &'a StepId {
+        self.workflow.steps[step].id()
+    }
+
+    /// Per step, whether a path from `from` reaches it without entering a
+    /// step `blocked` refuses.
+    fn reachable(&self, from: usize, blocked: impl Fn(usize) -> bool) -> Vec<bool> {
+        let mut reached = vec![false; self.workflow.steps.len()];
+        if blocked(from) {
+            return reached;
+        }
+        reached[from] = true;
+        let mut queue = VecDeque::from([from]);
+        while let Some(step) = queue.pop_front() {
+            for edge in &self.outgoing[step] {
+                let next = self.to[*edge];
+                if !reached[next] && !blocked(next) {
+                    reached[next] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+        reached
+    }
+
+    /// The edges a DFS from start finds entering a step still on its stack.
+    ///
+    /// Each step's edges are followed in `visit_rank` order: its default
+    /// outcome, then other outcomes in file order, then `fail`.
+    fn loop_edges(&self) -> Vec<EdgeId> {
+        let mut on_stack = vec![false; self.workflow.steps.len()];
+        let mut visited = vec![false; self.workflow.steps.len()];
+        let mut loops = Vec::new();
+        // Each entry is a step and how many of its edges are done.
+        let mut stack = vec![(self.start, 0)];
+        visited[self.start] = true;
+        on_stack[self.start] = true;
+        while let Some(&(step, done)) = stack.last() {
+            let Some(&edge) = self.outgoing[step].get(done) else {
+                on_stack[step] = false;
+                stack.pop();
+                continue;
+            };
+            if let Some(top) = stack.last_mut() {
+                top.1 += 1;
+            }
+            let next = self.to[edge];
+            if on_stack[next] {
+                loops.push(edge_id(edge));
+            } else if !visited[next] {
+                visited[next] = true;
+                on_stack[next] = true;
+                stack.push((next, 0));
+            }
+        }
+        loops
+    }
+
+    /// Every check that needs the graph, given its loop edges.
+    fn diagnostics(&self, loop_edges: &[EdgeId]) -> Vec<Diagnostic> {
+        let reached = self.reachable(self.start, |_| false);
+        let mut diagnostics = self.unreachable(&reached);
+        diagnostics.extend(self.uncapped(loop_edges));
+        diagnostics.extend(self.no_end(&reached));
+        diagnostics
+    }
+
+    fn unreachable(&self, reached: &[bool]) -> Vec<Diagnostic> {
+        (0..reached.len())
+            .filter(|step| !reached[*step])
+            .map(|step| {
+                Diagnostic::error(
+                    DiagnosticId::Unreachable,
+                    Some(self.id(step)),
+                    format!("no path from start reaches `{}`", self.id(step)),
+                )
+            })
+            .collect()
+    }
+
+    fn uncapped(&self, loop_edges: &[EdgeId]) -> Vec<Diagnostic> {
+        loop_edges
+            .iter()
+            .map(|id| &self.workflow.edges[id.get() as usize])
+            .filter(|edge| edge.loop_cap.is_none())
+            .map(|edge| {
+                Diagnostic::error(
+                    DiagnosticId::LoopWithoutCap,
+                    Some(&edge.from),
+                    format!("the loop edge {} → {} needs a loop_cap", edge.from, edge.to),
+                )
+            })
+            .collect()
+    }
+
+    fn no_end(&self, reached: &[bool]) -> Option<Diagnostic> {
+        let ends = (0..reached.len()).any(|step| reached[step] && self.outgoing[step].is_empty());
+        (!ends).then(|| {
+            Diagnostic::error(
+                DiagnosticId::NoEnd,
+                None,
+                "every step leads on, so no patch can finish".to_string(),
+            )
+        })
+    }
+}
+
+/// When the loop-finding DFS follows an edge among its step's edges: the
+/// default outcome first (0), `fail` last (2), anything else between.
+fn visit_rank(workflow: &Workflow, edge: &Edge) -> u8 {
+    let outcome = workflow.edge_outcome(edge);
+    let default = workflow
+        .step(&edge.from)
+        .and_then(|step| step.kind().default_outcome());
+    if outcome.is_some() && outcome == default {
+        0
+    } else if outcome == Some(Outcome::Fail) {
+        2
+    } else {
+        1
+    }
+}
+
+fn edge_id(at: usize) -> EdgeId {
+    // A workflow file never holds 2^32 edges.
+    EdgeId::new(u32::try_from(at).unwrap_or(u32::MAX))
 }
