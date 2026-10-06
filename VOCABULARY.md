@@ -8,7 +8,7 @@ Each entry says what the thing is, then its names in code, and the words to avoi
 
 **Workflow**
 A graph of steps joined by edges, stored as TOML in `.patchbay/workflows/`. A recipe; it never runs by itself.
-Code: `Workflow`, `ValidWorkflow`, `WorkflowError` (a file that can't be read or written). _Avoid:_ recipe, playbook, pipeline.
+Code: `Workflow`, `ValidWorkflow` (a workflow with no error diagnostics), `WorkflowError` (a file that can't be read or written). _Avoid:_ recipe, playbook, pipeline.
 
 **Workflow id**
 The stable name that says "this is the same workflow" across edits: the file stem, so `feature.toml` is `feature`. The `name =` field is a display label only, so rewording it never splits History.
@@ -64,7 +64,7 @@ A path back to an earlier step through a loop edge. Each pass creates a new run.
 _Avoid:_ retry (a retry repeats the same run; a loop starts a new one), cycle.
 
 **Loop edge**
-The edge that closes a loop, found by a DFS from the start step that follows `success` edges before `fail` edges. Every loop edge needs a loop cap.
+The edge that closes a loop, found by a DFS from the start step that follows each step's default outcome first and `fail` last. Every loop edge needs a loop cap.
 _Avoid:_ back edge.
 
 **Loop cap**
@@ -79,7 +79,7 @@ Where steps sit on the editor canvas. Not part of the workflow fingerprint. Code
 
 **Diagnostic**
 One result of validating a workflow, with a severity: error, warning or info. The editor lists them.
-Code: `Diagnostic`, `Severity`. _Avoid:_ check, finding.
+Code: `Diagnostic`, `Severity`, `DiagnosticId` (the rule it comes from). _Avoid:_ check, finding.
 
 **Check**
 A pass/fail result of a tool such as a typecheck or lint, reported in a handoff, as in GitHub checks.

@@ -30,7 +30,7 @@ pub enum Severity {
     Info,
 }
 
-/// Which check a diagnostic comes from.
+/// Which rule a diagnostic comes from.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticId {
@@ -70,10 +70,10 @@ pub struct ValidWorkflow {
 }
 
 impl Workflow {
-    /// Checks the workflow; Err holds every diagnostic when any is an error.
+    /// Validates the workflow; Err holds every diagnostic when any is an error.
     ///
     /// When start is missing or an edge doesn't fit its steps, only those
-    /// errors are reported: the graph checks would only add noise.
+    /// errors are reported: the graph rules would only add noise.
     pub fn validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>> {
         let mut diagnostics = shape_errors(&self);
         let mut loop_edges = Vec::new();
@@ -201,7 +201,7 @@ fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
 }
 
 /// A workflow's steps as indexes into `workflow.steps`, with each step's
-/// outgoing edges; built only once the shape checks pass.
+/// outgoing edges; built only once the shape is sound.
 struct Graph<'a> {
     workflow: &'a Workflow,
     start: usize,
@@ -297,7 +297,7 @@ impl<'a> Graph<'a> {
         loops
     }
 
-    /// Every check that needs the graph, given its loop edges.
+    /// Every diagnostic that needs the graph, given its loop edges.
     fn diagnostics(&self, loop_edges: &[EdgeId]) -> Vec<Diagnostic> {
         let reached = self.reachable(self.start, |_| false);
         let mut diagnostics = self.unreachable(&reached);
