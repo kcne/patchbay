@@ -11,8 +11,8 @@ pub use domain::{
 pub use error::ParseError;
 pub use ids::{AskId, EdgeId, LaneId, PatchId, RepoId, RunNumber, StepId, TerminalId, WorkflowId};
 pub use workflow::{
-    AgentStep, Devices, Edge, Effort, FanoutMode, FanoutStep, HandoffSpec, LaneSpec, LanesFrom,
-    Layout, MergeBy, MergeStep, OnConflict, OnLaneFail, Permissions, PickStep, Picker, ReviewStep,
-    RouteStep, ShellStep, Step, Verdict, Workflow, WorkflowError, WorkflowFingerprint,
-    workflow_schema,
+    AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
+    HandoffSpec, LaneSpec, LanesFrom, Layout, MergeBy, MergeStep, OnConflict, OnLaneFail,
+    Permissions, PickStep, Picker, ReviewStep, RouteStep, Severity, ShellStep, Step, ValidWorkflow,
+    Verdict, Workflow, WorkflowError, WorkflowFingerprint, workflow_schema,
 };
