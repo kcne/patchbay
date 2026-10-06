@@ -173,8 +173,12 @@ A workflow is a TOML file in `.patchbay/workflows/`. Edges route on the outcome 
 
 - `loop_cap` on a loop edge = how many times that edge may be taken in one patch. Taking it once more halts the patch and raises a `halted` ask (`LoopCapReached`).
 - A route step's agent gets the step's custom outcomes in its prompt. An answer outside them gets one retry, then a `halted` ask.
-- Loops are found from the graph: the loop edges are the back edges of a DFS from `start`, following `success` edges before `fail` edges. Canvas position doesn't matter.
-- Validation is pure (`Workflow::parse(&str) -> Result<ValidWorkflow, Vec<Diagnostic>>`) and returns the same diagnostics the editor shows: starts somewhere · every step reachable · every loop edge has `loop_cap` · route steps have ≥ 2 outs · every fan-out has a pick or merge step · ends · a person looks before it ships (warning) · fail routes (info).
+- Loops are found from the graph: a DFS from `start` follows each step's edges on its default outcome first, then other outcomes in file order, then `fail`; an edge into a step still on the DFS stack is a loop edge. Canvas position doesn't matter.
+- Validation is pure (`Workflow::validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>>`) and returns the same diagnostics the editor shows. Err comes only with an error and holds every diagnostic; `ValidWorkflow` carries the warnings and infos, its loop edges, and the edge each step takes on each outcome. Each `DiagnosticId`:
+  - Errors on the shape, which stop the other rules: `MissingStart` (start names no step) · `DuplicateStep` · `UnknownStep` (an edge into or out of nothing) · `OutcomeNotForKind` (an `on` the step's kind never ends with, per the table above).
+  - Errors on the graph: `Unreachable` (no path from start) · `LoopWithoutCap` · `RouteNeedsTwoOuts` · `RouteEdgeWithoutOutcome` (every edge leaving a route step names a custom outcome) · `FanoutNotClosed` (a takes fan-out needs a pick with `of` = it; a parts fan-out a merge with `of` = it, or a merge without `of` that only it reaches) · `NoEnd` (no reachable step without an edge out).
+  - Warning `ShipWithoutReview`: a shell step running `gh pr create`, `gh pr merge` or `git push` is reachable from start without passing a review step.
+  - Info `UnroutedFail`: a reachable step that can end with `fail` has no `fail` edge, so on fail the patch halts there.
 
 ```toml
 # .patchbay/workflows/feature.toml
