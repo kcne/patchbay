@@ -1,6 +1,6 @@
 [package]
 name = "pb-daemon"
-description = "patchbayd: RPC server, track actors and wiring."
+description = "patchbayd: RPC server, patch actors and wiring."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

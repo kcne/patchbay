@@ -1,4 +1,4 @@
-//! patchbayd: RPC server, track actors and wiring.
+//! patchbayd: RPC server, patch actors and wiring.
 
 use pb_core as _;
 use pb_devices as _;

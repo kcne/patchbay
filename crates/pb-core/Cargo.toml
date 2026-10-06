@@ -1,6 +1,6 @@
 [package]
 name = "pb-core"
-description = "Domain types, workflow model and validation, Track decider, autonomy rules. No I/O."
+description = "Domain types, workflow model and validation, Patch decider, autonomy rules. No I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

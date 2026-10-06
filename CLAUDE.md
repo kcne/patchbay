@@ -1,8 +1,10 @@
 # Patchbay
 
-Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, in git worktrees, through workflows designed as graphs. A human comes back only when an agent needs them, through one attention queue.
+Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, in git worktrees, through workflows designed as graphs. A human comes back only when an agent needs them, through one ask queue.
 
-`ARCHITECTURE.md` is the source of truth: decisions (D1–D31), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained.
+`ARCHITECTURE.md` is the source of truth: decisions (D1–D32), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained.
+
+`VOCABULARY.md` names every Patchbay concept (D32). Use its words in code, tests, docs and issues, and never a word from its retired list. A new concept gets its entry there in the same PR.
 
 ## Crates
 
@@ -12,10 +14,10 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-proto` | JSON-RPC types, JSON Schema, protocol version | `pb-core` |
 | `pb-store` | SQLite event log, projections, migrations, upcasters | `pb-core` |
 | `pb-git` | Worktrees, branches, diffs; shells out to `git` | `pb-core` |
-| `pb-pty` | PTY sessions (`SessionHost`), recorder | `pb-core` |
+| `pb-pty` | Terminals in PTYs (`TerminalHost`), recorder | `pb-core` |
 | `pb-harness` | Claude Code / Codex / ACP adapters | `pb-core`, `pb-proto` |
 | `pb-devices` | Device manifests, plugin script runner | `pb-core` |
-| `pb-daemon` | `patchbayd`: RPC server, track actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
+| `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
 | `pb-cli` | `patchbay`: hook, statusline, init, status, attach, export | `pb-proto`, `pb-harness` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
 | `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
@@ -50,7 +52,7 @@ One issue = one crate (two at most), one behaviour, about 200–500 lines includ
 | `/plan` | Reads the issue, interviews you on open decisions, creates the worktree | `.work/plan.md` |
 | `/build` | Red tests first, under the issue's names; then the least code that passes; refactor; `just lint` | commits, `.work/build.md` |
 | `/qa` | Fresh context. Edge-case tests, uncommitted; failing ones `#[ignore = "qa: …"]` | `.work/qa.md` |
-| `/inspect` | Fresh context. Reviews the diff against the issue, this file and `ARCHITECTURE.md`. Read-only | `.work/inspect.md` |
+| `/inspect` | Fresh context. Reviews the diff against the issue, this file, `ARCHITECTURE.md` and `VOCABULARY.md`. Read-only | `.work/inspect.md` |
 | `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test` green, opens the PR. Big fixes go back through qa and inspect first | commits, PR |
 
 Stages hand over only through `.work/` in the worktree (git-ignored), never through a shared conversation. You can run any stage by hand from a session in the worktree. Worktrees live in `.worktrees/<n>-<slug>`: `just wt-new <n>` makes one from `origin/main`, `just wt-done <n>` removes it after the merge.
@@ -70,18 +72,18 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 - **Unix**: one job per crate and per CLI subcommand.
 - **Predictable**: the engine is deterministic; time and IDs come in through commands. Tests are the spec.
 - **Idiomatic**: rustfmt, `clippy -D warnings`.
-- **Domain-based**: Track, Step, Run, Session, Lane, Handoff, Attention item, Device, Harness. Never `Manager`, `Handler`, `Util`, `Helper`.
+- **Domain-based**: the words in `VOCABULARY.md`: Patch, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness… Never `Manager`, `Handler`, `Util`, `Helper`.
 
 ## Rust conventions
 
 - Edition 2024; toolchain pinned in `rust-toolchain.toml`. Exact versions for GPUI crates (`gpui-component =0.7.1`); add dependencies through `[workspace.dependencies]`.
 - Errors: `thiserror` in libraries, `anyhow` only in binaries and tools. No `unwrap`/`expect` outside tests (clippy denies them); return errors with `?`.
 - Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>` and `evolve(state, event) -> state`; it emits effect events and never calls I/O.
-- Actors over locks: one Tokio task per track owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.
-- Types that rule out bugs: newtype IDs (`TrackId(Uuid)`), typestate lifecycles, parse don't validate.
+- Actors over locks: one Tokio task per patch owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.
+- Types that rule out bugs: newtype IDs (`PatchId(Uuid)`), typestate lifecycles, parse don't validate.
 - Events carry `type` and `v`; never change a stored event's shape, add a version and an upcaster in `pb-store`.
 - Prefer plain, readable code: owned values and `.clone()` over lifetime puzzles, small functions, comments that say why.
-- Logging with `tracing`: spans `track{id}` > `step{id,run}`.
+- Logging with `tracing`: spans `patch{id}` > `step{id,run}`.
 
 ## GPUI conventions
 
@@ -91,5 +93,5 @@ The `gpui` skill holds them; it loads on its own when you touch `pb-ui`, `pb-ter
 
 - Edit generated files: `crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`. Change the input and run `just gen`.
 - Edit `~/.claude` or anything outside the repo and its worktrees.
-- Add markdown files beyond `ARCHITECTURE.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` (D26). Document code with rustdoc, formats with JSON Schema.
+- Add markdown files beyond `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` (D26). Document code with rustdoc, formats with JSON Schema.
 - Skip or weaken a test, a lint or a hook to get green.
