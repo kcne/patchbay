@@ -33,7 +33,14 @@ pub enum StepKind {
 impl StepKind {
     /// The outcome an edge routes on when it names none.
     pub fn default_outcome(self) -> Option<Outcome> {
-        todo!()
+        match self {
+            Self::Agent | Self::Shell | Self::Fanout | Self::Pick | Self::Merge => {
+                Some(Outcome::Success)
+            }
+            Self::Review => Some(Outcome::Approve),
+            // A route step only ends with its own custom outcomes.
+            Self::Route => None,
+        }
     }
 }
 
@@ -65,14 +72,21 @@ pub enum Outcome {
 impl FromStr for Outcome {
     type Err = Infallible;
 
-    fn from_str(_on: &str) -> Result<Self, Self::Err> {
-        todo!()
+    fn from_str(on: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from(on.to_string()))
     }
 }
 
 impl From<String> for Outcome {
-    fn from(_on: String) -> Self {
-        todo!()
+    fn from(on: String) -> Self {
+        match on.as_str() {
+            "success" => Self::Success,
+            "fail" => Self::Fail,
+            "approve" => Self::Approve,
+            "changes" => Self::Changes,
+            "discard" => Self::Discard,
+            _ => Self::Custom(on),
+        }
     }
 }
 
@@ -83,8 +97,16 @@ impl From<Outcome> for String {
 }
 
 impl fmt::Display for Outcome {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let on = match self {
+            Self::Success => "success",
+            Self::Fail => "fail",
+            Self::Approve => "approve",
+            Self::Changes => "changes",
+            Self::Discard => "discard",
+            Self::Custom(on) => on,
+        };
+        f.write_str(on)
     }
 }
 
