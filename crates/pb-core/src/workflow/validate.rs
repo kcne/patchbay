@@ -350,9 +350,7 @@ impl<'a> Graph<'a> {
             )
         })
     }
-}
 
-impl Graph<'_> {
     /// A route step needs two edges out, each naming a custom outcome.
     fn route_errors(&self, step: usize) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
