@@ -1,0 +1,618 @@
+//! Edge cases for reading, writing and fingerprinting workflow files (#44, qa).
+
+use pb_core::{
+    AcpName, CustomOutcome, Devices, Effort, HarnessId, Outcome, Permissions, Step, StepId,
+    Workflow, WorkflowError, WorkflowId, workflow_schema,
+};
+
+const FEATURE: &str = include_str!("fixtures/feature.toml");
+const FANOUT: &str = include_str!("fixtures/fanout.toml");
+const SCHEMA_FILE: &str = include_str!("../../../schema/workflow.json");
+
+fn workflow_id(id: &str) -> WorkflowId {
+    match WorkflowId::new(id) {
+        Ok(id) => id,
+        Err(error) => panic!("bad workflow id `{id}`: {error}"),
+    }
+}
+
+fn step_id(id: &str) -> StepId {
+    match StepId::new(id) {
+        Ok(id) => id,
+        Err(error) => panic!("bad step id `{id}`: {error}"),
+    }
+}
+
+fn parse(text: &str) -> Workflow {
+    match Workflow::from_toml(workflow_id("qa"), text) {
+        Ok(workflow) => workflow,
+        Err(error) => panic!("parse failed: {error}\n{text}"),
+    }
+}
+
+fn parse_error(text: &str) -> WorkflowError {
+    match Workflow::from_toml(workflow_id("qa"), text) {
+        Ok(workflow) => panic!("expected an error, parsed {workflow:?}"),
+        Err(error) => error,
+    }
+}
+
+fn shape_path(error: &WorkflowError) -> String {
+    match error {
+        WorkflowError::Shape { path, .. } => path.clone(),
+        other => panic!("expected a shape error, got {other:?}"),
+    }
+}
+
+fn to_toml(workflow: &Workflow) -> String {
+    match workflow.to_toml() {
+        Ok(text) => text,
+        Err(error) => panic!("to_toml failed: {error}"),
+    }
+}
+
+fn roundtrip(workflow: &Workflow) -> Workflow {
+    let text = to_toml(workflow);
+    match Workflow::from_toml(workflow.id.clone(), &text) {
+        Ok(back) => back,
+        Err(error) => panic!("written workflow did not parse: {error}\n{text}"),
+    }
+}
+
+fn replace_once(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "`{from}` must occur once");
+    text.replace(from, to)
+}
+
+/// A one-step workflow whose single step is `step` (a `[[step]]` body).
+fn one_step(step: &str) -> String {
+    format!("name = \"QA\"\nstart = \"a\"\n\n[[step]]\n{step}\n")
+}
+
+// ---- error paths ----
+
+#[test]
+fn unknown_edge_key_reports_edge_path() {
+    let text = replace_once(FEATURE, "on = \"fail\"\n", "on = \"fail\"\nonn = 1\n");
+
+    assert_eq!(shape_path(&parse_error(&text)), "edge[3].onn");
+}
+
+#[test]
+fn unknown_lane_key_reports_lane_path() {
+    let text = replace_once(
+        FANOUT,
+        "{ harness = \"claude-code\", model = \"sonnet\" }",
+        "{ harness = \"claude-code\", modle = \"sonnet\" }",
+    );
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[1].lanes[2].modle");
+}
+
+#[test]
+fn unknown_judge_key_reports_judge_path() {
+    let text = replace_once(
+        FANOUT,
+        "judge = { harness = \"claude-code\", model = \"opus\" }",
+        "judge = { harness = \"claude-code\", modle = \"opus\" }",
+    );
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[2].judge.modle");
+}
+
+#[test]
+fn unknown_permission_reports_its_path() {
+    let text = replace_once(FEATURE, "git_push = \"deny\"", "git_pull = \"deny\"");
+
+    assert_eq!(
+        shape_path(&parse_error(&text)),
+        "step[1].devices.permissions.git_pull"
+    );
+}
+
+#[test]
+fn unknown_handoff_key_reports_its_path() {
+    let text = replace_once(FEATURE, "handoff.required", "handoff.requird");
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[0].handoff.requird");
+}
+
+#[test]
+fn unknown_layout_table_key_is_not_a_step_check() {
+    // Layout keys are step ids; any id parses (dangling ones are #45's job).
+    let text = replace_once(
+        FEATURE,
+        "pr = [790, 190]",
+        "pr = [790, 190]\nghost = [1, 2]",
+    );
+
+    assert_eq!(parse(&text).layout.0.len(), 6);
+}
+
+#[test]
+fn missing_kind_reports_step_path() {
+    let error = parse_error(&one_step("id = \"a\"\nharness = \"codex\""));
+
+    assert_eq!(shape_path(&error), "step[0]");
+    assert!(error.to_string().contains("kind"), "{error}");
+}
+
+#[test]
+fn unknown_kind_reports_kind_path() {
+    let error = parse_error(&one_step("id = \"a\"\nkind = \"human\""));
+
+    assert_eq!(shape_path(&error), "step[0].kind");
+}
+
+#[test]
+fn kind_of_wrong_type_reports_kind_path() {
+    let error = parse_error(&one_step("id = \"a\"\nkind = 1"));
+
+    assert_eq!(shape_path(&error), "step[0].kind");
+}
+
+#[test]
+fn kind_is_case_sensitive() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"Agent\"\nharness = \"codex\"",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].kind");
+}
+
+#[test]
+fn step_that_is_not_a_table_reports_step_path() {
+    let error = parse_error("name = \"QA\"\nstart = \"a\"\nstep = [1]\n");
+
+    assert_eq!(shape_path(&error), "step[0]");
+}
+
+#[test]
+fn missing_required_step_field_reports_step_path() {
+    let error = parse_error(&one_step("id = \"a\"\nkind = \"shell\""));
+
+    assert_eq!(shape_path(&error), "step[0]");
+    assert!(error.to_string().contains("command"), "{error}");
+}
+
+#[test]
+fn field_of_another_kind_is_unknown() {
+    // `command` belongs to shell steps, not agent steps.
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ncommand = \"ls\"",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].command");
+}
+
+#[test]
+fn bad_enum_value_reports_its_path() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\neffort = \"max\"",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].effort");
+}
+
+#[test]
+fn bad_harness_reports_its_path() {
+    let error = parse_error(&one_step("id = \"a\"\nkind = \"agent\"\nharness = \"gpt\""));
+
+    assert_eq!(shape_path(&error), "step[0].harness");
+}
+
+#[test]
+fn empty_step_id_reports_its_path() {
+    let error = parse_error(&one_step("id = \"\"\nkind = \"shell\"\ncommand = \"ls\""));
+
+    assert_eq!(shape_path(&error), "step[0].id");
+}
+
+#[test]
+fn negative_loop_cap_reports_edge_path() {
+    let text = replace_once(
+        FEATURE,
+        "on = \"fail\"\nloop_cap = 3",
+        "on = \"fail\"\nloop_cap = -1",
+    );
+
+    assert_eq!(shape_path(&parse_error(&text)), "edge[3].loop_cap");
+}
+
+#[test]
+fn layout_with_one_coordinate_reports_layout_path() {
+    let text = replace_once(FEATURE, "pr = [790, 190]", "pr = [790]");
+
+    assert_eq!(shape_path(&parse_error(&text)), "layout.pr");
+}
+
+#[test]
+fn layout_coordinate_beyond_i32_is_an_error() {
+    let text = replace_once(FEATURE, "pr = [790, 190]", "pr = [3000000000, 190]");
+
+    assert!(shape_path(&parse_error(&text)).starts_with("layout.pr"));
+}
+
+#[test]
+fn missing_name_is_a_whole_file_shape_error() {
+    let error = parse_error("start = \"a\"\n");
+
+    assert_eq!(shape_path(&error), "");
+    assert!(error.to_string().contains("name"), "{error}");
+    assert!(!error.to_string().starts_with('`'), "{error}");
+}
+
+#[test]
+fn text_that_is_not_toml_is_a_syntax_error() {
+    let error = parse_error("name = \nstart = \"a\"");
+
+    assert!(matches!(error, WorkflowError::Syntax { .. }), "{error:?}");
+    assert!(error.to_string().starts_with("not valid TOML"), "{error}");
+}
+
+#[test]
+fn duplicate_key_is_a_syntax_error() {
+    let error = parse_error("name = \"A\"\nname = \"B\"\nstart = \"a\"\n");
+
+    assert!(matches!(error, WorkflowError::Syntax { .. }), "{error:?}");
+}
+
+#[test]
+fn empty_text_is_missing_name() {
+    let error = parse_error("");
+
+    assert_eq!(shape_path(&error), "");
+}
+
+// ---- round-trips ----
+
+#[test]
+fn workflow_without_steps_roundtrips() {
+    let workflow = parse("name = \"Empty\"\nstart = \"a\"\n");
+
+    assert!(workflow.steps.is_empty() && workflow.edges.is_empty());
+    assert!(workflow.layout.0.is_empty());
+    assert_eq!(roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn every_optional_field_roundtrips() {
+    let text = r#"
+name = "All fields"
+start = "size"
+
+[[step]]
+id = "size"
+kind = "route"
+label = "Size it"
+harness = "acp:gemini"
+model = "pro"
+effort = "low"
+prompt = """
+Is this small?
+Say "small" or "big".
+"""
+
+[[step]]
+id = "fan"
+kind = "fanout"
+mode = "parts"
+count = 4
+
+[[step]]
+id = "join"
+kind = "merge"
+merge = "handoffs"
+
+[[step]]
+id = "look"
+kind = "pick"
+of = "fan"
+picker = "human"
+
+[[step]]
+id = "work"
+kind = "agent"
+harness = "codex"
+effort = "medium"
+handoff = {}
+devices = { permissions = { network = "ask" } }
+
+[[edge]]
+from = "size"
+to = "fan"
+on = "small"
+label = "small change"
+
+[[edge]]
+from = "size"
+to = "work"
+on = "big"
+loop_cap = 0
+"#;
+    let workflow = parse(text);
+
+    assert_eq!(roundtrip(&workflow), workflow);
+    let Some(Step::Route(route)) = workflow.step(&step_id("size")) else {
+        panic!("size is not a route step");
+    };
+    assert_eq!(route.effort, Some(Effort::Low));
+    assert_eq!(
+        route.harness,
+        HarnessId::Acp(AcpName::new("gemini").unwrap_or_else(|e| panic!("{e}")))
+    );
+    assert!(
+        route
+            .prompt
+            .as_deref()
+            .is_some_and(|p| p.contains("\"small\""))
+    );
+    let Some(Step::Agent(work)) = workflow.step(&step_id("work")) else {
+        panic!("work is not an agent step");
+    };
+    assert_eq!(work.handoff.as_ref().map(|h| h.required.len()), Some(0));
+    assert_eq!(
+        work.devices,
+        Some(Devices {
+            permissions: Some(Permissions {
+                write: None,
+                shell: None,
+                network: Some(pb_core::Verdict::Ask),
+                git_push: None,
+            })
+        })
+    );
+    assert_eq!(
+        workflow.edges[0].on,
+        Some(Outcome::Custom(
+            CustomOutcome::new("small").unwrap_or_else(|e| panic!("{e}"))
+        ))
+    );
+    assert_eq!(workflow.edges[1].loop_cap, Some(0));
+}
+
+#[test]
+fn empty_devices_roundtrips_as_present() {
+    let workflow = parse(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ndevices = {}",
+    ));
+
+    assert_eq!(roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn written_toml_is_stable() {
+    let workflow = parse(FEATURE);
+
+    let once = to_toml(&workflow);
+    let twice = to_toml(&roundtrip(&workflow));
+
+    assert_eq!(once, twice);
+}
+
+#[test]
+fn written_toml_names_kind_and_omits_id() {
+    let text = to_toml(&parse(FEATURE));
+
+    assert!(text.contains("kind = \"agent\""), "{text}");
+    assert!(
+        text.contains("[[step]]") && text.contains("[[edge]]"),
+        "{text}"
+    );
+    assert!(text.contains("[layout]"), "{text}");
+    assert!(!text.contains("\"qa\""), "the workflow id leaked: {text}");
+}
+
+#[test]
+fn edge_written_on_survives_roundtrip_as_written() {
+    // An explicit default stays explicit; an omitted one stays omitted.
+    let explicit = replace_once(
+        FEATURE,
+        "from = \"plan\"\nto = \"impl\"\n",
+        "from = \"plan\"\nto = \"impl\"\non = \"success\"\n",
+    );
+    let workflow = parse(&explicit);
+    let back = roundtrip(&workflow);
+
+    assert_eq!(back.edges[0].on, Some(Outcome::Success));
+    assert_eq!(back.edges[1].on, None);
+}
+
+// ---- fingerprint ----
+
+#[test]
+fn fingerprint_is_64_lowercase_hex() {
+    let fingerprint = parse(FEATURE).fingerprint();
+
+    assert_eq!(fingerprint.as_str().len(), 64);
+    assert!(
+        fingerprint
+            .as_str()
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "{fingerprint}"
+    );
+    assert_eq!(fingerprint.to_string(), fingerprint.as_str());
+}
+
+#[test]
+fn fingerprint_serializes_as_bare_string() {
+    let fingerprint = parse(FEATURE).fingerprint();
+
+    let json = serde_json::to_value(&fingerprint).unwrap_or_else(|e| panic!("{e}"));
+
+    assert_eq!(json, serde_json::Value::String(fingerprint.to_string()));
+}
+
+#[test]
+fn fingerprint_survives_roundtrip() {
+    let workflow = parse(FEATURE);
+
+    assert_eq!(roundtrip(&workflow).fingerprint(), workflow.fingerprint());
+}
+
+#[test]
+fn fingerprint_ignores_comments_whitespace_and_key_order() {
+    let reordered = replace_once(
+        FEATURE,
+        "id = \"tc\"\nkind = \"shell\"\nlabel = \"Typecheck\"\n",
+        "# typecheck\nlabel   =   \"Typecheck\"\nkind = \"shell\"\n\nid = \"tc\"\n",
+    );
+
+    assert_eq!(
+        parse(&reordered).fingerprint(),
+        parse(FEATURE).fingerprint()
+    );
+}
+
+#[test]
+fn explicit_review_default_keeps_fingerprint() {
+    let explicit = replace_once(
+        FEATURE,
+        "to = \"pr\"          # on = \"approve\" (default)",
+        "to = \"pr\"\non = \"approve\"",
+    );
+
+    assert_eq!(parse(&explicit).fingerprint(), parse(FEATURE).fingerprint());
+}
+
+#[test]
+fn non_default_on_changes_fingerprint() {
+    let other = replace_once(
+        FEATURE,
+        "to = \"pr\"          # on = \"approve\" (default)",
+        "to = \"pr\"\non = \"discard\"",
+    );
+
+    assert_ne!(parse(&other).fingerprint(), parse(FEATURE).fingerprint());
+}
+
+#[test]
+fn loop_cap_change_changes_fingerprint() {
+    let other = replace_once(
+        FEATURE,
+        "on = \"fail\"\nloop_cap = 3",
+        "on = \"fail\"\nloop_cap = 4",
+    );
+
+    assert_ne!(parse(&other).fingerprint(), parse(FEATURE).fingerprint());
+}
+
+#[test]
+fn edge_order_changes_fingerprint() {
+    // An edge's position is its EdgeId, so swapping two edges is a new form.
+    let workflow = parse(FEATURE);
+    let mut swapped = workflow.clone();
+    swapped.edges.swap(0, 1);
+
+    assert_ne!(swapped.fingerprint(), workflow.fingerprint());
+}
+
+#[test]
+fn layout_added_or_removed_keeps_fingerprint() {
+    let workflow = parse(FEATURE);
+    let mut bare = workflow.clone();
+    bare.layout.0.clear();
+
+    assert_eq!(bare.fingerprint(), workflow.fingerprint());
+}
+
+#[test]
+fn edge_from_missing_step_fingerprints() {
+    // No source step, no default: `on` stays absent and hashing still works.
+    let text = format!("{FEATURE}\n[[edge]]\nfrom = \"ghost\"\nto = \"pr\"\n");
+    let workflow = parse(&text);
+
+    let ghost = workflow.edges.last().unwrap_or_else(|| panic!("no edges"));
+    assert_eq!(workflow.edge_outcome(ghost), None);
+    assert_eq!(workflow.fingerprint().as_str().len(), 64);
+}
+
+// ---- schema ----
+
+#[test]
+fn schema_file_matches_generated_schema() {
+    let generated =
+        serde_json::to_string_pretty(&workflow_schema()).unwrap_or_else(|e| panic!("{e}")) + "\n";
+
+    assert_eq!(SCHEMA_FILE, generated, "run `just gen`");
+}
+
+#[test]
+fn schema_has_no_null_alternatives() {
+    assert!(!SCHEMA_FILE.contains("\"null\""));
+}
+
+#[test]
+fn schema_rejects_unknown_top_level_keys() {
+    let schema = workflow_schema();
+
+    assert_eq!(
+        schema["additionalProperties"],
+        serde_json::Value::Bool(false)
+    );
+    let required = schema["required"].as_array().cloned().unwrap_or_default();
+    assert!(required.contains(&"name".into()) && required.contains(&"start".into()));
+}
+
+#[test]
+fn ids_that_need_quoting_roundtrip() {
+    let text = r#"
+name = "Quoted \"ids\""
+start = "a.b"
+
+[[step]]
+id = "a.b"
+kind = "shell"
+label = "tab\there\nnewline"
+command = "echo 'x' \"y\""
+
+[[step]]
+id = "two words"
+kind = "review"
+
+[[edge]]
+from = "a.b"
+to = "two words"
+
+[layout]
+"a.b" = [-5, 0]
+"two words" = [10, -20]
+"#;
+    let workflow = parse(text);
+
+    assert_eq!(workflow.layout.0.len(), 2);
+    assert_eq!(roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn explicit_empty_lanes_roundtrip() {
+    let workflow = parse(&one_step(
+        "id = \"a\"\nkind = \"fanout\"\nmode = \"parts\"\nlanes = []\ncount = 2",
+    ));
+
+    assert_eq!(roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn loop_cap_beyond_u32_reports_edge_path() {
+    let text = replace_once(
+        FEATURE,
+        "on = \"fail\"\nloop_cap = 3",
+        "on = \"fail\"\nloop_cap = 5000000000",
+    );
+
+    assert_eq!(shape_path(&parse_error(&text)), "edge[3].loop_cap");
+}
+
+#[test]
+fn second_error_is_not_reported_before_first() {
+    // Top-level fields are checked before steps: an unknown top-level key wins
+    // over a bad step further down.
+    let text = format!(
+        "nmae = \"x\"\n{}",
+        replace_once(FEATURE, "kind = \"review\"", "kind = \"nope\"")
+    );
+
+    assert_eq!(shape_path(&parse_error(&text)), "nmae");
+}
