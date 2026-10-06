@@ -4,9 +4,9 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, licence, tests_first, touched, workspace};
+use xtask::{deps, licence, schema, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | schema | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -73,6 +73,10 @@ fn main() -> Result<ExitCode> {
                 eprintln!("{name}: license must be \"{}\"", licence::LICENCE);
             }
             Ok(ExitCode::FAILURE)
+        }
+        Some("schema") => {
+            schema::write(&root)?;
+            Ok(ExitCode::SUCCESS)
         }
         Some("touched") => {
             // Prints `--package` flags for nextest; nothing when no crate changed.
