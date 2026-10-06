@@ -4,8 +4,8 @@ use std::fmt::Debug;
 use std::str::FromStr;
 
 use pb_core::{
-    AskId, AskKind, Autonomy, EdgeId, HarnessId, LaneId, Outcome, PatchId, PatchStatus, RepoId,
-    RunNumber, StepId, StepKind, TerminalId, WorkflowId,
+    AcpName, AskId, AskKind, Autonomy, CustomOutcome, EdgeId, HarnessId, LaneId, Outcome, PatchId,
+    PatchStatus, RepoId, RunNumber, StepId, StepKind, TerminalId, WorkflowId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -68,7 +68,10 @@ fn outcome_parses_from_edge_on_strings() {
         ("approve", Outcome::Approve),
         ("changes", Outcome::Changes),
         ("discard", Outcome::Discard),
-        ("small", Outcome::Custom("small".to_string())),
+        (
+            "small",
+            Outcome::Custom(CustomOutcome::new("small").unwrap()),
+        ),
     ];
 
     for (on, expected) in cases {
@@ -104,7 +107,10 @@ fn harness_id_parses_and_displays() {
     let cases = [
         ("claude-code", HarnessId::ClaudeCode),
         ("codex", HarnessId::Codex),
-        ("acp:gemini", HarnessId::Acp("gemini".to_string())),
+        (
+            "acp:gemini",
+            HarnessId::Acp(AcpName::new("gemini").unwrap()),
+        ),
     ];
 
     for (text, expected) in cases {

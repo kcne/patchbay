@@ -16,4 +16,10 @@ pub enum ParseError {
     /// Not `claude-code`, `codex` or `acp:<name>`.
     #[error("unknown harness `{0}`: expected `claude-code`, `codex` or `acp:<name>`")]
     UnknownHarness(String),
+    /// An ACP agent's name was the empty string.
+    #[error("acp name must not be empty")]
+    EmptyAcpName,
+    /// A custom outcome used the name of a built-in outcome.
+    #[error("`{0}` is a built-in outcome, not a custom one")]
+    BuiltInOutcome(String),
 }

@@ -75,7 +75,69 @@ pub enum Outcome {
     /// `discard`
     Discard,
     /// An outcome a route step defines itself, like `small`.
-    Custom(String),
+    Custom(CustomOutcome),
+}
+
+/// The name of a custom outcome; never one of the built-in names, so every
+/// [`Outcome`] reads back as the same variant it was written as.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CustomOutcome(String);
+
+impl CustomOutcome {
+    /// Parses a custom outcome; fails on `success`, `fail`, `approve`,
+    /// `changes` and `discard`.
+    pub fn new(on: impl Into<String>) -> Result<Self, ParseError> {
+        let on = on.into();
+        if built_in_outcome(&on).is_some() {
+            return Err(ParseError::BuiltInOutcome(on));
+        }
+        Ok(Self(on))
+    }
+
+    /// The outcome as written in the workflow.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CustomOutcome {
+    type Err = ParseError;
+
+    fn from_str(on: &str) -> Result<Self, Self::Err> {
+        Self::new(on)
+    }
+}
+
+impl TryFrom<String> for CustomOutcome {
+    type Error = ParseError;
+
+    fn try_from(on: String) -> Result<Self, Self::Error> {
+        Self::new(on)
+    }
+}
+
+impl From<CustomOutcome> for String {
+    fn from(on: CustomOutcome) -> Self {
+        on.0
+    }
+}
+
+impl fmt::Display for CustomOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn built_in_outcome(on: &str) -> Option<Outcome> {
+    match on {
+        "success" => Some(Outcome::Success),
+        "fail" => Some(Outcome::Fail),
+        "approve" => Some(Outcome::Approve),
+        "changes" => Some(Outcome::Changes),
+        "discard" => Some(Outcome::Discard),
+        _ => None,
+    }
 }
 
 impl FromStr for Outcome {
@@ -88,14 +150,7 @@ impl FromStr for Outcome {
 
 impl From<String> for Outcome {
     fn from(on: String) -> Self {
-        match on.as_str() {
-            "success" => Self::Success,
-            "fail" => Self::Fail,
-            "approve" => Self::Approve,
-            "changes" => Self::Changes,
-            "discard" => Self::Discard,
-            _ => Self::Custom(on),
-        }
+        built_in_outcome(&on).unwrap_or(Self::Custom(CustomOutcome(on)))
     }
 }
 
@@ -113,7 +168,7 @@ impl fmt::Display for Outcome {
             Self::Approve => "approve",
             Self::Changes => "changes",
             Self::Discard => "discard",
-            Self::Custom(on) => on,
+            Self::Custom(on) => on.as_str(),
         };
         f.write_str(on)
     }
@@ -228,7 +283,48 @@ pub enum HarnessId {
     /// `codex`
     Codex,
     /// An ACP agent, `acp:<name>`.
-    Acp(String),
+    Acp(AcpName),
+}
+
+/// The name of an ACP agent, the `<name>` in `acp:<name>`. Never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AcpName(String);
+
+impl AcpName {
+    /// Parses an ACP agent's name; fails on the empty string.
+    pub fn new(name: impl Into<String>) -> Result<Self, ParseError> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(ParseError::EmptyAcpName);
+        }
+        Ok(Self(name))
+    }
+
+    /// The name as written after `acp:`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AcpName {
+    type Error = ParseError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(name)
+    }
+}
+
+impl From<AcpName> for String {
+    fn from(name: AcpName) -> Self {
+        name.0
+    }
+}
+
+impl fmt::Display for AcpName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl FromStr for HarnessId {
@@ -238,10 +334,11 @@ impl FromStr for HarnessId {
         match text {
             "claude-code" => Ok(Self::ClaudeCode),
             "codex" => Ok(Self::Codex),
-            _ => match text.strip_prefix("acp:") {
-                Some(name) if !name.is_empty() => Ok(Self::Acp(name.to_string())),
-                _ => Err(ParseError::UnknownHarness(text.to_string())),
-            },
+            _ => text
+                .strip_prefix("acp:")
+                .and_then(|name| AcpName::new(name).ok())
+                .map(Self::Acp)
+                .ok_or_else(|| ParseError::UnknownHarness(text.to_string())),
         }
     }
 }

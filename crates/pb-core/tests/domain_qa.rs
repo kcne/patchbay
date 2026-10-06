@@ -5,8 +5,8 @@ use std::fmt::{Debug, Display};
 use std::str::FromStr;
 
 use pb_core::{
-    AskId, AskKind, Autonomy, EdgeId, HarnessId, LaneId, Outcome, ParseError, PatchId, PatchStatus,
-    RepoId, RunNumber, StepId, StepKind, TerminalId, WorkflowId,
+    AcpName, AskId, AskKind, Autonomy, CustomOutcome, EdgeId, HarnessId, LaneId, Outcome,
+    ParseError, PatchId, PatchStatus, RepoId, RunNumber, StepId, StepKind, TerminalId, WorkflowId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -202,28 +202,39 @@ fn numeric_ids_order_by_their_number() {
 fn outcome_is_case_sensitive_and_keeps_any_text() {
     assert_eq!(
         Outcome::from_str("Success").unwrap(),
-        Outcome::Custom("Success".to_string())
+        Outcome::Custom(CustomOutcome::new("Success").unwrap())
     );
     assert_eq!(
         Outcome::from_str("").unwrap(),
-        Outcome::Custom(String::new())
+        Outcome::Custom(CustomOutcome::new("").unwrap())
     );
     assert_eq!(
         from_json::<Outcome>(json!("")),
-        Outcome::Custom(String::new())
+        Outcome::Custom(CustomOutcome::new("").unwrap())
     );
     assert_eq!(
         from_json::<Outcome>(json!(" success")),
-        Outcome::Custom(" success".to_string())
+        Outcome::Custom(CustomOutcome::new(" success").unwrap())
     );
     assert!(serde_json::from_value::<Outcome>(json!(1)).is_err());
 }
 
 #[test]
-#[ignore = "qa: Outcome::Custom(\"success\") serializes as \"success\" and comes back as Outcome::Success"]
 fn custom_outcome_with_a_built_in_name_roundtrips() {
-    let outcome = Outcome::Custom("success".to_string());
+    for on in ["success", "fail", "approve", "changes", "discard"] {
+        assert_eq!(
+            CustomOutcome::new(on),
+            Err(ParseError::BuiltInOutcome(on.to_string()))
+        );
+        assert!(serde_json::from_value::<CustomOutcome>(json!(on)).is_err());
 
+        let outcome = Outcome::from_str(on).unwrap();
+        let back: Outcome = from_json(to_json(&outcome));
+
+        assert_eq!(back, outcome);
+    }
+
+    let outcome = Outcome::Custom(CustomOutcome::new("small").unwrap());
     let back: Outcome = from_json(to_json(&outcome));
 
     assert_eq!(back, outcome);
@@ -252,19 +263,25 @@ fn harness_id_rejects_near_misses() {
 fn harness_id_keeps_colons_in_the_acp_name() {
     let harness = HarnessId::from_str("acp:a:b").unwrap();
 
-    assert_eq!(harness, HarnessId::Acp("a:b".to_string()));
+    assert_eq!(harness, HarnessId::Acp(AcpName::new("a:b").unwrap()));
     assert_eq!(harness.to_string(), "acp:a:b");
     assert_eq!(from_json::<HarnessId>(to_json(&harness)), harness);
 }
 
 #[test]
-#[ignore = "qa: HarnessId::Acp(\"\") serializes as \"acp:\", which HarnessId refuses to deserialize"]
 fn every_harness_id_that_serializes_deserializes() {
-    let harness = HarnessId::Acp(String::new());
+    assert_eq!(AcpName::new(""), Err(ParseError::EmptyAcpName));
+    assert!(serde_json::from_value::<AcpName>(json!("")).is_err());
 
-    let back = serde_json::from_value::<HarnessId>(to_json(&harness));
+    for harness in [
+        HarnessId::ClaudeCode,
+        HarnessId::Codex,
+        HarnessId::Acp(AcpName::new("gemini").unwrap()),
+    ] {
+        let back = serde_json::from_value::<HarnessId>(to_json(&harness));
 
-    assert_eq!(back.ok(), Some(harness));
+        assert_eq!(back.ok(), Some(harness));
+    }
 }
 
 #[test]
