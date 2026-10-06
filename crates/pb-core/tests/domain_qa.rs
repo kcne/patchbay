@@ -293,3 +293,127 @@ fn unknown_harness_error_names_the_text() {
         "unknown harness `gemini`: expected `claude-code`, `codex` or `acp:<name>`"
     );
 }
+
+#[test]
+fn every_custom_outcome_roundtrips_through_outcome() {
+    for on in [
+        "small",
+        "",
+        " ",
+        "Success",
+        "success ",
+        "FAIL",
+        "needs-you",
+        "acp:gemini",
+        "größer",
+        "a\"b\\c",
+    ] {
+        let outcome = Outcome::Custom(CustomOutcome::new(on).unwrap());
+
+        assert_eq!(to_json(&outcome), json!(on), "{on:?}");
+        assert_eq!(from_json::<Outcome>(to_json(&outcome)), outcome, "{on:?}");
+        assert_eq!(
+            Outcome::from_str(&outcome.to_string()),
+            Ok(outcome),
+            "{on:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_outcome_constructors_agree() {
+    for on in ["small", "", "Success", "success", "discard"] {
+        let new = CustomOutcome::new(on);
+
+        assert_eq!(CustomOutcome::from_str(on), new, "{on:?}");
+        assert_eq!(CustomOutcome::try_from(on.to_string()), new, "{on:?}");
+        assert_eq!(
+            serde_json::from_value::<CustomOutcome>(json!(on)).ok(),
+            new.clone().ok(),
+            "{on:?}"
+        );
+    }
+
+    let small = CustomOutcome::new("small").unwrap();
+
+    assert_eq!(small.as_str(), "small");
+    assert_eq!(small.to_string(), "small");
+    assert_eq!(to_json(&small), json!("small"));
+    assert_eq!(String::from(small), "small");
+}
+
+#[test]
+fn custom_outcome_rejects_non_strings() {
+    for json in [json!(1), json!(null), json!(true), json!(["small"])] {
+        assert!(
+            serde_json::from_value::<CustomOutcome>(json.clone()).is_err(),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn built_in_outcome_error_names_the_text() {
+    let error = CustomOutcome::new("approve").unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "`approve` is a built-in outcome, not a custom one"
+    );
+}
+
+#[test]
+fn acp_name_keeps_any_non_empty_text() {
+    for name in [
+        "gemini",
+        " ",
+        "a:b",
+        "claude-code",
+        "codex",
+        "acp:x",
+        "größe",
+    ] {
+        let acp = AcpName::new(name).unwrap();
+
+        assert_eq!(acp.as_str(), name);
+        assert_eq!(acp.to_string(), name);
+        assert_eq!(AcpName::try_from(name.to_string()), Ok(acp.clone()));
+        assert_eq!(to_json(&acp), json!(name));
+        assert_eq!(from_json::<AcpName>(json!(name)), acp);
+        assert_eq!(String::from(acp), name);
+    }
+}
+
+#[test]
+fn every_acp_harness_id_roundtrips() {
+    for name in [" ", "a:b", "claude-code", "codex", "acp:x", "größe", ":"] {
+        let harness = HarnessId::Acp(AcpName::new(name).unwrap());
+
+        assert_eq!(to_json(&harness), json!(format!("acp:{name}")), "{name:?}");
+        assert_eq!(
+            from_json::<HarnessId>(to_json(&harness)),
+            harness,
+            "{name:?}"
+        );
+        assert_eq!(
+            HarnessId::from_str(&harness.to_string()),
+            Ok(harness),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn acp_name_rejects_non_strings_and_names_its_error() {
+    for json in [json!(1), json!(null), json!(false)] {
+        assert!(
+            serde_json::from_value::<AcpName>(json.clone()).is_err(),
+            "{json}"
+        );
+    }
+    assert!(serde_json::from_value::<HarnessId>(json!("acp:")).is_err());
+    assert_eq!(
+        AcpName::new("").unwrap_err().to_string(),
+        "acp name must not be empty"
+    );
+}
