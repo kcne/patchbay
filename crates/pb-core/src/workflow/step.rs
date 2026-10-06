@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::{HarnessId, StepId, StepKind};
 
 /// One step, per kind (`kind = "agent"` …), with that kind's settings.
-///
-/// Serialized with its `kind` tag; read through `Workflow::from_toml`, which
-/// picks the kind first so an unknown key keeps its full TOML path.
+// Written with its `kind` tag, but read by `Workflow::from_toml`, which picks
+// the kind first so an unknown key keeps its full TOML path.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
