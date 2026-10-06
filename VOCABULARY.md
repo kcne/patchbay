@@ -53,7 +53,7 @@ Code: `Outcome`. _Avoid:_ result, exit, status, decision.
 
 **Custom outcome**
 An outcome a route step defines itself. A route step `size` might end `small` or `large`, and each edge leaving it says `on = "small"` or `on = "large"`.
-Code: `Outcome::Custom(String)`. _Avoid:_ case.
+Code: `Outcome::Custom(CustomOutcome)`. _Avoid:_ case.
 
 **Default outcome**
 The outcome an edge routes on when it names none: `success` for agent, shell, fan-out, pick and merge steps; `approve` for review steps; none for route steps.
@@ -193,7 +193,7 @@ Code: `PermissionRule`, `Verdict`. _Avoid:_ autonomy rule, policy.
 
 **Harness**
 An agent CLI Patchbay drives: Claude Code, Codex or an ACP agent, through an adapter.
-Code: `Harness`, `HarnessId` (`claude-code`, `codex`, `acp:<name>`). _Avoid:_ provider, backend, agent type.
+Code: `Harness`, `HarnessId` (`claude-code`, `codex`, `acp:<name>`; the name is an `AcpName`). _Avoid:_ provider, backend, agent type.
 
 **Agent**
 A harness with a model and effort, at work in a terminal for an agent step, a lane or a judge.

@@ -32,6 +32,8 @@ anyhow = "1"
 tracing = "0.1"
 cargo_metadata = "0.23"
 serde_json = "1"
+# No generator features: IDs are created by the daemon and passed in, never by pb-core.
+uuid = { version = "1", default-features = false, features = ["serde"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
