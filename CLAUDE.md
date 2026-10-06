@@ -92,6 +92,6 @@ The `gpui` skill holds them; it loads on its own when you touch `pb-ui`, `pb-ter
 ## Never
 
 - Edit generated files: `crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`. Change the input and run `just gen`.
-- Edit `~/.claude` or anything outside the repo and its worktrees.
+- Edit `~/.claude` or anything outside the repo and its worktrees. One exception, approved by the owner: the `ship-supervisor` mod in `~/.claude/mods/ship-supervisor/` (loaded through `CLAUDE_CODE_PLUGIN_DIRS`), from an interactive session only.
 - Add markdown files beyond `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` (D26). Document code with rustdoc, formats with JSON Schema.
 - Skip or weaken a test, a lint or a hook to get green.
