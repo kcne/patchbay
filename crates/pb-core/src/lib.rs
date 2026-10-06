@@ -1,5 +1,8 @@
 //! Domain types, workflow model and validation, Patch decider, autonomy rules. No I/O.
 
+// A pure core returns errors; it never panics.
+#![cfg_attr(not(test), deny(clippy::unreachable, clippy::panic))]
+
 mod domain;
 mod error;
 mod ids;
