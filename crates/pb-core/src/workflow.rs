@@ -2,6 +2,7 @@
 //! edges and layout, written back, and fingerprinted (D10, D22).
 
 mod error;
+mod file;
 mod fingerprint;
 mod step;
 
@@ -11,6 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Outcome, StepId, WorkflowId};
+
+use file::WorkflowFile;
 
 pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
@@ -62,15 +65,39 @@ pub struct Edge {
 #[serde(transparent)]
 pub struct Layout(pub BTreeMap<StepId, [i32; 2]>);
 
+impl Layout {
+    /// True when no step has a position.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 impl Workflow {
     /// Parses a workflow file; `id` is its file stem. Unknown keys fail with their TOML path.
     pub fn from_toml(id: WorkflowId, text: &str) -> Result<Self, WorkflowError> {
-        todo!("parse workflow `{id}` ({} bytes)", text.len())
+        let file = WorkflowFile::read(text)?;
+        Ok(Self {
+            id,
+            name: file.name,
+            start: file.start,
+            steps: file.steps,
+            edges: file.edges,
+            layout: file.layout,
+        })
     }
 
     /// Writes the workflow as TOML (`[[step]]`, `[[edge]]`, `[layout]`); the id is not written.
     pub fn to_toml(&self) -> Result<String, WorkflowError> {
-        todo!()
+        let file = WorkflowFile {
+            name: self.name.clone(),
+            start: self.start.clone(),
+            steps: self.steps.clone(),
+            edges: self.edges.clone(),
+            layout: self.layout.clone(),
+        };
+        toml::to_string(&file).map_err(|error| WorkflowError::Write {
+            message: error.to_string(),
+        })
     }
 
     /// sha256 of the normalized model without layout or id (D10).
@@ -80,7 +107,10 @@ impl Workflow {
 
     /// The outcome an edge routes on: its `on`, or its source step kind's default.
     pub fn edge_outcome(&self, edge: &Edge) -> Option<Outcome> {
-        todo!("{edge:?}")
+        edge.on.clone().or_else(|| {
+            self.step(&edge.from)
+                .and_then(|step| step.kind().default_outcome())
+        })
     }
 
     /// The step with this id, if the workflow has one.
