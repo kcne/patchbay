@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{Edge, Layout, Step, WorkflowError};
 use crate::{StepId, StepKind};
 
-/// A workflow file as written: what `to_toml` writes and the JSON Schema describes.
+/// A workflow file, `.patchbay/workflows/<id>.toml`: steps joined by edges.
+/// Its file stem is the workflow's id.
+// What `to_toml` writes and the JSON Schema describes.
 #[derive(Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Workflow")]
