@@ -1,0 +1,19 @@
+//! Why a domain value could not be built from its text or number.
+
+/// A domain value was given text or a number it cannot hold.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ParseError {
+    /// A step or workflow id was the empty string.
+    #[error("{kind} id must not be empty")]
+    EmptyId {
+        /// Which id: `step` or `workflow`.
+        kind: &'static str,
+    },
+    /// Run numbers start at 1.
+    #[error("run number must be at least 1")]
+    ZeroRunNumber,
+    /// Not `claude-code`, `codex` or `acp:<name>`.
+    #[error("unknown harness `{0}`: expected `claude-code`, `codex` or `acp:<name>`")]
+    UnknownHarness(String),
+}
