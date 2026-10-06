@@ -1,6 +1,5 @@
 ---
 source: crates/pb-core/tests/workflow.rs
-assertion_line: 174
 expression: schema
 ---
 {
