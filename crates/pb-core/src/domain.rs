@@ -44,6 +44,20 @@ impl StepKind {
             Self::Route => None,
         }
     }
+
+    /// True when a step of this kind can end with `outcome`.
+    pub(crate) fn ends_with(self, outcome: &Outcome) -> bool {
+        match self {
+            Self::Agent | Self::Shell | Self::Fanout | Self::Pick | Self::Merge => {
+                matches!(outcome, Outcome::Success | Outcome::Fail)
+            }
+            Self::Review => matches!(
+                outcome,
+                Outcome::Approve | Outcome::Changes | Outcome::Discard
+            ),
+            Self::Route => matches!(outcome, Outcome::Custom(_)),
+        }
+    }
 }
 
 impl fmt::Display for StepKind {
