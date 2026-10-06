@@ -9,9 +9,6 @@ mod step;
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use schemars::Schema;
-use schemars::generate::SchemaSettings;
-use schemars::transform::RecursiveTransform;
 use serde::{Deserialize, Serialize};
 
 use crate::{Outcome, StepId, WorkflowId};
@@ -124,32 +121,5 @@ impl Workflow {
 
 /// JSON Schema of a workflow file (for `cargo xtask schema` and the snapshot test).
 pub fn workflow_schema() -> serde_json::Value {
-    SchemaSettings::draft2020_12()
-        .with_transform(RecursiveTransform(drop_null))
-        .into_generator()
-        .into_root_schema_for::<WorkflowFile>()
-        .to_value()
-}
-
-/// Removes the `null` schemars allows for an `Option` field: TOML has no
-/// null, an optional key is one you leave out.
-fn drop_null(schema: &mut Schema) {
-    let Some(object) = schema.as_object_mut() else {
-        return;
-    };
-    if let Some(serde_json::Value::Array(types)) = object.get_mut("type") {
-        types.retain(|kind| kind != "null");
-        if let [only] = types.as_slice() {
-            let only = only.clone();
-            object.insert("type".to_string(), only);
-        }
-    }
-    if let Some(serde_json::Value::Array(options)) = object.get_mut("anyOf") {
-        options.retain(|option| option.get("type").is_none_or(|kind| kind != "null"));
-        if let [serde_json::Value::Object(only)] = options.as_slice() {
-            let only = only.clone();
-            object.remove("anyOf");
-            object.extend(only);
-        }
-    }
+    WorkflowFile::schema()
 }
