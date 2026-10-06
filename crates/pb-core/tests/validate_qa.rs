@@ -571,7 +571,6 @@ fn merge_without_of_reachable_from_two_parallel_parts_closes_neither() {
 }
 
 #[test]
-#[ignore = "qa: two parts fan-outs in a row, each merged by a merge without `of`, report FanoutNotClosed on the second"]
 fn sequential_parts_each_closed_by_merge_without_of() {
     // p1 → m1 → p2 → m2. m2 is reachable from p1 too, but m1 already closed
     // p1; the issue says a merge without `of` closes the parts fan-out it is

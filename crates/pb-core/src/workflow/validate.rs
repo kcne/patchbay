@@ -382,7 +382,8 @@ impl<'a> Graph<'a> {
     }
 
     /// A takes fan-out needs a pick step of it; a parts fan-out needs a merge
-    /// step of it, or a merge with no `of` that only it reaches.
+    /// step of it, or a merge with no `of` for which it is the only nearest
+    /// parts fan-out.
     fn unclosed_fanout(&self, step: usize) -> Option<Diagnostic> {
         let Step::Fanout(fanout) = &self.workflow.steps[step] else {
             return None;
@@ -417,16 +418,24 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// The parts fan-outs with a path to `step`.
+    /// The parts fan-outs nearest before `step`: those with a path to it
+    /// that enters no other parts fan-out or merge step on the way.
     fn parts_reaching(&self, step: usize) -> Vec<usize> {
+        let is_parts = |s: usize| {
+            matches!(
+                &self.workflow.steps[s],
+                Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
+            )
+        };
         (0..self.workflow.steps.len())
+            .filter(|from| is_parts(*from))
             .filter(|from| {
-                matches!(
-                    &self.workflow.steps[*from],
-                    Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
-                )
+                self.reachable(*from, |s| {
+                    s != *from
+                        && s != step
+                        && (is_parts(s) || matches!(self.workflow.steps[s], Step::Merge(_)))
+                })[step]
             })
-            .filter(|from| self.reachable(*from, |_| false)[step])
             .collect()
     }
 
