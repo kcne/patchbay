@@ -1,5 +1,7 @@
 //! Validating a workflow's graph into the diagnostics the editor shows (D22).
 
+use std::collections::BTreeSet;
+
 use super::{Edge, Workflow};
 use crate::{EdgeId, Outcome, StepId};
 
@@ -69,8 +71,24 @@ pub struct ValidWorkflow {
 
 impl Workflow {
     /// Checks the workflow; Err holds every diagnostic when any is an error.
+    ///
+    /// When start is missing or an edge doesn't fit its steps, only those
+    /// errors are reported: the graph checks would only add noise.
     pub fn validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>> {
-        todo!()
+        let mut diagnostics = shape_errors(&self);
+        let loop_edges = Vec::new();
+        diagnostics.sort_by(|a, b| (a.severity, &a.step).cmp(&(b.severity, &b.step)));
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return Err(diagnostics);
+        }
+        Ok(ValidWorkflow {
+            workflow: self,
+            loop_edges,
+            diagnostics,
+        })
     }
 }
 
@@ -94,4 +112,74 @@ impl ValidWorkflow {
     pub fn outgoing(&self, _step: &StepId, _outcome: &Outcome) -> Option<&Edge> {
         todo!()
     }
+}
+
+impl Diagnostic {
+    fn new(id: DiagnosticId, severity: Severity, step: Option<&StepId>, message: String) -> Self {
+        Self {
+            id,
+            severity,
+            message,
+            step: step.cloned(),
+        }
+    }
+
+    fn error(id: DiagnosticId, step: Option<&StepId>, message: String) -> Self {
+        Self::new(id, Severity::Error, step, message)
+    }
+}
+
+/// The errors that make the graph meaningless: no start, two steps with one
+/// id, edges into nothing, outcomes a step can't end with.
+fn shape_errors(workflow: &Workflow) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    if workflow.step(&workflow.start).is_none() {
+        errors.push(Diagnostic::error(
+            DiagnosticId::MissingStart,
+            None,
+            format!("start names `{}`, which is not a step", workflow.start),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut reported = BTreeSet::new();
+    for step in &workflow.steps {
+        if !seen.insert(step.id()) && reported.insert(step.id()) {
+            errors.push(Diagnostic::error(
+                DiagnosticId::DuplicateStep,
+                Some(step.id()),
+                format!("more than one step has the id `{}`", step.id()),
+            ));
+        }
+    }
+    for edge in &workflow.edges {
+        errors.extend(edge_errors(workflow, edge));
+    }
+    errors
+}
+
+/// An edge's unknown steps, and an `on` its source can't end with.
+fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for end in [&edge.from, &edge.to] {
+        if workflow.step(end).is_none() {
+            errors.push(Diagnostic::error(
+                DiagnosticId::UnknownStep,
+                Some(&edge.from),
+                format!(
+                    "the edge {} → {} names `{end}`, which is not a step",
+                    edge.from, edge.to
+                ),
+            ));
+        }
+    }
+    if let (Some(from), Some(on)) = (workflow.step(&edge.from), &edge.on)
+        && !from.kind().ends_with(on)
+    {
+        errors.push(Diagnostic::error(
+            DiagnosticId::OutcomeNotForKind,
+            Some(&edge.from),
+            format!("a {} step never ends with `{on}`", from.kind()),
+        ));
+    }
+    errors
 }
