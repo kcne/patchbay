@@ -102,7 +102,7 @@ impl Workflow {
 
     /// sha256 of the normalized model without layout or id (D10).
     pub fn fingerprint(&self) -> WorkflowFingerprint {
-        todo!()
+        WorkflowFingerprint::of(self)
     }
 
     /// The outcome an edge routes on: its `on`, or its source step kind's default.
