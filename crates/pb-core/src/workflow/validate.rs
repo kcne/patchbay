@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{Edge, Workflow};
-use crate::{EdgeId, Outcome, StepId};
+use super::{Edge, FanoutMode, Step, Workflow};
+use crate::{EdgeId, Outcome, StepId, StepKind};
 
 /// One result of validating a workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +115,10 @@ impl ValidWorkflow {
     }
 
     /// The edge leaving `step` on `outcome`, if any.
-    pub fn outgoing(&self, _step: &StepId, _outcome: &Outcome) -> Option<&Edge> {
-        todo!()
+    pub fn outgoing(&self, step: &StepId, outcome: &Outcome) -> Option<&Edge> {
+        self.workflow.edges.iter().find(|edge| {
+            &edge.from == step && self.workflow.edge_outcome(edge).as_ref() == Some(outcome)
+        })
     }
 }
 
@@ -301,6 +303,12 @@ impl<'a> Graph<'a> {
         let mut diagnostics = self.unreachable(&reached);
         diagnostics.extend(self.uncapped(loop_edges));
         diagnostics.extend(self.no_end(&reached));
+        for step in 0..self.workflow.steps.len() {
+            diagnostics.extend(self.route_errors(step));
+            diagnostics.extend(self.unclosed_fanout(step));
+        }
+        diagnostics.extend(self.ships_unreviewed());
+        diagnostics.extend(self.unrouted_fails(&reached));
         diagnostics
     }
 
@@ -342,6 +350,137 @@ impl<'a> Graph<'a> {
             )
         })
     }
+}
+
+impl Graph<'_> {
+    /// A route step needs two edges out, each naming a custom outcome.
+    fn route_errors(&self, step: usize) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        if !matches!(self.workflow.steps[step], Step::Route(_)) {
+            return errors;
+        }
+        let id = self.id(step);
+        if self.outgoing[step].len() < 2 {
+            errors.push(Diagnostic::error(
+                DiagnosticId::RouteNeedsTwoOuts,
+                Some(id),
+                format!("the route step `{id}` needs at least two edges out"),
+            ));
+        }
+        for edge in &self.outgoing[step] {
+            let edge = &self.workflow.edges[*edge];
+            if !matches!(edge.on, Some(Outcome::Custom(_))) {
+                errors.push(Diagnostic::error(
+                    DiagnosticId::RouteEdgeWithoutOutcome,
+                    Some(id),
+                    format!(
+                        "the edge {} → {} needs an `on` naming its route",
+                        edge.from, edge.to
+                    ),
+                ));
+            }
+        }
+        errors
+    }
+
+    /// A takes fan-out needs a pick step of it; a parts fan-out needs a merge
+    /// step of it, or a merge with no `of` that only it reaches.
+    fn unclosed_fanout(&self, step: usize) -> Option<Diagnostic> {
+        let Step::Fanout(fanout) = &self.workflow.steps[step] else {
+            return None;
+        };
+        let closed = match fanout.mode {
+            FanoutMode::Takes => self
+                .workflow
+                .steps
+                .iter()
+                .any(|other| matches!(other, Step::Pick(pick) if pick.of == fanout.id)),
+            FanoutMode::Parts => {
+                (0..self.workflow.steps.len()).any(|other| match &self.workflow.steps[other] {
+                    Step::Merge(merge) => match &merge.of {
+                        Some(of) => *of == fanout.id,
+                        None => self.parts_reaching(other) == [step],
+                    },
+                    _ => false,
+                })
+            }
+        };
+        let id = self.id(step);
+        let closer = match fanout.mode {
+            FanoutMode::Takes => "pick",
+            FanoutMode::Parts => "merge",
+        };
+        (!closed).then(|| {
+            Diagnostic::error(
+                DiagnosticId::FanoutNotClosed,
+                Some(id),
+                format!("the fan-out `{id}` needs a {closer} step to close it"),
+            )
+        })
+    }
+
+    /// The parts fan-outs with a path to `step`.
+    fn parts_reaching(&self, step: usize) -> Vec<usize> {
+        (0..self.workflow.steps.len())
+            .filter(|from| {
+                matches!(
+                    &self.workflow.steps[*from],
+                    Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
+                )
+            })
+            .filter(|from| self.reachable(*from, |_| false)[step])
+            .collect()
+    }
+
+    /// A warning per shipping step that start reaches without passing a
+    /// review step.
+    fn ships_unreviewed(&self) -> Vec<Diagnostic> {
+        let unreviewed = self.reachable(self.start, |step| {
+            self.workflow.steps[step].kind() == StepKind::Review
+        });
+        (0..unreviewed.len())
+            .filter(|step| unreviewed[*step] && ships(&self.workflow.steps[*step]))
+            .map(|step| {
+                let id = self.id(step);
+                Diagnostic::warning(
+                    DiagnosticId::ShipWithoutReview,
+                    Some(id),
+                    format!("`{id}` ships on a path where no person reviews"),
+                )
+            })
+            .collect()
+    }
+
+    /// An info per reachable step that can fail and has no `fail` edge.
+    fn unrouted_fails(&self, reached: &[bool]) -> Vec<Diagnostic> {
+        (0..reached.len())
+            .filter(|step| reached[*step])
+            .filter(|step| self.workflow.steps[*step].kind().ends_with(&Outcome::Fail))
+            .filter(|step| {
+                !self.outgoing[*step].iter().any(|edge| {
+                    self.workflow.edge_outcome(&self.workflow.edges[*edge]) == Some(Outcome::Fail)
+                })
+            })
+            .map(|step| {
+                let id = self.id(step);
+                Diagnostic::info(
+                    DiagnosticId::UnroutedFail,
+                    Some(id),
+                    format!("`{id}` has no fail edge: on fail, the patch halts here"),
+                )
+            })
+            .collect()
+    }
+}
+
+/// True for a shell step that opens or merges a pull request, or pushes.
+fn ships(step: &Step) -> bool {
+    let Step::Shell(shell) = step else {
+        return false;
+    };
+    ["gh pr create", "gh pr merge", "git push"]
+        .iter()
+        .any(|command| shell.command.contains(command))
 }
 
 /// When the loop-finding DFS follows an edge among its step's edges: the
