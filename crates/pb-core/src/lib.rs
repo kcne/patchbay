@@ -3,9 +3,16 @@
 mod domain;
 mod error;
 mod ids;
+mod workflow;
 
 pub use domain::{
     AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, StepKind,
 };
 pub use error::ParseError;
 pub use ids::{AskId, EdgeId, LaneId, PatchId, RepoId, RunNumber, StepId, TerminalId, WorkflowId};
+pub use workflow::{
+    AgentStep, Devices, Edge, Effort, FanoutMode, FanoutStep, HandoffSpec, LaneSpec, LanesFrom,
+    Layout, MergeBy, MergeStep, OnConflict, OnLaneFail, Permissions, PickStep, Picker, ReviewStep,
+    RouteStep, ShellStep, Step, Verdict, Workflow, WorkflowError, WorkflowFingerprint,
+    workflow_schema,
+};

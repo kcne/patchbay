@@ -1,0 +1,57 @@
+# The fan-out examples from ARCHITECTURE.md § Workflows, joined into one workflow.
+name = "Fan-out"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "takes"
+kind = "fanout"
+mode = "takes"
+lanes = [
+  { harness = "claude-code", model = "opus" },
+  { harness = "codex", model = "gpt-5.3" },
+  { harness = "claude-code", model = "sonnet" },
+]
+on_lane_fail = "continue"
+
+[[step]]
+id = "pick"
+kind = "pick"
+of = "takes"
+picker = "judge"
+judge = { harness = "claude-code", model = "opus" }
+criteria = "Smallest diff that passes the checks"
+
+[[step]]
+id = "parts"
+kind = "fanout"
+mode = "parts"
+lanes_from = { step = "plan", section = "Subtasks" }
+on_lane_fail = "retry_once"
+
+[[step]]
+id = "merge"
+kind = "merge"
+of = "parts"
+merge = "git"
+on_conflict = "ask"
+
+[[edge]]
+from = "plan"
+to = "takes"
+
+[[edge]]
+from = "takes"
+to = "pick"
+
+[[edge]]
+from = "pick"
+to = "parts"
+
+[[edge]]
+from = "parts"
+to = "merge"

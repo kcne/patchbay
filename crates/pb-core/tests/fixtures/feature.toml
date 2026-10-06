@@ -1,0 +1,75 @@
+# .patchbay/workflows/feature.toml
+name = "Feature"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+label = "Plan"
+harness = "claude-code"
+model = "opus"
+effort = "high"
+prompt = "prompts/plan.md"
+handoff.required = ["What I did", "Decisions and why", "Known gaps", "For the next step"]
+
+[[step]]
+id = "impl"
+kind = "agent"
+label = "Implement"
+harness = "claude-code"
+model = "sonnet"
+effort = "high"
+devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+
+[[step]]
+id = "tc"
+kind = "shell"
+label = "Typecheck"
+command = "pnpm tsc --noEmit"
+
+[[step]]
+id = "review"
+kind = "review"
+label = "Review"
+prompt = "Diff, checks and handoff"
+
+[[step]]
+id = "pr"
+kind = "shell"
+label = "Open PR"
+command = "gh pr create --fill"
+
+[[edge]]
+from = "plan"
+to = "impl"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "tc"
+to = "review"
+
+[[edge]]
+from = "tc"
+to = "impl"
+on = "fail"
+loop_cap = 3
+
+[[edge]]
+from = "review"
+to = "pr"          # on = "approve" (default)
+
+[[edge]]
+from = "review"
+to = "impl"
+on = "changes"
+loop_cap = 3
+
+[layout]            # editor only; not part of the fingerprint
+plan = [30, 190]
+impl = [220, 190]
+tc = [410, 190]
+review = [600, 190]
+pr = [790, 190]

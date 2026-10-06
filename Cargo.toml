@@ -32,6 +32,12 @@ anyhow = "1"
 tracing = "0.1"
 cargo_metadata = "0.23"
 serde_json = "1"
+# Workflow files (pb-core): TOML in, error paths like `step[1].modle`, fingerprint, JSON Schema.
+toml = "1"
+serde_path_to_error = "0.1"
+sha2 = "0.10"
+schemars = "=1.2.2"
+insta = { version = "1", features = ["json"] }
 # No generator features: IDs are created by the daemon and passed in, never by pb-core.
 uuid = { version = "1", default-features = false, features = ["serde"] }
 
