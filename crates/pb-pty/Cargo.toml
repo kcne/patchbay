@@ -1,6 +1,6 @@
 [package]
 name = "pb-pty"
-description = "PTY sessions behind SessionHost, and the raw-byte recorder."
+description = "Terminals in PTYs behind TerminalHost, and the raw-byte recorder."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

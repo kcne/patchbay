@@ -1,1 +1,1 @@
-//! Domain types, workflow model and validation, Track decider, autonomy rules. No I/O.
+//! Domain types, workflow model and validation, Patch decider, autonomy rules. No I/O.

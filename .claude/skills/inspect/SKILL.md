@@ -42,7 +42,7 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 - [ ] Unix: one job per crate, module and subcommand
 - [ ] Predictable: deterministic; errors typed with `thiserror`
 - [ ] Idiomatic: no `unwrap`/`expect` outside tests; clippy clean
-- [ ] Domain-based names; no `Manager`/`Handler`/`Util`
+- [ ] Domain-based names from `VOCABULARY.md`, none of its retired words; no `Manager`/`Handler`/`Util`
 
 **Hygiene**
 - [ ] Public enums `#[non_exhaustive]`; snapshots updated on purpose

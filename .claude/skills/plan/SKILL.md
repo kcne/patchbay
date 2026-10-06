@@ -41,7 +41,7 @@ Smallest steps in TDD order, one commit each.
 ## Risks
 ```
 
-Use the domain vocabulary (Track, Step, Run, Session, Lane, Handoff, Attention item, Device, Harness). Never propose `Manager`, `Handler` or `Util` types.
+Use the names in `VOCABULARY.md` (Patch, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness…), never its retired words. Never propose `Manager`, `Handler` or `Util` types.
 
 ## Never
 
