@@ -300,3 +300,18 @@ fn edge_keeps_its_written_on() {
         ]
     );
 }
+
+#[test]
+fn fingerprint_values_are_pinned() {
+    let feature = fingerprint(FEATURE);
+    let fanout = fingerprint(FANOUT);
+
+    assert_eq!(
+        feature.as_str(),
+        "2c8ad2a7f5e6f7d9ce906cbe5a486e93c50c63ed251f8e26147d317b14bf85e7"
+    );
+    assert_eq!(
+        fanout.as_str(),
+        "016ed7d45bad46d7fecc81311de2a18839778f262a0e896cdfe9d0dc5826a6c5"
+    );
+}
