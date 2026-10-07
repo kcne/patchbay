@@ -123,6 +123,16 @@ mod tests {
     }
 
     #[test]
+    fn crate_may_dev_depend_on_itself() {
+        // pb-git's tests turn on its own `fake` feature this way (D21).
+        let members = [product("pb-git", &["pb-core", "pb-git"])];
+
+        let found = violations(&members);
+
+        assert_eq!(found, []);
+    }
+
+    #[test]
     fn ci_accepts_current_workspace() {
         let members = workspace::load(&workspace::root()).unwrap();
 
