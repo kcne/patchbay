@@ -1,10 +1,14 @@
 //! [`GitCli`]: the [`Git`] port over the `git` binary.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use pb_core::Branch;
 
-use crate::{Git, GitError, Worktree};
+use crate::{CommitSha, Git, GitError, HANDOFFS_EXCLUDE, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,7 +21,138 @@ impl Git for GitCli {
         branch: &Branch,
         at: &Path,
     ) -> Result<Worktree, GitError> {
-        let _ = (repo, branch, at);
-        todo!()
+        // Every check that can fail comes before git creates anything, so a
+        // failure leaves no branch or worktree behind.
+        let common_dir = common_dir(repo)?;
+        exclude_handoffs(&common_dir)?;
+        let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
+        if fs::symlink_metadata(at).is_ok() {
+            return Err(GitError::PathExists {
+                path: at.to_path_buf(),
+            });
+        }
+        if branch_exists(repo, branch)? {
+            return Err(GitError::BranchExists {
+                branch: branch.clone(),
+                stderr: String::new(),
+            });
+        }
+
+        let args = [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-b"),
+            OsStr::new(branch.as_str()),
+            OsStr::new("--"),
+            at.as_os_str(),
+            OsStr::new(base.as_str()),
+        ];
+        let run = git(repo, &args)?;
+        if !run.success {
+            return Err(worktree_add_failed(branch, &args, run.stderr));
+        }
+        Ok(Worktree {
+            path: at.to_path_buf(),
+            branch: branch.clone(),
+            base,
+        })
     }
+}
+
+/// What one `git` invocation printed.
+struct GitRun {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs `git -C <repo> <args>`; fails only when git can't be started.
+fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|source| GitError::GitMissing { source })?;
+    Ok(GitRun {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    })
+}
+
+/// Runs git and returns its trimmed stdout, or [`GitError::Failed`].
+fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
+    let run = git(repo, args)?;
+    if run.success {
+        Ok(run.stdout)
+    } else {
+        Err(GitError::Failed {
+            command: args.join(" "),
+            stderr: run.stderr,
+        })
+    }
+}
+
+/// The repo's git common dir: `.git` of the main checkout, also when `repo` is a linked worktree.
+fn common_dir(repo: &Path) -> Result<PathBuf, GitError> {
+    let run = git(repo, &["rev-parse", "--git-common-dir"])?;
+    if !run.success {
+        return Err(GitError::NotARepo { stderr: run.stderr });
+    }
+    // Git prints it relative to `repo` in a main checkout; `join` keeps an absolute one as is.
+    Ok(repo.join(run.stdout))
+}
+
+/// Adds `.patchbay/handoffs/` to `<common dir>/info/exclude` unless a line already says it.
+fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
+    let path = common_dir.join("info").join("exclude");
+    append_once(&path).map_err(|source| GitError::Exclude { path, source })
+}
+
+fn append_once(path: &Path) -> io::Result<()> {
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if existing.lines().any(|line| line.trim() == HANDOFFS_EXCLUDE) {
+        return Ok(());
+    }
+    if let Some(info) = path.parent() {
+        fs::create_dir_all(info)?;
+    }
+    let separator = if existing.is_empty() || existing.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{separator}{HANDOFFS_EXCLUDE}")
+}
+
+fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+    let reference = format!("refs/heads/{}", branch.as_str());
+    let run = git(repo, &["show-ref", "--verify", "--quiet", &reference])?;
+    Ok(run.success)
+}
+
+/// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
+/// this covers a race with another process creating the branch.
+fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
+    if stderr.contains("a branch named") {
+        return GitError::BranchExists {
+            branch: branch.clone(),
+            stderr,
+        };
+    }
+    let command = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    GitError::Failed { command, stderr }
 }
