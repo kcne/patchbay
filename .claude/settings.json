@@ -1,4 +1,10 @@
 {
+  "env": {
+    "NEXTEST_STATUS_LEVEL": "fail",
+    "NEXTEST_FINAL_STATUS_LEVEL": "fail",
+    "NEXTEST_SHOW_PROGRESS": "none",
+    "CARGO_TERM_QUIET": "true"
+  },
   "hooks": {
     "PostToolUse": [
       {
