@@ -380,7 +380,6 @@ fn another_events_field_is_not_accepted() {
 }
 
 #[test]
-#[ignore = "qa: Malformed message doesn't name a top-level field whose value is bad"]
 fn bad_field_values_are_malformed_and_named() {
     let cases = [
         ("TerminalRequested", "kind", json!("robot")),
@@ -567,7 +566,6 @@ fn malformed_message_names_the_event_type() {
 }
 
 #[test]
-#[ignore = "qa: InvalidWorkflow's message gives only the diagnostic count"]
 fn invalid_workflow_message_names_a_diagnostic() {
     let mut json = patch_created().to_json();
     workflow_of(&mut json).insert("start".to_string(), json!("nowhere"));
