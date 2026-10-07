@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use pb_core::PatchName;
+use sha2::{Digest, Sha256};
 
 /// `<app_support>/worktrees/<repo-dir>-<hash6>/<patch-name>` (D24).
 ///
@@ -10,8 +11,16 @@ use pb_core::PatchName;
 /// two repos with the same folder name get different folders. Pure: the caller
 /// passes App Support in and canonicalizes `repo` if it needs to.
 pub fn default_worktree_path(app_support: &Path, repo: &Path, patch: &PatchName) -> PathBuf {
-    let _ = (app_support, repo, patch);
-    todo!()
+    let repo_dir = repo
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| String::from("repo"));
+    let digest = Sha256::digest(repo.as_os_str().as_encoded_bytes());
+    let hash6: String = digest.iter().take(3).map(|b| format!("{b:02x}")).collect();
+    app_support
+        .join("worktrees")
+        .join(format!("{repo_dir}-{hash6}"))
+        .join(patch.as_str())
 }
 
 #[cfg(test)]
