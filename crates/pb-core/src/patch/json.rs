@@ -45,7 +45,7 @@ pub enum EventReadError {
     #[error("`{event_type}` has no reader for v{v}")]
     UnsupportedVersion { event_type: String, v: u64 },
     /// PatchCreated's workflow no longer validates.
-    #[error("the patch's workflow doesn't validate: {} diagnostics", .0.len())]
+    #[error("the patch's workflow doesn't validate: {}", messages(.0))]
     InvalidWorkflow(Vec<Diagnostic>),
     /// PatchCreated's stored fingerprint isn't its workflow's.
     #[error("stored workflow fingerprint {stored} isn't the workflow's {computed}")]
@@ -117,6 +117,15 @@ fn read_type(fields: &Map<String, Value>) -> Result<String, EventReadError> {
         return Err(EventReadError::UnknownType(event_type.clone()));
     }
     Ok(event_type.clone())
+}
+
+/// The diagnostics' messages, joined for one line.
+fn messages(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn malformed(event_type: Option<String>, message: &str) -> EventReadError {
