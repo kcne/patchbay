@@ -58,7 +58,19 @@ impl Git for GitCli {
             let err = worktree_add_failed(branch, &args, run.stderr);
             if !matches!(err, GitError::BranchExists { .. }) {
                 // `worktree add -b` makes the branch before the folder and keeps it when
-                // the folder fails. Best effort: the original error is the one to report.
+                // the folder fails; a failing `post-checkout` hook keeps both. The
+                // pre-check proved `at` absent, so this call made it. Best effort:
+                // the original error is the one to report.
+                if fs::symlink_metadata(at).is_ok() {
+                    let remove = [
+                        OsStr::new("worktree"),
+                        OsStr::new("remove"),
+                        OsStr::new("--force"),
+                        OsStr::new("--"),
+                        at.as_os_str(),
+                    ];
+                    let _ = git(repo, &remove);
+                }
                 let _ = git(repo, &["branch", "-D", "--", branch.as_str()]);
             }
             return Err(err);
