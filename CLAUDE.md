@@ -2,7 +2,7 @@
 
 Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, in git worktrees, through workflows designed as graphs. A human comes back only when an agent needs them, through one ask queue.
 
-`ARCHITECTURE.md` is the source of truth: decisions (D1–D32), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained.
+`ARCHITECTURE.md` is the source of truth: decisions (D1–D34), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained. Detailed issues exist only for the current and next epic (D33).
 
 `VOCABULARY.md` names every Patchbay concept (D32). Use its words in code, tests, docs and issues, and never a word from its retired list. A new concept gets its entry there in the same PR.
 
@@ -49,10 +49,10 @@ One issue = one crate (two at most), one behaviour, about 200–500 lines includ
 
 | Stage | Does | Writes |
 | --- | --- | --- |
-| `/plan` | Reads the issue, interviews you on open decisions, creates the worktree | `.work/plan.md` |
+| `/plan` | Reads the issue, explains the behaviour, interviews you on domain edge cases and open decisions with their trade-offs, creates the worktree | `.work/plan.md` |
 | `/build` | Red tests first, under the issue's names; then the least code that passes; refactor; `just lint` | commits, `.work/build.md` |
-| `/qa` | Fresh context. Edge-case tests, uncommitted; failing ones `#[ignore = "qa: …"]` | `.work/qa.md` |
-| `/inspect` | Fresh context. Reviews the diff against the issue, this file, `ARCHITECTURE.md` and `VOCABULARY.md`. Read-only | `.work/inspect.md` |
+| `/qa` | Fresh context. Attacks the domain's invariants with tests, uncommitted; failing ones `#[ignore = "qa: …"]` | `.work/qa.md` |
+| `/inspect` | Fresh context. Reviews the diff and its design against the issue, the next issues, this file, `ARCHITECTURE.md` and `VOCABULARY.md`. Read-only | `.work/inspect.md` |
 | `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test` green, opens the PR. Big fixes go back through qa and inspect first | commits, PR |
 
 Stages hand over only through `.work/` in the worktree (git-ignored), never through a shared conversation. You can run any stage by hand from a session in the worktree. Worktrees live in `.worktrees/<n>-<slug>`: `just wt-new <n>` makes one from `origin/main`, `just wt-done <n>` removes it after the merge.

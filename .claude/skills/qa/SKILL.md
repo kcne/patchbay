@@ -18,13 +18,22 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
 
 ## Steps
 
-1. For each acceptance test and each new `pub` item, list the edge cases that matter for the issue's behaviour: empty and invalid input, boundaries, error paths, ordering in actors, serde/TOML/JSON round-trips, contracts between crates.
-2. Write tests for the ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
-3. A test that fails is a finding. Keep it, and mark it `#[ignore = "qa: <one line>"]` so hooks and `just test-touched` stay green. `resolve` fixes the code and removes the attribute.
-4. The rest become manual scenarios: given / steps / expected.
-5. Write `.work/qa.md` (overwrite):
+1. Read plan.md's **Domain** section and write down the invariants the behaviour must keep, in domain words (e.g. "a patch has at most one run in progress", "replaying the log gives the same state", "a loop edge is never taken more than its cap"). Your job is to break them.
+2. Attack each invariant, not only the code paths:
+   - **Sequences a real caller could send:** commands duplicated, out of order, after the patch ended, with stale ids, from a crash and restart.
+   - **Replay:** feed the decided events back through `evolve` (or the log back through the reader) and compare with the live state.
+   - **Boundaries:** empty and invalid input, caps at exactly N and N+1, the first and the last of something.
+   - **Round-trips and contracts:** serde/TOML/JSON, and what the next crate in the chain will assume.
+   - **Properties:** where an input space is large, a proptest beats a list of examples.
+   Then the usual: each acceptance test and new `pub` item, error paths, ordering in actors.
+3. Write tests for the ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
+4. A test that fails is a finding. Keep it, and mark it `#[ignore = "qa: <one line>"]` so hooks and `just test-touched` stay green. `resolve` fixes the code and removes the attribute.
+5. The rest become manual scenarios: given / steps / expected.
+6. Write `.work/qa.md` (overwrite):
 
 ```markdown
+## Invariants
+The ones from step 1, each with the attacks tried against it.
 ## Failing
 Per case: test name, file, observed vs expected.
 ## Tests added
@@ -34,6 +43,8 @@ Given / steps / expected, plain prose.
 ```
 
 Only test cases that can happen. No tests for states the types already rule out.
+
+"No failures" is a claim, so prove it: the **Invariants** section must show what you tried. A report with no failures and a thin attack list is a weak qa run.
 
 ## Never
 

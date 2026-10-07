@@ -10,12 +10,15 @@ background: false
 
 You did not write this code. Judge it only from the issue, the plan, the diff and the docs. Edit nothing except `.work/inspect.md`.
 
+Assume something is wrong and go find it. Passing tests show the code does what its author thought; your job is whether the author thought right.
+
 ## Input
 
 - The issue's worktree: the path you were given, or the current directory.
 - `gh issue view <n>`, `.work/plan.md`, `.work/build.md`, `.work/qa.md` if present.
 - `git fetch origin`, then `git diff origin/main` (includes qa's uncommitted tests) and `git log origin/main..HEAD`.
 - The `ARCHITECTURE.md` sections the issue references, and `CLAUDE.md`.
+- The open sub-issues of the current and next epic (`gh issue list --state open`): the work that will build on this diff.
 - Run `just lint` and `just test-touched`.
 
 ## Checklist
@@ -26,6 +29,13 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 - [ ] Every acceptance test in the issue exists under its exact name and tests what the name says
 - [ ] The behaviour matches the issue's Spec; nothing from Out of scope
 - [ ] Red tests were committed before the implementation
+
+**Domain and design**
+- [ ] The behaviour is right for a person using Patchbay, not only as the issue words it: walk one realistic scenario through the code and say what they would see
+- [ ] Invalid states can't be represented, or each one is rejected where it enters
+- [ ] Anything stored (event shapes, file formats, fingerprints) is what we want to live with; changing it later needs an upcaster (D25)
+- [ ] The next issues can build on it without undoing it; name the issue if not
+- [ ] qa's **Invariants** are the right ones and the attacks were real; name a missing one
 
 **Tests**
 - [ ] Each test checks one behaviour and would fail if the behaviour broke
@@ -51,13 +61,13 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 
 ## Findings
 
-Flag only correctness bugs, gaps against the issue, and breaks of a rule in `CLAUDE.md` or `ARCHITECTURE.md`. Not style preferences: a reviewer asked for gaps always finds some, and chasing them all over-engineers the code.
+Flag correctness bugs, wrong domain behaviour, design that later issues will have to undo, gaps against the issue, and breaks of a rule in `CLAUDE.md` or `ARCHITECTURE.md`. Small defects count too (a wrong word in an error message, a missing doc line): they are cheap to fix now. Not style preferences: a reviewer asked for gaps always finds some, and chasing them all over-engineers the code.
 
 Write `.work/inspect.md` (overwrite): the checklist, then
 
 ```markdown
 ## Findings
-Per finding, most severe first: must-fix or should-fix, file:line, the problem in one sentence, the fix in one sentence.
+Per finding, most severe first: **blocking**, **fix-now** (small, no design question) or **follow-up** (real but out of this issue's scope: name the issue or epic it belongs to); file:line; the problem in one sentence; the fix in one sentence.
 ## Verdict
 approve, or changes needed
 ```
