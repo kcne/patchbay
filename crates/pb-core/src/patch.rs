@@ -519,7 +519,8 @@ impl Started {
         }
     }
 
-    /// The step the patch is in and its run.
+    /// The step the patch is in and its run, or where it halted; None before
+    /// it enters its start step and once it completes. Only tests read it.
     #[cfg(test)]
     fn current(&self) -> Option<(StepId, RunNumber)> {
         match &self.phase {
