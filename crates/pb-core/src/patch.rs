@@ -32,8 +32,10 @@ struct Started {
     worktree_ready: bool,
     /// The latest run of each step entered so far.
     runs: BTreeMap<StepId, RunNumber>,
-    /// The run whose terminal was requested and hasn't started yet.
-    awaiting_terminal: Option<(StepId, RunNumber)>,
+    /// The step the patch is in and its run; None until it enters one.
+    current: Option<(StepId, RunNumber)>,
+    /// The current run's terminal was requested and hasn't started yet.
+    awaiting_terminal: bool,
 }
 
 /// What the daemon asks the Patch decider to do.
@@ -234,6 +236,16 @@ impl Decider for Patch {
                 if state.started.is_some() {
                     return Err(PatchError::AlreadyStarted);
                 }
+                // Checked now, so no worktree is created for a patch that can't run.
+                let start = &workflow.workflow().start;
+                let kind = workflow
+                    .workflow()
+                    .step(start)
+                    .ok_or_else(|| PatchError::UnknownStep(start.clone()))?
+                    .kind();
+                if !can_enter(kind) {
+                    return Err(PatchError::UnsupportedStep(kind));
+                }
                 Ok(vec![
                     PatchEvent::PatchCreated {
                         patch: *patch,
@@ -272,8 +284,9 @@ impl Decider for Patch {
             PatchCommand::TerminalStarted { terminal, now } => {
                 let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
                 let (step, run) = started
-                    .awaiting_terminal
+                    .current
                     .clone()
+                    .filter(|_| started.awaiting_terminal)
                     .ok_or(PatchError::NoTerminalRequested)?;
                 Ok(vec![PatchEvent::RunStarted {
                     terminal: *terminal,
@@ -291,7 +304,8 @@ impl Decider for Patch {
                 workflow: ValidWorkflow::clone(workflow),
                 worktree_ready: false,
                 runs: BTreeMap::new(),
-                awaiting_terminal: None,
+                current: None,
+                awaiting_terminal: false,
             });
         } else if let Some(started) = state.started.as_mut() {
             started.evolve(event);
@@ -343,9 +357,7 @@ impl Started {
                 run,
                 at: now,
             },
-            StepKind::Fanout | StepKind::Pick | StepKind::Merge => {
-                return Err(PatchError::UnsupportedStep(kind));
-            }
+            _ => return Err(PatchError::UnsupportedStep(kind)),
         };
         Ok(vec![PatchEvent::StepEntered { step, run, at: now }, effect])
     }
@@ -355,12 +367,20 @@ impl Started {
             PatchEvent::WorktreeReady { .. } => self.worktree_ready = true,
             PatchEvent::StepEntered { step, run, .. } => {
                 self.runs.insert(step.clone(), *run);
+                self.current = Some((step.clone(), *run));
+                self.awaiting_terminal = false;
             }
-            PatchEvent::TerminalRequested { step, run, .. } => {
-                self.awaiting_terminal = Some((step.clone(), *run));
-            }
-            PatchEvent::RunStarted { .. } => self.awaiting_terminal = None,
+            PatchEvent::TerminalRequested { .. } => self.awaiting_terminal = true,
+            PatchEvent::RunStarted { .. } => self.awaiting_terminal = false,
             _ => {}
         }
     }
+}
+
+/// Whether a patch can enter a step of this kind yet.
+fn can_enter(kind: StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Agent | StepKind::Route | StepKind::Shell | StepKind::Review
+    )
 }
