@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, PatchId, RunNumber, Step, StepId,
-    StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, PatchId, PatchStatus, RunNumber,
+    Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
 #[cfg(test)]
@@ -441,6 +441,11 @@ impl Decider for Patch {
 }
 
 impl PatchState {
+    /// The patch's status.
+    pub fn status(&self) -> Option<PatchStatus> {
+        todo!()
+    }
+
     /// The started patch, while it still takes runs.
     fn running(&self) -> Result<&Started, PatchError> {
         let started = self.started.as_ref().ok_or(PatchError::NotStarted)?;
@@ -453,6 +458,12 @@ impl PatchState {
 }
 
 impl Started {
+    /// The step the patch is in and its run.
+    #[cfg(test)]
+    fn current(&self) -> Option<(StepId, RunNumber)> {
+        self.current.clone()
+    }
+
     /// The kind of `step` in the pinned workflow.
     fn kind(&self, step: &StepId) -> Result<StepKind, PatchError> {
         self.workflow

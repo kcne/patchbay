@@ -593,11 +593,19 @@ fn entered_step_is_the_current_step() {
         worktree_requested(),
         worktree_ready(),
         step_entered("look"),
+        PatchEvent::AskRaised {
+            ask: ask_id(),
+            kind: AskKind::Review,
+            step: step("look"),
+            run: RunNumber::FIRST,
+            text: "Review look".to_string(),
+            at: at(1),
+        },
     ];
 
     let state = history.iter().fold(Patch::initial(), Patch::evolve);
 
-    let current = state.started.and_then(|started| started.current);
+    let current = state.started.and_then(|started| started.current());
     assert_eq!(current, Some((step("look"), RunNumber::FIRST)));
 }
 
@@ -630,7 +638,7 @@ to = "takes"
 
 fn current(history: &[PatchEvent]) -> Option<(StepId, RunNumber)> {
     let state = history.iter().fold(Patch::initial(), Patch::evolve);
-    state.started.and_then(|started| started.current)
+    state.started.and_then(|started| started.current())
 }
 
 #[test]
@@ -679,7 +687,7 @@ fn qa_decided_events_set_the_current_step() {
         state = events.iter().fold(state, Patch::evolve);
     }
 
-    let current = state.started.and_then(|started| started.current);
+    let current = state.started.and_then(|started| started.current());
     assert_eq!(current, Some((step("triage"), RunNumber::FIRST)));
 }
 
@@ -1666,7 +1674,7 @@ fn qa_decided_events_replay_a_full_loop_to_the_loop_cap() {
     let state = halted.iter().fold(state, Patch::evolve);
     assert_eq!(
         Patch::decide(&state, &started_cmd(6)),
-        Err(PatchError::NoTerminalRequested)
+        Err(PatchError::Halted)
     );
     assert_eq!(
         Patch::decide(&state, &finished_cmd(5, Outcome::Success, 6)),
@@ -1811,4 +1819,137 @@ fn qa_new_errors_read_as_sentences() {
     for (error, text) in cases {
         assert_eq!(error.to_string(), text);
     }
+}
+
+// #123: the patch's phase and status.
+
+fn status(history: &[PatchEvent]) -> Option<PatchStatus> {
+    history
+        .iter()
+        .fold(Patch::initial(), Patch::evolve)
+        .status()
+}
+
+/// A FEATURE patch halted by the loop cap on tc→impl.
+fn halted_by_loop_cap() -> Vec<PatchEvent> {
+    let mut history = tc_second_run();
+    history.extend([
+        finished("tc", 2, Outcome::Fail),
+        PatchEvent::LoopCapReached {
+            edge: EdgeId::new(3),
+            at: at(3),
+        },
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "tc", 2, "loop cap reached"),
+    ]);
+    history
+}
+
+/// A REVIEW patch completed by approving its only review.
+fn completed_review() -> Vec<PatchEvent> {
+    ready(
+        REVIEW,
+        [
+            in_review("look", 1, "Review look"),
+            vec![
+                finished("look", 1, Outcome::Approve),
+                PatchEvent::PatchCompleted { at: at(3) },
+            ],
+        ],
+    )
+}
+
+#[test]
+fn status_is_none_before_start() {
+    let state = Patch::initial();
+
+    let status = state.status();
+
+    assert_eq!(status, None);
+}
+
+#[test]
+fn status_is_running_from_start_until_review_or_halt() {
+    let batches = [
+        vec![patch_created(AGENT), worktree_requested()],
+        vec![
+            worktree_ready(),
+            step_entered("impl"),
+            terminal_requested("impl", TerminalKind::Agent),
+        ],
+        vec![run_started("impl")],
+    ];
+
+    let mut state = Patch::initial();
+    for batch in batches {
+        state = batch.iter().fold(state, Patch::evolve);
+
+        assert_eq!(
+            state.status(),
+            Some(PatchStatus::Running),
+            "after {batch:?}"
+        );
+    }
+}
+
+#[test]
+fn status_is_needs_you_at_review_ask() {
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+            routed("tc", 1, Outcome::Success, 2),
+            in_review("review", 1, "Check the rate limiter"),
+        ],
+    );
+
+    assert_eq!(status(&history), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn status_is_needs_you_when_halted() {
+    let no_route = ready(
+        FEATURE,
+        [
+            ran("plan", 1, TerminalKind::Agent),
+            vec![
+                finished("plan", 1, Outcome::Fail),
+                PatchEvent::PatchHalted { at: at(3) },
+                halted_ask(ask_id(), "plan", 1, "no route for outcome fail"),
+            ],
+        ],
+    );
+
+    assert_eq!(status(&halted_by_loop_cap()), Some(PatchStatus::NeedsYou));
+    assert_eq!(status(&no_route), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn status_is_done_when_completed() {
+    let history = completed_review();
+
+    assert_eq!(status(&history), Some(PatchStatus::Done));
+}
+
+#[test]
+fn terminal_started_after_halt_is_halted_error() {
+    let when = given::<Patch>(halted_by_loop_cap()).when(terminal_started());
+
+    when.then_err(PatchError::Halted);
+}
+
+#[test]
+fn terminal_started_after_completed_is_completed_error() {
+    let when = given::<Patch>(completed_review()).when(terminal_started());
+
+    when.then_err(PatchError::Completed);
+}
+
+#[test]
+fn worktree_created_after_halt_is_halted_error() {
+    let when = given::<Patch>(halted_by_loop_cap()).when(worktree_created());
+
+    when.then_err(PatchError::Halted);
 }
