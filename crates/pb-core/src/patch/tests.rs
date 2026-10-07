@@ -550,3 +550,28 @@ fn qa_brief_and_branch_keep_their_text() {
     );
     assert_eq!(Branch::new(String::from("pb/x")).as_str(), "pb/x");
 }
+
+// inspect:
+
+#[test]
+fn start_patch_with_unsupported_start_step_is_error() {
+    // Rejected before any worktree is requested.
+    let when = given::<Patch>([]).when(start_patch(FANOUT));
+
+    when.then_err(PatchError::UnsupportedStep(StepKind::Fanout));
+}
+
+#[test]
+fn entered_step_is_the_current_step() {
+    let history = [
+        patch_created(REVIEW),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("look"),
+    ];
+
+    let state = history.iter().fold(Patch::initial(), Patch::evolve);
+
+    let current = state.started.and_then(|started| started.current);
+    assert_eq!(current, Some((step("look"), RunNumber::FIRST)));
+}
