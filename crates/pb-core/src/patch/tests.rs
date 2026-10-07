@@ -575,3 +575,100 @@ fn entered_step_is_the_current_step() {
     let current = state.started.and_then(|started| started.current);
     assert_eq!(current, Some((step("look"), RunNumber::FIRST)));
 }
+
+// qa (recheck): the current step and the StartPatch kind check.
+
+const PICK_FIRST: &str = r#"
+name = "pick-first"
+start = "pick"
+
+[[step]]
+id = "pick"
+kind = "pick"
+of = "takes"
+picker = "human"
+
+[[step]]
+id = "takes"
+kind = "fanout"
+mode = "takes"
+lanes = [
+  { harness = "claude-code", model = "opus" },
+  { harness = "codex", model = "gpt-5.3" },
+]
+on_lane_fail = "continue"
+
+[[edge]]
+from = "pick"
+to = "takes"
+"#;
+
+fn current(history: &[PatchEvent]) -> Option<(StepId, RunNumber)> {
+    let state = history.iter().fold(Patch::initial(), Patch::evolve);
+    state.started.and_then(|started| started.current)
+}
+
+#[test]
+fn qa_start_patch_with_pick_start_step_is_error() {
+    given::<Patch>([])
+        .when(start_patch(PICK_FIRST))
+        .then_err(PatchError::UnsupportedStep(StepKind::Pick));
+}
+
+#[test]
+fn qa_start_patch_kind_check_comes_after_already_started() {
+    // A started patch reports AlreadyStarted, whatever the new workflow is.
+    given::<Patch>([patch_created(AGENT), worktree_requested()])
+        .when(start_patch(FANOUT))
+        .then_err(PatchError::AlreadyStarted);
+}
+
+#[test]
+fn qa_no_current_step_before_the_worktree_is_ready() {
+    assert_eq!(current(&[patch_created(AGENT), worktree_requested()]), None);
+    assert_eq!(
+        current(&[patch_created(AGENT), worktree_requested(), worktree_ready()]),
+        None
+    );
+}
+
+#[test]
+fn qa_current_step_survives_run_started() {
+    let history = [
+        patch_created(AGENT),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("impl"),
+        terminal_requested("impl", TerminalKind::Agent),
+        run_started("impl"),
+    ];
+
+    assert_eq!(current(&history), Some((step("impl"), RunNumber::FIRST)));
+}
+
+#[test]
+fn qa_decided_events_set_the_current_step() {
+    let mut state = Patch::initial();
+    for cmd in [start_patch(ROUTE), worktree_created(), terminal_started()] {
+        let events = Patch::decide(&state, &cmd).unwrap();
+        state = events.iter().fold(state, Patch::evolve);
+    }
+
+    let current = state.started.and_then(|started| started.current);
+    assert_eq!(current, Some((step("triage"), RunNumber::FIRST)));
+}
+
+#[test]
+fn qa_review_ask_replayed_rejects_terminal_started() {
+    // A review step raises an ask and never requests a terminal.
+    let mut state = Patch::initial();
+    for cmd in [start_patch(REVIEW), worktree_created()] {
+        let events = Patch::decide(&state, &cmd).unwrap();
+        state = events.iter().fold(state, Patch::evolve);
+    }
+
+    assert_eq!(
+        Patch::decide(&state, &terminal_started()),
+        Err(PatchError::NoTerminalRequested)
+    );
+}
