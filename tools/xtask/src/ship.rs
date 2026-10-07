@@ -258,9 +258,36 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
 
 /// The arguments for one stage's `claude -p`, besides the prompt and paths.
 /// `setting` looks up `SHIP_<STAGE>_MODEL` / `SHIP_<STAGE>_EFFORT`.
-pub fn stage_args(_stage: Stage, _setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    Vec::new()
+///
+/// A stage loads only the project's settings: no user MCP servers, plugins or
+/// skills, which cost tokens on every turn. The user's model and effort are not
+/// loaded either, so they are set here, [`DEFAULT_MODEL`] / [`DEFAULT_EFFORT`]
+/// unless overridden. Not `--bare`: that needs an API key.
+pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let env = |what: &str| setting(&format!("SHIP_{}_{what}", stage.name().to_uppercase()));
+    let model = env("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let effort = env("EFFORT").unwrap_or_else(|| DEFAULT_EFFORT.into());
+    [
+        // --mcp-config takes several values; the next flag ends them.
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--setting-sources",
+        "project,local",
+        "--model",
+        &model,
+        "--effort",
+        &effort,
+    ]
+    .map(String::from)
+    .to_vec()
 }
+
+/// A stage's model when `SHIP_<STAGE>_MODEL` is unset.
+pub const DEFAULT_MODEL: &str = "opus";
+/// A stage's effort when `SHIP_<STAGE>_EFFORT` is unset.
+pub const DEFAULT_EFFORT: &str = "medium";
 
 /// `<logs>/run-<k>` for the next free `k`, so a resume never overwrites an
 /// earlier run's logs.

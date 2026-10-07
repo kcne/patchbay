@@ -279,6 +279,7 @@ impl StageRunner for ClaudeStage {
             .args(["--output-format", "stream-json", "--verbose"])
             .args(["--json-schema", ship::RESULT_SCHEMA])
             .args(["--permission-mode", &self.permission_mode])
+            .args(ship::stage_args(stage, |key| std::env::var(key).ok()))
             .arg("--add-dir")
             .arg(&self.checkout)
             // A stage started from inside a Claude Code session is still a fresh session.
