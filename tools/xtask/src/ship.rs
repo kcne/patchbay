@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// A stage after `plan`, in the order they run.
@@ -153,12 +153,24 @@ impl Rounds {
 
     /// Rounds spent so far; a missing file is 0.
     pub fn spent(&self) -> Result<u32> {
-        let _ = &self.path;
-        Ok(0)
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => {
+                return Err(err).with_context(|| format!("reading {}", self.path.display()));
+            }
+        };
+        text.trim().parse().with_context(|| {
+            format!(
+                "{} must hold a number of rounds, not {text:?}",
+                self.path.display()
+            )
+        })
     }
 
-    pub fn set(&self, _spent: u32) -> Result<()> {
-        Ok(())
+    pub fn set(&self, spent: u32) -> Result<()> {
+        std::fs::write(&self.path, spent.to_string())
+            .with_context(|| format!("writing {}", self.path.display()))
     }
 }
 
@@ -168,12 +180,24 @@ pub const RECHECK_ROUNDS: u32 = 3;
 /// Runs the stages from `from` to `resolve`; reruns `qa`, `inspect` and
 /// `resolve` (or only `inspect` and `resolve`, see [`RecheckScope`]) when
 /// `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
-pub fn ship(runner: &mut impl StageRunner, from: Stage, _rounds: &Rounds) -> Result<Outcome> {
+///
+/// The rounds count across resumes in `rounds`; starting from `build` is new
+/// work and starts the count again.
+pub fn ship(runner: &mut impl StageRunner, from: Stage, rounds: &Rounds) -> Result<Outcome> {
+    if from == Stage::Build {
+        rounds.set(0)?;
+    }
+    let spent = rounds.spent()?;
+    if spent >= RECHECK_ROUNDS {
+        return Ok(Outcome::RoundsSpent);
+    }
     let mut pending: Vec<Stage> = Stage::ALL
         .into_iter()
         .skip_while(|&stage| stage != from)
         .collect();
-    for round in 1..=RECHECK_ROUNDS {
+    for round in spent + 1..=RECHECK_ROUNDS {
+        // Counted when it starts, so a round that crashes still counts.
+        rounds.set(round)?;
         for stage in pending.clone() {
             let result = runner.run(stage, round)?;
             match (stage, result.status) {
