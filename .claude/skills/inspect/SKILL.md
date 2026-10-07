@@ -59,7 +59,7 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 **Hygiene**
 - [ ] Public enums `#[non_exhaustive]`; snapshots updated on purpose
 - [ ] No edits to generated files; no markdown files beyond D26
-- [ ] UI: tokens only, gallery entry
+- [ ] UI: tokens only, gallery entry; the rules in `.claude/skills/gpui/SKILL.md`
 
 ## Findings
 
