@@ -111,18 +111,22 @@ fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
 }
 
 fn append_once(path: &Path) -> io::Result<()> {
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+    // Bytes, not UTF-8: git reads this file as bytes, and users' patterns may be Latin-1.
+    let existing = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    if existing.lines().any(|line| line.trim() == HANDOFFS_EXCLUDE) {
+    if existing
+        .split(|&b| b == b'\n')
+        .any(|line| line.trim_ascii() == HANDOFFS_EXCLUDE.as_bytes())
+    {
         return Ok(());
     }
     if let Some(info) = path.parent() {
         fs::create_dir_all(info)?;
     }
-    let separator = if existing.is_empty() || existing.ends_with('\n') {
+    let separator = if existing.is_empty() || existing.ends_with(b"\n") {
         ""
     } else {
         "\n"
