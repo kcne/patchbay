@@ -836,4 +836,264 @@ mod tests {
         assert_eq!(result.status, Status::Blocked);
         assert_eq!(result.pr_url, None);
     }
+
+    // qa: rounds across resumes, stage args per stage, tokens.
+
+    #[test]
+    fn a_recheck_within_one_run_advances_the_rounds_file() {
+        let rounds = fresh_rounds();
+        let mut runner = Scripted::new(&[Done, Done, Done, Recheck, Done, Done, Done]);
+
+        ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        assert_eq!(rounds.spent().unwrap(), 2);
+        assert_eq!(runner.ran.last(), Some(&(Stage::Resolve, 2)));
+    }
+
+    #[test]
+    fn three_rechecks_in_one_run_end_at_the_limit_with_three_spent() {
+        let rounds = fresh_rounds();
+        let mut runner = Scripted::new(&[
+            Done, Done, Done, Recheck, Done, Done, Recheck, Done, Done, Recheck,
+        ]);
+
+        let outcome = ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        assert_eq!(outcome, Outcome::RecheckLimit);
+        assert_eq!(rounds.spent().unwrap(), RECHECK_ROUNDS);
+        assert_eq!(runner.ran.len(), 10, "{:?}", runner.ran);
+    }
+
+    #[test]
+    fn a_run_that_hits_the_limit_is_refused_on_resume() {
+        let rounds = fresh_rounds();
+        let mut first = Scripted::new(&[
+            Done, Done, Done, Recheck, Done, Done, Recheck, Done, Done, Recheck,
+        ]);
+        ship(&mut first, Stage::Build, &rounds).unwrap();
+        let mut resumed = Scripted::new(&[Done, Done, Done]);
+
+        let outcome = ship(&mut resumed, Stage::Qa, &rounds).unwrap();
+
+        assert_eq!(outcome, Outcome::RoundsSpent);
+        assert!(resumed.ran.is_empty(), "{:?}", resumed.ran);
+        assert_eq!(rounds.spent().unwrap(), RECHECK_ROUNDS);
+    }
+
+    #[test]
+    fn resuming_with_no_rounds_file_starts_at_round_one() {
+        for from in [Stage::Qa, Stage::Inspect, Stage::Resolve] {
+            let rounds = fresh_rounds();
+            let mut runner = Scripted::new(&[Done, Done, Done]);
+
+            ship(&mut runner, from, &rounds).unwrap();
+
+            assert_eq!(runner.ran[0], (from, 1));
+            assert_eq!(rounds.spent().unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn a_runner_error_still_counts_the_round() {
+        let rounds = rounds_holding("error-counts", 1);
+        let mut runner = Scripted::new(&[Done]);
+
+        assert!(ship(&mut runner, Stage::Qa, &rounds).is_err());
+
+        assert_eq!(runner.ran, [(Stage::Qa, 2), (Stage::Inspect, 2)]);
+        assert_eq!(rounds.spent().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_blocked_stage_leaves_its_round_counted() {
+        let rounds = fresh_rounds();
+        let mut runner = Scripted::new(&[Done, Blocked]);
+
+        ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        assert_eq!(rounds.spent().unwrap(), 1);
+    }
+
+    #[test]
+    fn rounds_above_the_limit_are_refused() {
+        let rounds = rounds_holding("above-limit", RECHECK_ROUNDS + 4);
+        let mut runner = Scripted::new(&[Done]);
+
+        let outcome = ship(&mut runner, Stage::Resolve, &rounds).unwrap();
+
+        assert_eq!(outcome, Outcome::RoundsSpent);
+        assert!(runner.ran.is_empty());
+    }
+
+    #[test]
+    fn rounds_file_with_a_trailing_newline_reads() {
+        let path = temp_root("newline").join("rounds");
+        std::fs::write(&path, "2\n").unwrap();
+
+        assert_eq!(Rounds::new(path).spent().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_junk_rounds_file_is_an_error_and_runs_nothing() {
+        let path = temp_root("junk").join("rounds");
+        std::fs::write(&path, "two").unwrap();
+        let rounds = Rounds::new(path.clone());
+        let mut runner = Scripted::new(&[Done, Done, Done]);
+
+        let err = ship(&mut runner, Stage::Qa, &rounds).unwrap_err();
+
+        assert!(runner.ran.is_empty());
+        assert!(
+            format!("{err:#}").contains(&path.display().to_string()),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn starting_from_build_overwrites_a_junk_rounds_file() {
+        let path = temp_root("junk-build").join("rounds");
+        std::fs::write(&path, "garbage").unwrap();
+        let rounds = Rounds::new(path);
+        let mut runner = Scripted::new(&[Done, Done, Done, Done]);
+
+        let outcome = ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        assert!(matches!(outcome, Outcome::PrOpened { .. }));
+        assert_eq!(rounds.spent().unwrap(), 1);
+    }
+
+    #[test]
+    fn rounds_set_then_spent_round_trips() {
+        let rounds = fresh_rounds();
+        for n in [0, 1, RECHECK_ROUNDS, u32::MAX] {
+            rounds.set(n).unwrap();
+            assert_eq!(rounds.spent().unwrap(), n);
+        }
+    }
+
+    #[test]
+    #[ignore = "qa: resolve blocked by another open PR in the last round can never be resumed to open its PR"]
+    fn resolve_blocked_in_the_last_round_can_be_resumed() {
+        // Round 3's resolve fixed everything but another PR was open (one PR at
+        // a time), so it pushed and reported blocked. Once that PR merges, the
+        // owner resumes from resolve: no review is asked for, only the PR.
+        let rounds = rounds_holding("last-round-blocked", RECHECK_ROUNDS);
+        let mut runner = Scripted::new(&[Done]);
+
+        let outcome = ship(&mut runner, Stage::Resolve, &rounds).unwrap();
+
+        assert!(
+            matches!(outcome, Outcome::PrOpened { .. }),
+            "{outcome:?}, ran {:?}",
+            runner.ran
+        );
+    }
+
+    #[test]
+    fn stage_args_key_overrides_by_each_stage_name() {
+        for stage in Stage::ALL {
+            let upper = stage.name().to_uppercase();
+            let model_key = format!("SHIP_{upper}_MODEL");
+            let effort_key = format!("SHIP_{upper}_EFFORT");
+            let setting = |key: &str| {
+                if key == model_key {
+                    Some(format!("model-{}", stage.name()))
+                } else if key == effort_key {
+                    Some("low".to_string())
+                } else {
+                    None
+                }
+            };
+
+            let args = stage_args(stage, setting);
+
+            let value = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+            assert_eq!(
+                value("--model"),
+                Some(format!("model-{}", stage.name())),
+                "{args:?}"
+            );
+            assert_eq!(value("--effort").as_deref(), Some("low"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn stage_args_name_each_flag_once() {
+        for stage in Stage::ALL {
+            let args = stage_args(stage, |_| Some("x".into()));
+            let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
+            let mut unique = flags.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(flags.len(), unique.len(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn stage_args_end_the_variadic_mcp_config_with_a_flag() {
+        // `--mcp-config` takes several values: what follows its JSON must be a
+        // flag, or the next argument would be read as another config.
+        let args = stage_args(Stage::Qa, |_| None);
+        let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+
+        assert!(
+            args.get(at + 2).is_some_and(|a| a.starts_with("--")),
+            "{args:?}"
+        );
+        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(config, serde_json::json!({"mcpServers": {}}));
+    }
+
+    #[test]
+    fn finished_stage_takes_tokens_from_the_last_result_event() {
+        let stream = [
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":999,"output_tokens":999}}}"#,
+            r#"{"type":"result","structured_output":{"status":"done","summary":"ok"},"usage":{"input_tokens":5,"output_tokens":7}}"#,
+        ]
+        .join("\n");
+
+        let tokens = finished_stage(&stream).unwrap().tokens;
+
+        assert_eq!(
+            tokens,
+            Tokens {
+                input: 5,
+                cache_read: 0,
+                cache_write: 0,
+                output: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn summary_with_no_reports_has_a_zero_total() {
+        let text = summary(&[]);
+
+        let total = text.lines().find(|l| l.starts_with("total")).unwrap();
+        assert!(total.contains("0.0k"), "{total}");
+        assert_eq!(text.lines().count(), 2, "{text}");
+    }
+
+    #[test]
+    fn summary_keeps_columns_aligned_with_millions_of_tokens() {
+        let report = |label: &str, cache_read| StageReport {
+            label: label.into(),
+            status: Done,
+            cost_usd: 12.5,
+            duration_ms: 45 * 60_000,
+            tokens: Tokens {
+                input: 1_234,
+                cache_read,
+                cache_write: 250_000,
+                output: 60_000,
+            },
+        };
+        let reports = [report("build-1", 2_700_000), report("qa-1", 9_900_000)];
+
+        let text = summary(&reports);
+
+        let widths: Vec<usize> = text.lines().map(str::len).collect();
+        assert!(widths.iter().all(|&w| w == widths[0]), "{text}");
+        assert!(text.contains("12600.0k"), "{text}");
+    }
 }
