@@ -142,7 +142,7 @@ pub trait Decider {
 ```
 
 - **Aggregates:** `Patch` (all routing) and `Account` (an account's limit windows and readings). Settings are a config file (§ Code style and testing), not an aggregate.
-- **Effect events:** `TerminalRequested`, `WorktreeRequested`, `AskRaised`, `HandoffRequired`. **Result commands:** `TerminalExited`, `HookReceived`, `HumanAnswered`.
+- **Effect events:** `TerminalRequested`, `WorktreeRequested`, `AskRaised`, `HandoffRequired`. **Result commands:** `TerminalExited`, `HookReceived`, `RunFinished`, `HumanAnswered`.
 - Time and IDs come in through commands; the engine never reads a clock or generates IDs.
 - Every stored event carries `type` and `v`. Old versions are upcast on read in `pb-store` (D25).
 
@@ -150,10 +150,10 @@ pub trait Decider {
 
 | Group | Events |
 | --- | --- |
-| Patch lifecycle | `PatchCreated{workflow, workflow_fingerprint}`, `WorktreeRequested{branch}`, `WorktreeReady{path, branch}`, `PatchPaused / Resumed / Stopped / Discarded / Completed` |
-| Steps and runs | `StepEntered{step, run}`, `TerminalRequested{step, run, kind}`, `RunStarted{terminal}`, `RunFinished{outcome}` |
+| Patch lifecycle | `PatchCreated{workflow, workflow_fingerprint}`, `WorktreeRequested{branch}`, `WorktreeReady{path, branch}`, `PatchPaused / Resumed / Stopped / Discarded / Completed`, `PatchHalted` |
+| Steps and runs | `StepEntered{step, run}`, `TerminalRequested{step, run, kind}`, `RunStarted{terminal}`, `RunFinished{step, run, outcome}` |
 | Handoffs | `HandoffWritten{path, sha}`, `HandoffMissing` |
-| Routing | `EdgeTaken{edge, outcome}`, `LoopCapReached` |
+| Routing | `EdgeTaken{edge, outcome}`, `LoopCapReached{edge}` |
 | Asks | `AskRaised{kind, text, …}`, `AskAnswered{action, by}` |
 | Agent activity | `PermissionDecided{rule?}`, `TookOver`, `HandedBack{commands}` |
 | Fan-out | `LaneStarted / Finished`, `TakePicked`, `PartsMerged`, `MergeConflict` |

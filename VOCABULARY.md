@@ -45,7 +45,7 @@ _Avoid:_ run, cmd, exec.
 
 **Edge**
 A connection from one step to another, taken when the step it leaves ends with a matching outcome (`on`).
-Code: `Edge`, `EdgeId`, `[[edge]]`. _Avoid:_ wire, link, connection, transition.
+Code: `Edge`, `EdgeId`, `[[edge]]`; `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
 
 **Outcome**
 The named result a run ends with; it picks the edge to take next: `success`, `fail`, `approve`, `changes`, `discard`, or a custom outcome.
@@ -109,7 +109,11 @@ Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.
 
 **Run**
 One execution of one step in a patch. Entering a step again through a loop creates run 2, 3… Patches are started, not run.
-Code: `Run`, `RunNumber` (starts at 1). _Avoid:_ attempt, iteration, execution, RunNo.
+Code: `Run`, `RunNumber` (starts at 1); `RunStarted`, `RunFinished`. _Avoid:_ attempt, iteration, execution, RunNo.
+
+**Halted / completed**
+A patch halts when Patchbay can't route it on alone: a loop cap is reached, or no edge leaves the step on its run's outcome. A `halted` ask says why. A patch completes when a step with no edges out ends on its default outcome.
+Code: `PatchHalted`, `PatchCompleted`. _Avoid:_ stuck, failed, finished, stopped (a person stops a patch).
 
 **Terminal**
 The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and take over. Review steps have none.
@@ -171,7 +175,7 @@ Code: `AskKind`. _Avoid:_ attention kind.
 - `question`: an agent asks the person something.
 - `review`: a review step wants a decision: approve, changes or discard.
 - `pick`: a pick step waits for a person to pick a take.
-- `halted`: Patchbay halted the patch and needs a decision: loop cap reached, handoff missing, or a crashed run. (A person stopping a patch is `PatchStopped`, not this.)
+- `halted`: Patchbay halted the patch and needs a decision: loop cap reached, no route for the outcome, handoff missing, or a crashed run. (A person stopping a patch is `PatchStopped`, not this.)
 - `overlap`: two open patches changed the same file. An early warning, raised as soon as it happens; lanes never raise it.
 - `limit`: an account ran out of a limit window.
 - `idle`: the agent sits at its prompt doing nothing.
