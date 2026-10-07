@@ -74,6 +74,28 @@ pub struct Tokens {
     pub output: u64,
 }
 
+impl Tokens {
+    /// Reads a `usage` object; a missing count is 0.
+    fn from_usage(usage: &serde_json::Value) -> Tokens {
+        let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+        Tokens {
+            input: count("input_tokens"),
+            cache_read: count("cache_read_input_tokens"),
+            cache_write: count("cache_creation_input_tokens"),
+            output: count("output_tokens"),
+        }
+    }
+
+    fn add(self, other: Tokens) -> Tokens {
+        Tokens {
+            input: self.input + other.input,
+            cache_read: self.cache_read + other.cache_read,
+            cache_write: self.cache_write + other.cache_write,
+            output: self.output + other.output,
+        }
+    }
+}
+
 /// A finished stage: its result plus what it cost.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
@@ -206,7 +228,7 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
         result: serde_json::from_value(structured.clone())?,
         cost_usd: event["total_cost_usd"].as_f64().unwrap_or(0.0),
         duration_ms: event["duration_ms"].as_u64().unwrap_or(0),
-        tokens: Tokens::default(),
+        tokens: Tokens::from_usage(&event["usage"]),
     })
 }
 
@@ -232,22 +254,68 @@ pub fn next_run_dir(logs: &Path) -> PathBuf {
     logs.join(format!("run-{}", last + 1))
 }
 
-/// One line per stage with status, cost and minutes, then the totals.
+/// A header, one line per stage with status, cost, minutes and tokens, then
+/// the totals.
 pub fn summary(reports: &[StageReport]) -> String {
-    let line = |label: &str, status: &str, cost: f64, ms: u64| {
-        let cost = format!("${cost:.2}");
-        let minutes = format!("{:.1} min", ms as f64 / 60_000.0);
-        format!("{label:<12} {status:<8} {cost:>8} {minutes:>10}\n")
+    let row = |cells: [&str; 8]| {
+        let [
+            label,
+            status,
+            cost,
+            minutes,
+            input,
+            cache_read,
+            cache_write,
+            output,
+        ] = cells;
+        format!(
+            "{label:<12} {status:<8} {cost:>8} {minutes:>10} {input:>8} {cache_read:>10} {cache_write:>11} {output:>8}\n"
+        )
     };
-    let mut text = String::new();
+    let line = |label: &str, status: &str, cost: f64, ms: u64, tokens: Tokens| {
+        row([
+            label,
+            status,
+            &format!("${cost:.2}"),
+            &format!("{:.1} min", ms as f64 / 60_000.0),
+            &kilo(tokens.input),
+            &kilo(tokens.cache_read),
+            &kilo(tokens.cache_write),
+            &kilo(tokens.output),
+        ])
+    };
+    let mut text = row([
+        "stage",
+        "status",
+        "cost",
+        "time",
+        "input",
+        "cache read",
+        "cache write",
+        "output",
+    ]);
     for report in reports {
         let status = format!("{:?}", report.status).to_lowercase();
-        text += &line(&report.label, &status, report.cost_usd, report.duration_ms);
+        text += &line(
+            &report.label,
+            &status,
+            report.cost_usd,
+            report.duration_ms,
+            report.tokens,
+        );
     }
     let cost = reports.iter().map(|r| r.cost_usd).sum();
     let ms = reports.iter().map(|r| r.duration_ms).sum();
-    text += &line("total", "", cost, ms);
+    let tokens = reports
+        .iter()
+        .fold(Tokens::default(), |sum, r| sum.add(r.tokens));
+    text += &line("total", "", cost, ms, tokens);
     text
+}
+
+/// A token count in thousands, one decimal: `12.3k`.
+fn kilo(count: u64) -> String {
+    format!("{:.1}k", count as f64 / 1000.0)
 }
 
 /// The issue's worktree under `<root>/.worktrees/<issue>-*`; it must hold `.work/plan.md`.
