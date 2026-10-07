@@ -235,4 +235,175 @@ mod tests {
 
         when.then_err(Error::TooBig);
     }
+
+    #[test]
+    fn then_passes_when_both_expected_and_actual_are_empty() {
+        given::<Counter>([]).when(Command::Add(vec![])).then([]);
+    }
+
+    #[test]
+    fn then_lists_every_actual_event_as_unexpected_when_none_expected() {
+        let message =
+            panic_message(|| given::<Counter>([]).when(Command::Add(vec![1, 2])).then([]));
+
+        assert!(
+            message.contains("event 0: unexpected Added(1)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("event 1: unexpected Added(2)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn then_lists_every_expected_event_as_missing_when_none_returned() {
+        let message = panic_message(|| {
+            given::<Counter>([])
+                .when(Command::Add(vec![]))
+                .then([Event::Added(1), Event::WasReset])
+        });
+
+        assert!(message.contains("event 0: missing Added(1)"), "{message}");
+        assert!(message.contains("event 1: missing WasReset"), "{message}");
+    }
+
+    #[test]
+    fn then_lists_each_differing_index_and_skips_equal_ones() {
+        let message = panic_message(|| {
+            given::<Counter>([])
+                .when(Command::Add(vec![1, 2, 3, 4]))
+                .then([Event::Added(9), Event::Added(2), Event::Added(8)])
+        });
+
+        assert!(
+            message.contains("event 0: expected Added(9), got Added(1)"),
+            "{message}"
+        );
+        assert!(!message.contains("event 1"), "{message}");
+        assert!(
+            message.contains("event 2: expected Added(8), got Added(3)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("event 3: unexpected Added(4)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn then_diff_shows_one_line_per_differing_index() {
+        let message = panic_message(|| {
+            given::<Counter>([]).when(Command::Add(vec![1, 2])).then([
+                Event::Added(3),
+                Event::Added(4),
+                Event::WasReset,
+            ])
+        });
+
+        let diff_lines = message.lines().filter(|l| l.contains("event ")).count();
+        assert_eq!(diff_lines, 3, "{message}");
+    }
+
+    #[test]
+    fn then_is_order_sensitive() {
+        let message = panic_message(|| {
+            given::<Counter>([])
+                .when(Command::Add(vec![1, 2]))
+                .then([Event::Added(2), Event::Added(1)])
+        });
+
+        assert!(
+            message.contains("event 0: expected Added(2), got Added(1)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("event 1: expected Added(1), got Added(2)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn then_accepts_a_vec_of_expected_events() {
+        given::<Counter>([])
+            .when(Command::Add(vec![1]))
+            .then(vec![Event::Added(1)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "rejected")]
+    fn then_with_no_expected_events_still_panics_when_decide_rejects() {
+        given::<Counter>([]).when(Command::Reset).then([]);
+    }
+
+    #[test]
+    fn then_err_panics_when_decide_returns_no_events() {
+        let message = panic_message(|| {
+            given::<Counter>([])
+                .when(Command::Add(vec![]))
+                .then_err(Error::TooBig)
+        });
+
+        assert!(message.contains("TooBig"), "{message}");
+        assert!(message.contains("[]"), "{message}");
+    }
+
+    #[test]
+    fn given_with_no_events_starts_from_initial() {
+        given::<Counter>([])
+            .when(Command::Reset)
+            .then_err(Error::AlreadyZero);
+    }
+
+    #[test]
+    fn given_folds_events_in_order() {
+        given::<Counter>([Event::Added(9), Event::WasReset])
+            .when(Command::Reset)
+            .then_err(Error::AlreadyZero);
+        given::<Counter>([Event::WasReset, Event::Added(9)])
+            .when(Command::Add(vec![2]))
+            .then_err(Error::TooBig);
+    }
+
+    #[test]
+    fn given_accepts_any_iterator_of_events() {
+        let prior = vec![Event::Added(3), Event::Added(4)];
+
+        given::<Counter>(prior.into_iter().filter(|e| *e != Event::Added(4)))
+            .when(Command::Add(vec![7]))
+            .then([Event::Added(7)]);
+    }
+
+    #[test]
+    fn then_and_then_err_panics_point_at_the_calling_test() {
+        use std::sync::{Arc, Mutex};
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(location) = info.location() {
+                seen.lock()
+                    .unwrap()
+                    .push((location.file().to_string(), location.line()));
+            }
+        }));
+
+        let when = given::<Counter>([]).when(Command::Add(vec![1]));
+        let then_line = line!() + 1;
+        let _ = catch_unwind(AssertUnwindSafe(|| when.then([Event::Added(2)])));
+        let when = given::<Counter>([]).when(Command::Add(vec![1]));
+        let then_err_line = line!() + 1;
+        let _ = catch_unwind(AssertUnwindSafe(|| when.then_err(Error::TooBig)));
+
+        std::panic::set_hook(previous);
+        let lines = lines.lock().unwrap().clone();
+        assert_eq!(
+            lines,
+            vec![
+                (file!().to_string(), then_line),
+                (file!().to_string(), then_err_line)
+            ]
+        );
+    }
 }
