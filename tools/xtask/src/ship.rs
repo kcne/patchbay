@@ -65,12 +65,22 @@ pub struct StageResult {
     pub recheck: Option<RecheckScope>,
 }
 
+/// Token counts for one stage, from the `result` event's `usage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+
 /// A finished stage: its result plus what it cost.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
     pub result: StageResult,
     pub cost_usd: f64,
     pub duration_ms: u64,
+    pub tokens: Tokens,
 }
 
 /// One line of the run summary.
@@ -81,6 +91,7 @@ pub struct StageReport {
     pub status: Status,
     pub cost_usd: f64,
     pub duration_ms: u64,
+    pub tokens: Tokens,
 }
 
 /// JSON Schema the stage agent's final answer must match.
@@ -104,6 +115,29 @@ pub enum Outcome {
     },
     /// `resolve` still asked for review after the last round.
     RecheckLimit,
+    /// All [`RECHECK_ROUNDS`] rounds were spent before this run started.
+    RoundsSpent,
+}
+
+/// Where the rounds spent on review are kept: `<worktree>/.work/rounds`.
+pub struct Rounds {
+    path: PathBuf,
+}
+
+impl Rounds {
+    pub fn new(path: PathBuf) -> Rounds {
+        Rounds { path }
+    }
+
+    /// Rounds spent so far; a missing file is 0.
+    pub fn spent(&self) -> Result<u32> {
+        let _ = &self.path;
+        Ok(0)
+    }
+
+    pub fn set(&self, _spent: u32) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Review rounds before giving up on rechecks.
@@ -112,7 +146,7 @@ pub const RECHECK_ROUNDS: u32 = 3;
 /// Runs the stages from `from` to `resolve`; reruns `qa`, `inspect` and
 /// `resolve` (or only `inspect` and `resolve`, see [`RecheckScope`]) when
 /// `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
-pub fn ship(runner: &mut impl StageRunner, from: Stage) -> Result<Outcome> {
+pub fn ship(runner: &mut impl StageRunner, from: Stage, _rounds: &Rounds) -> Result<Outcome> {
     let mut pending: Vec<Stage> = Stage::ALL
         .into_iter()
         .skip_while(|&stage| stage != from)
@@ -172,7 +206,14 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
         result: serde_json::from_value(structured.clone())?,
         cost_usd: event["total_cost_usd"].as_f64().unwrap_or(0.0),
         duration_ms: event["duration_ms"].as_u64().unwrap_or(0),
+        tokens: Tokens::default(),
     })
+}
+
+/// The arguments for one stage's `claude -p`, besides the prompt and paths.
+/// `setting` looks up `SHIP_<STAGE>_MODEL` / `SHIP_<STAGE>_EFFORT`.
+pub fn stage_args(_stage: Stage, _setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    Vec::new()
 }
 
 /// `<logs>/run-<k>` for the next free `k`, so a resume never overwrites an
@@ -294,7 +335,7 @@ mod tests {
     fn runs_stages_in_order_from_build() {
         let mut runner = Scripted::new(&[Done, Done, Done, Done]);
 
-        let outcome = ship(&mut runner, Stage::Build).unwrap();
+        let outcome = ship(&mut runner, Stage::Build, &fresh_rounds()).unwrap();
 
         assert_eq!(runner.ran(), ["build", "qa", "inspect", "resolve"]);
         assert_eq!(
@@ -310,7 +351,7 @@ mod tests {
     fn from_stage_skips_earlier_stages() {
         let mut runner = Scripted::new(&[Done, Done]);
 
-        ship(&mut runner, Stage::Inspect).unwrap();
+        ship(&mut runner, Stage::Inspect, &fresh_rounds()).unwrap();
 
         assert_eq!(runner.ran(), ["inspect", "resolve"]);
     }
@@ -319,7 +360,7 @@ mod tests {
     fn blocked_stage_stops_the_run() {
         let mut runner = Scripted::new(&[Done, Blocked]);
 
-        let outcome = ship(&mut runner, Stage::Build).unwrap();
+        let outcome = ship(&mut runner, Stage::Build, &fresh_rounds()).unwrap();
 
         assert_eq!(runner.ran(), ["build", "qa"]);
         assert_eq!(
@@ -335,7 +376,7 @@ mod tests {
     fn resolve_recheck_reruns_qa_inspect_resolve() {
         let mut runner = Scripted::new(&[Done, Done, Done, Recheck, Done, Done, Done]);
 
-        let outcome = ship(&mut runner, Stage::Build).unwrap();
+        let outcome = ship(&mut runner, Stage::Build, &fresh_rounds()).unwrap();
 
         assert_eq!(
             runner.ran(),
@@ -352,7 +393,7 @@ mod tests {
         let mut runner =
             Scripted::with_scopes(&[Done, Recheck, Done, Done], &[RecheckScope::Inspect]);
 
-        let outcome = ship(&mut runner, Stage::Inspect).unwrap();
+        let outcome = ship(&mut runner, Stage::Inspect, &fresh_rounds()).unwrap();
 
         assert_eq!(runner.ran(), ["inspect", "resolve", "inspect", "resolve"]);
         assert!(matches!(outcome, Outcome::PrOpened { .. }));
@@ -362,7 +403,7 @@ mod tests {
     fn full_recheck_reruns_qa_inspect_resolve() {
         let mut runner = Scripted::with_scopes(&[Recheck, Done, Done, Done], &[RecheckScope::Full]);
 
-        ship(&mut runner, Stage::Resolve).unwrap();
+        ship(&mut runner, Stage::Resolve, &fresh_rounds()).unwrap();
 
         assert_eq!(runner.ran(), ["resolve", "qa", "inspect", "resolve"]);
     }
@@ -378,7 +419,7 @@ mod tests {
             ],
         );
 
-        let outcome = ship(&mut runner, Stage::Resolve).unwrap();
+        let outcome = ship(&mut runner, Stage::Resolve, &fresh_rounds()).unwrap();
 
         assert_eq!(
             runner.ran(),
@@ -392,7 +433,7 @@ mod tests {
     fn runner_error_stops_the_run() {
         let mut runner = Scripted::new(&[Done]);
 
-        assert!(ship(&mut runner, Stage::Build).is_err());
+        assert!(ship(&mut runner, Stage::Build, &fresh_rounds()).is_err());
         assert_eq!(runner.ran(), ["build", "qa"]);
     }
 
@@ -402,6 +443,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A rounds store in a fresh directory, with no rounds spent.
+    fn fresh_rounds() -> Rounds {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Rounds::new(temp_root(&format!("rounds-{n}")).join("rounds"))
+    }
+
+    /// A rounds store in a fresh directory named `name`, holding `spent`.
+    fn rounds_holding(name: &str, spent: u32) -> Rounds {
+        let path = temp_root(name).join("rounds");
+        std::fs::write(&path, spent.to_string()).unwrap();
+        Rounds::new(path)
+    }
+
+    #[test]
+    fn rounds_carry_over_when_resumed_from_qa() {
+        let rounds = rounds_holding("carry-over", 2);
+        let mut runner = Scripted::new(&[Done, Done, Recheck, Done, Done, Recheck]);
+
+        let outcome = ship(&mut runner, Stage::Qa, &rounds).unwrap();
+
+        assert_eq!(
+            runner.ran,
+            [(Stage::Qa, 3), (Stage::Inspect, 3), (Stage::Resolve, 3)]
+        );
+        assert_eq!(outcome, Outcome::RecheckLimit);
+        assert_eq!(rounds.spent().unwrap(), 3);
+    }
+
+    #[test]
+    fn refuses_to_start_when_rounds_are_spent() {
+        let rounds = rounds_holding("spent", 3);
+        let mut runner = Scripted::new(&[Done, Done, Done]);
+
+        let outcome = ship(&mut runner, Stage::Qa, &rounds).unwrap();
+
+        assert!(runner.ran.is_empty(), "{:?}", runner.ran);
+        assert_eq!(outcome, Outcome::RoundsSpent);
+    }
+
+    #[test]
+    fn starting_from_build_resets_rounds() {
+        let rounds = rounds_holding("reset", 3);
+        let mut runner = Scripted::new(&[Done, Done, Done, Done]);
+
+        let outcome = ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        assert_eq!(
+            runner.ran,
+            [
+                (Stage::Build, 1),
+                (Stage::Qa, 1),
+                (Stage::Inspect, 1),
+                (Stage::Resolve, 1)
+            ]
+        );
+        assert!(matches!(outcome, Outcome::PrOpened { .. }));
+        assert_eq!(rounds.spent().unwrap(), 1);
+    }
+
+    #[test]
+    fn stage_args_load_only_project_config() {
+        let args = stage_args(Stage::Build, |_| None);
+
+        let has_pair =
+            |flag: &str, value: &str| args.windows(2).any(|w| w[0] == flag && w[1] == value);
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
+        assert!(has_pair("--mcp-config", r#"{"mcpServers":{}}"#), "{args:?}");
+        assert!(
+            args.iter().any(|a| a == "--disable-slash-commands"),
+            "{args:?}"
+        );
+        assert!(has_pair("--setting-sources", "project,local"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--bare"), "{args:?}");
+    }
+
+    #[test]
+    fn stage_args_carry_model_and_effort_per_stage() {
+        let overrides = |key: &str| match key {
+            "SHIP_QA_MODEL" => Some("sonnet".to_string()),
+            "SHIP_QA_EFFORT" => Some("high".to_string()),
+            _ => None,
+        };
+        let pair = |args: &[String], flag: &str| {
+            args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+        };
+
+        for stage in Stage::ALL {
+            let args = stage_args(stage, |_| None);
+            assert_eq!(pair(&args, "--model").as_deref(), Some("opus"), "{args:?}");
+            assert_eq!(
+                pair(&args, "--effort").as_deref(),
+                Some("medium"),
+                "{args:?}"
+            );
+        }
+        let qa = stage_args(Stage::Qa, overrides);
+        let build = stage_args(Stage::Build, overrides);
+
+        assert_eq!(pair(&qa, "--model").as_deref(), Some("sonnet"), "{qa:?}");
+        assert_eq!(pair(&qa, "--effort").as_deref(), Some("high"), "{qa:?}");
+        assert_eq!(
+            pair(&build, "--model").as_deref(),
+            Some("opus"),
+            "{build:?}"
+        );
+        assert_eq!(
+            pair(&build, "--effort").as_deref(),
+            Some("medium"),
+            "{build:?}"
+        );
     }
 
     #[test]
@@ -484,6 +638,7 @@ mod tests {
             status,
             cost_usd,
             duration_ms: minutes * 60_000,
+            tokens: Tokens::default(),
         };
         let reports = [
             report("build-1", Done, 1.25, 3),
@@ -497,6 +652,60 @@ mod tests {
         assert!(text.contains("recheck"), "{text}");
         assert!(text.contains("$2.00"), "{text}");
         assert!(text.contains("6.0 min"), "{text}");
+    }
+
+    #[test]
+    fn finished_stage_reads_token_usage() {
+        let with_usage = r#"{"type":"result","structured_output":{"status":"done","summary":"ok"},"usage":{"input_tokens":12,"cache_read_input_tokens":3400,"cache_creation_input_tokens":560,"output_tokens":78}}"#;
+        let without_usage =
+            r#"{"type":"result","structured_output":{"status":"done","summary":"ok"}}"#;
+
+        let tokens = finished_stage(with_usage).unwrap().tokens;
+        let missing = finished_stage(without_usage).unwrap().tokens;
+
+        assert_eq!(
+            tokens,
+            Tokens {
+                input: 12,
+                cache_read: 3400,
+                cache_write: 560,
+                output: 78,
+            }
+        );
+        assert_eq!(missing, Tokens::default());
+    }
+
+    #[test]
+    fn summary_shows_tokens_per_stage() {
+        let report = |label: &str, input, cache_read, cache_write, output| StageReport {
+            label: label.into(),
+            status: Done,
+            cost_usd: 1.0,
+            duration_ms: 60_000,
+            tokens: Tokens {
+                input,
+                cache_read,
+                cache_write,
+                output,
+            },
+        };
+        let reports = [
+            report("build-1", 1_200, 340_000, 25_000, 8_000),
+            report("qa-1", 800, 160_000, 15_000, 4_000),
+        ];
+
+        let text = summary(&reports);
+
+        let lines: Vec<&str> = text.lines().collect();
+        let build = lines.iter().find(|l| l.starts_with("build-1")).unwrap();
+        let total = lines.iter().find(|l| l.starts_with("total")).unwrap();
+        for value in ["1.2k", "340.0k", "25.0k", "8.0k"] {
+            assert!(build.contains(value), "{value} missing from: {build}");
+        }
+        for value in ["2.0k", "500.0k", "40.0k", "12.0k"] {
+            assert!(total.contains(value), "{value} missing from: {total}");
+        }
+        assert!(text.contains("cache read"), "{text}");
     }
 
     #[test]
