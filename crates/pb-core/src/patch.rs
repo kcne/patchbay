@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
@@ -230,7 +231,8 @@ impl PatchEvent {
 
 /// What a terminal runs: a harness for agent and route steps, a command for shell steps.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TerminalKind {
     /// An agent CLI, the step's harness.
     Agent,
@@ -287,7 +289,8 @@ pub enum PatchError {
 }
 
 /// The issue or note a patch carries out.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Brief(String);
 
 impl Brief {
@@ -303,7 +306,8 @@ impl Brief {
 }
 
 /// A git branch name, e.g. `pb/rate-limit`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Branch(String);
 
 impl Branch {
