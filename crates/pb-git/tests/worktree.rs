@@ -483,7 +483,6 @@ fn qa2_relative_at_leaves_exclude_untouched() {
 }
 
 #[test]
-#[ignore = "qa: a leading-space exclude line counts as the entry, but git ignores nothing with it"]
 fn qa2_entry_with_leading_space_does_not_count() {
     // Git keeps leading spaces in a pattern, so ` .patchbay/handoffs/` ignores nothing.
     let (_tmp, repo) = repo_with_one_commit().unwrap();
