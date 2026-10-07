@@ -1142,4 +1142,107 @@ mod tests {
         assert!(widths.iter().all(|&w| w == widths[0]), "{text}");
         assert!(text.contains("12600.0k"), "{text}");
     }
+
+    // qa round 2: counting once resolve returns.
+
+    #[test]
+    fn a_crash_in_resolve_reruns_the_same_round_on_resume() {
+        let rounds = rounds_holding("crash-in-resolve", 1);
+        let mut first = Scripted::new(&[Done, Done]);
+        assert!(ship(&mut first, Stage::Qa, &rounds).is_err());
+        let mut resumed = Scripted::new(&[Done]);
+
+        let outcome = ship(&mut resumed, Stage::Resolve, &rounds).unwrap();
+
+        assert!(matches!(outcome, Outcome::PrOpened { .. }), "{outcome:?}");
+        assert_eq!(resumed.ran, [(Stage::Resolve, 2)]);
+        assert_eq!(rounds.spent().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_crash_after_a_recheck_resumes_in_the_next_round() {
+        let rounds = fresh_rounds();
+        let mut first = Scripted::new(&[Done, Done, Done, Recheck]);
+        assert!(ship(&mut first, Stage::Build, &rounds).is_err());
+        assert_eq!(first.ran.last(), Some(&(Stage::Qa, 2)));
+        assert_eq!(rounds.spent().unwrap(), 1);
+        let mut resumed = Scripted::new(&[Done, Done, Done]);
+
+        ship(&mut resumed, Stage::Qa, &rounds).unwrap();
+
+        assert_eq!(resumed.ran[0], (Stage::Qa, 2));
+        assert_eq!(rounds.spent().unwrap(), 2);
+    }
+
+    #[test]
+    fn only_resolve_may_resume_with_the_rounds_spent() {
+        for from in [Stage::Qa, Stage::Inspect] {
+            let rounds = rounds_holding(&format!("spent-from-{}", from.name()), RECHECK_ROUNDS);
+            let mut runner = Scripted::new(&[Done, Done, Done]);
+
+            let outcome = ship(&mut runner, from, &rounds).unwrap();
+
+            assert_eq!(outcome, Outcome::RoundsSpent, "from {}", from.name());
+            assert!(runner.ran.is_empty(), "{:?}", runner.ran);
+        }
+    }
+
+    #[test]
+    fn rerunning_the_last_resolve_never_counts_a_fourth_round() {
+        for status in [Done, Recheck, Blocked] {
+            let rounds = rounds_holding(&format!("no-fourth-{status:?}"), RECHECK_ROUNDS);
+            let mut runner = Scripted::new(&[status]);
+
+            ship(&mut runner, Stage::Resolve, &rounds).unwrap();
+
+            assert_eq!(runner.ran, [(Stage::Resolve, RECHECK_ROUNDS)]);
+            assert_eq!(rounds.spent().unwrap(), RECHECK_ROUNDS, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_last_resolve_can_be_resumed_again() {
+        let rounds = rounds_holding("blocked-twice", RECHECK_ROUNDS);
+        let mut first = Scripted::new(&[Blocked]);
+        ship(&mut first, Stage::Resolve, &rounds).unwrap();
+        let mut again = Scripted::new(&[Done]);
+
+        let outcome = ship(&mut again, Stage::Resolve, &rounds).unwrap();
+
+        assert!(matches!(outcome, Outcome::PrOpened { .. }), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_recheck_from_round_one_reaches_round_two_with_one_spent() {
+        // The qa and inspect skills treat `.work/rounds` >= 1 as a recheck: the
+        // first round must see 0, the second 1.
+        let rounds = fresh_rounds();
+        let seen = std::cell::RefCell::new(Vec::new());
+        struct Peek<'a> {
+            inner: Scripted,
+            rounds: &'a Rounds,
+            seen: &'a std::cell::RefCell<Vec<(Stage, u32, u32)>>,
+        }
+        impl StageRunner for Peek<'_> {
+            fn run(&mut self, stage: Stage, round: u32) -> Result<StageResult> {
+                self.seen
+                    .borrow_mut()
+                    .push((stage, round, self.rounds.spent()?));
+                self.inner.run(stage, round)
+            }
+        }
+        let mut runner = Peek {
+            inner: Scripted::new(&[Done, Done, Done, Recheck, Done, Done, Done]),
+            rounds: &rounds,
+            seen: &seen,
+        };
+
+        ship(&mut runner, Stage::Build, &rounds).unwrap();
+
+        let seen = seen.into_inner();
+        assert!(
+            seen.iter().all(|&(_, round, spent)| spent == round - 1),
+            "{seen:?}"
+        );
+    }
 }
