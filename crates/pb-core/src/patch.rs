@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, PatchId, RunNumber, Step, StepId,
+    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, PatchId, RunNumber, Step, StepId,
     StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
@@ -475,6 +475,10 @@ impl Started {
             at: now,
         }];
         match self.workflow.outgoing_edge(&step, outcome) {
+            Some((edge, next)) if self.loop_cap_reached(edge, next) => {
+                events.push(PatchEvent::LoopCapReached { edge, at: now });
+                events.extend(halt(ask, step, run, "loop cap reached".to_string(), now));
+            }
             Some((edge, next)) => {
                 events.push(PatchEvent::EdgeTaken {
                     edge,
@@ -495,6 +499,12 @@ impl Started {
             )),
         }
         Ok(events)
+    }
+
+    /// True when `edge` is a loop edge already taken as often as its cap allows.
+    fn loop_cap_reached(&self, id: EdgeId, edge: &Edge) -> bool {
+        let taken = self.edge_takes.get(&id).copied().unwrap_or(0);
+        self.workflow.loop_edges().contains(&id) && edge.loop_cap.is_some_and(|cap| taken >= cap)
     }
 
     /// True when no edge leaves `step`.
