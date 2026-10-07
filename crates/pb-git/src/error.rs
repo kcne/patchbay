@@ -34,6 +34,12 @@ pub enum GitError {
         /// Where the worktree should have gone.
         path: PathBuf,
     },
+    /// The worktree's path is relative; it must be absolute.
+    #[error("`{}` is not an absolute path", path.display())]
+    RelativePath {
+        /// The path given.
+        path: PathBuf,
+    },
     /// The repo's `info/exclude` could not be read or written.
     #[error("could not update `{}`: {source}", path.display())]
     Exclude {

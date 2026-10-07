@@ -28,6 +28,7 @@ const HANDOFFS_EXCLUDE: &str = ".patchbay/handoffs/";
 pub trait Git {
     /// Creates `at` as a worktree on the new branch `branch`, from the repo's
     /// HEAD, after excluding `.patchbay/handoffs/` in the repo's `info/exclude`.
+    /// `at` must be absolute.
     fn create_worktree(
         &self,
         repo: &Path,
