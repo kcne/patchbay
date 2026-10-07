@@ -123,9 +123,10 @@ fn append_once(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
+    // Only the end: git keeps a pattern's leading spaces, so ` .patchbay/handoffs/` excludes nothing.
     if existing
         .split(|&b| b == b'\n')
-        .any(|line| line.trim_ascii() == HANDOFFS_EXCLUDE.as_bytes())
+        .any(|line| line.trim_ascii_end() == HANDOFFS_EXCLUDE.as_bytes())
     {
         return Ok(());
     }
