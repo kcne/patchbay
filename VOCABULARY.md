@@ -75,7 +75,7 @@ Code: `loop_cap = 3`, `LoopCapReached`. _Avoid:_ max, max_loops, loop limit.
 The step a sweep enters first. Code: `start = "plan"`.
 
 **End**
-Where a sweep ends with its run's outcome: any outcome of a step with no edges out, and `fail` of a step without a `fail` edge. Any other outcome without an edge is a validation error (`UnroutedOutcome`), so every sweep has somewhere to end.
+Any outcome with no edge: the sweep ends there with that outcome, and the patch is at a decision point. A step with no edges out is an end on every outcome. Validation notes an end on a step that has other edges (info `UnroutedOutcome`) and never rejects it.
 _Avoid:_ end step (any step can be one), exit, terminal step.
 
 **Layout**
@@ -108,7 +108,7 @@ One workflow carried out on a patch, from its start step to an end, pinned to th
 Code: `Sweep`, `SweepStarted`, `SweepEnded`. _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
 
 **Decision point**
-Where a patch waits to be told what next: its sweep ended, it halted, or it was stopped. The answers: retry the step, instruct, continue anyway (after a loop cap), start a sweep with a workflow, resume (after a stop), cancel, remove. A person or the orchestrator answers.
+Where a patch waits to be told what next, with a reason: its sweep **ended** on an outcome, it **halted**, or it was **stopped**. The answers: retry the step, instruct, continue anyway (after a loop cap), start a sweep with a workflow, resume or resteer (after a stop), open the PR, cancel, remove. Each reason suggests one: an ended `fail` suggests retry, an ended `changes` instruct with the review comments, an ended `success` the PR. A person or the orchestrator answers.
 _Avoid:_ checkpoint, gate.
 
 **Instruct**
@@ -148,7 +148,7 @@ A person closes a patch without merging it. Cancel keeps its worktree, branch an
 Code: `PatchCancelled`, `PatchRemoved`. _Avoid:_ discard, delete, abandon.
 
 **Halted**
-A patch halts when something unexpected happens at runtime: a loop cap is reached, a run crashes, a route agent's outcome is outside its step's twice, or the handoff gate runs out. A `halted` ask says why, and answering it is a decision point. Validation rules out halting on a missing edge.
+A patch halts when something unexpected happens at runtime: a loop cap is reached, a run crashes, a route agent's outcome is outside its step's twice, or the handoff gate runs out. A `halted` ask says why, and answering it is a decision point. A missing edge never halts: it is an end.
 Code: `PatchHalted`. _Avoid:_ stuck, failed, stopped (a person stops a patch).
 
 **Sweep ended / patch closed**
