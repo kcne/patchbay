@@ -518,7 +518,6 @@ fn qa2_bare_repo_gets_a_worktree_and_its_exclude() {
 }
 
 #[test]
-#[ignore = "qa: a failing post-checkout hook leaves the branch and worktree behind an error"]
 fn qa3_failing_post_checkout_hook_leaves_nothing_or_succeeds() {
     // A post-checkout hook that fails (git-lfs's, when `git-lfs` isn't on the app's PATH) makes
     // `worktree add` exit non-zero after the branch and the folder exist.
