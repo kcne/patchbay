@@ -55,7 +55,13 @@ impl Git for GitCli {
         ];
         let run = git(repo, &args)?;
         if !run.success {
-            return Err(worktree_add_failed(branch, &args, run.stderr));
+            let err = worktree_add_failed(branch, &args, run.stderr);
+            if !matches!(err, GitError::BranchExists { .. }) {
+                // `worktree add -b` makes the branch before the folder and keeps it when
+                // the folder fails. Best effort: the original error is the one to report.
+                let _ = git(repo, &["branch", "-D", "--", branch.as_str()]);
+            }
+            return Err(err);
         }
         Ok(Worktree {
             path: at.to_path_buf(),

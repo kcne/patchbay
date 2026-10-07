@@ -406,7 +406,6 @@ fn relative_at_is_error_and_creates_nothing() {
 }
 
 #[test]
-#[ignore = "qa: a failed `git worktree add -b` leaves the new branch behind"]
 fn qa2_failed_worktree_add_leaves_no_branch() {
     // `at`'s parent is a file, so git can't make the folder; the plan promises no branch is left behind.
     let (_tmp, repo) = repo_with_one_commit().unwrap();
