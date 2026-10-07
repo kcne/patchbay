@@ -122,19 +122,20 @@ fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
 /// is atomic, so of several calls racing to one `at` exactly one goes on to run git; the
 /// others never reach git, whose own cleanup would delete the winner's folder.
 fn claim(at: &Path) -> Result<(), GitError> {
-    let made = match at.parent() {
-        Some(parent) => fs::create_dir_all(parent).and_then(|()| fs::create_dir(at)),
-        None => fs::create_dir(at),
+    let folder_error = |source| GitError::WorktreeFolder {
+        path: at.to_path_buf(),
+        source,
     };
-    match made {
+    // A file in place of the parent also fails as `AlreadyExists`, but `at` is not there.
+    if let Some(parent) = at.parent() {
+        fs::create_dir_all(parent).map_err(folder_error)?;
+    }
+    match fs::create_dir(at) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(GitError::PathExists {
             path: at.to_path_buf(),
         }),
-        Err(source) => Err(GitError::WorktreeFolder {
-            path: at.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(folder_error(source)),
     }
 }
 
