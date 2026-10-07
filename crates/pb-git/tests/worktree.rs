@@ -772,7 +772,6 @@ fn qa5_file_in_place_of_a_grandparent_folder_is_worktree_folder_error() {
 }
 
 #[test]
-#[ignore = "qa: a file in place of at's parent is reported as PathExists of at, not WorktreeFolder"]
 fn qa5_file_in_place_of_the_parent_folder_is_worktree_folder_error() {
     // `at` does not exist; its direct parent is a file. `create_dir_all(parent)` fails with
     // AlreadyExists, which `claim` reads as "`at` already exists".
