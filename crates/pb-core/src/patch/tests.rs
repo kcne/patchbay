@@ -330,3 +330,223 @@ fn every_event_is_version_1() {
         assert_eq!(event.type_name(), name);
     }
 }
+
+// qa: edge cases beyond the acceptance tests.
+
+const FANOUT: &str = r#"
+name = "fanout"
+start = "takes"
+
+[[step]]
+id = "takes"
+kind = "fanout"
+mode = "takes"
+lanes = [
+  { harness = "claude-code", model = "opus" },
+  { harness = "codex", model = "gpt-5.3" },
+]
+on_lane_fail = "continue"
+
+[[step]]
+id = "pick"
+kind = "pick"
+of = "takes"
+picker = "judge"
+judge = { harness = "claude-code", model = "opus" }
+criteria = "Smallest diff"
+
+[[edge]]
+from = "takes"
+to = "pick"
+"#;
+
+fn terminal_started() -> PatchCommand {
+    PatchCommand::TerminalStarted {
+        terminal: terminal_id(),
+        now: at(2),
+    }
+}
+
+fn run_started(id: &str) -> PatchEvent {
+    PatchEvent::RunStarted {
+        terminal: terminal_id(),
+        step: step(id),
+        run: RunNumber::FIRST,
+        at: at(2),
+    }
+}
+
+#[test]
+fn qa_worktree_created_twice_is_error() {
+    let history = [
+        patch_created(AGENT),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("impl"),
+        terminal_requested("impl", TerminalKind::Agent),
+    ];
+
+    given::<Patch>(history)
+        .when(worktree_created())
+        .then_err(PatchError::WorktreeAlreadyReady);
+}
+
+#[test]
+fn qa_terminal_started_twice_is_error() {
+    let history = [
+        patch_created(AGENT),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("impl"),
+        terminal_requested("impl", TerminalKind::Agent),
+        run_started("impl"),
+    ];
+
+    given::<Patch>(history)
+        .when(terminal_started())
+        .then_err(PatchError::NoTerminalRequested);
+}
+
+#[test]
+fn qa_terminal_started_before_start_is_error() {
+    given::<Patch>([])
+        .when(terminal_started())
+        .then_err(PatchError::NotStarted);
+}
+
+#[test]
+fn qa_terminal_started_before_worktree_ready_is_error() {
+    given::<Patch>([patch_created(AGENT), worktree_requested()])
+        .when(terminal_started())
+        .then_err(PatchError::NoTerminalRequested);
+}
+
+#[test]
+fn qa_shell_terminal_started_starts_shell_run() {
+    let history = [
+        patch_created(SHELL),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("test"),
+        terminal_requested("test", TerminalKind::Shell),
+    ];
+
+    given::<Patch>(history)
+        .when(terminal_started())
+        .then([run_started("test")]);
+}
+
+#[test]
+fn qa_start_twice_after_worktree_ready_is_error() {
+    let history = [
+        patch_created(AGENT),
+        worktree_requested(),
+        worktree_ready(),
+        step_entered("impl"),
+        terminal_requested("impl", TerminalKind::Agent),
+        run_started("impl"),
+    ];
+
+    given::<Patch>(history)
+        .when(start_patch(SHELL))
+        .then_err(PatchError::AlreadyStarted);
+}
+
+#[test]
+fn qa_fanout_start_step_is_unsupported() {
+    given::<Patch>([patch_created(FANOUT), worktree_requested()])
+        .when(worktree_created())
+        .then_err(PatchError::UnsupportedStep(StepKind::Fanout));
+}
+
+#[test]
+fn qa_unsupported_step_error_names_the_kind() {
+    assert_eq!(
+        PatchError::UnsupportedStep(StepKind::Fanout).to_string(),
+        "a fanout step isn't supported yet"
+    );
+}
+
+#[test]
+fn qa_patch_created_pins_the_command_workflow_and_fingerprint() {
+    let workflow = workflow(ROUTE);
+    let cmd = PatchCommand::StartPatch {
+        patch: patch_id(),
+        workflow: workflow.clone(),
+        brief: Brief::new("Rate-limit the API"),
+        branch: branch(),
+        autonomy: Autonomy::Manual,
+        now: at(0),
+    };
+
+    let events = Patch::decide(&Patch::initial(), &cmd).unwrap();
+
+    let PatchEvent::PatchCreated {
+        workflow: pinned,
+        workflow_fingerprint,
+        ..
+    } = &events[0]
+    else {
+        panic!("expected PatchCreated first, got {events:?}");
+    };
+    assert_eq!(**pinned, workflow);
+    assert_eq!(*workflow_fingerprint, workflow.workflow().fingerprint());
+    assert_ne!(
+        *workflow_fingerprint,
+        self::workflow(AGENT).workflow().fingerprint()
+    );
+}
+
+#[test]
+fn qa_every_event_at_is_its_timestamp() {
+    let events = [
+        (patch_created(AGENT), at(0)),
+        (worktree_requested(), at(0)),
+        (worktree_ready(), at(1)),
+        (step_entered("impl"), at(1)),
+        (terminal_requested("impl", TerminalKind::Agent), at(1)),
+        (
+            PatchEvent::AskRaised {
+                ask: ask_id(),
+                kind: AskKind::Review,
+                step: step("look"),
+                run: RunNumber::FIRST,
+                at: at(1),
+            },
+            at(1),
+        ),
+        (run_started("impl"), at(2)),
+    ];
+
+    for (event, expected) in events {
+        assert_eq!(event.at(), expected, "{}", event.type_name());
+    }
+}
+
+#[test]
+fn qa_decided_events_replay_to_the_next_command() {
+    // Fold what decide returned, rather than hand-written history.
+    let mut state = Patch::initial();
+    for cmd in [start_patch(SHELL), worktree_created(), terminal_started()] {
+        let events = Patch::decide(&state, &cmd).unwrap();
+        state = events.iter().fold(state, Patch::evolve);
+    }
+
+    assert_eq!(
+        Patch::decide(&state, &terminal_started()),
+        Err(PatchError::NoTerminalRequested)
+    );
+    assert_eq!(
+        Patch::decide(&state, &worktree_created()),
+        Err(PatchError::WorktreeAlreadyReady)
+    );
+}
+
+#[test]
+fn qa_brief_and_branch_keep_their_text() {
+    assert_eq!(
+        Brief::new("Rate-limit the API").as_str(),
+        "Rate-limit the API"
+    );
+    assert_eq!(Branch::new(String::from("pb/x")).as_str(), "pb/x");
+}
