@@ -23,6 +23,12 @@ impl Git for GitCli {
     ) -> Result<Worktree, GitError> {
         // Every check that can fail comes before git creates anything, so a
         // failure leaves no branch or worktree behind.
+        if at.is_relative() {
+            // The pre-check would resolve it against the cwd, git against `repo`.
+            return Err(GitError::RelativePath {
+                path: at.to_path_buf(),
+            });
+        }
         let common_dir = common_dir(repo)?;
         exclude_handoffs(&common_dir)?;
         let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
