@@ -172,8 +172,14 @@ mod tests {
         );
         assert!(!differs.contains("event 0"), "{differs}");
         assert!(too_few.contains("event 1: missing Added(4)"), "{too_few}");
-        assert!(too_many.contains("event 1: unexpected Added(2)"), "{too_many}");
-        assert!(too_many.contains("event 2: unexpected Added(5)"), "{too_many}");
+        assert!(
+            too_many.contains("event 1: unexpected Added(2)"),
+            "{too_many}"
+        );
+        assert!(
+            too_many.contains("event 2: unexpected Added(5)"),
+            "{too_many}"
+        );
     }
 
     #[test]
@@ -218,7 +224,12 @@ mod tests {
 
     #[test]
     fn given_folds_events_through_evolve_from_initial() {
-        let near_cap = [Event::Added(5), Event::WasReset, Event::Added(4), Event::Added(5)];
+        let near_cap = [
+            Event::Added(5),
+            Event::WasReset,
+            Event::Added(4),
+            Event::Added(5),
+        ];
 
         let when = given::<Counter>(near_cap).when(Command::Add(vec![2]));
 

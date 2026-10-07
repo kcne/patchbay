@@ -283,6 +283,10 @@ Words for how Patchbay itself is built. They never appear in the product.
 One of the two parallel lines of work that build Patchbay, Engine and UI (D28), and the field of that name on the GitHub Projects board.
 _Avoid:_ lane, stream.
 
+**Decider**
+The pure core of an aggregate (Patch, Account): `decide` turns a command into events or rejects it, `evolve` folds an event into state (D11). It never performs I/O; time and IDs arrive in commands.
+Code: `Decider`. _Avoid:_ state machine, reducer, handler.
+
 ## Retired words
 
 Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo), attention item, node kind, work state, edge `max`, loop limit, stop gate, human / command / branch / switch / join steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline.
