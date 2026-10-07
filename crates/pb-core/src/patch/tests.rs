@@ -117,7 +117,7 @@ fn patch_created(text: &str) -> PatchEvent {
     PatchEvent::PatchCreated {
         patch: patch_id(),
         workflow_fingerprint: workflow.workflow().fingerprint(),
-        workflow,
+        workflow: Box::new(workflow),
         brief: Brief::new("Rate-limit the API"),
         branch: branch(),
         autonomy: Autonomy::Manual,
