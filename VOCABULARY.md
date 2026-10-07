@@ -89,7 +89,7 @@ _Avoid:_ using it for validation results or reviewer instructions.
 
 **Patch**
 One brief carried through a workflow in its own worktree and branch, ending in a PR: a proposed change to the code. The central thing Patchbay runs and shows. A `.patch` diff file is a different thing.
-Code: `Patch`, `PatchId`. _Avoid:_ track, job, task, run, ticket.
+Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchError`), `PatchId`. _Avoid:_ track, job, task, run, ticket.
 
 **Brief**
 The GitHub issue or note that describes the work a patch does. Briefs not yet started wait in the Plan inbox.
@@ -113,7 +113,7 @@ Code: `Run`, `RunNumber` (starts at 1). _Avoid:_ attempt, iteration, execution, 
 
 **Terminal**
 The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and take over. Review steps have none.
-Code: `Terminal`, `TerminalId`, `TerminalHost`. _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
+Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
 
 **Handoff**
 The markdown a run leaves for the next step. Agents write their own; Patchbay writes the rest. Steps share handoffs, never a conversation.
@@ -223,6 +223,7 @@ _Avoid:_ checkout, sandbox.
 
 **Branch**
 A git branch, and only that. Each patch gets `pb/<patch-name>`.
+Code: `Branch`.
 
 ## Accounts and limits
 
