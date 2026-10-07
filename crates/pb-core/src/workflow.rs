@@ -4,6 +4,7 @@
 mod error;
 mod file;
 mod fingerprint;
+mod json;
 mod step;
 mod validate;
 
