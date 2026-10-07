@@ -7,6 +7,7 @@ mod decider;
 mod domain;
 mod error;
 mod ids;
+mod patch;
 mod workflow;
 
 pub use decider::Decider;
@@ -15,6 +16,9 @@ pub use domain::{
 };
 pub use error::ParseError;
 pub use ids::{AskId, EdgeId, LaneId, PatchId, RepoId, RunNumber, StepId, TerminalId, WorkflowId};
+pub use patch::{
+    Branch, Brief, Patch, PatchCommand, PatchError, PatchEvent, PatchState, TerminalKind,
+};
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
     HandoffSpec, LaneSpec, LanesFrom, Layout, MergeBy, MergeStep, OnConflict, OnLaneFail,

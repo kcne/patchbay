@@ -1,0 +1,203 @@
+//! The Patch decider (D11): routes one brief through its workflow, from
+//! `StartPatch` to the start step's first run.
+
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use thiserror::Error;
+
+use crate::{
+    AskId, AskKind, Autonomy, Decider, PatchId, RunNumber, StepId, StepKind, TerminalId,
+    ValidWorkflow, WorkflowFingerprint,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The Patch aggregate (D11): routes one brief through its workflow.
+pub struct Patch;
+
+/// What the Patch decider knows, folded from its events.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PatchState {}
+
+/// What the daemon asks the Patch decider to do.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchCommand {
+    /// Start a patch: request its worktree.
+    StartPatch {
+        patch: PatchId,
+        workflow: ValidWorkflow,
+        brief: Brief,
+        branch: Branch,
+        autonomy: Autonomy,
+        now: Timestamp,
+    },
+    /// The daemon created the worktree; `ask` is used if the start step raises one.
+    WorktreeCreated {
+        path: PathBuf,
+        branch: Branch,
+        ask: AskId,
+        now: Timestamp,
+    },
+    /// The daemon started the requested terminal.
+    TerminalStarted {
+        terminal: TerminalId,
+        now: Timestamp,
+    },
+}
+
+/// What happened to a patch; the log of these is the patch (D8).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchEvent {
+    /// The patch exists, pinned to its workflow.
+    PatchCreated {
+        patch: PatchId,
+        workflow: ValidWorkflow,
+        workflow_fingerprint: WorkflowFingerprint,
+        brief: Brief,
+        branch: Branch,
+        autonomy: Autonomy,
+        at: Timestamp,
+    },
+    /// Effect: the daemon should create the patch's worktree on `branch`.
+    WorktreeRequested { branch: Branch, at: Timestamp },
+    /// The worktree exists at `path`.
+    WorktreeReady {
+        path: PathBuf,
+        branch: Branch,
+        at: Timestamp,
+    },
+    /// The patch entered `step`, starting its run `run`.
+    StepEntered {
+        step: StepId,
+        run: RunNumber,
+        at: Timestamp,
+    },
+    /// Effect: the daemon should start a terminal for the run.
+    TerminalRequested {
+        step: StepId,
+        run: RunNumber,
+        kind: TerminalKind,
+        at: Timestamp,
+    },
+    /// Effect: an ask goes to the ask queue.
+    AskRaised {
+        ask: AskId,
+        kind: AskKind,
+        step: StepId,
+        run: RunNumber,
+        at: Timestamp,
+    },
+    /// The run's terminal started.
+    RunStarted {
+        terminal: TerminalId,
+        step: StepId,
+        run: RunNumber,
+        at: Timestamp,
+    },
+}
+
+impl PatchEvent {
+    /// The stored `type`: the variant's name.
+    pub fn type_name(&self) -> &'static str {
+        todo!()
+    }
+
+    /// The stored `v` (D25); 1 for every event today.
+    pub fn version(&self) -> u32 {
+        todo!()
+    }
+
+    /// When it happened.
+    pub fn at(&self) -> Timestamp {
+        todo!()
+    }
+}
+
+/// What a terminal runs: a harness for agent and route steps, a command for shell steps.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TerminalKind {
+    /// An agent CLI, the step's harness.
+    Agent,
+    /// The step's shell command.
+    Shell,
+}
+
+/// Why the Patch decider rejected a command.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PatchError {
+    /// The patch was already started.
+    #[error("the patch was already started")]
+    AlreadyStarted,
+    /// The patch hasn't been started yet.
+    #[error("the patch hasn't been started")]
+    NotStarted,
+    /// The patch already has its worktree.
+    #[error("the patch already has its worktree")]
+    WorktreeAlreadyReady,
+    /// No terminal was requested, so none can start.
+    #[error("no terminal was requested")]
+    NoTerminalRequested,
+    /// The workflow has no step with this id.
+    #[error("the workflow has no step `{0}`")]
+    UnknownStep(StepId),
+    /// Patches can't enter this kind of step yet.
+    #[error("a {0} step isn't supported yet")]
+    UnsupportedStep(StepKind),
+}
+
+/// The issue or note a patch carries out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Brief(String);
+
+impl Brief {
+    /// Wraps the brief's text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The brief's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A git branch name, e.g. `pb/rate-limit`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Branch(String);
+
+impl Branch {
+    /// Wraps a branch name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// The branch name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Decider for Patch {
+    type State = PatchState;
+    type Command = PatchCommand;
+    type Event = PatchEvent;
+    type Error = PatchError;
+
+    fn decide(_state: &PatchState, _cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
+        todo!()
+    }
+
+    fn evolve(state: PatchState, _event: &PatchEvent) -> PatchState {
+        state
+    }
+
+    fn initial() -> PatchState {
+        PatchState::default()
+    }
+}
