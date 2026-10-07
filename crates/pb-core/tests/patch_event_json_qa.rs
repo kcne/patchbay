@@ -729,7 +729,6 @@ fn type_named_field_inside_fields_is_not_a_second_tag() {
 }
 
 #[test]
-#[ignore = "qa: a workflow of the wrong shape names internal RawWorkflowJson or reads an array as the struct"]
 fn workflow_of_the_wrong_shape_says_so_in_domain_words() {
     for bad in [json!(null), json!(7), json!(["qa"])] {
         let mut json = patch_created().to_json();

@@ -69,6 +69,14 @@ impl Workflow {
 
     /// Reads what `to_json` wrote; a failure names the JSON path of the bad key.
     pub(crate) fn from_json(value: Value) -> Result<Self, WorkflowError> {
+        // Serde would read an array positionally and name the private
+        // struct for anything else; say what a workflow is instead.
+        if !value.is_object() {
+            return Err(WorkflowError::Shape {
+                path: String::new(),
+                message: "a workflow is a JSON object".to_string(),
+            });
+        }
         let raw: RawWorkflowJson = deserialize_at("", value)?;
         let steps = raw
             .steps
