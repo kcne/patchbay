@@ -27,3 +27,27 @@ fn fake_records_created_worktrees() {
         "{again:?}"
     );
 }
+
+#[test]
+fn qa_fake_failed_create_is_not_recorded() {
+    let git = FakeGit::new();
+    let repo = Path::new("/code/api");
+    git.create_worktree(repo, &Branch::new("pb/a"), Path::new("/wt/a"))
+        .unwrap();
+
+    let _ = git.create_worktree(repo, &Branch::new("pb/a"), Path::new("/wt/b"));
+
+    assert_eq!(git.created().len(), 1);
+}
+
+#[test]
+fn qa_fake_base_is_a_full_sha() {
+    let git = FakeGit::new();
+
+    let w = git
+        .create_worktree(Path::new("/r"), &Branch::new("pb/a"), Path::new("/wt/a"))
+        .unwrap();
+
+    assert_eq!(w.base.as_str().len(), 40);
+    assert!(w.base.as_str().chars().all(|c| c.is_ascii_hexdigit()));
+}

@@ -2307,3 +2307,18 @@ fn patch_name_rejects_unsafe() {
         );
     }
 }
+
+#[test]
+fn qa_patch_name_rejects_other_path_and_ref_breakers() {
+    for name in ["a\0b", "~x", "a:b", "a*b", "\t", "x\u{200b}"] {
+        assert!(PatchName::new(name).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn qa_patch_name_displays_as_given() {
+    assert_eq!(
+        PatchName::new("rate-limit").unwrap().to_string(),
+        "rate-limit"
+    );
+}

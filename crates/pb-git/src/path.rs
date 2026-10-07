@@ -64,4 +64,27 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a, a_again);
     }
+
+    #[test]
+    #[ignore = "qa: `/code/api/` hashes differently from `/code/api`"]
+    fn qa_trailing_slash_gets_the_same_path() {
+        // The build notes say `/code/api` and `/code/api/` hash the same.
+        let patch = name("x");
+
+        let plain = default_worktree_path(Path::new("/AS"), Path::new("/code/api"), &patch);
+        let slash = default_worktree_path(Path::new("/AS"), Path::new("/code/api/"), &patch);
+
+        assert_eq!(plain, slash);
+    }
+
+    #[test]
+    fn qa_root_repo_still_gets_a_named_folder() {
+        let path = default_worktree_path(Path::new("/AS"), Path::new("/"), &name("x"));
+
+        assert!(
+            path.to_str().unwrap().starts_with("/AS/worktrees/repo-"),
+            "{path:?}"
+        );
+        assert_eq!(path.file_name().unwrap(), "x");
+    }
 }
