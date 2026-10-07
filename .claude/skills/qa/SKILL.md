@@ -16,7 +16,7 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
 - `.work/plan.md`, `.work/build.md`. plan.md's **Reference** holds the `ARCHITECTURE.md` rows and paragraphs the issue cites. `grep` `ARCHITECTURE.md` for a specific rule when you need one; never read the whole file.
 - `git fetch origin`, then `git diff origin/main...HEAD` and `git log origin/main..HEAD`.
 
-**Recheck.** When a `.work/qa-<n>.md` exists, this is a recheck round. Read the newest one: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, not the whole branch, and report only blocking findings.
+**Recheck.** When `.work/rounds` holds 1 or more, this is a recheck round (`cargo xtask ship` counts the finished rounds there; starting from `build` resets it). Read the newest `.work/qa-<n>.md`: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, not the whole branch, and report only blocking findings. If there is no such report, or its sha is not an ancestor of HEAD (`git merge-base --is-ancestor`), review the whole branch.
 
 ## What blocks
 

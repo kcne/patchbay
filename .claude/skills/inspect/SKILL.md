@@ -21,7 +21,7 @@ Assume something is wrong and go find it. Passing tests show the code does what 
 - The open sub-issues of the current and next epic (`gh issue list --state open`): the work that will build on this diff.
 - Run `just lint` and `just test-touched`.
 
-**Recheck.** When a `.work/inspect-<n>.md` exists, this is a recheck round. Read the newest one: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, and check that the earlier findings were fixed.
+**Recheck.** When `.work/rounds` holds 1 or more, this is a recheck round (`cargo xtask ship` counts the finished rounds there; starting from `build` resets it). Read the newest `.work/inspect-<n>.md`: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, and check that the earlier findings were fixed. If there is no such report, or its sha is not an ancestor of HEAD (`git merge-base --is-ancestor`), review the whole branch.
 
 ## Checklist
 
