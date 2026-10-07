@@ -570,3 +570,128 @@ fn qa3_racing_creates_of_one_branch_keep_the_winners_branch() {
         }
     }
 }
+
+fn failing_post_checkout_hook(hooks: &Path, body: &str) -> Setup<()> {
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, format!("#!/bin/sh\n{body}\nexit 2\n"))?;
+    let mut perms = fs::metadata(&hook)?.permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&hook, perms)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "qa: a losing racer at the same path worktree-removes the winner's worktree"]
+fn qa4_racing_creates_at_one_path_keep_the_winners_worktree() {
+    // Callers with different branches pass the `PathExists` pre-check together; the loser's
+    // rollback must not `worktree remove` the folder the winner just made.
+    for _ in 0..20 {
+        let (_tmp, repo) = repo_with_one_commit().unwrap();
+        let at = repo.parent().unwrap().join("wt");
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let repo = repo.clone();
+                    let at = at.clone();
+                    s.spawn(move || {
+                        GitCli.create_worktree(&repo, &Branch::new(format!("pb/x{i}")), &at)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let won: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert!(won.len() <= 1, "{results:?}");
+        for w in won {
+            assert!(at.exists(), "winner's worktree removed: {results:?}");
+            assert_eq!(
+                git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+                w.branch.as_str(),
+                "{results:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qa4_failing_hook_that_writes_files_leaves_nothing() {
+    // The hook leaves untracked and nested files in the new worktree before failing.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    failing_post_checkout_hook(
+        &repo.join(".git/hooks"),
+        "mkdir -p deep/er && echo x > deep/er/file && echo y > top",
+    )
+    .unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert!(matches!(result, Err(GitError::Failed { .. })), "{result:?}");
+    assert!(!at.exists(), "worktree folder left: {result:?}");
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn qa4_failing_hook_in_a_linked_worktree_repo_leaves_nothing() {
+    // `repo` is itself a linked worktree: hooks live in the common dir, and the rollback
+    // must still find and remove the new worktree and branch.
+    let (_tmp, main) = repo_with_one_commit().unwrap();
+    let repo = main.parent().unwrap().join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            repo.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    failing_post_checkout_hook(&main.join(".git/hooks"), "").unwrap();
+    let at = main.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!at.exists(), "worktree folder left: {result:?}");
+    assert!(!branch_exists(&main, "pb/x").unwrap());
+    assert!(repo.exists(), "the user's linked worktree was removed");
+}
+
+#[test]
+fn qa4_failing_hook_keeps_the_hooks_stderr() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    failing_post_checkout_hook(&repo.join(".git/hooks"), "echo 'git-lfs: not found' >&2").unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    match result {
+        Err(GitError::Failed { stderr, .. }) => {
+            assert!(stderr.contains("git-lfs: not found"), "{stderr}")
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[test]
+fn qa4_retry_after_a_failing_hook_is_fixed_succeeds() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    failing_post_checkout_hook(&repo.join(".git/hooks"), "").unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    let branch = Branch::new("pb/x");
+    assert!(GitCli.create_worktree(&repo, &branch, &at).is_err());
+
+    fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    let worktree = GitCli.create_worktree(&repo, &branch, &at).unwrap();
+
+    assert_eq!(worktree.path, at);
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/x"
+    );
+}
