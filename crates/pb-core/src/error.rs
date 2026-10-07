@@ -22,4 +22,12 @@ pub enum ParseError {
     /// A custom outcome used the name of a built-in outcome.
     #[error("`{0}` is a built-in outcome, not a custom one")]
     BuiltInOutcome(String),
+    /// A patch name holds only lowercase letters, digits and `-`, and starts with a letter or digit.
+    #[error(
+        "invalid patch name `{name}`: use lowercase letters, digits and `-`, not starting with `-`"
+    )]
+    InvalidPatchName {
+        /// The text that was given.
+        name: String,
+    },
 }

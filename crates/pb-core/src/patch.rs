@@ -2,6 +2,7 @@
 //! `StartPatch` along the edges its runs' outcomes pick, until it halts or completes.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -9,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, PatchId, PatchStatus, RunNumber,
-    Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, ParseError, PatchId, PatchStatus,
+    RunNumber, Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
 mod json;
@@ -319,6 +320,30 @@ impl Branch {
     /// The branch name.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// A patch's short readable name, e.g. `rate-limit`: lowercase ASCII letters,
+/// digits and `-`, not starting with `-`. Safe as one folder name and in `pb/<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PatchName(String);
+
+impl PatchName {
+    /// Parses a patch name; fails on anything that isn't safe as one path segment.
+    pub fn new(name: impl Into<String>) -> Result<Self, ParseError> {
+        let _ = name.into();
+        todo!()
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PatchName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 

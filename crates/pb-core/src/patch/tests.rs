@@ -2274,3 +2274,36 @@ fn qa_status_when_halted_at_review_is_needs_you() {
 fn qa_status_is_none_for_events_before_patch_created() {
     assert_eq!(status(&[worktree_ready(), run_started("impl")]), None);
 }
+
+#[test]
+fn patch_name_accepts_lowercase_digits_dashes() {
+    let names = ["rate-limit", "a", "0day", "fix-2-bugs", "x-"];
+
+    let parsed: Vec<_> = names.iter().map(|n| PatchName::new(*n)).collect();
+
+    for (name, parsed) in names.iter().zip(parsed) {
+        assert_eq!(
+            parsed.map(|p| p.as_str().to_owned()),
+            Ok((*name).to_owned())
+        );
+    }
+}
+
+#[test]
+fn patch_name_rejects_unsafe() {
+    let names = [
+        "", "/", "a/b", "..", ".", "Rate", "a b", "-x", "a.b", "a\\b", "ä", "a\n",
+    ];
+
+    let parsed: Vec<_> = names.iter().map(|n| PatchName::new(*n)).collect();
+
+    for (name, parsed) in names.iter().zip(parsed) {
+        assert_eq!(
+            parsed,
+            Err(ParseError::InvalidPatchName {
+                name: (*name).to_owned()
+            }),
+            "{name:?}"
+        );
+    }
+}

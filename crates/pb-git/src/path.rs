@@ -1,0 +1,58 @@
+//! Where a patch's worktree goes by default.
+
+use std::path::{Path, PathBuf};
+
+use pb_core::PatchName;
+
+/// `<app_support>/worktrees/<repo-dir>-<hash6>/<patch-name>` (D24).
+///
+/// `<hash6>` is the first 6 hex characters of the sha256 of `repo` as given, so
+/// two repos with the same folder name get different folders. Pure: the caller
+/// passes App Support in and canonicalizes `repo` if it needs to.
+pub fn default_worktree_path(app_support: &Path, repo: &Path, patch: &PatchName) -> PathBuf {
+    let _ = (app_support, repo, patch);
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(n: &str) -> PatchName {
+        PatchName::new(n).unwrap()
+    }
+
+    #[test]
+    fn default_worktree_path_under_app_support() {
+        let path = default_worktree_path(
+            Path::new("/AS"),
+            Path::new("/code/api"),
+            &name("rate-limit"),
+        );
+
+        let rest = path.strip_prefix("/AS/worktrees").unwrap();
+        let parts: Vec<_> = rest.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(parts.len(), 2, "{path:?}");
+        assert_eq!(parts[1], "rate-limit");
+        let hash = parts[0].strip_prefix("api-").unwrap();
+        assert_eq!(hash.len(), 6, "{hash}");
+        assert!(
+            hash.chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{hash}"
+        );
+    }
+
+    #[test]
+    fn same_dir_name_different_repos_get_different_paths() {
+        let app_support = Path::new("/AS");
+        let patch = name("x");
+
+        let a = default_worktree_path(app_support, Path::new("/a/api"), &patch);
+        let b = default_worktree_path(app_support, Path::new("/b/api"), &patch);
+        let a_again = default_worktree_path(app_support, Path::new("/a/api"), &patch);
+
+        assert_ne!(a, b);
+        assert_eq!(a, a_again);
+    }
+}

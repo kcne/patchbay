@@ -406,6 +406,10 @@ name = "pb-git"
 version = "0.0.0"
 dependencies = [
  "pb-core",
+ "pb-git",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
