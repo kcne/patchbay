@@ -2,7 +2,7 @@
 //! `StartPatch` along the edges its runs' outcomes pick, until it halts or completes.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use thiserror::Error;
@@ -330,106 +330,28 @@ impl Decider for Patch {
                 branch,
                 autonomy,
                 now,
-            } => {
-                if state.started.is_some() {
-                    return Err(PatchError::AlreadyStarted);
-                }
-                // Checked now, so no worktree is created for a patch that can't run.
-                let start = &workflow.workflow().start;
-                let kind = workflow
-                    .workflow()
-                    .step(start)
-                    .ok_or_else(|| PatchError::UnknownStep(start.clone()))?
-                    .kind();
-                if !can_enter(kind) {
-                    return Err(PatchError::UnsupportedStep(kind));
-                }
-                Ok(vec![
-                    PatchEvent::PatchCreated {
-                        patch: *patch,
-                        workflow: Box::new(workflow.clone()),
-                        workflow_fingerprint: workflow.workflow().fingerprint(),
-                        brief: brief.clone(),
-                        branch: branch.clone(),
-                        autonomy: *autonomy,
-                        at: *now,
-                    },
-                    PatchEvent::WorktreeRequested {
-                        branch: branch.clone(),
-                        at: *now,
-                    },
-                ])
-            }
+            } => state.start(*patch, workflow, brief, branch, *autonomy, *now),
             PatchCommand::WorktreeCreated {
                 path,
                 branch,
                 ask,
                 now,
-            } => {
-                let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
-                if started.phase != Phase::AwaitingWorktree {
-                    return Err(PatchError::WorktreeAlreadyReady);
-                }
-                let mut events = vec![PatchEvent::WorktreeReady {
-                    path: path.clone(),
-                    branch: branch.clone(),
-                    at: *now,
-                }];
-                let start = started.workflow.workflow().start.clone();
-                events.extend(started.enter(start, *ask, *now)?);
-                Ok(events)
-            }
+            } => state.live()?.create_worktree(path, branch, *ask, *now),
             PatchCommand::TerminalStarted { terminal, now } => {
-                let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
-                let Phase::AwaitingTerminal { step, run } = &started.phase else {
-                    return Err(PatchError::NoTerminalRequested);
-                };
-                Ok(vec![PatchEvent::RunStarted {
-                    terminal: *terminal,
-                    step: step.clone(),
-                    run: *run,
-                    at: *now,
-                }])
+                state.live()?.start_terminal(*terminal, *now)
             }
             PatchCommand::RunFinished {
                 terminal,
                 outcome,
                 ask,
                 now,
-            } => {
-                let started = state.running()?;
-                match &started.phase {
-                    Phase::Running {
-                        step,
-                        run,
-                        terminal: current,
-                    } if current == terminal => {
-                        started.finish(step.clone(), *run, outcome, *ask, *now)
-                    }
-                    Phase::Running { .. } => Err(PatchError::WrongTerminal(*terminal)),
-                    Phase::AwaitingReview { .. } => Err(PatchError::AwaitingReview),
-                    _ => Err(PatchError::NoRunInProgress),
-                }
-            }
+            } => state.live()?.finish_run(*terminal, outcome, *ask, *now),
             PatchCommand::HumanAnswered {
                 ask,
                 outcome,
                 next_ask,
                 now,
-            } => {
-                let started = state.running()?;
-                match &started.phase {
-                    Phase::AwaitingReview {
-                        step,
-                        run,
-                        ask: open,
-                    } if open == ask => {
-                        started.finish(step.clone(), *run, outcome, *next_ask, *now)
-                    }
-                    Phase::AwaitingReview { .. } => Err(PatchError::UnknownAsk(*ask)),
-                    _ => Err(PatchError::NotAReview),
-                }
-            }
+            } => state.live()?.answer(*ask, outcome, *next_ask, *now),
         }
     }
 
@@ -467,8 +389,49 @@ impl PatchState {
         Some(status)
     }
 
-    /// The started patch, while it still takes runs.
-    fn running(&self) -> Result<&Started, PatchError> {
+    /// Starts the patch: pins its workflow and requests its worktree.
+    fn start(
+        &self,
+        patch: PatchId,
+        workflow: &ValidWorkflow,
+        brief: &Brief,
+        branch: &Branch,
+        autonomy: Autonomy,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if self.started.is_some() {
+            return Err(PatchError::AlreadyStarted);
+        }
+        // Checked now, so no worktree is created for a patch that can't run.
+        let start = &workflow.workflow().start;
+        let kind = workflow
+            .workflow()
+            .step(start)
+            .ok_or_else(|| PatchError::UnknownStep(start.clone()))?
+            .kind();
+        if !can_enter(kind) {
+            return Err(PatchError::UnsupportedStep(kind));
+        }
+        Ok(vec![
+            PatchEvent::PatchCreated {
+                patch,
+                workflow: Box::new(workflow.clone()),
+                workflow_fingerprint: workflow.workflow().fingerprint(),
+                brief: brief.clone(),
+                branch: branch.clone(),
+                autonomy,
+                at: now,
+            },
+            PatchEvent::WorktreeRequested {
+                branch: branch.clone(),
+                at: now,
+            },
+        ])
+    }
+
+    /// The started patch, while it still takes commands: checked before any
+    /// other, so an ended patch reports why it ended.
+    fn live(&self) -> Result<&Started, PatchError> {
         let started = self.started.as_ref().ok_or(PatchError::NotStarted)?;
         match started.phase {
             Phase::Halted { .. } => Err(PatchError::Halted),
@@ -479,6 +442,83 @@ impl PatchState {
 }
 
 impl Started {
+    /// The worktree is ready: enters the start step.
+    fn create_worktree(
+        &self,
+        path: &Path,
+        branch: &Branch,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if self.phase != Phase::AwaitingWorktree {
+            return Err(PatchError::WorktreeAlreadyReady);
+        }
+        let mut events = vec![PatchEvent::WorktreeReady {
+            path: path.to_path_buf(),
+            branch: branch.clone(),
+            at: now,
+        }];
+        let start = self.workflow.workflow().start.clone();
+        events.extend(self.enter(start, ask, now)?);
+        Ok(events)
+    }
+
+    /// The requested terminal started: its run is in progress.
+    fn start_terminal(
+        &self,
+        terminal: TerminalId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        match &self.phase {
+            Phase::AwaitingTerminal { step, run } => Ok(vec![PatchEvent::RunStarted {
+                terminal,
+                step: step.clone(),
+                run: *run,
+                at: now,
+            }]),
+            _ => Err(PatchError::NoTerminalRequested),
+        }
+    }
+
+    /// The current run's terminal finished with `outcome`: routes on it.
+    fn finish_run(
+        &self,
+        terminal: TerminalId,
+        outcome: &Outcome,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        match &self.phase {
+            Phase::Running {
+                step,
+                run,
+                terminal: current,
+            } if *current == terminal => self.finish(step.clone(), *run, outcome, ask, now),
+            Phase::Running { .. } => Err(PatchError::WrongTerminal(terminal)),
+            Phase::AwaitingReview { .. } => Err(PatchError::AwaitingReview),
+            _ => Err(PatchError::NoRunInProgress),
+        }
+    }
+
+    /// A person answered the open review ask with `outcome`: routes on it.
+    fn answer(
+        &self,
+        ask: AskId,
+        outcome: &Outcome,
+        next_ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        match &self.phase {
+            Phase::AwaitingReview {
+                step,
+                run,
+                ask: open,
+            } if *open == ask => self.finish(step.clone(), *run, outcome, next_ask, now),
+            Phase::AwaitingReview { .. } => Err(PatchError::UnknownAsk(ask)),
+            _ => Err(PatchError::NotAReview),
+        }
+    }
+
     /// The step the patch is in and its run.
     #[cfg(test)]
     fn current(&self) -> Option<(StepId, RunNumber)> {
