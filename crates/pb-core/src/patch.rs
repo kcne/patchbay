@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, PatchId, RunNumber, StepId, StepKind,
-    TerminalId, ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, PatchId, RunNumber, Step, StepId,
+    StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
 #[cfg(test)]
@@ -36,6 +36,21 @@ struct Started {
     current: Option<(StepId, RunNumber)>,
     /// The current run's terminal was requested and hasn't started yet.
     awaiting_terminal: bool,
+    /// The current run's terminal, from when it starts until the run finishes.
+    terminal: Option<TerminalId>,
+    /// The current review step's open ask, until a person answers it.
+    review_ask: Option<AskId>,
+    /// How many times the patch took each edge; loop caps count these.
+    edge_takes: BTreeMap<EdgeId, u32>,
+    /// Set once the patch halts or completes.
+    ended: Option<End>,
+}
+
+/// How a patch stopped taking runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Halted,
+    Completed,
 }
 
 /// What the daemon asks the Patch decider to do.
@@ -165,11 +180,11 @@ impl PatchEvent {
             Self::TerminalRequested { .. } => "TerminalRequested",
             Self::AskRaised { .. } => "AskRaised",
             Self::RunStarted { .. } => "RunStarted",
-            Self::RunFinished { .. }
-            | Self::EdgeTaken { .. }
-            | Self::LoopCapReached { .. }
-            | Self::PatchHalted { .. }
-            | Self::PatchCompleted { .. } => todo!(),
+            Self::RunFinished { .. } => "RunFinished",
+            Self::EdgeTaken { .. } => "EdgeTaken",
+            Self::LoopCapReached { .. } => "LoopCapReached",
+            Self::PatchHalted { .. } => "PatchHalted",
+            Self::PatchCompleted { .. } => "PatchCompleted",
         }
     }
 
@@ -187,12 +202,12 @@ impl PatchEvent {
             | Self::StepEntered { at, .. }
             | Self::TerminalRequested { at, .. }
             | Self::AskRaised { at, .. }
-            | Self::RunStarted { at, .. } => *at,
-            Self::RunFinished { .. }
-            | Self::EdgeTaken { .. }
-            | Self::LoopCapReached { .. }
-            | Self::PatchHalted { .. }
-            | Self::PatchCompleted { .. } => todo!(),
+            | Self::RunStarted { at, .. }
+            | Self::RunFinished { at, .. }
+            | Self::EdgeTaken { at, .. }
+            | Self::LoopCapReached { at, .. }
+            | Self::PatchHalted { at }
+            | Self::PatchCompleted { at } => *at,
         }
     }
 }
@@ -378,6 +393,10 @@ impl Decider for Patch {
                 runs: BTreeMap::new(),
                 current: None,
                 awaiting_terminal: false,
+                terminal: None,
+                review_ask: None,
+                edge_takes: BTreeMap::new(),
+                ended: None,
             });
         } else if let Some(started) = state.started.as_mut() {
             started.evolve(event);
@@ -427,12 +446,23 @@ impl Started {
                 kind: AskKind::Review,
                 step: step.clone(),
                 run,
-                text: String::new(),
+                text: self.review_text(&step),
                 at: now,
             },
             _ => return Err(PatchError::UnsupportedStep(kind)),
         };
         Ok(vec![PatchEvent::StepEntered { step, run, at: now }, effect])
+    }
+
+    /// What a review step's ask says: its prompt, else `Review <step>`.
+    fn review_text(&self, step: &StepId) -> String {
+        match self.workflow.workflow().step(step) {
+            Some(Step::Review(review)) => review
+                .prompt
+                .clone()
+                .unwrap_or_else(|| format!("Review {step}")),
+            _ => format!("Review {step}"),
+        }
     }
 
     fn evolve(&mut self, event: &PatchEvent) {
@@ -444,7 +474,24 @@ impl Started {
                 self.awaiting_terminal = false;
             }
             PatchEvent::TerminalRequested { .. } => self.awaiting_terminal = true,
-            PatchEvent::RunStarted { .. } => self.awaiting_terminal = false,
+            PatchEvent::AskRaised {
+                ask,
+                kind: AskKind::Review,
+                ..
+            } => self.review_ask = Some(*ask),
+            PatchEvent::RunStarted { terminal, .. } => {
+                self.awaiting_terminal = false;
+                self.terminal = Some(*terminal);
+            }
+            PatchEvent::RunFinished { .. } => {
+                self.terminal = None;
+                self.review_ask = None;
+            }
+            PatchEvent::EdgeTaken { edge, .. } => {
+                *self.edge_takes.entry(*edge).or_insert(0) += 1;
+            }
+            PatchEvent::PatchHalted { .. } => self.ended = Some(End::Halted),
+            PatchEvent::PatchCompleted { .. } => self.ended = Some(End::Completed),
             _ => {}
         }
     }
