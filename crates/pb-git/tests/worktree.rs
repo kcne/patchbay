@@ -694,3 +694,145 @@ fn qa4_retry_after_a_failing_hook_is_fixed_succeeds() {
         "pb/x"
     );
 }
+
+#[test]
+fn qa5_racing_creates_of_one_branch_leave_no_loser_folders() {
+    // Each loser claimed its own `at`; its rollback must remove that empty folder.
+    for _ in 0..10 {
+        let (_tmp, repo) = repo_with_one_commit().unwrap();
+        let parent = repo.parent().unwrap().to_path_buf();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let repo = repo.clone();
+                    let at = parent.join(format!("wt{i}"));
+                    s.spawn(move || GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (i, result) in results.iter().enumerate() {
+            let at = parent.join(format!("wt{i}"));
+            assert_eq!(result.is_ok(), at.exists(), "wt{i}: {results:?}");
+        }
+    }
+}
+
+#[test]
+fn qa5_empty_folder_at_path_is_path_exists_and_kept() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    fs::create_dir(&at).unwrap();
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap_err();
+
+    assert!(
+        matches!(&err, GitError::PathExists { path } if path == &at),
+        "{err:?}"
+    );
+    assert!(at.is_dir(), "the caller's empty folder was removed");
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa5_existing_branch_does_not_claim_the_path() {
+    // BranchExists is checked before the claim, so the folder is never made.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["branch", "pb/x"]).unwrap();
+    let at = repo.parent().unwrap().join("missing/parents/wt");
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::BranchExists { .. }), "{err:?}");
+    assert!(!repo.parent().unwrap().join("missing").exists());
+}
+
+#[test]
+fn qa5_file_in_place_of_a_grandparent_folder_is_worktree_folder_error() {
+    // `at` itself does not exist; a file blocks one of its parents further up.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let blocker = repo.parent().unwrap().join("worktrees");
+    fs::write(&blocker, "not a folder").unwrap();
+    let at = blocker.join("api-abc123/wt");
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap_err();
+
+    assert!(
+        matches!(&err, GitError::WorktreeFolder { path, .. } if path == &at),
+        "{err:?}"
+    );
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    assert_eq!(fs::read_to_string(&blocker).unwrap(), "not a folder");
+}
+
+#[test]
+#[ignore = "qa: a file in place of at's parent is reported as PathExists of at, not WorktreeFolder"]
+fn qa5_file_in_place_of_the_parent_folder_is_worktree_folder_error() {
+    // `at` does not exist; its direct parent is a file. `create_dir_all(parent)` fails with
+    // AlreadyExists, which `claim` reads as "`at` already exists".
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let blocker = repo.parent().unwrap().join("api-abc123");
+    fs::write(&blocker, "not a folder").unwrap();
+    let at = blocker.join("wt");
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap_err();
+
+    assert!(
+        matches!(&err, GitError::WorktreeFolder { path, .. } if path == &at),
+        "{err:?}"
+    );
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    assert_eq!(fs::read_to_string(&blocker).unwrap(), "not a folder");
+}
+
+#[test]
+fn qa5_read_only_parent_is_worktree_folder_error() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let parent = repo.parent().unwrap().join("locked");
+    fs::create_dir(&parent).unwrap();
+    let mut perms = fs::metadata(&parent).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+    fs::set_permissions(&parent, perms.clone()).unwrap();
+    let at = parent.join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&parent, perms).unwrap();
+    assert!(
+        matches!(&result, Err(GitError::WorktreeFolder { path, .. }) if path == &at),
+        "{result:?}"
+    );
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa5_at_inside_the_repo_rolls_back_without_touching_the_repo() {
+    // `checked_out_on` runs `git -C <at>`; an empty claimed `at` inside the repo resolves to
+    // the repo itself, whose HEAD is not the new branch, so only the empty folder goes.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.join("nested/wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/a..b"), &at);
+
+    assert!(
+        matches!(&result, Err(GitError::Failed { .. })),
+        "{result:?}"
+    );
+    assert!(!at.exists());
+    assert_eq!(
+        git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "main"
+    );
+    let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
