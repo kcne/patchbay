@@ -163,7 +163,8 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
         permission_mode: std::env::var("SHIP_PERMISSION_MODE").unwrap_or_else(|_| "auto".into()),
         reports: Vec::new(),
     };
-    let outcome = ship::ship(&mut runner, from);
+    let rounds = ship::Rounds::new(worktree.join(".work/rounds"));
+    let outcome = ship::ship(&mut runner, from, &rounds);
     print!("{}", ship::summary(&runner.reports));
     match outcome? {
         Outcome::PrOpened { pr_url, summary } => {
@@ -180,13 +181,32 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
         }
         Outcome::RecheckLimit => {
             println!(
-                "resolve still asks for another review after {} rounds. Read {}/.work/ and resume with: just ship-stages {issue} qa",
+                "resolve still asks for another review after {} rounds. {}",
                 ship::RECHECK_ROUNDS,
-                worktree.display()
+                rounds_advice(&worktree)
+            );
+            Ok(ExitCode::FAILURE)
+        }
+        Outcome::RoundsSpent => {
+            println!(
+                "All {} review rounds are spent. {}",
+                ship::RECHECK_ROUNDS,
+                rounds_advice(&worktree)
             );
             Ok(ExitCode::FAILURE)
         }
     }
+}
+
+/// What to do when the review rounds run out: a person takes over, or grants more.
+fn rounds_advice(worktree: &Path) -> String {
+    let work = worktree.join(".work");
+    format!(
+        "Read {}/, then fix it by hand, or delete {} for {} more rounds.",
+        work.display(),
+        work.join("rounds").display(),
+        ship::RECHECK_ROUNDS
+    )
 }
 
 /// Moves a branch that has no commits of its own and no upstream up to
@@ -294,6 +314,7 @@ impl StageRunner for ClaudeStage {
             status: finished.result.status,
             cost_usd: finished.cost_usd,
             duration_ms: finished.duration_ms,
+            tokens: finished.tokens,
         });
         Ok(finished.result)
     }
