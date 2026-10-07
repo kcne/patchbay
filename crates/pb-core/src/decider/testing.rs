@@ -378,10 +378,18 @@ mod tests {
     fn then_and_then_err_panics_point_at_the_calling_test() {
         use std::sync::{Arc, Mutex};
 
+        // The panic hook is process-wide and other tests panic on purpose in
+        // parallel threads: record only this thread, pass the rest through.
         let lines = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&lines);
-        let previous = std::panic::take_hook();
+        let this_thread = std::thread::current().id();
+        let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            Arc::from(std::panic::take_hook());
+        let forward = Arc::clone(&previous);
         std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() != this_thread {
+                return forward(info);
+            }
             if let Some(location) = info.location() {
                 seen.lock()
                     .unwrap()
@@ -396,7 +404,7 @@ mod tests {
         let then_err_line = line!() + 1;
         let _ = catch_unwind(AssertUnwindSafe(|| when.then_err(Error::TooBig)));
 
-        std::panic::set_hook(previous);
+        std::panic::set_hook(Box::new(move |info| previous(info)));
         let lines = lines.lock().unwrap().clone();
         assert_eq!(
             lines,
