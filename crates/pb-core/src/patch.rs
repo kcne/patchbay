@@ -12,8 +12,11 @@ use crate::{
     Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
+mod json;
 #[cfg(test)]
 mod tests;
+
+pub use json::EventReadError;
 
 /// The Patch aggregate (D11): routes one brief through its workflow.
 pub struct Patch;
