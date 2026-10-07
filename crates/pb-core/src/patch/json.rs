@@ -10,7 +10,7 @@ use thiserror::Error;
 use super::{Branch, Brief, PatchEvent, TerminalKind};
 use crate::{
     AskId, AskKind, Autonomy, Diagnostic, EdgeId, Outcome, PatchId, RunNumber, StepId, TerminalId,
-    Workflow, WorkflowFingerprint,
+    ValidWorkflow, Workflow, WorkflowFingerprint,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -366,7 +366,7 @@ impl StoredEvent {
 fn read_workflow(
     workflow: Value,
     stored: &WorkflowFingerprint,
-) -> Result<crate::ValidWorkflow, EventReadError> {
+) -> Result<ValidWorkflow, EventReadError> {
     let workflow = Workflow::from_json(workflow).map_err(|error| {
         malformed(
             Some("PatchCreated".to_string()),
