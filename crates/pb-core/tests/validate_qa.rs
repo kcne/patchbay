@@ -678,3 +678,126 @@ fn valid_workflow_keeps_the_workflow_unchanged() {
     assert_eq!(valid.workflow(), &workflow);
     assert_eq!(valid.workflow().fingerprint(), workflow.fingerprint());
 }
+
+#[test]
+fn nested_parts_inner_merge_without_of_leaves_outer_unclosed() {
+    // p1 → p2 → m: m's nearest parts fan-out is p2; p1 needs its own merge.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        merge("m", None),
+        edge("p1", "p2"),
+        edge("p2", "m"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::FanoutNotClosed),
+        vec![Some("p1".to_string())]
+    );
+}
+
+#[test]
+#[ignore = "qa: the outer merge without `of` in p1 → p2 → m2 → m1 closes nothing"]
+fn nested_parts_each_closed_by_its_own_merge_without_of() {
+    // p1 → p2 → m2 → m1: m2 closes p2, and m1 is p1's own merge. Every path
+    // from p1 to m1 enters p2 and m2, so p1 is never "nearest" to m1.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        merge("m2", None),
+        merge("m1", None),
+        edge("p1", "p2"),
+        edge("p2", "m2"),
+        edge("m2", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn nested_parts_outer_merge_with_of_is_valid() {
+    // The way out of the case above: name the outer fan-out.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        merge("m2", None),
+        merge("m1", Some("p1")),
+        edge("p1", "p2"),
+        edge("p2", "m2"),
+        edge("m2", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn takes_between_parts_and_merge_does_not_hide_the_parts() {
+    // Only parts fan-outs and merges stop the nearest search; a takes
+    // fan-out and its pick on the way do not.
+    let text = [
+        header("p"),
+        fanout("p", "parts"),
+        fanout("t", "takes"),
+        pick("k", "t"),
+        merge("m", None),
+        edge("p", "t"),
+        edge("t", "k"),
+        edge("k", "m"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn merge_without_of_in_a_capped_loop_closes_its_parts() {
+    // p → m, and m loops back to p on fail. m still has p as its only
+    // nearest parts fan-out.
+    let text = [
+        header("p"),
+        fanout("p", "parts"),
+        merge("m", None),
+        agent("done"),
+        edge("p", "m"),
+        edge_capped("m", "p", "fail"),
+        edge("m", "done"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert_eq!(valid.loop_edges(), &[EdgeId::new(1)]);
+}
+
+#[test]
+fn sequential_parts_with_a_shortcut_to_the_second_merge_is_ambiguous() {
+    // p1 → m1 → p2 → m2, plus p1 → m2 on fail: m2 now has two nearest parts
+    // fan-outs, so it closes neither and p2 is left open (p1 has m1).
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        merge("m1", None),
+        fanout("p2", "parts"),
+        merge("m2", None),
+        edge("p1", "m1"),
+        edge_on("p1", "m2", "fail"),
+        edge("m1", "p2"),
+        edge("p2", "m2"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::FanoutNotClosed),
+        vec![Some("p2".to_string())]
+    );
+}
