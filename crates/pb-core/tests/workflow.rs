@@ -489,3 +489,144 @@ fn every_field_changes_fingerprint() {
 
     assert!(unchanged.is_empty(), "fingerprint ignores {unchanged:?}");
 }
+
+// qa: fingerprints computed with origin/main's hand-built canonical JSON, for
+// shapes where serde might write something different from it.
+const SHAPES: [(&str, &str); 8] = [
+    (
+        "minimal",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n",
+    ),
+    (
+        "empty handoff",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nhandoff = {}\n",
+    ),
+    (
+        "empty required",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nhandoff.required = []\n",
+    ),
+    (
+        "empty devices",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ndevices = {}\n",
+    ),
+    (
+        "empty permissions",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ndevices.permissions = {}\n",
+    ),
+    (
+        "empty lanes",
+        "name = \"M\"\nstart = \"f\"\n\n[[step]]\nid = \"f\"\nkind = \"fanout\"\nmode = \"takes\"\nlanes = []\n",
+    ),
+    (
+        "escaped text",
+        "name = \"Ünï \\\"q\\\" \\\\ </> \\u0001\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nprompt = \"line\\nnext\\ttab é 😀 \\u007f\"\n",
+    ),
+    (
+        "big numbers",
+        "name = \"M\"\nstart = \"f\"\n\n[[step]]\nid = \"f\"\nkind = \"fanout\"\nmode = \"takes\"\ncount = 4294967295\n\n[[step]]\nid = \"r\"\nkind = \"review\"\n\n[[edge]]\nfrom = \"r\"\nto = \"f\"\non = \"changes\"\nloop_cap = 0\n",
+    ),
+];
+
+const SHAPE_FINGERPRINTS_ON_MAIN: [&str; 8] = [
+    "51280ab84ff0b72222e67332fc1168a432f815c254ef606c1884b44b721d434d",
+    "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
+    "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
+    "e18028c975752f8b5db7fc2ce208226fb0a0f3a0054d4c512be7f9851f2f1f69",
+    "68bde64bf55c0c5d45765b1748de1db5d42aea1bbf37ddbb47b18fe55eeaaece",
+    "35074d1cada4654b4879189f8e8c8e7f1e3c3b30d436b6bee89324bfcd12ea23",
+    "341cead818e4b0807e6148d2708de552ca6b97a0f578c9dd0c1753a006a23225",
+    "1fd00258f6d5c6749e7ee557eb05fe708477153f70000907c361166f7a8e1e2a",
+];
+
+#[test]
+fn edge_shape_fingerprints_match_main() {
+    let changed: Vec<&str> = SHAPES
+        .iter()
+        .zip(SHAPE_FINGERPRINTS_ON_MAIN)
+        .filter(|((_, text), pinned)| fingerprint(text).as_str() != *pinned)
+        .map(|((name, _), _)| *name)
+        .collect();
+
+    assert!(changed.is_empty(), "fingerprint changed for {changed:?}");
+}
+
+#[test]
+fn every_field_fingerprint_matches_main() {
+    assert_eq!(
+        fingerprint(EVERY_FIELD).as_str(),
+        "bbdda7b71c486bd3c416afdd0f879cad3cedd5d3ab1c3d8cb05499ad1e565293"
+    );
+}
+
+#[test]
+fn empty_lanes_keep_fingerprint() {
+    let absent = fingerprint(&SHAPES[5].1.replace("lanes = []\n", ""));
+
+    assert_eq!(fingerprint(SHAPES[5].1), absent);
+}
+
+#[test]
+fn empty_handoff_changes_fingerprint() {
+    assert_ne!(fingerprint(SHAPES[0].1), fingerprint(SHAPES[1].1));
+    assert_eq!(fingerprint(SHAPES[1].1), fingerprint(SHAPES[2].1));
+}
+
+#[test]
+fn written_workflow_keeps_fingerprint() {
+    let texts = SHAPES
+        .iter()
+        .map(|(_, text)| *text)
+        .chain([EVERY_FIELD, FEATURE, FANOUT]);
+
+    for text in texts {
+        let workflow = parse(text);
+
+        assert_eq!(
+            roundtrip(&workflow).fingerprint(),
+            workflow.fingerprint(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn key_order_keeps_fingerprint() {
+    let reordered = replace_once(
+        EVERY_FIELD,
+        "id = \"plan\"\nkind = \"agent\"\nlabel = \"Plan\"\nharness = \"claude-code\"\nmodel = \"opus\"",
+        "model = \"opus\"\nharness = \"claude-code\"\nlabel = \"Plan\"\nkind = \"agent\"\nid = \"plan\"",
+    );
+    let reordered = replace_once(
+        &reordered,
+        "from = \"review\"\nto = \"plan\"\non = \"changes\"\nloop_cap = 2",
+        "loop_cap = 2\non = \"changes\"\nto = \"plan\"\nfrom = \"review\"",
+    );
+
+    assert_eq!(fingerprint(&reordered), fingerprint(EVERY_FIELD));
+}
+
+#[test]
+fn step_order_changes_fingerprint() {
+    let swapped = replace_once(
+        FANOUT,
+        "[[step]]\nid = \"plan\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n",
+        "",
+    ) + "\n[[step]]\nid = \"plan\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
+
+    assert_ne!(fingerprint(&swapped), fingerprint(FANOUT));
+}
+
+#[test]
+fn fingerprint_is_lowercase_hex() {
+    for text in SHAPES.iter().map(|(_, text)| *text).chain([EVERY_FIELD]) {
+        let fingerprint = fingerprint(text);
+
+        assert_eq!(fingerprint.as_str().len(), 64);
+        assert!(
+            fingerprint
+                .as_str()
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        );
+    }
+}
