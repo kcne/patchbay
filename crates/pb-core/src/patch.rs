@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, PatchId, RunNumber, StepId, StepKind, TerminalId,
-    ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, PatchId, RunNumber, StepId, StepKind,
+    TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
 #[cfg(test)]
@@ -63,6 +63,21 @@ pub enum PatchCommand {
         terminal: TerminalId,
         now: Timestamp,
     },
+    /// The run's terminal finished with `outcome`; `ask` is used if routing raises an ask.
+    RunFinished {
+        terminal: TerminalId,
+        outcome: Outcome,
+        ask: AskId,
+        now: Timestamp,
+    },
+    /// A person answered the open review ask with `outcome`; `next_ask` is
+    /// used if routing raises an ask.
+    HumanAnswered {
+        ask: AskId,
+        outcome: Outcome,
+        next_ask: AskId,
+        now: Timestamp,
+    },
 }
 
 /// What happened to a patch; the log of these is the patch (D8).
@@ -107,6 +122,8 @@ pub enum PatchEvent {
         kind: AskKind,
         step: StepId,
         run: RunNumber,
+        /// What the person is asked.
+        text: String,
         at: Timestamp,
     },
     /// The run's terminal started.
@@ -116,6 +133,25 @@ pub enum PatchEvent {
         run: RunNumber,
         at: Timestamp,
     },
+    /// The run ended with `outcome`.
+    RunFinished {
+        step: StepId,
+        run: RunNumber,
+        outcome: Outcome,
+        at: Timestamp,
+    },
+    /// The patch followed `edge` because the run ended with `outcome`.
+    EdgeTaken {
+        edge: EdgeId,
+        outcome: Outcome,
+        at: Timestamp,
+    },
+    /// Taking `edge` again would pass its loop cap.
+    LoopCapReached { edge: EdgeId, at: Timestamp },
+    /// Patchbay halted the patch; a halted ask says why.
+    PatchHalted { at: Timestamp },
+    /// The patch reached a step with no edges out and ended on its default outcome.
+    PatchCompleted { at: Timestamp },
 }
 
 impl PatchEvent {
@@ -129,6 +165,11 @@ impl PatchEvent {
             Self::TerminalRequested { .. } => "TerminalRequested",
             Self::AskRaised { .. } => "AskRaised",
             Self::RunStarted { .. } => "RunStarted",
+            Self::RunFinished { .. }
+            | Self::EdgeTaken { .. }
+            | Self::LoopCapReached { .. }
+            | Self::PatchHalted { .. }
+            | Self::PatchCompleted { .. } => todo!(),
         }
     }
 
@@ -147,6 +188,11 @@ impl PatchEvent {
             | Self::TerminalRequested { at, .. }
             | Self::AskRaised { at, .. }
             | Self::RunStarted { at, .. } => *at,
+            Self::RunFinished { .. }
+            | Self::EdgeTaken { .. }
+            | Self::LoopCapReached { .. }
+            | Self::PatchHalted { .. }
+            | Self::PatchCompleted { .. } => todo!(),
         }
     }
 }
@@ -183,6 +229,30 @@ pub enum PatchError {
     /// Patches can't enter this kind of step yet.
     #[error("a {0} step isn't supported yet")]
     UnsupportedStep(StepKind),
+    /// No run of the current step has started, so none can finish.
+    #[error("no run is in progress")]
+    NoRunInProgress,
+    /// The command names another terminal than the current run's.
+    #[error("terminal `{0}` isn't the current run's")]
+    WrongTerminal(TerminalId),
+    /// A review step ends when a person answers its ask, not when a terminal finishes.
+    #[error("the review step waits for a person's answer")]
+    AwaitingReview,
+    /// The patch isn't in a review step, so there is nothing to answer.
+    #[error("the patch isn't in a review step")]
+    NotAReview,
+    /// The patch has no open review ask with this id.
+    #[error("the patch has no open review ask `{0}`")]
+    UnknownAsk(AskId),
+    /// A step of this kind can't end with this outcome.
+    #[error("a {kind} step can't end with `{outcome}`")]
+    OutcomeNotForKind { kind: StepKind, outcome: Outcome },
+    /// The patch halted; it takes no more runs until a person answers.
+    #[error("the patch has halted")]
+    Halted,
+    /// The patch completed.
+    #[error("the patch has completed")]
+    Completed,
 }
 
 /// The issue or note a patch carries out.
@@ -295,6 +365,8 @@ impl Decider for Patch {
                     at: *now,
                 }])
             }
+            PatchCommand::RunFinished { .. } => todo!(),
+            PatchCommand::HumanAnswered { .. } => todo!(),
         }
     }
 
@@ -355,6 +427,7 @@ impl Started {
                 kind: AskKind::Review,
                 step: step.clone(),
                 run,
+                text: String::new(),
                 at: now,
             },
             _ => return Err(PatchError::UnsupportedStep(kind)),

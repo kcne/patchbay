@@ -1,4 +1,4 @@
-//! Acceptance tests for starting a patch (#47).
+//! Acceptance tests for starting a patch (#47) and routing it on outcomes (#48).
 
 use std::path::PathBuf;
 
@@ -222,6 +222,7 @@ fn review_step_raises_review_ask() {
             kind: AskKind::Review,
             step: step("look"),
             run: RunNumber::FIRST,
+            text: "Review look".to_string(),
             at: at(1),
         },
     ]);
@@ -310,6 +311,7 @@ fn every_event_is_version_1() {
                 kind: AskKind::Review,
                 step: step("look"),
                 run: RunNumber::FIRST,
+                text: "Review look".to_string(),
                 at: at(1),
             },
             "AskRaised",
@@ -323,6 +325,17 @@ fn every_event_is_version_1() {
             },
             "RunStarted",
         ),
+        (finished("impl", 1, Outcome::Success), "RunFinished"),
+        (taken(0, Outcome::Success), "EdgeTaken"),
+        (
+            PatchEvent::LoopCapReached {
+                edge: EdgeId::new(3),
+                at: at(3),
+            },
+            "LoopCapReached",
+        ),
+        (PatchEvent::PatchHalted { at: at(3) }, "PatchHalted"),
+        (PatchEvent::PatchCompleted { at: at(3) }, "PatchCompleted"),
     ];
 
     for (event, name) in events {
@@ -511,11 +524,23 @@ fn qa_every_event_at_is_its_timestamp() {
                 kind: AskKind::Review,
                 step: step("look"),
                 run: RunNumber::FIRST,
+                text: "Review look".to_string(),
                 at: at(1),
             },
             at(1),
         ),
         (run_started("impl"), at(2)),
+        (finished("impl", 1, Outcome::Success), at(3)),
+        (taken(0, Outcome::Success), at(3)),
+        (
+            PatchEvent::LoopCapReached {
+                edge: EdgeId::new(3),
+                at: at(4),
+            },
+            at(4),
+        ),
+        (PatchEvent::PatchHalted { at: at(5) }, at(5)),
+        (PatchEvent::PatchCompleted { at: at(6) }, at(6)),
     ];
 
     for (event, expected) in events {
@@ -671,4 +696,537 @@ fn qa_review_ask_replayed_rejects_terminal_started() {
         Patch::decide(&state, &terminal_started()),
         Err(PatchError::NoTerminalRequested)
     );
+}
+
+// #48: routing a patch on its runs' outcomes.
+
+/// plan → impl → tc → review → done, with two loops back to impl.
+/// Edges by `EdgeId`: 0 plan→impl, 1 impl→tc, 2 tc→review, 3 tc→impl on fail
+/// (cap 1), 4 review→impl on changes (cap 2), 5 review→done.
+const FEATURE: &str = r#"
+name = "feature"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "review"
+kind = "review"
+prompt = "Check the rate limiter"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "plan"
+to = "impl"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "tc"
+to = "review"
+
+[[edge]]
+from = "tc"
+to = "impl"
+on = "fail"
+loop_cap = 1
+
+[[edge]]
+from = "review"
+to = "impl"
+on = "changes"
+loop_cap = 2
+
+[[edge]]
+from = "review"
+to = "done"
+"#;
+
+/// An agent step leading into a review step with no prompt.
+const IMPL_THEN_LOOK: &str = r#"
+name = "impl-then-look"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "look"
+kind = "review"
+
+[[edge]]
+from = "impl"
+to = "look"
+"#;
+
+fn run(n: u32) -> RunNumber {
+    RunNumber::new(n).unwrap()
+}
+
+fn other_terminal_id() -> TerminalId {
+    TerminalId::from_uuid(Uuid::from_u128(5))
+}
+
+fn next_ask_id() -> AskId {
+    AskId::from_uuid(Uuid::from_u128(4))
+}
+
+/// A patch on `text` whose worktree is ready, followed by `events`.
+fn ready(text: &str, events: impl IntoIterator<Item = Vec<PatchEvent>>) -> Vec<PatchEvent> {
+    let mut history = vec![patch_created(text), worktree_requested(), worktree_ready()];
+    history.extend(events.into_iter().flatten());
+    history
+}
+
+/// Run `n` of a terminal step: entered, terminal requested and started.
+fn ran(id: &str, n: u32, kind: TerminalKind) -> Vec<PatchEvent> {
+    vec![
+        PatchEvent::StepEntered {
+            step: step(id),
+            run: run(n),
+            at: at(1),
+        },
+        PatchEvent::TerminalRequested {
+            step: step(id),
+            run: run(n),
+            kind,
+            at: at(1),
+        },
+        PatchEvent::RunStarted {
+            terminal: terminal_id(),
+            step: step(id),
+            run: run(n),
+            at: at(2),
+        },
+    ]
+}
+
+/// Run `n` of a review step: entered, its review ask raised.
+fn in_review(id: &str, n: u32, text: &str) -> Vec<PatchEvent> {
+    vec![
+        PatchEvent::StepEntered {
+            step: step(id),
+            run: run(n),
+            at: at(1),
+        },
+        PatchEvent::AskRaised {
+            ask: ask_id(),
+            kind: AskKind::Review,
+            step: step(id),
+            run: run(n),
+            text: text.to_string(),
+            at: at(1),
+        },
+    ]
+}
+
+/// The event: run `n` of `id` ended with `outcome`.
+fn finished(id: &str, n: u32, outcome: Outcome) -> PatchEvent {
+    PatchEvent::RunFinished {
+        step: step(id),
+        run: run(n),
+        outcome,
+        at: at(3),
+    }
+}
+
+fn taken(edge: u32, outcome: Outcome) -> PatchEvent {
+    PatchEvent::EdgeTaken {
+        edge: EdgeId::new(edge),
+        outcome,
+        at: at(3),
+    }
+}
+
+/// Run `n` of `id` ended with `outcome` and the patch took `edge`.
+fn routed(id: &str, n: u32, outcome: Outcome, edge: u32) -> Vec<PatchEvent> {
+    vec![finished(id, n, outcome.clone()), taken(edge, outcome)]
+}
+
+/// The command: the run's terminal finished with `outcome`.
+fn run_finished(outcome: Outcome) -> PatchCommand {
+    PatchCommand::RunFinished {
+        terminal: terminal_id(),
+        outcome,
+        ask: ask_id(),
+        now: at(3),
+    }
+}
+
+fn human_answered(outcome: Outcome) -> PatchCommand {
+    PatchCommand::HumanAnswered {
+        ask: ask_id(),
+        outcome,
+        next_ask: next_ask_id(),
+        now: at(3),
+    }
+}
+
+fn entered_at_3(id: &str, n: u32) -> PatchEvent {
+    PatchEvent::StepEntered {
+        step: step(id),
+        run: run(n),
+        at: at(3),
+    }
+}
+
+fn agent_requested_at_3(id: &str, n: u32) -> PatchEvent {
+    PatchEvent::TerminalRequested {
+        step: step(id),
+        run: run(n),
+        kind: TerminalKind::Agent,
+        at: at(3),
+    }
+}
+
+fn halted_ask(ask: AskId, id: &str, n: u32, text: &str) -> PatchEvent {
+    PatchEvent::AskRaised {
+        ask,
+        kind: AskKind::Halted,
+        step: step(id),
+        run: run(n),
+        text: text.to_string(),
+        at: at(3),
+    }
+}
+
+/// impl ran once, tc failed and the patch looped back: impl run 2, then tc run 2.
+fn tc_second_run() -> Vec<PatchEvent> {
+    ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+            routed("tc", 1, Outcome::Fail, 3),
+            ran("impl", 2, TerminalKind::Agent),
+            routed("impl", 2, Outcome::Success, 1),
+            ran("tc", 2, TerminalKind::Shell),
+        ],
+    )
+}
+
+#[test]
+fn success_follows_default_edge() {
+    let history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then([
+        finished("plan", 1, Outcome::Success),
+        taken(0, Outcome::Success),
+        entered_at_3("impl", 1),
+        agent_requested_at_3("impl", 1),
+    ]);
+}
+
+#[test]
+fn fail_follows_fail_edge() {
+    let history = ready(FEATURE, [ran("tc", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 1, Outcome::Fail),
+        taken(3, Outcome::Fail),
+        entered_at_3("impl", 1),
+        agent_requested_at_3("impl", 1),
+    ]);
+}
+
+#[test]
+fn changes_follows_changes_edge() {
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+            routed("tc", 1, Outcome::Success, 2),
+            in_review("review", 1, "Check the rate limiter"),
+        ],
+    );
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Changes));
+
+    when.then([
+        finished("review", 1, Outcome::Changes),
+        taken(4, Outcome::Changes),
+        entered_at_3("impl", 2),
+        agent_requested_at_3("impl", 2),
+    ]);
+}
+
+#[test]
+fn loop_increments_run_number() {
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+        ],
+    );
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 1, Outcome::Fail),
+        taken(3, Outcome::Fail),
+        entered_at_3("impl", 2),
+        agent_requested_at_3("impl", 2),
+    ]);
+}
+
+#[test]
+fn loop_cap_reached_halts_patch() {
+    let when = given::<Patch>(tc_second_run()).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 2, Outcome::Fail),
+        PatchEvent::LoopCapReached {
+            edge: EdgeId::new(3),
+            at: at(3),
+        },
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "tc", 2, "loop cap reached"),
+    ]);
+}
+
+#[test]
+fn no_matching_edge_raises_halted() {
+    let history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("plan", 1, Outcome::Fail),
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "plan", 1, "no route for outcome fail"),
+    ]);
+}
+
+#[test]
+fn final_step_completes_patch() {
+    let history = ready(FEATURE, [ran("done", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then([
+        finished("done", 1, Outcome::Success),
+        PatchEvent::PatchCompleted { at: at(3) },
+    ]);
+}
+
+#[test]
+fn review_approve_with_no_edges_completes_patch() {
+    let history = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Approve));
+
+    when.then([
+        finished("look", 1, Outcome::Approve),
+        PatchEvent::PatchCompleted { at: at(3) },
+    ]);
+}
+
+#[test]
+fn final_step_fail_halts_patch() {
+    let history = ready(FEATURE, [ran("done", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("done", 1, Outcome::Fail),
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "done", 1, "no route for outcome fail"),
+    ]);
+}
+
+#[test]
+fn discard_without_edge_halts_patch() {
+    let history = ready(
+        FEATURE,
+        [in_review("review", 1, "Check the rate limiter")],
+    );
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Discard));
+
+    when.then([
+        finished("review", 1, Outcome::Discard),
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(next_ask_id(), "review", 1, "no route for outcome discard"),
+    ]);
+}
+
+#[test]
+fn entering_review_step_raises_review_ask_with_text() {
+    let history = ready(FEATURE, [ran("tc", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then([
+        finished("tc", 1, Outcome::Success),
+        taken(2, Outcome::Success),
+        entered_at_3("review", 1),
+        PatchEvent::AskRaised {
+            ask: ask_id(),
+            kind: AskKind::Review,
+            step: step("review"),
+            run: RunNumber::FIRST,
+            text: "Check the rate limiter".to_string(),
+            at: at(3),
+        },
+    ]);
+}
+
+#[test]
+fn entering_review_step_without_prompt_names_the_step() {
+    let history = ready(IMPL_THEN_LOOK, [ran("impl", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then([
+        finished("impl", 1, Outcome::Success),
+        taken(0, Outcome::Success),
+        entered_at_3("look", 1),
+        PatchEvent::AskRaised {
+            ask: ask_id(),
+            kind: AskKind::Review,
+            step: step("look"),
+            run: RunNumber::FIRST,
+            text: "Review look".to_string(),
+            at: at(3),
+        },
+    ]);
+}
+
+#[test]
+fn run_finished_for_wrong_terminal_is_error() {
+    let history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(PatchCommand::RunFinished {
+        terminal: other_terminal_id(),
+        outcome: Outcome::Success,
+        ask: ask_id(),
+        now: at(3),
+    });
+
+    when.then_err(PatchError::WrongTerminal(other_terminal_id()));
+}
+
+#[test]
+fn run_finished_before_run_started_is_error() {
+    let history = ready(
+        FEATURE,
+        [vec![
+            step_entered("plan"),
+            terminal_requested("plan", TerminalKind::Agent),
+        ]],
+    );
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then_err(PatchError::NoRunInProgress);
+}
+
+#[test]
+fn run_finished_on_review_step_is_error() {
+    let history = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Approve));
+
+    when.then_err(PatchError::AwaitingReview);
+}
+
+#[test]
+fn human_answered_wrong_ask_is_error() {
+    let history = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    let when = given::<Patch>(history).when(PatchCommand::HumanAnswered {
+        ask: next_ask_id(),
+        outcome: Outcome::Approve,
+        next_ask: next_ask_id(),
+        now: at(3),
+    });
+
+    when.then_err(PatchError::UnknownAsk(next_ask_id()));
+}
+
+#[test]
+fn human_answered_on_agent_step_is_error() {
+    let history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Approve));
+
+    when.then_err(PatchError::NotAReview);
+}
+
+#[test]
+fn outcome_not_for_kind_is_error() {
+    let history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Approve));
+
+    when.then_err(PatchError::OutcomeNotForKind {
+        kind: StepKind::Agent,
+        outcome: Outcome::Approve,
+    });
+}
+
+#[test]
+fn command_after_halt_is_error() {
+    let mut history = tc_second_run();
+    history.extend([
+        finished("tc", 2, Outcome::Fail),
+        PatchEvent::LoopCapReached {
+            edge: EdgeId::new(3),
+            at: at(3),
+        },
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "tc", 2, "loop cap reached"),
+    ]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then_err(PatchError::Halted);
+}
+
+#[test]
+fn command_after_completed_is_error() {
+    let history = ready(
+        REVIEW,
+        [
+            in_review("look", 1, "Review look"),
+            vec![
+                finished("look", 1, Outcome::Approve),
+                PatchEvent::PatchCompleted { at: at(3) },
+            ],
+        ],
+    );
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Approve));
+
+    when.then_err(PatchError::Completed);
 }
