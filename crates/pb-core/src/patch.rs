@@ -1,6 +1,7 @@
 //! The Patch decider (D11): routes one brief through its workflow, from
 //! `StartPatch` to the start step's first run.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -28,6 +29,9 @@ pub struct PatchState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Started {
     workflow: ValidWorkflow,
+    worktree_ready: bool,
+    /// The latest run of each step entered so far.
+    runs: BTreeMap<StepId, RunNumber>,
 }
 
 /// What the daemon asks the Patch decider to do.
@@ -227,9 +231,26 @@ impl Decider for Patch {
                     },
                 ])
             }
-            PatchCommand::WorktreeCreated { .. } | PatchCommand::TerminalStarted { .. } => {
-                todo!()
+            PatchCommand::WorktreeCreated {
+                path,
+                branch,
+                ask,
+                now,
+            } => {
+                let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
+                if started.worktree_ready {
+                    return Err(PatchError::WorktreeAlreadyReady);
+                }
+                let mut events = vec![PatchEvent::WorktreeReady {
+                    path: path.clone(),
+                    branch: branch.clone(),
+                    at: *now,
+                }];
+                let start = started.workflow.workflow().start.clone();
+                events.extend(started.enter(start, *ask, *now)?);
+                Ok(events)
             }
+            PatchCommand::TerminalStarted { .. } => todo!(),
         }
     }
 
@@ -237,12 +258,73 @@ impl Decider for Patch {
         if let PatchEvent::PatchCreated { workflow, .. } = event {
             state.started = Some(Started {
                 workflow: workflow.clone(),
+                worktree_ready: false,
+                runs: BTreeMap::new(),
             });
+        } else if let Some(started) = state.started.as_mut() {
+            started.evolve(event);
         }
         state
     }
 
     fn initial() -> PatchState {
         PatchState::default()
+    }
+}
+
+impl Started {
+    /// Enters `step` as its next run, then requests what the step needs:
+    /// a terminal, or an ask (with id `ask`) for a review step.
+    fn enter(
+        &self,
+        step: StepId,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let kind = self
+            .workflow
+            .workflow()
+            .step(&step)
+            .ok_or_else(|| PatchError::UnknownStep(step.clone()))?
+            .kind();
+        let run = self
+            .runs
+            .get(&step)
+            .map_or(RunNumber::FIRST, |run| run.next());
+        let effect = match kind {
+            StepKind::Agent | StepKind::Route => PatchEvent::TerminalRequested {
+                step: step.clone(),
+                run,
+                kind: TerminalKind::Agent,
+                at: now,
+            },
+            StepKind::Shell => PatchEvent::TerminalRequested {
+                step: step.clone(),
+                run,
+                kind: TerminalKind::Shell,
+                at: now,
+            },
+            StepKind::Review => PatchEvent::AskRaised {
+                ask,
+                kind: AskKind::Review,
+                step: step.clone(),
+                run,
+                at: now,
+            },
+            StepKind::Fanout | StepKind::Pick | StepKind::Merge => {
+                return Err(PatchError::UnsupportedStep(kind));
+            }
+        };
+        Ok(vec![PatchEvent::StepEntered { step, run, at: now }, effect])
+    }
+
+    fn evolve(&mut self, event: &PatchEvent) {
+        match event {
+            PatchEvent::WorktreeReady { .. } => self.worktree_ready = true,
+            PatchEvent::StepEntered { step, run, .. } => {
+                self.runs.insert(step.clone(), *run);
+            }
+            _ => {}
+        }
     }
 }
