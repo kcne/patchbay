@@ -183,7 +183,7 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
             println!(
                 "resolve still asks for another review after {} rounds. {}",
                 ship::RECHECK_ROUNDS,
-                rounds_advice(&worktree)
+                rounds_advice(issue, &worktree)
             );
             Ok(ExitCode::FAILURE)
         }
@@ -191,18 +191,20 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
             println!(
                 "All {} review rounds are spent. {}",
                 ship::RECHECK_ROUNDS,
-                rounds_advice(&worktree)
+                rounds_advice(issue, &worktree)
             );
             Ok(ExitCode::FAILURE)
         }
     }
 }
 
-/// What to do when the review rounds run out: a person takes over, or grants more.
-fn rounds_advice(worktree: &Path) -> String {
+/// What to do when the review rounds run out: a person takes over and resumes
+/// the last resolve, or grants more rounds.
+fn rounds_advice(issue: u32, worktree: &Path) -> String {
     let work = worktree.join(".work");
     format!(
-        "Read {}/, then fix it by hand, or delete {} for {} more rounds.",
+        "Read {}/, then fix it by hand and run `just ship-stages {issue} resolve` to open the PR, \
+         or delete {} for {} more rounds.",
         work.display(),
         work.join("rounds").display(),
         ship::RECHECK_ROUNDS
@@ -338,4 +340,17 @@ fn path_with_cargo() -> std::ffi::OsString {
         dirs.extend(std::env::split_paths(&path));
     }
     std::env::join_paths(dirs).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_advice_names_the_resolve_resume() {
+        let advice = rounds_advice(136, Path::new("/wt"));
+
+        assert!(advice.contains("just ship-stages 136 resolve"), "{advice}");
+        assert!(advice.contains("/wt/.work/rounds"), "{advice}");
+    }
 }
