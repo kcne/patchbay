@@ -183,22 +183,25 @@ pub const RECHECK_ROUNDS: u32 = 3;
 /// `resolve` reports `recheck`, at most [`RECHECK_ROUNDS`] rounds.
 ///
 /// The rounds count across resumes in `rounds`; starting from `build` is new
-/// work and starts the count again.
+/// work and starts the count again. A round counts once its `resolve` has
+/// returned, so a resume after a crash or a block reruns the same round. With
+/// the rounds spent, a resume from `resolve` still reruns the last round's
+/// `resolve`: it asks for no more review, only for the PR.
 pub fn ship(runner: &mut impl StageRunner, from: Stage, rounds: &Rounds) -> Result<Outcome> {
     if from == Stage::Build {
         rounds.set(0)?;
     }
     let spent = rounds.spent()?;
-    if spent >= RECHECK_ROUNDS {
-        return Ok(Outcome::RoundsSpent);
-    }
+    let first = match spent {
+        RECHECK_ROUNDS if from == Stage::Resolve => RECHECK_ROUNDS,
+        spent if spent >= RECHECK_ROUNDS => return Ok(Outcome::RoundsSpent),
+        spent => spent + 1,
+    };
     let mut pending: Vec<Stage> = Stage::ALL
         .into_iter()
         .skip_while(|&stage| stage != from)
         .collect();
-    for round in spent + 1..=RECHECK_ROUNDS {
-        // Counted when it starts, so a round that crashes still counts.
-        rounds.set(round)?;
+    for round in first..=RECHECK_ROUNDS {
         for stage in pending.clone() {
             let result = runner.run(stage, round)?;
             match (stage, result.status) {
@@ -209,12 +212,14 @@ pub fn ship(runner: &mut impl StageRunner, from: Stage, rounds: &Rounds) -> Resu
                     });
                 }
                 (Stage::Resolve, Status::Done) => {
+                    rounds.set(round)?;
                     return Ok(Outcome::PrOpened {
                         pr_url: result.pr_url,
                         summary: result.summary,
                     });
                 }
                 (Stage::Resolve, Status::Recheck) => {
+                    rounds.set(round)?;
                     pending = match result.recheck {
                         Some(RecheckScope::Inspect) => vec![Stage::Inspect, Stage::Resolve],
                         Some(RecheckScope::Full) | None => {
@@ -265,7 +270,11 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
 /// loaded either, so they are set here, [`DEFAULT_MODEL`] / [`DEFAULT_EFFORT`]
 /// unless overridden. Not `--bare`: that needs an API key.
 pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    let env = |what: &str| setting(&format!("SHIP_{}_{what}", stage.name().to_uppercase()));
+    // A blank value is a shell slip, not a model named "".
+    let env = |what: &str| {
+        setting(&format!("SHIP_{}_{what}", stage.name().to_uppercase()))
+            .filter(|value| !value.trim().is_empty())
+    };
     let model = env("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
     let effort = env("EFFORT").unwrap_or_else(|| DEFAULT_EFFORT.into());
     [
@@ -894,24 +903,49 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_error_still_counts_the_round() {
-        let rounds = rounds_holding("error-counts", 1);
+    fn a_runner_error_leaves_the_round_uncounted() {
+        let rounds = rounds_holding("error-uncounted", 1);
         let mut runner = Scripted::new(&[Done]);
 
         assert!(ship(&mut runner, Stage::Qa, &rounds).is_err());
 
         assert_eq!(runner.ran, [(Stage::Qa, 2), (Stage::Inspect, 2)]);
-        assert_eq!(rounds.spent().unwrap(), 2);
+        assert_eq!(rounds.spent().unwrap(), 1);
     }
 
     #[test]
-    fn a_blocked_stage_leaves_its_round_counted() {
+    fn a_blocked_stage_leaves_its_round_uncounted() {
         let rounds = fresh_rounds();
         let mut runner = Scripted::new(&[Done, Blocked]);
 
         ship(&mut runner, Stage::Build, &rounds).unwrap();
 
-        assert_eq!(rounds.spent().unwrap(), 1);
+        assert_eq!(rounds.spent().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_resume_after_a_block_in_the_last_round_reruns_that_round() {
+        let rounds = rounds_holding("last-round-rerun", RECHECK_ROUNDS - 1);
+        let mut first = Scripted::new(&[Done, Done, Blocked]);
+        ship(&mut first, Stage::Qa, &rounds).unwrap();
+        let mut resumed = Scripted::new(&[Done]);
+
+        let outcome = ship(&mut resumed, Stage::Resolve, &rounds).unwrap();
+
+        assert!(matches!(outcome, Outcome::PrOpened { .. }), "{outcome:?}");
+        assert_eq!(resumed.ran, [(Stage::Resolve, RECHECK_ROUNDS)]);
+        assert_eq!(rounds.spent().unwrap(), RECHECK_ROUNDS);
+    }
+
+    #[test]
+    fn a_resumed_last_resolve_that_asks_for_recheck_ends_at_the_limit() {
+        let rounds = rounds_holding("last-resolve-recheck", RECHECK_ROUNDS);
+        let mut runner = Scripted::new(&[Recheck]);
+
+        let outcome = ship(&mut runner, Stage::Resolve, &rounds).unwrap();
+
+        assert_eq!(outcome, Outcome::RecheckLimit);
+        assert_eq!(runner.ran, [(Stage::Resolve, RECHECK_ROUNDS)]);
     }
 
     #[test]
@@ -972,7 +1006,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: resolve blocked by another open PR in the last round can never be resumed to open its PR"]
     fn resolve_blocked_in_the_last_round_can_be_resumed() {
         // Round 3's resolve fixed everything but another PR was open (one PR at
         // a time), so it pushed and reported blocked. Once that PR merges, the
@@ -1015,6 +1048,15 @@ mod tests {
             );
             assert_eq!(value("--effort").as_deref(), Some("low"), "{args:?}");
         }
+    }
+
+    #[test]
+    fn stage_args_treat_a_blank_override_as_unset() {
+        let args = stage_args(Stage::Qa, |_| Some(" ".into()));
+
+        let value = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+        assert_eq!(value("--model").as_deref(), Some(DEFAULT_MODEL), "{args:?}");
+        assert_eq!(value("--effort").as_deref(), Some(DEFAULT_EFFORT), "{args:?}");
     }
 
     #[test]
