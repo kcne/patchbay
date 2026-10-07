@@ -800,3 +800,142 @@ fn sequential_parts_with_a_shortcut_to_the_second_merge_is_ambiguous() {
         vec![Some("p2".to_string())]
     );
 }
+
+#[test]
+fn three_nested_parts_close_inside_out_whatever_the_file_order() {
+    // p1 → p2 → p3 → m3 → m2 → m1, no `of` anywhere, steps listed outer
+    // merge first: pairing takes three rounds and must not depend on order.
+    let text = [
+        header("p1"),
+        merge("m1", None),
+        merge("m2", None),
+        merge("m3", None),
+        fanout("p3", "parts"),
+        fanout("p2", "parts"),
+        fanout("p1", "parts"),
+        edge("p1", "p2"),
+        edge("p2", "p3"),
+        edge("p3", "m3"),
+        edge("m3", "m2"),
+        edge("m2", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn nested_parts_inner_merge_with_of_lets_outer_merge_without_of_close() {
+    // qa-2's manual case: m2 names p2, m1 names nothing.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        merge("m2", Some("p2")),
+        merge("m1", None),
+        edge("p1", "p2"),
+        edge("p2", "m2"),
+        edge("m2", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn outer_parts_with_a_branch_around_the_inner_pair_is_closed() {
+    // p1 → p2 → m2 → m1, and p1 → x → m1 on fail.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        agent("x"),
+        merge("m2", None),
+        merge("m1", None),
+        edge("p1", "p2"),
+        edge_on("p1", "x", "fail"),
+        edge("x", "m1"),
+        edge("p2", "m2"),
+        edge("m2", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn two_inner_pairs_side_by_side_under_one_outer_parts() {
+    // p1 → p2 → m2 → m1 and p1 → p3 → m3 → m1.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        fanout("p3", "parts"),
+        merge("m2", None),
+        merge("m3", None),
+        merge("m1", None),
+        edge("p1", "p2"),
+        edge_on("p1", "p3", "fail"),
+        edge("p2", "m2"),
+        edge("p3", "m3"),
+        edge("m2", "m1"),
+        edge("m3", "m1"),
+    ]
+    .concat();
+
+    valid(&text);
+}
+
+#[test]
+fn nested_parts_in_a_capped_loop_stay_closed() {
+    // p1 → p2 → m2 → m1, and m1 loops back to p1 on fail.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        merge("m2", None),
+        merge("m1", None),
+        agent("done"),
+        edge("p1", "p2"),
+        edge("p2", "m2"),
+        edge("m2", "m1"),
+        edge_capped("m1", "p1", "fail"),
+        edge("m1", "done"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert_eq!(valid.loop_edges(), &[EdgeId::new(3)]);
+}
+
+#[test]
+fn ambiguous_inner_merge_leaves_every_fanout_above_it_open() {
+    // p1 → p2 → m and p1 → p3 → m, then m → m1. m has two nearest parts
+    // fan-outs and never pairs, so it hides p1 from m1 too.
+    let text = [
+        header("p1"),
+        fanout("p1", "parts"),
+        fanout("p2", "parts"),
+        fanout("p3", "parts"),
+        merge("m", None),
+        merge("m1", None),
+        edge("p1", "p2"),
+        edge_on("p1", "p3", "fail"),
+        edge("p2", "m"),
+        edge("p3", "m"),
+        edge("m", "m1"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::FanoutNotClosed),
+        vec![
+            Some("p1".to_string()),
+            Some("p2".to_string()),
+            Some("p3".to_string())
+        ]
+    );
+}
