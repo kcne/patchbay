@@ -575,3 +575,170 @@ fn invalid_workflow_message_names_a_diagnostic() {
     // A person reading the log needs to know what's wrong, not only how much.
     assert!(error.to_string().contains("nowhere"), "{error}");
 }
+
+// Second qa round: the externally tagged reader and the joined diagnostics.
+
+#[test]
+fn every_field_of_every_event_with_a_wrong_shape_is_named() {
+    let mut unnamed = Vec::new();
+    for event in every_event() {
+        let event_type = event.type_name();
+        let json = event.to_json();
+        let keys: Vec<String> = match json.as_object() {
+            Some(fields) => fields
+                .keys()
+                // `workflow` has its own reader and tests.
+                .filter(|key| *key != "type" && *key != "v" && *key != "workflow")
+                .cloned()
+                .collect(),
+            None => panic!("{event_type} isn't an object"),
+        };
+        for key in keys {
+            for bad in [json!(null), json!({}), json!([1])] {
+                let mut broken = json.clone();
+                object(&mut broken).insert(key.clone(), bad.clone());
+                match read_error(broken) {
+                    EventReadError::Malformed {
+                        event_type: Some(got),
+                        message,
+                    } if got == event_type => {
+                        if !message.contains(&format!("`{key}`")) {
+                            unnamed.push(format!("{event_type}.{key} = {bad}: {message}"));
+                        }
+                    }
+                    other => {
+                        panic!("{event_type}.{key} = {bad}: expected Malformed, got {other:?}")
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        unnamed.is_empty(),
+        "messages without the field:\n{}",
+        unnamed.join("\n")
+    );
+}
+
+#[test]
+fn field_path_does_not_carry_the_type_prefix() {
+    let mut json = every_event()
+        .into_iter()
+        .find(|event| event.type_name() == "StepEntered")
+        .map(|event| event.to_json())
+        .unwrap_or(Value::Null);
+    object(&mut json).insert("run".to_string(), json!(0));
+
+    let error = read_error(json);
+
+    let EventReadError::Malformed { message, .. } = &error else {
+        panic!("expected Malformed, got {error:?}");
+    };
+    assert!(message.starts_with("`run`: "), "{message}");
+    assert!(!message.contains("StepEntered."), "{message}");
+}
+
+#[test]
+fn built_in_outcome_name_reads_back_as_built_in() {
+    let mut json = every_event()
+        .into_iter()
+        .find(|event| event.type_name() == "RunFinished")
+        .map(|event| event.to_json())
+        .unwrap_or(Value::Null);
+    object(&mut json).insert("outcome".to_string(), json!("approve"));
+
+    let event = read(json);
+
+    let PatchEvent::RunFinished { outcome, .. } = event else {
+        panic!("expected RunFinished, got {event:?}");
+    };
+    assert_eq!(outcome, Outcome::Approve);
+}
+
+#[test]
+fn invalid_workflow_message_gives_every_diagnostic() {
+    let mut json = patch_created().to_json();
+    let workflow = workflow_of(&mut json);
+    workflow.insert("start".to_string(), json!("nowhere"));
+    let Some(Value::Array(edges)) = workflow.get_mut("edges") else {
+        panic!("workflow has no edges array");
+    };
+    let Some(Value::Object(edge)) = edges.first_mut() else {
+        panic!("workflow has no edge");
+    };
+    edge.insert("to".to_string(), json!("elsewhere"));
+
+    let error = read_error(json);
+
+    let EventReadError::InvalidWorkflow(diagnostics) = &error else {
+        panic!("expected InvalidWorkflow, got {error:?}");
+    };
+    assert!(diagnostics.len() >= 2, "{diagnostics:?}");
+    let shown = error.to_string();
+    for diagnostic in diagnostics {
+        assert!(shown.contains(&diagnostic.message), "{shown}");
+    }
+    assert!(
+        shown.contains("nowhere") && shown.contains("elsewhere"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn malformed_workflow_message_keeps_its_path() {
+    let mut json = patch_created().to_json();
+    workflow_of(&mut json).insert("name".to_string(), json!(7));
+
+    let error = read_error(json);
+
+    assert_malformed(&error, Some("PatchCreated"), "workflow");
+    assert!(error.to_string().contains("name"), "{error}");
+}
+
+#[test]
+fn reading_ignores_where_type_and_v_sit() {
+    for event in every_event() {
+        let Value::Object(fields) = event.to_json() else {
+            panic!("not an object");
+        };
+        // Rebuild with `type` and `v` last, as a hand-written log line might.
+        let mut reordered = serde_json::Map::new();
+        for (key, value) in &fields {
+            if key != "type" && key != "v" {
+                reordered.insert(key.clone(), value.clone());
+            }
+        }
+        reordered.insert("v".to_string(), json!(1));
+        reordered.insert("type".to_string(), json!(event.type_name()));
+
+        assert_eq!(read(Value::Object(reordered)), event);
+    }
+}
+
+#[test]
+fn type_named_field_inside_fields_is_not_a_second_tag() {
+    let mut json = json!({"type": "PatchHalted", "v": 1, "at": "2027-01-15T08:00:00Z"});
+    object(&mut json).insert(
+        "PatchCompleted".to_string(),
+        json!({"at": "2027-01-15T08:00:00Z"}),
+    );
+
+    let error = read_error(json);
+
+    assert_malformed(&error, Some("PatchHalted"), "PatchCompleted");
+}
+
+#[test]
+#[ignore = "qa: a workflow of the wrong shape names internal RawWorkflowJson or reads an array as the struct"]
+fn workflow_of_the_wrong_shape_says_so_in_domain_words() {
+    for bad in [json!(null), json!(7), json!(["qa"])] {
+        let mut json = patch_created().to_json();
+        object(&mut json).insert("workflow".to_string(), bad.clone());
+
+        let error = read_error(json);
+
+        let shown = error.to_string();
+        assert!(!shown.contains("RawWorkflowJson"), "{bad}: {shown}");
+        assert!(!shown.contains("`[0]`"), "{bad}: {shown}");
+    }
+}
