@@ -1953,3 +1953,324 @@ fn worktree_created_after_halt_is_halted_error() {
 
     when.then_err(PatchError::Halted);
 }
+
+// qa (#123): every command against every phase, and the status after each decided batch.
+
+/// The four commands a started patch takes, with ids no history uses.
+fn live_commands() -> [PatchCommand; 4] {
+    [
+        worktree_created(),
+        terminal_started(),
+        run_finished(Outcome::Success),
+        human_answered(Outcome::Approve),
+    ]
+}
+
+/// A FEATURE patch halted at review run 1 by a discard with no edge.
+fn halted_at_review() -> Vec<PatchEvent> {
+    ready(
+        FEATURE,
+        [
+            in_review("review", 1, "Check the rate limiter"),
+            vec![
+                finished("review", 1, Outcome::Discard),
+                PatchEvent::PatchHalted { at: at(3) },
+                halted_ask(next_ask_id(), "review", 1, "no route for outcome discard"),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn qa_every_command_after_halt_is_halted_error() {
+    for history in [halted_by_loop_cap(), halted_at_review()] {
+        for cmd in live_commands() {
+            assert_eq!(
+                Patch::decide(&replay(&history), &cmd),
+                Err(PatchError::Halted),
+                "{cmd:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qa_every_command_after_completed_is_completed_error() {
+    for cmd in live_commands() {
+        assert_eq!(
+            Patch::decide(&replay(&completed_review()), &cmd),
+            Err(PatchError::Completed),
+            "{cmd:?}"
+        );
+    }
+}
+
+#[test]
+fn qa_start_patch_on_an_ended_patch_is_already_started() {
+    for history in [halted_by_loop_cap(), completed_review()] {
+        given::<Patch>(history)
+            .when(start_patch(AGENT))
+            .then_err(PatchError::AlreadyStarted);
+    }
+}
+
+#[test]
+fn qa_halted_is_reported_before_wrong_terminal() {
+    let when = given::<Patch>(halted_by_loop_cap()).when(PatchCommand::RunFinished {
+        terminal: other_terminal_id(),
+        outcome: Outcome::Success,
+        ask: ask(9),
+        now: at(4),
+    });
+
+    when.then_err(PatchError::Halted);
+}
+
+#[test]
+fn qa_completed_is_reported_before_unknown_ask() {
+    let when = given::<Patch>(completed_review()).when(PatchCommand::HumanAnswered {
+        ask: ask(9),
+        outcome: Outcome::Approve,
+        next_ask: ask(10),
+        now: at(4),
+    });
+
+    when.then_err(PatchError::Completed);
+}
+
+#[test]
+fn qa_halted_ask_cannot_be_answered_as_a_review() {
+    let when = given::<Patch>(halted_at_review()).when(PatchCommand::HumanAnswered {
+        ask: next_ask_id(),
+        outcome: Outcome::Approve,
+        next_ask: ask(9),
+        now: at(4),
+    });
+
+    when.then_err(PatchError::Halted);
+}
+
+fn replay(history: &[PatchEvent]) -> PatchState {
+    history.iter().fold(Patch::initial(), Patch::evolve)
+}
+
+#[test]
+fn qa_worktree_created_in_every_later_live_phase_is_already_ready() {
+    let awaiting_terminal = ready(
+        AGENT,
+        [vec![
+            step_entered("impl"),
+            terminal_requested("impl", TerminalKind::Agent),
+        ]],
+    );
+    let running = ready(AGENT, [ran("impl", 1, TerminalKind::Agent)]);
+    let awaiting_review = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    for history in [awaiting_terminal, running, awaiting_review] {
+        assert_eq!(
+            Patch::decide(&replay(&history), &worktree_created()),
+            Err(PatchError::WorktreeAlreadyReady)
+        );
+    }
+}
+
+#[test]
+fn qa_terminal_started_while_running_or_in_review_is_no_terminal_requested() {
+    let running = ready(AGENT, [ran("impl", 1, TerminalKind::Agent)]);
+    let awaiting_review = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    for history in [running, awaiting_review] {
+        assert_eq!(
+            Patch::decide(&replay(&history), &terminal_started()),
+            Err(PatchError::NoTerminalRequested)
+        );
+    }
+}
+
+#[test]
+fn qa_terminal_started_after_a_review_hands_over_to_an_agent_starts_its_run() {
+    let (state, _) = drive(&[
+        start_patch(FEATURE),
+        worktree_created(),
+        started_cmd(1),
+        finished_cmd(1, Outcome::Success, 1),
+        started_cmd(2),
+        finished_cmd(2, Outcome::Success, 2),
+        started_cmd(3),
+        finished_cmd(3, Outcome::Success, 3), // tc → review, ask 3
+        answered_cmd(3, Outcome::Changes, 4), // review → impl run 2
+    ]);
+
+    assert_eq!(
+        Patch::decide(&state, &started_cmd(4)),
+        Ok(vec![PatchEvent::RunStarted {
+            terminal: term(4),
+            step: step("impl"),
+            run: run(2),
+            at: at(2),
+        }])
+    );
+}
+
+#[test]
+fn qa_human_answered_while_awaiting_terminal_or_running_is_not_a_review() {
+    let awaiting_terminal = ready(
+        AGENT,
+        [vec![
+            step_entered("impl"),
+            terminal_requested("impl", TerminalKind::Agent),
+        ]],
+    );
+    let running = ready(AGENT, [ran("impl", 1, TerminalKind::Agent)]);
+
+    for history in [awaiting_terminal, running] {
+        assert_eq!(
+            Patch::decide(&replay(&history), &human_answered(Outcome::Approve)),
+            Err(PatchError::NotAReview)
+        );
+    }
+}
+
+#[test]
+fn qa_run_finished_while_awaiting_terminal_after_a_loop_is_no_run_in_progress() {
+    let (state, _) = drive(&[
+        start_patch(SELF_LOOP),
+        worktree_created(),
+        started_cmd(1),
+        finished_cmd(1, Outcome::Fail, 1), // tc → tc run 2, terminal requested
+    ]);
+
+    assert_eq!(
+        Patch::decide(&state, &finished_cmd(2, Outcome::Success, 2)),
+        Err(PatchError::NoRunInProgress)
+    );
+}
+
+#[test]
+fn qa_run_finished_in_review_with_wrong_terminal_is_awaiting_review() {
+    let history = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    let when = given::<Patch>(history).when(PatchCommand::RunFinished {
+        terminal: other_terminal_id(),
+        outcome: Outcome::Approve,
+        ask: ask(9),
+        now: at(3),
+    });
+
+    when.then_err(PatchError::AwaitingReview);
+}
+
+/// Decides each command as the daemon would and returns the status after each batch.
+fn statuses(cmds: &[PatchCommand]) -> Vec<Option<PatchStatus>> {
+    let mut state = Patch::initial();
+    let mut seen = Vec::new();
+    for cmd in cmds {
+        let events = Patch::decide(&state, cmd).unwrap_or_else(|err| panic!("{cmd:?}: {err}"));
+        state = events.iter().fold(state, Patch::evolve);
+        seen.push(state.status());
+    }
+    seen
+}
+
+#[test]
+fn qa_status_after_each_batch_of_a_feature_patch_through_review_to_done() {
+    let mut cmds = start_feature();
+    cmds.extend([
+        started_cmd(1),
+        finished_cmd(1, Outcome::Success, 1), // plan → impl
+        started_cmd(2),
+        finished_cmd(2, Outcome::Success, 2), // impl → tc
+        started_cmd(3),
+        finished_cmd(3, Outcome::Success, 3), // tc → review, ask 3
+        answered_cmd(3, Outcome::Changes, 4), // review → impl run 2
+        started_cmd(4),
+        finished_cmd(4, Outcome::Success, 5), // impl → tc run 2
+        started_cmd(5),
+        finished_cmd(5, Outcome::Success, 6), // tc → review run 2, ask 6
+        answered_cmd(6, Outcome::Approve, 7), // review → done
+        started_cmd(7),
+        finished_cmd(7, Outcome::Success, 8), // done completes
+    ]);
+    let running = Some(PatchStatus::Running);
+    let needs_you = Some(PatchStatus::NeedsYou);
+
+    assert_eq!(
+        statuses(&cmds),
+        vec![
+            running,
+            running, // start, worktree
+            running,
+            running,
+            running,
+            running,
+            running,   // plan, impl, tc started
+            needs_you, // review run 1
+            running,
+            running,
+            running,
+            running,   // impl, tc run 2
+            needs_you, // review run 2
+            running,
+            running, // done
+            Some(PatchStatus::Done),
+        ]
+    );
+}
+
+#[test]
+fn qa_status_stays_needs_you_from_one_review_to_the_next() {
+    let statuses = statuses(&[
+        start_patch(TWO_REVIEWS),
+        worktree_created(),
+        PatchCommand::HumanAnswered {
+            ask: ask_id(),
+            outcome: Outcome::Approve,
+            next_ask: next_ask_id(),
+            now: at(3),
+        },
+        PatchCommand::HumanAnswered {
+            ask: next_ask_id(),
+            outcome: Outcome::Approve,
+            next_ask: ask(9),
+            now: at(4),
+        },
+    ]);
+
+    assert_eq!(
+        statuses,
+        vec![
+            Some(PatchStatus::Running),
+            Some(PatchStatus::NeedsYou),
+            Some(PatchStatus::NeedsYou),
+            Some(PatchStatus::Done),
+        ]
+    );
+}
+
+#[test]
+fn qa_status_through_a_self_loop_to_its_cap() {
+    let statuses = statuses(&[
+        start_patch(SELF_LOOP),
+        worktree_created(),
+        started_cmd(1),
+        finished_cmd(1, Outcome::Fail, 1), // tc run 2
+        started_cmd(2),
+        finished_cmd(2, Outcome::Fail, 2), // tc run 3
+        started_cmd(3),
+        finished_cmd(3, Outcome::Fail, 3), // loop cap 2 reached: halted
+    ]);
+
+    let mut expected = vec![Some(PatchStatus::Running); 7];
+    expected.push(Some(PatchStatus::NeedsYou));
+    assert_eq!(statuses, expected);
+}
+
+#[test]
+fn qa_status_when_halted_at_review_is_needs_you() {
+    assert_eq!(status(&halted_at_review()), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn qa_status_is_none_for_events_before_patch_created() {
+    assert_eq!(status(&[worktree_ready(), run_started("impl")]), None);
+}
