@@ -223,7 +223,11 @@ Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), projec
 
 **Worktree**
 A git worktree Patchbay creates per patch and per lane, under App Support.
-_Avoid:_ checkout, sandbox.
+Code: `Worktree`, `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ checkout, sandbox.
+
+**Base**
+The commit a worktree's branch started from: the repo's HEAD when the worktree was created.
+Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
 
 **Branch**
 A git branch, and only that. Each patch gets `pb/<patch-name>`.
