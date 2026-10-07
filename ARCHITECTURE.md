@@ -49,7 +49,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D21 | **Ports live with their adapters.** Each adapter crate defines its trait and ships an in-memory fake behind a `fake` feature. `pb-core` has no ports. | The decider emits effects; it never calls I/O |
 | D22 | **Edges route on outcomes** (`on`). `loop_cap` = times a loop edge may be taken per patch. | Review and route steps have more than two exits |
 | D23 | **Handoff gate cap:** at most 2 blocks per run, then the agent may stop and the engine records `HandoffMissing`. | Claude Code has no Stop-loop protection |
-| D24 | Worktrees live under App Support. Handoffs are excluded via the repo's `.git/info/exclude`. | No changes to the user's committed files |
+| D24 | Worktrees live under App Support, in `worktrees/<repo-dir>-<hash6>/<patch-name>`. Handoffs are excluded via `.patchbay/handoffs/` in the repo's `$GIT_COMMON_DIR/info/exclude`. | No changes to the user's committed files |
 | D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. | Schema can evolve without rewriting history |
 | D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/skills/*/SKILL.md`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
 | D27 | **The plan lives on GitHub.** Milestones M0–M3; epic issues with native sub-issues; blocked-by links; a Projects board with Status (Todo, Ready, In progress, Review, Done), Workstream (Engine, UI) and Size (S, M, L). Issues are self-contained: spec, types, acceptance test names; how far ahead they are written is D33. Open questions are settled by the issue that needs the answer, which edits this table. | One place to see what's next; agents need no private links |
@@ -378,9 +378,10 @@ Every patch gets its own worktree and every terminal is recorded as raw bytes, s
 
 **Worktrees (D24)**
 
-- Location: `~/Library/Application Support/Patchbay/worktrees/<repo-id>/<patch-name>/`, overridable per repo in settings.
+- Location: `~/Library/Application Support/Patchbay/worktrees/<repo-dir>-<hash6>/<patch-name>/`, overridable per repo in settings. `<repo-dir>` is the repo's folder name, readable in Finder; `<hash6>` is the first 6 hex characters of the sha256 of the repo's path, so two repos with the same folder name don't share a folder.
 - Branch: `pb/<patch-name>` unless `patch.start` names one.
-- `repo.open` adds `.patchbay/handoffs/` to `$GIT_COMMON_DIR/info/exclude`, which covers every worktree without touching committed files.
+- Creating a worktree first adds `.patchbay/handoffs/` to `$GIT_COMMON_DIR/info/exclude` (once), which covers every worktree without touching committed files. Only handoffs: `.patchbay/` also holds committed workflows. Once `repo.open` exists it can do this up front.
+- Created with `git worktree add -b <branch> <path> <HEAD sha>`; an existing branch or path is an error, never reused.
 - Fan-out lanes get their own worktree each, branched from the patch's worktree.
 
 **Terminals (`pb-pty`)**
@@ -584,6 +585,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-07 | Worktree folders are `<repo-dir>-<hash6>`, not `<repo-id>`: readable in Finder, and needed before repos are registered. `create_worktree` writes the `info/exclude` entry until `repo.open` exists (D24, #126). |
 | 2026-10-07 | Re-plan after the first two days: plan two epics ahead (D33), walking skeleton first with events as JSON lines and a Claude Code hook spike (D34). Detailed sub-issues beyond the decider and skeleton epics closed; epics kept mid-level. Stage skills probe the domain: plan explains behaviour and trade-offs, qa attacks invariants, inspect reviews design against the next issues, resolve fixes small findings. |
 | 2026-10-06 | Vocabulary review: `VOCABULARY.md` names every concept (D26, D32). Renamed throughout: Track → Patch, Session → Terminal (`TerminalHost`), attention item → Ask, Workspace → Repo, source → brief, edge `max` → `loop_cap`, loop limit → loop cap, workflow version → fingerprint, validation checks → diagnostics, Stop gate → handoff gate. Step kinds are `agent`, `shell`, `review`, `route`, `fanout`, `pick`, `merge`; ask kinds `halted`, `overlap`, `idle`, `timeout` replace `failure`, `collision`, `stalled`; autonomy is manual / auto / bypass; lanes and judges name agents with `{ harness, model }`; the build process's lanes are workstreams (D27, D28). The Workspace aggregate becomes `Account`. |
 | 2026-10-05 | `cargo xtask ship` (`just ship-stages`) replaces the `ship-stages` workflow: stages run as headless `claude -p`, so `/ship` no longer needs the workflow tool (D19). |
