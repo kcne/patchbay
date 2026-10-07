@@ -13,8 +13,15 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
 ## Input
 
 - The issue's worktree: the path you were given, or the current directory.
-- `.work/plan.md`, `.work/build.md`.
+- `.work/plan.md`, `.work/build.md`. plan.md's **Reference** holds the `ARCHITECTURE.md` rows and paragraphs the issue cites. `grep` `ARCHITECTURE.md` for a specific rule when you need one; never read the whole file.
 - `git fetch origin`, then `git diff origin/main...HEAD` and `git log origin/main..HEAD`.
+
+**Recheck.** When a `.work/qa-<n>.md` exists, this is a recheck round. Read the newest one: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, not the whole branch, and report only blocking findings.
+
+## What blocks
+
+- **Blocking**: a bug a person hits in normal use of the issue's behaviour, or a broken acceptance criterion. It gets a failing test (step 4).
+- **Known gap**: hook or tool failures, races that need unusual timing, hostile filesystem states (a parent folder that is a file, permissions changed mid-run). No test; one line each under **Known gaps**. `resolve` lists them in the PR and does not fix them.
 
 ## Steps
 
@@ -26,18 +33,21 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
    - **Round-trips and contracts:** serde/TOML/JSON, and what the next crate in the chain will assume.
    - **Properties:** where an input space is large, a proptest beats a list of examples.
    Then the usual: each acceptance test and new `pub` item, error paths, ordering in actors.
-3. Write tests for the ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
+3. Sort what you find by **What blocks**. Write tests for the blocking ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
 4. A test that fails is a finding. Keep it, and mark it `#[ignore = "qa: <one line>"]` so hooks and `just test-touched` stay green. `resolve` fixes the code and removes the attribute.
 5. The rest become manual scenarios: given / steps / expected.
 6. Write `.work/qa.md` (overwrite):
 
 ```markdown
+Reviewed: <HEAD sha>
 ## Invariants
 The ones from step 1, each with the attacks tried against it.
 ## Failing
 Per case: test name, file, observed vs expected.
 ## Tests added
 Passing tests, uncommitted.
+## Known gaps
+One line each: what breaks and when.
 ## Manual
 Given / steps / expected, plain prose.
 ```
