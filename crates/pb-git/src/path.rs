@@ -7,15 +7,17 @@ use sha2::{Digest, Sha256};
 
 /// `<app_support>/worktrees/<repo-dir>-<hash6>/<patch-name>` (D24).
 ///
-/// `<hash6>` is the first 6 hex characters of the sha256 of `repo` as given, so
-/// two repos with the same folder name get different folders. Pure: the caller
+/// `<hash6>` is the first 6 hex characters of the sha256 of `repo`'s components, so
+/// two repos with the same folder name get different folders, and `/code/api/`
+/// lands with `/code/api`. Pure: the caller
 /// passes App Support in and canonicalizes `repo` if it needs to.
 pub fn default_worktree_path(app_support: &Path, repo: &Path, patch: &PatchName) -> PathBuf {
     let repo_dir = repo
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| String::from("repo"));
-    let digest = Sha256::digest(repo.as_os_str().as_encoded_bytes());
+    let normalized: PathBuf = repo.components().collect();
+    let digest = Sha256::digest(normalized.as_os_str().as_encoded_bytes());
     let hash6: String = digest.iter().take(3).map(|b| format!("{b:02x}")).collect();
     app_support
         .join("worktrees")
@@ -66,7 +68,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: `/code/api/` hashes differently from `/code/api`"]
     fn qa_trailing_slash_gets_the_same_path() {
         // The build notes say `/code/api` and `/code/api/` hash the same.
         let patch = name("x");
