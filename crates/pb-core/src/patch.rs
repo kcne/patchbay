@@ -70,7 +70,8 @@ pub enum PatchEvent {
     /// The patch exists, pinned to its workflow.
     PatchCreated {
         patch: PatchId,
-        workflow: ValidWorkflow,
+        /// Boxed: a workflow dwarfs every other event.
+        workflow: Box<ValidWorkflow>,
         workflow_fingerprint: WorkflowFingerprint,
         brief: Brief,
         branch: Branch,
@@ -236,7 +237,7 @@ impl Decider for Patch {
                 Ok(vec![
                     PatchEvent::PatchCreated {
                         patch: *patch,
-                        workflow: workflow.clone(),
+                        workflow: Box::new(workflow.clone()),
                         workflow_fingerprint: workflow.workflow().fingerprint(),
                         brief: brief.clone(),
                         branch: branch.clone(),
@@ -287,7 +288,7 @@ impl Decider for Patch {
     fn evolve(mut state: PatchState, event: &PatchEvent) -> PatchState {
         if let PatchEvent::PatchCreated { workflow, .. } = event {
             state.started = Some(Started {
-                workflow: workflow.clone(),
+                workflow: ValidWorkflow::clone(workflow),
                 worktree_ready: false,
                 runs: BTreeMap::new(),
                 awaiting_terminal: None,
