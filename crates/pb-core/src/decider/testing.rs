@@ -16,13 +16,18 @@ pub(crate) struct When<D: Decider> {
 
 /// Folds `events` through `D::evolve`, starting from `D::initial()`.
 pub(crate) fn given<D: Decider>(events: impl IntoIterator<Item = D::Event>) -> Given<D> {
-    todo!()
+    let state = events
+        .into_iter()
+        .fold(D::initial(), |state, event| D::evolve(state, &event));
+    Given { state }
 }
 
 impl<D: Decider> Given<D> {
     /// Runs `D::decide` for `cmd` against the given state.
     pub(crate) fn when(self, cmd: D::Command) -> When<D> {
-        todo!()
+        When {
+            result: D::decide(&self.state, &cmd),
+        }
     }
 }
 
@@ -34,14 +39,40 @@ where
     /// Panics with a per-index event diff unless `decide` returned exactly these events.
     #[track_caller]
     pub(crate) fn then(self, expected: impl IntoIterator<Item = D::Event>) {
-        todo!()
+        let actual = match self.result {
+            Ok(events) => events,
+            Err(error) => panic!("expected events, but decide rejected the command: {error:?}"),
+        };
+        let expected: Vec<D::Event> = expected.into_iter().collect();
+        let diff = event_diff(&expected, &actual);
+        if !diff.is_empty() {
+            panic!("decide returned other events:\n{}", diff.join("\n"));
+        }
     }
 
     /// Panics unless `decide` rejected the command with exactly this error.
     #[track_caller]
     pub(crate) fn then_err(self, expected: D::Error) {
-        todo!()
+        match self.result {
+            Err(error) if error == expected => {}
+            Err(error) => panic!("expected error {expected:?}, got {error:?}"),
+            Ok(events) => panic!("expected error {expected:?}, but decide returned {events:?}"),
+        }
     }
+}
+
+/// One line per index where the events differ; indexes count from 0.
+fn event_diff<E: PartialEq + Debug>(expected: &[E], actual: &[E]) -> Vec<String> {
+    let len = expected.len().max(actual.len());
+    (0..len)
+        .filter_map(|i| match (expected.get(i), actual.get(i)) {
+            (Some(e), Some(a)) if e == a => None,
+            (Some(e), Some(a)) => Some(format!("  event {i}: expected {e:?}, got {a:?}")),
+            (Some(e), None) => Some(format!("  event {i}: missing {e:?}")),
+            (None, Some(a)) => Some(format!("  event {i}: unexpected {a:?}")),
+            (None, None) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
