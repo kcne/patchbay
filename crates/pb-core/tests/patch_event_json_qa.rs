@@ -741,3 +741,80 @@ fn workflow_of_the_wrong_shape_says_so_in_domain_words() {
         assert!(!shown.contains("`[0]`"), "{bad}: {shown}");
     }
 }
+
+#[test]
+fn workflow_not_an_object_message_has_no_empty_path() {
+    for bad in [json!(null), json!(7), json!(["qa"])] {
+        let mut json = patch_created().to_json();
+        object(&mut json).insert("workflow".to_string(), bad.clone());
+
+        let error = read_error(json);
+
+        assert_malformed(&error, Some("PatchCreated"), "object");
+        let shown = error.to_string();
+        assert!(!shown.contains("``"), "{bad}: {shown}");
+        assert!(!shown.contains(": :"), "{bad}: {shown}");
+    }
+}
+
+#[test]
+fn workflow_step_that_is_not_an_object_names_its_index() {
+    for bad in [json!(1), json!(null), json!(["agent"])] {
+        let mut json = patch_created().to_json();
+        let Some(Value::Array(steps)) = workflow_of(&mut json).get_mut("steps") else {
+            panic!("workflow has no steps array");
+        };
+        steps[1] = bad;
+
+        let error = read_error(json);
+
+        assert_malformed(&error, Some("PatchCreated"), "steps[1]");
+    }
+}
+
+#[test]
+fn workflow_bad_layout_key_or_position_names_layout() {
+    for bad in [
+        json!({"": [0, 0]}),
+        json!({"plan": [1]}),
+        json!({"plan": [1, 2, 3]}),
+        json!({"plan": "top-left"}),
+        json!({"plan": [0, 4_294_967_296_i64]}),
+        json!([]),
+    ] {
+        let mut json = patch_created().to_json();
+        workflow_of(&mut json).insert("layout".to_string(), bad.clone());
+
+        let error = read_error(json);
+
+        assert_malformed(&error, Some("PatchCreated"), "layout");
+    }
+}
+
+#[test]
+fn workflow_empty_ids_are_malformed_and_named() {
+    for key in ["id", "start"] {
+        let mut json = patch_created().to_json();
+        workflow_of(&mut json).insert(key.to_string(), json!(""));
+
+        let error = read_error(json);
+
+        assert_malformed(&error, Some("PatchCreated"), key);
+    }
+}
+
+#[test]
+fn workflow_with_no_steps_is_an_invalid_workflow() {
+    let mut json = patch_created().to_json();
+    let workflow = workflow_of(&mut json);
+    workflow.insert("steps".to_string(), json!([]));
+    workflow.insert("edges".to_string(), json!([]));
+    workflow.insert("layout".to_string(), json!({}));
+
+    let error = read_error(json);
+
+    assert!(
+        matches!(error, EventReadError::InvalidWorkflow(ref diagnostics) if !diagnostics.is_empty()),
+        "{error:?}"
+    );
+}
