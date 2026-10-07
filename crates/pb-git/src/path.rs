@@ -88,4 +88,14 @@ mod tests {
         );
         assert_eq!(path.file_name().unwrap(), "x");
     }
+    #[test]
+    fn qa2_dot_and_double_slash_get_the_same_path() {
+        let patch = name("x");
+        let plain = default_worktree_path(Path::new("/AS"), Path::new("/code/api"), &patch);
+
+        for same in ["/code/./api", "/code//api", "/code/api/."] {
+            let other = default_worktree_path(Path::new("/AS"), Path::new(same), &patch);
+            assert_eq!(plain, other, "{same}");
+        }
+    }
 }

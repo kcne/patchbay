@@ -404,3 +404,117 @@ fn relative_at_is_error_and_creates_nothing() {
     assert!(!repo.join("wt").exists());
     assert!(!branch_exists(&repo, "pb/x").unwrap());
 }
+
+#[test]
+#[ignore = "qa: a failed `git worktree add -b` leaves the new branch behind"]
+fn qa2_failed_worktree_add_leaves_no_branch() {
+    // `at`'s parent is a file, so git can't make the folder; the plan promises no branch is left behind.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let file = repo.parent().unwrap().join("a-file");
+    fs::write(&file, "x").unwrap();
+    let at = file.join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa2_branch_under_an_existing_branch_name_creates_nothing() {
+    // `refs/heads/pb` blocks `refs/heads/pb/x`.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["branch", "pb"]).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa2_detached_head_is_the_base() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "second"]).unwrap();
+    git(&repo, &["checkout", "-q", "--detach", "HEAD~1"]).unwrap();
+    let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let worktree = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(worktree.base.as_str(), head);
+}
+
+#[test]
+fn qa2_at_with_spaces_and_unicode() {
+    // App Support is `~/Library/Application Support`: a space in every default path.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo
+        .parent()
+        .unwrap()
+        .join("Application Support/worktrees/café-1/x");
+
+    let worktree = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(worktree.path, at);
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/x"
+    );
+}
+
+#[test]
+fn qa2_relative_at_leaves_exclude_untouched() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let before = fs::read(exclude_file(&repo)).ok();
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), Path::new(""))
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::RelativePath { .. }), "{err:?}");
+    assert_eq!(fs::read(exclude_file(&repo)).ok(), before);
+}
+
+#[test]
+#[ignore = "qa: a leading-space exclude line counts as the entry, but git ignores nothing with it"]
+fn qa2_entry_with_leading_space_does_not_count() {
+    // Git keeps leading spaces in a pattern, so ` .patchbay/handoffs/` ignores nothing.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    fs::write(exclude_file(&repo), " .patchbay/handoffs/\n").unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    fs::create_dir_all(at.join(".patchbay/handoffs")).unwrap();
+    fs::write(at.join(".patchbay/handoffs/h.md"), "x").unwrap();
+    let status = git(&at, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
+    assert!(!status.contains("handoffs"), "{status}");
+}
+
+#[test]
+fn qa2_bare_repo_gets_a_worktree_and_its_exclude() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let bare = repo.parent().unwrap().join("bare.git");
+    git(
+        repo.parent().unwrap(),
+        &["clone", "-q", "--bare", repo.to_str().unwrap(), "bare.git"],
+    )
+    .unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    GitCli
+        .create_worktree(&bare, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    let exclude = fs::read_to_string(bare.join("info/exclude")).unwrap();
+    assert_eq!(handoff_lines(&exclude), 1, "{exclude}");
+}
