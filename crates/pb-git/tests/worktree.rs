@@ -315,7 +315,6 @@ fn qa_handoffs_are_ignored_in_the_new_worktree() {
 }
 
 #[test]
-#[ignore = "qa: a non-UTF-8 info/exclude blocks every worktree with GitError::Exclude"]
 fn qa_non_utf8_exclude_still_gets_the_entry() {
     // Git reads `info/exclude` as bytes; a Latin-1 pattern is valid there.
     let (_tmp, repo) = repo_with_one_commit().unwrap();
