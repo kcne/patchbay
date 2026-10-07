@@ -1,0 +1,203 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:00Z",
+    "autonomy": "manual",
+    "branch": "pb/rate-limit",
+    "brief": "Rate-limit the API",
+    "patch": "00000000-0000-0000-0000-000000000001",
+    "type": "PatchCreated",
+    "v": 1,
+    "workflow": {
+      "edges": [
+        {
+          "from": "plan",
+          "to": "impl"
+        },
+        {
+          "from": "impl",
+          "to": "tc"
+        },
+        {
+          "from": "tc",
+          "to": "review"
+        },
+        {
+          "from": "tc",
+          "loop_cap": 3,
+          "on": "fail",
+          "to": "impl"
+        },
+        {
+          "from": "review",
+          "to": "pr"
+        },
+        {
+          "from": "review",
+          "loop_cap": 3,
+          "on": "changes",
+          "to": "impl"
+        }
+      ],
+      "id": "feature",
+      "layout": {
+        "impl": [
+          220,
+          190
+        ],
+        "plan": [
+          30,
+          190
+        ],
+        "pr": [
+          790,
+          190
+        ],
+        "review": [
+          600,
+          190
+        ],
+        "tc": [
+          410,
+          190
+        ]
+      },
+      "name": "Feature",
+      "start": "plan",
+      "steps": [
+        {
+          "effort": "high",
+          "handoff": {
+            "required": [
+              "What I did",
+              "Decisions and why",
+              "Known gaps",
+              "For the next step"
+            ]
+          },
+          "harness": "claude-code",
+          "id": "plan",
+          "kind": "agent",
+          "label": "Plan",
+          "model": "opus",
+          "prompt": "prompts/plan.md"
+        },
+        {
+          "devices": {
+            "permissions": {
+              "git_push": "deny",
+              "network": "deny",
+              "shell": "ask",
+              "write": "allow"
+            }
+          },
+          "effort": "high",
+          "harness": "claude-code",
+          "id": "impl",
+          "kind": "agent",
+          "label": "Implement",
+          "model": "sonnet"
+        },
+        {
+          "command": "pnpm tsc --noEmit",
+          "id": "tc",
+          "kind": "shell",
+          "label": "Typecheck"
+        },
+        {
+          "id": "review",
+          "kind": "review",
+          "label": "Review",
+          "prompt": "Diff, checks and handoff"
+        },
+        {
+          "command": "gh pr create --fill",
+          "id": "pr",
+          "kind": "shell",
+          "label": "Open PR"
+        }
+      ]
+    },
+    "workflow_fingerprint": "2c8ad2a7f5e6f7d9ce906cbe5a486e93c50c63ed251f8e26147d317b14bf85e7"
+  },
+  {
+    "at": "2027-01-15T08:00:00Z",
+    "branch": "pb/rate-limit",
+    "type": "WorktreeRequested",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "branch": "pb/rate-limit",
+    "path": "/worktrees/rate-limit",
+    "type": "WorktreeReady",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "run": 1,
+    "step": "plan",
+    "type": "StepEntered",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "kind": "agent",
+    "run": 1,
+    "step": "plan",
+    "type": "TerminalRequested",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000101",
+    "at": "2027-01-15T08:00:02Z",
+    "kind": "review",
+    "run": 2,
+    "step": "review",
+    "text": "Review the diff",
+    "type": "AskRaised",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:03Z",
+    "run": 1,
+    "step": "plan",
+    "terminal": "00000000-0000-0000-0000-000000000201",
+    "type": "RunStarted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:04Z",
+    "outcome": "fail",
+    "run": 3,
+    "step": "tc",
+    "type": "RunFinished",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:04Z",
+    "edge": 3,
+    "outcome": "fail",
+    "type": "EdgeTaken",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:05Z",
+    "edge": 3,
+    "type": "LoopCapReached",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:05Z",
+    "type": "PatchHalted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:06Z",
+    "type": "PatchCompleted",
+    "v": 1
+  }
+]
