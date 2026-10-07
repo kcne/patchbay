@@ -50,7 +50,8 @@ pub enum Status {
 pub enum RecheckScope {
     /// Rerun `qa`, `inspect` and `resolve`.
     Full,
-    /// A small fix no qa test covers: rerun only `inspect` and `resolve`.
+    /// A small fix that qa's own failing tests cover: rerun only `inspect`
+    /// and `resolve`.
     Inspect,
 }
 
@@ -117,7 +118,7 @@ pub struct StageReport {
 }
 
 /// JSON Schema the stage agent's final answer must match.
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"},"recheck":{"type":"string","enum":["full","inspect"],"description":"With status recheck: inspect when the fix is a few lines and changes no behaviour a qa test covers, else full"}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"},"recheck":{"type":"string","enum":["full","inspect"],"description":"With status recheck: inspect when the production fix is up to about 30 lines and covered by qa's own failing tests, now passing; full when larger or touching behaviour no qa test covers"}}}"#;
 
 /// Runs one stage as a fresh agent and returns its result.
 pub trait StageRunner {

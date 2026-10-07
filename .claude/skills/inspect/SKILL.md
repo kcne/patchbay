@@ -17,9 +17,11 @@ Assume something is wrong and go find it. Passing tests show the code does what 
 - The issue's worktree: the path you were given, or the current directory.
 - `gh issue view <n>`, `.work/plan.md`, `.work/build.md`, `.work/qa.md` if present.
 - `git fetch origin`, then `git diff origin/main` (includes qa's uncommitted tests) and `git log origin/main..HEAD`.
-- The `ARCHITECTURE.md` sections the issue references, and `CLAUDE.md`.
+- `CLAUDE.md`. plan.md's **Reference** holds the `ARCHITECTURE.md` rows and paragraphs the issue cites. `grep` `ARCHITECTURE.md` for a specific rule when you need one; never read the whole file.
 - The open sub-issues of the current and next epic (`gh issue list --state open`): the work that will build on this diff.
 - Run `just lint` and `just test-touched`.
+
+**Recheck.** When a `.work/inspect-<n>.md` exists, this is a recheck round. Read the newest one: its `Reviewed:` sha and its findings are your context. Review only `git diff <sha>..HEAD` plus uncommitted changes, and check that the earlier findings were fixed.
 
 ## Checklist
 
@@ -63,7 +65,7 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 
 Flag correctness bugs, wrong domain behaviour, design that later issues will have to undo, gaps against the issue, and breaks of a rule in `CLAUDE.md` or `ARCHITECTURE.md`. Small defects count too (a wrong word in an error message, a missing doc line): they are cheap to fix now. Not style preferences: a reviewer asked for gaps always finds some, and chasing them all over-engineers the code.
 
-Write `.work/inspect.md` (overwrite): the checklist, then
+Write `.work/inspect.md` (overwrite): a first line `Reviewed: <HEAD sha>`, the checklist, then
 
 ```markdown
 ## Findings
