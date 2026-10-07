@@ -40,6 +40,14 @@ pub enum GitError {
         /// The path given.
         path: PathBuf,
     },
+    /// The worktree's folder could not be created.
+    #[error("could not create `{}`: {source}", path.display())]
+    WorktreeFolder {
+        /// Where the worktree should have gone.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// The repo's `info/exclude` could not be read or written.
     #[error("could not update `{}`: {source}", path.display())]
     Exclude {
