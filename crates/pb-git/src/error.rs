@@ -1,0 +1,53 @@
+//! Why a git operation failed.
+
+use std::path::PathBuf;
+
+use pb_core::Branch;
+
+/// A git operation failed; the variants a caller acts on are named, the rest is [`GitError::Failed`].
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// The `git` binary could not be run.
+    #[error("could not run git: {source}")]
+    GitMissing {
+        /// Why spawning `git` failed.
+        source: std::io::Error,
+    },
+    /// The given folder is not inside a git repository.
+    #[error("not a git repository: {stderr}")]
+    NotARepo {
+        /// What git printed.
+        stderr: String,
+    },
+    /// The branch to create already exists in the repo.
+    #[error("branch `{}` already exists", branch.as_str())]
+    BranchExists {
+        /// The branch that exists.
+        branch: Branch,
+        /// What git printed, if git reported it.
+        stderr: String,
+    },
+    /// Something already exists where the worktree should go.
+    #[error("`{}` already exists", path.display())]
+    PathExists {
+        /// Where the worktree should have gone.
+        path: PathBuf,
+    },
+    /// The repo's `info/exclude` could not be read or written.
+    #[error("could not update `{}`: {source}", path.display())]
+    Exclude {
+        /// The exclude file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
+    /// Any other git failure.
+    #[error("`git {command}` failed: {stderr}")]
+    Failed {
+        /// The git subcommand and its arguments.
+        command: String,
+        /// What git printed.
+        stderr: String,
+    },
+}

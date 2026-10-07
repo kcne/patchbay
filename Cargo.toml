@@ -40,6 +40,8 @@ schemars = "=1.2.2"
 insta = { version = "1", features = ["json"] }
 # Property tests for validation rules (pb-core).
 proptest = "1"
+# Temp git repos in pb-git's tests.
+tempfile = "3"
 # No generator features: IDs are created by the daemon and passed in, never by pb-core.
 uuid = { version = "1", default-features = false, features = ["serde"] }
 # Timestamps on commands and events (pb-core). No tz database: time arrives in commands.
