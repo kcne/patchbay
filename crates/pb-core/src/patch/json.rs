@@ -66,11 +66,17 @@ impl PatchEvent {
     pub fn to_json(&self) -> Value {
         // Ids, names, numbers and timestamps all serialize, so this never
         // fails; pb-core doesn't panic.
-        let mut json = serde_json::to_value(StoredEvent::from(self)).unwrap_or(Value::Null);
-        if let Value::Object(fields) = &mut json {
-            fields.insert("v".to_string(), Value::from(VERSION));
-        }
-        json
+        let json = serde_json::to_value(StoredEvent::from(self)).unwrap_or(Value::Null);
+        // Serde writes `{ <type>: fields }`; stored events are flat.
+        let Value::Object(tagged) = json else {
+            return Value::Null;
+        };
+        let Some((event_type, Value::Object(mut fields))) = tagged.into_iter().next() else {
+            return Value::Null;
+        };
+        fields.insert("type".to_string(), Value::from(event_type));
+        fields.insert("v".to_string(), Value::from(VERSION));
+        Value::Object(fields)
     }
 
     /// Reads a stored event (D25: `v` must be 1); re-validates PatchCreated's
@@ -91,8 +97,13 @@ impl PatchEvent {
                 ));
             }
         }
-        let stored: StoredEvent = serde_path_to_error::deserialize(Value::Object(fields))
-            .map_err(|error| malformed(Some(event_type), &located(&error)))?;
+        fields.remove("type");
+        // Externally tagged, so serde reads the fields without buffering them
+        // and an error keeps the path of the field it is about.
+        let mut tagged = Map::new();
+        tagged.insert(event_type.clone(), Value::Object(fields));
+        let stored: StoredEvent = serde_path_to_error::deserialize(Value::Object(tagged))
+            .map_err(|error| malformed(Some(event_type.clone()), &located(&event_type, &error)))?;
         stored.into_event()
     }
 }
@@ -115,20 +126,23 @@ fn malformed(event_type: Option<String>, message: &str) -> EventReadError {
     }
 }
 
-/// A serde error led by the path of the field it is about.
-fn located(error: &serde_path_to_error::Error<serde_json::Error>) -> String {
+/// A serde error led by the path of the field it is about, without the
+/// event's `type` that leads every path.
+fn located(event_type: &str, error: &serde_path_to_error::Error<serde_json::Error>) -> String {
     let path = error.path().to_string();
-    if path == "." {
-        error.inner().to_string()
-    } else {
-        format!("`{path}`: {}", error.inner())
+    match path
+        .strip_prefix(event_type)
+        .and_then(|p| p.strip_prefix('.'))
+    {
+        Some(field) => format!("`{field}`: {}", error.inner()),
+        None => error.inner().to_string(),
     }
 }
 
 /// v1 of every patch event as stored; `PatchEvent` itself has no serde so
 /// its shape can change without touching stored events.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 enum StoredEvent {
     PatchCreated {
         patch: PatchId,
