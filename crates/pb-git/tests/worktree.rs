@@ -390,3 +390,17 @@ fn qa_branch_name_in_a_tag_namespace_collision_still_creates_branch() {
 
     assert!(branch_exists(&repo, "pb/x").unwrap());
 }
+
+#[test]
+fn relative_at_is_error_and_creates_nothing() {
+    // The pre-check would look under the cwd, but git would create it under `repo`.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), Path::new("wt"))
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::RelativePath { .. }), "{err:?}");
+    assert!(!repo.join("wt").exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
