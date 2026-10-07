@@ -43,7 +43,7 @@ impl fmt::Display for WorkflowFingerprint {
 
 /// What the fingerprint hashes: serde's shape for the steps and edges, so a
 /// new field counts without anyone listing it here.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct Canonical<'a> {
     name: &'a str,
     start: &'a StepId,
@@ -77,13 +77,11 @@ fn canonical(workflow: &Workflow) -> Value {
         steps,
         edges,
     };
-    match serde_json::to_value(canonical) {
-        Ok(value) => value,
-        // serde_json fails only on a map with non-string keys or a custom
-        // `Serialize` that errors; steps and edges hold strings, numbers
-        // and string-keyed structs, so this can't happen.
-        Err(error) => unreachable!("a workflow always serializes to JSON: {error}"),
-    }
+    // serde_json fails only on a map with non-string keys or a custom
+    // `Serialize` that errors; steps and edges hold strings, numbers and
+    // string-keyed structs, so this never fails. pb-core doesn't panic, so
+    // the fallback still tells workflows apart: their `Debug` form.
+    serde_json::to_value(&canonical).unwrap_or_else(|_| Value::String(format!("{canonical:?}")))
 }
 
 /// `value` with every object's keys in sorted order, so the hash doesn't hang
