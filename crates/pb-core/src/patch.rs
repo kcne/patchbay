@@ -19,7 +19,16 @@ pub struct Patch;
 
 /// What the Patch decider knows, folded from its events.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PatchState {}
+pub struct PatchState {
+    /// None until `PatchCreated`.
+    started: Option<Started>,
+}
+
+/// A started patch: its pinned workflow and where it is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Started {
+    workflow: ValidWorkflow,
+}
 
 /// What the daemon asks the Patch decider to do.
 #[non_exhaustive]
@@ -189,11 +198,47 @@ impl Decider for Patch {
     type Event = PatchEvent;
     type Error = PatchError;
 
-    fn decide(_state: &PatchState, _cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!()
+    fn decide(state: &PatchState, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
+        match cmd {
+            PatchCommand::StartPatch {
+                patch,
+                workflow,
+                brief,
+                branch,
+                autonomy,
+                now,
+            } => {
+                if state.started.is_some() {
+                    return Err(PatchError::AlreadyStarted);
+                }
+                Ok(vec![
+                    PatchEvent::PatchCreated {
+                        patch: *patch,
+                        workflow: workflow.clone(),
+                        workflow_fingerprint: workflow.workflow().fingerprint(),
+                        brief: brief.clone(),
+                        branch: branch.clone(),
+                        autonomy: *autonomy,
+                        at: *now,
+                    },
+                    PatchEvent::WorktreeRequested {
+                        branch: branch.clone(),
+                        at: *now,
+                    },
+                ])
+            }
+            PatchCommand::WorktreeCreated { .. } | PatchCommand::TerminalStarted { .. } => {
+                todo!()
+            }
+        }
     }
 
-    fn evolve(state: PatchState, _event: &PatchEvent) -> PatchState {
+    fn evolve(mut state: PatchState, event: &PatchEvent) -> PatchState {
+        if let PatchEvent::PatchCreated { workflow, .. } = event {
+            state.started = Some(Started {
+                workflow: workflow.clone(),
+            });
+        }
         state
     }
 
