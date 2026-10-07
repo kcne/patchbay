@@ -1227,3 +1227,588 @@ fn command_after_completed_is_error() {
 
     when.then_err(PatchError::Completed);
 }
+
+// qa (#48): routing edge cases beyond the acceptance tests.
+
+fn custom(name: &str) -> Outcome {
+    Outcome::Custom(crate::CustomOutcome::new(name).unwrap())
+}
+
+/// Two review steps in a row: first → second.
+const TWO_REVIEWS: &str = r#"
+name = "two-reviews"
+start = "first"
+
+[[step]]
+id = "first"
+kind = "review"
+prompt = "First look"
+
+[[step]]
+id = "second"
+kind = "review"
+
+[[edge]]
+from = "first"
+to = "second"
+"#;
+
+/// A shell step that loops on itself on fail, and ends in `done` on success.
+/// Edges by `EdgeId`: 0 tc→tc on fail (cap 2), 1 tc→done.
+const SELF_LOOP: &str = r#"
+name = "self-loop"
+start = "tc"
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "tc"
+to = "tc"
+on = "fail"
+loop_cap = 2
+
+[[edge]]
+from = "tc"
+to = "done"
+"#;
+
+fn ask(n: u128) -> AskId {
+    AskId::from_uuid(Uuid::from_u128(100 + n))
+}
+
+fn term(n: u128) -> TerminalId {
+    TerminalId::from_uuid(Uuid::from_u128(200 + n))
+}
+
+/// Decides each command against the folded state, as the daemon would, and
+/// returns the final state and the last command's events.
+fn drive(cmds: &[PatchCommand]) -> (PatchState, Vec<PatchEvent>) {
+    let mut state = Patch::initial();
+    let mut last = Vec::new();
+    for cmd in cmds {
+        last = Patch::decide(&state, cmd).unwrap_or_else(|err| panic!("{cmd:?}: {err}"));
+        state = last.iter().fold(state, Patch::evolve);
+    }
+    (state, last)
+}
+
+fn started_cmd(n: u128) -> PatchCommand {
+    PatchCommand::TerminalStarted {
+        terminal: term(n),
+        now: at(2),
+    }
+}
+
+fn finished_cmd(n: u128, outcome: Outcome, raise: u128) -> PatchCommand {
+    PatchCommand::RunFinished {
+        terminal: term(n),
+        outcome,
+        ask: ask(raise),
+        now: at(3),
+    }
+}
+
+fn answered_cmd(answer: u128, outcome: Outcome, raise: u128) -> PatchCommand {
+    PatchCommand::HumanAnswered {
+        ask: ask(answer),
+        outcome,
+        next_ask: ask(raise),
+        now: at(3),
+    }
+}
+
+fn start_feature() -> Vec<PatchCommand> {
+    vec![
+        PatchCommand::StartPatch {
+            patch: patch_id(),
+            workflow: workflow(FEATURE),
+            brief: Brief::new("Rate-limit the API"),
+            branch: branch(),
+            autonomy: Autonomy::Manual,
+            now: at(0),
+        },
+        PatchCommand::WorktreeCreated {
+            path: path(),
+            branch: branch(),
+            ask: ask(0),
+            now: at(1),
+        },
+    ]
+}
+
+#[test]
+fn qa_route_step_custom_outcome_follows_its_edge() {
+    let history = ready(ROUTE, [ran("triage", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(custom("big")));
+
+    when.then([
+        finished("triage", 1, custom("big")),
+        taken(1, custom("big")),
+        entered_at_3("big", 1),
+        PatchEvent::TerminalRequested {
+            step: step("big"),
+            run: run(1),
+            kind: TerminalKind::Shell,
+            at: at(3),
+        },
+    ]);
+}
+
+#[test]
+fn qa_route_step_unknown_custom_outcome_halts() {
+    let history = ready(ROUTE, [ran("triage", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(custom("medium")));
+
+    when.then([
+        finished("triage", 1, custom("medium")),
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "triage", 1, "no route for outcome medium"),
+    ]);
+}
+
+#[test]
+fn qa_route_step_built_in_outcome_is_error() {
+    let history = ready(ROUTE, [ran("triage", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then_err(PatchError::OutcomeNotForKind {
+        kind: StepKind::Route,
+        outcome: Outcome::Success,
+    });
+}
+
+#[test]
+fn qa_shell_step_custom_outcome_is_error() {
+    let history = ready(FEATURE, [ran("tc", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(custom("small")));
+
+    when.then_err(PatchError::OutcomeNotForKind {
+        kind: StepKind::Shell,
+        outcome: custom("small"),
+    });
+}
+
+#[test]
+fn qa_human_answered_success_is_error() {
+    let history = ready(REVIEW, [in_review("look", 1, "Review look")]);
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Success));
+
+    when.then_err(PatchError::OutcomeNotForKind {
+        kind: StepKind::Review,
+        outcome: Outcome::Success,
+    });
+}
+
+/// The patch reached review run `n` after review→impl was taken `n - 1` times.
+fn review_run(n: u32) -> Vec<PatchEvent> {
+    let mut passes = vec![
+        ran("impl", 1, TerminalKind::Agent),
+        routed("impl", 1, Outcome::Success, 1),
+        ran("tc", 1, TerminalKind::Shell),
+        routed("tc", 1, Outcome::Success, 2),
+        in_review("review", 1, "Check the rate limiter"),
+    ];
+    for pass in 2..=n {
+        passes.extend([
+            routed("review", pass - 1, Outcome::Changes, 4),
+            ran("impl", pass, TerminalKind::Agent),
+            routed("impl", pass, Outcome::Success, 1),
+            ran("tc", pass, TerminalKind::Shell),
+            routed("tc", pass, Outcome::Success, 2),
+            in_review("review", pass, "Check the rate limiter"),
+        ]);
+    }
+    ready(FEATURE, passes)
+}
+
+#[test]
+fn qa_changes_loop_cap_2_allows_the_second_take() {
+    let when = given::<Patch>(review_run(2)).when(human_answered(Outcome::Changes));
+
+    when.then([
+        finished("review", 2, Outcome::Changes),
+        taken(4, Outcome::Changes),
+        entered_at_3("impl", 3),
+        agent_requested_at_3("impl", 3),
+    ]);
+}
+
+#[test]
+fn qa_changes_loop_cap_2_halts_on_the_third_take() {
+    let when = given::<Patch>(review_run(3)).when(human_answered(Outcome::Changes));
+
+    when.then([
+        finished("review", 3, Outcome::Changes),
+        PatchEvent::LoopCapReached {
+            edge: EdgeId::new(4),
+            at: at(3),
+        },
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(next_ask_id(), "review", 3, "loop cap reached"),
+    ]);
+}
+
+#[test]
+fn qa_loop_caps_count_each_edge_on_its_own() {
+    // tc→impl used its one take; review→impl still has both of its own.
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+            routed("tc", 1, Outcome::Fail, 3),
+            ran("impl", 2, TerminalKind::Agent),
+            routed("impl", 2, Outcome::Success, 1),
+            ran("tc", 2, TerminalKind::Shell),
+            routed("tc", 2, Outcome::Success, 2),
+            in_review("review", 1, "Check the rate limiter"),
+        ],
+    );
+
+    let when = given::<Patch>(history).when(human_answered(Outcome::Changes));
+
+    when.then([
+        finished("review", 1, Outcome::Changes),
+        taken(4, Outcome::Changes),
+        entered_at_3("impl", 3),
+        agent_requested_at_3("impl", 3),
+    ]);
+}
+
+#[test]
+fn qa_self_loop_enters_the_same_step_as_its_next_run() {
+    let history = ready(SELF_LOOP, [ran("tc", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 1, Outcome::Fail),
+        taken(0, Outcome::Fail),
+        entered_at_3("tc", 2),
+        PatchEvent::TerminalRequested {
+            step: step("tc"),
+            run: run(2),
+            kind: TerminalKind::Shell,
+            at: at(3),
+        },
+    ]);
+}
+
+#[test]
+fn qa_self_loop_rejects_the_old_terminal_until_the_new_run_starts() {
+    let (state, _) = drive(&[
+        start_patch(SELF_LOOP),
+        worktree_created(),
+        started_cmd(1),
+        finished_cmd(1, Outcome::Fail, 1),
+    ]);
+
+    assert_eq!(
+        Patch::decide(&state, &finished_cmd(1, Outcome::Fail, 2)),
+        Err(PatchError::NoRunInProgress)
+    );
+}
+
+#[test]
+fn qa_run_finished_twice_is_error() {
+    let mut history = ready(FEATURE, [ran("plan", 1, TerminalKind::Agent)]);
+    history.extend([
+        finished("plan", 1, Outcome::Success),
+        taken(0, Outcome::Success),
+        entered_at_3("impl", 1),
+        agent_requested_at_3("impl", 1),
+    ]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Success));
+
+    when.then_err(PatchError::NoRunInProgress);
+}
+
+#[test]
+fn qa_human_answered_twice_is_error() {
+    let (state, _) = drive(&[
+        start_patch(REVIEW),
+        worktree_created(),
+        PatchCommand::HumanAnswered {
+            ask: ask_id(),
+            outcome: Outcome::Discard,
+            next_ask: next_ask_id(),
+            now: at(3),
+        },
+    ]);
+
+    // The patch halted; neither the old nor the halted ask can be answered.
+    for answer in [ask_id(), next_ask_id()] {
+        assert_eq!(
+            Patch::decide(
+                &state,
+                &PatchCommand::HumanAnswered {
+                    ask: answer,
+                    outcome: Outcome::Approve,
+                    next_ask: ask(9),
+                    now: at(4),
+                }
+            ),
+            Err(PatchError::Halted)
+        );
+    }
+}
+
+#[test]
+fn qa_review_into_review_raises_the_next_ask_and_answers_only_it() {
+    let (state, events) = drive(&[
+        start_patch(TWO_REVIEWS),
+        worktree_created(),
+        PatchCommand::HumanAnswered {
+            ask: ask_id(),
+            outcome: Outcome::Approve,
+            next_ask: next_ask_id(),
+            now: at(3),
+        },
+    ]);
+
+    assert_eq!(
+        events,
+        vec![
+            finished("first", 1, Outcome::Approve),
+            taken(0, Outcome::Approve),
+            entered_at_3("second", 1),
+            PatchEvent::AskRaised {
+                ask: next_ask_id(),
+                kind: AskKind::Review,
+                step: step("second"),
+                run: run(1),
+                text: "Review second".to_string(),
+                at: at(3),
+            },
+        ]
+    );
+    assert_eq!(
+        Patch::decide(&state, &human_answered(Outcome::Approve)),
+        Err(PatchError::UnknownAsk(ask_id()))
+    );
+    let completed = Patch::decide(
+        &state,
+        &PatchCommand::HumanAnswered {
+            ask: next_ask_id(),
+            outcome: Outcome::Approve,
+            next_ask: ask(9),
+            now: at(4),
+        },
+    );
+    assert_eq!(
+        completed,
+        Ok(vec![
+            PatchEvent::RunFinished {
+                step: step("second"),
+                run: run(1),
+                outcome: Outcome::Approve,
+                at: at(4),
+            },
+            PatchEvent::PatchCompleted { at: at(4) },
+        ])
+    );
+}
+
+#[test]
+fn qa_decided_events_replay_a_full_loop_to_the_loop_cap() {
+    let mut cmds = start_feature();
+    cmds.extend([
+        started_cmd(1),
+        finished_cmd(1, Outcome::Success, 1), // plan → impl
+        started_cmd(2),
+        finished_cmd(2, Outcome::Success, 2), // impl → tc
+        started_cmd(3),
+        finished_cmd(3, Outcome::Fail, 3), // tc → impl (loop, take 1)
+        started_cmd(4),
+        finished_cmd(4, Outcome::Success, 4), // impl run 2 → tc
+        started_cmd(5),
+    ]);
+    let (state, last) = drive(&cmds);
+    assert_eq!(
+        last,
+        vec![PatchEvent::RunStarted {
+            terminal: term(5),
+            step: step("tc"),
+            run: run(2),
+            at: at(2),
+        }]
+    );
+
+    let halted = Patch::decide(&state, &finished_cmd(5, Outcome::Fail, 5)).unwrap();
+    assert_eq!(
+        halted,
+        vec![
+            finished("tc", 2, Outcome::Fail),
+            PatchEvent::LoopCapReached {
+                edge: EdgeId::new(3),
+                at: at(3),
+            },
+            PatchEvent::PatchHalted { at: at(3) },
+            halted_ask(ask(5), "tc", 2, "loop cap reached"),
+        ]
+    );
+
+    let state = halted.iter().fold(state, Patch::evolve);
+    assert_eq!(
+        Patch::decide(&state, &started_cmd(6)),
+        Err(PatchError::NoTerminalRequested)
+    );
+    assert_eq!(
+        Patch::decide(&state, &finished_cmd(5, Outcome::Success, 6)),
+        Err(PatchError::Halted)
+    );
+}
+
+#[test]
+fn qa_decided_events_replay_review_reentry_with_a_new_ask() {
+    let mut cmds = start_feature();
+    cmds.extend([
+        started_cmd(1),
+        finished_cmd(1, Outcome::Success, 1), // plan → impl
+        started_cmd(2),
+        finished_cmd(2, Outcome::Success, 2), // impl → tc
+        started_cmd(3),
+        finished_cmd(3, Outcome::Success, 3), // tc → review, ask 3
+        answered_cmd(3, Outcome::Changes, 4), // review → impl run 2
+        started_cmd(4),
+        finished_cmd(4, Outcome::Success, 5), // impl → tc run 2
+        started_cmd(5),
+        finished_cmd(5, Outcome::Success, 6), // tc → review run 2, ask 6
+    ]);
+    let (state, last) = drive(&cmds);
+    assert_eq!(
+        last.last(),
+        Some(&PatchEvent::AskRaised {
+            ask: ask(6),
+            kind: AskKind::Review,
+            step: step("review"),
+            run: run(2),
+            text: "Check the rate limiter".to_string(),
+            at: at(3),
+        })
+    );
+
+    assert_eq!(
+        Patch::decide(&state, &answered_cmd(3, Outcome::Approve, 7)),
+        Err(PatchError::UnknownAsk(ask(3)))
+    );
+    assert_eq!(
+        Patch::decide(&state, &answered_cmd(6, Outcome::Approve, 7)),
+        Ok(vec![
+            finished("review", 2, Outcome::Approve),
+            taken(5, Outcome::Approve),
+            entered_at_3("done", 1),
+            PatchEvent::TerminalRequested {
+                step: step("done"),
+                run: run(1),
+                kind: TerminalKind::Shell,
+                at: at(3),
+            },
+        ])
+    );
+}
+
+#[test]
+fn qa_run_finished_before_start_is_error() {
+    given::<Patch>([])
+        .when(run_finished(Outcome::Success))
+        .then_err(PatchError::NotStarted);
+}
+
+#[test]
+fn qa_human_answered_before_start_is_error() {
+    given::<Patch>([])
+        .when(human_answered(Outcome::Approve))
+        .then_err(PatchError::NotStarted);
+}
+
+#[test]
+fn qa_run_finished_before_worktree_ready_is_error() {
+    given::<Patch>([patch_created(AGENT), worktree_requested()])
+        .when(run_finished(Outcome::Success))
+        .then_err(PatchError::NoRunInProgress);
+}
+
+#[test]
+fn qa_human_answered_before_worktree_ready_is_error() {
+    given::<Patch>([patch_created(REVIEW), worktree_requested()])
+        .when(human_answered(Outcome::Approve))
+        .then_err(PatchError::NotAReview);
+}
+
+#[test]
+fn qa_completed_patch_rejects_run_finished() {
+    let history = ready(
+        FEATURE,
+        [
+            ran("done", 1, TerminalKind::Shell),
+            vec![
+                finished("done", 1, Outcome::Success),
+                PatchEvent::PatchCompleted { at: at(3) },
+            ],
+        ],
+    );
+
+    given::<Patch>(history)
+        .when(run_finished(Outcome::Success))
+        .then_err(PatchError::Completed);
+}
+
+#[test]
+fn qa_halted_patch_rejects_human_answered() {
+    let history = ready(
+        FEATURE,
+        [
+            in_review("review", 1, "Check the rate limiter"),
+            vec![
+                finished("review", 1, Outcome::Discard),
+                PatchEvent::PatchHalted { at: at(3) },
+                halted_ask(next_ask_id(), "review", 1, "no route for outcome discard"),
+            ],
+        ],
+    );
+
+    given::<Patch>(history)
+        .when(human_answered(Outcome::Approve))
+        .then_err(PatchError::Halted);
+}
+
+#[test]
+fn qa_new_errors_read_as_sentences() {
+    let cases = [
+        (PatchError::NoRunInProgress, "no run is in progress"),
+        (
+            PatchError::AwaitingReview,
+            "the review step waits for a person's answer",
+        ),
+        (PatchError::NotAReview, "the patch isn't in a review step"),
+        (
+            PatchError::OutcomeNotForKind {
+                kind: StepKind::Shell,
+                outcome: Outcome::Approve,
+            },
+            "a shell step can't end with `approve`",
+        ),
+        (PatchError::Halted, "the patch has halted"),
+        (PatchError::Completed, "the patch has completed"),
+    ];
+
+    for (error, text) in cases {
+        assert_eq!(error.to_string(), text);
+    }
+}
