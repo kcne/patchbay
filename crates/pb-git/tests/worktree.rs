@@ -516,3 +516,58 @@ fn qa2_bare_repo_gets_a_worktree_and_its_exclude() {
     let exclude = fs::read_to_string(bare.join("info/exclude")).unwrap();
     assert_eq!(handoff_lines(&exclude), 1, "{exclude}");
 }
+
+#[test]
+#[ignore = "qa: a failing post-checkout hook leaves the branch and worktree behind an error"]
+fn qa3_failing_post_checkout_hook_leaves_nothing_or_succeeds() {
+    // A post-checkout hook that fails (git-lfs's, when `git-lfs` isn't on the app's PATH) makes
+    // `worktree add` exit non-zero after the branch and the folder exist.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 2\n").unwrap();
+    let mut perms = fs::metadata(&hook).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&hook, perms).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    if result.is_err() {
+        assert!(
+            !at.exists(),
+            "error {result:?}, but the worktree folder is left"
+        );
+        assert!(
+            !branch_exists(&repo, "pb/x").unwrap(),
+            "error {result:?}, but the branch is left"
+        );
+    }
+}
+
+#[test]
+fn qa3_racing_creates_of_one_branch_keep_the_winners_branch() {
+    // Two callers pass the pre-checks together; the loser's rollback must not delete the winner's branch.
+    for _ in 0..20 {
+        let (_tmp, repo) = repo_with_one_commit().unwrap();
+        let parent = repo.parent().unwrap().to_path_buf();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let repo = repo.clone();
+                    let at = parent.join(format!("wt{i}"));
+                    s.spawn(move || GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let won: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert!(won.len() <= 1, "{results:?}");
+        for w in won {
+            assert!(branch_exists(&repo, "pb/x").unwrap(), "{results:?}");
+            assert_eq!(
+                git(&w.path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+                "pb/x"
+            );
+        }
+    }
+}
