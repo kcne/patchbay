@@ -118,7 +118,7 @@ pub struct StageReport {
 }
 
 /// JSON Schema the stage agent's final answer must match.
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"},"recheck":{"type":"string","enum":["full","inspect"],"description":"With status recheck: inspect when the production fix is up to about 30 lines and covered by qa's own failing tests, now passing; full when larger or touching behaviour no qa test covers"}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string","enum":["done","recheck","blocked"]},"summary":{"type":"string","description":"What happened, in a few plain sentences"},"pr_url":{"type":"string"},"recheck":{"type":"string","enum":["full","inspect"],"description":"With status recheck: inspect when the production change is up to about 30 lines and covered by qa's own failing tests, now passing; full when larger or changing behaviour no qa test covers"}}}"#;
 
 /// Runs one stage as a fresh agent and returns its result.
 pub trait StageRunner {
@@ -1056,7 +1056,11 @@ mod tests {
 
         let value = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
         assert_eq!(value("--model").as_deref(), Some(DEFAULT_MODEL), "{args:?}");
-        assert_eq!(value("--effort").as_deref(), Some(DEFAULT_EFFORT), "{args:?}");
+        assert_eq!(
+            value("--effort").as_deref(),
+            Some(DEFAULT_EFFORT),
+            "{args:?}"
+        );
     }
 
     #[test]
