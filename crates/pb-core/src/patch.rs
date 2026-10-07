@@ -29,27 +29,40 @@ pub struct PatchState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Started {
     workflow: ValidWorkflow,
-    worktree_ready: bool,
+    /// Where the patch is in its lifecycle.
+    phase: Phase,
     /// The latest run of each step entered so far.
     runs: BTreeMap<StepId, RunNumber>,
-    /// The step the patch is in and its run; None until it enters one.
-    current: Option<(StepId, RunNumber)>,
-    /// The current run's terminal was requested and hasn't started yet.
-    awaiting_terminal: bool,
-    /// The current run's terminal, from when it starts until the run finishes.
-    terminal: Option<TerminalId>,
-    /// The current review step's open ask, until a person answers it.
-    review_ask: Option<AskId>,
     /// How many times the patch took each edge; loop caps count these.
     edge_takes: BTreeMap<EdgeId, u32>,
-    /// Set once the patch halts or completes.
-    ended: Option<End>,
 }
 
-/// How a patch stopped taking runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    Halted,
+/// Where a started patch is, with only the data that phase has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Phase {
+    /// The worktree was requested and isn't ready yet.
+    AwaitingWorktree,
+    /// Run `run` of `step` requested its terminal, which hasn't started yet.
+    AwaitingTerminal { step: StepId, run: RunNumber },
+    /// Run `run` of `step` is in progress in `terminal`.
+    Running {
+        step: StepId,
+        run: RunNumber,
+        terminal: TerminalId,
+    },
+    /// Run `run` of review `step` waits for a person to answer `ask`.
+    AwaitingReview {
+        step: StepId,
+        run: RunNumber,
+        ask: AskId,
+    },
+    /// Patchbay halted the patch at run `run` of `step`; `ask` says why.
+    Halted {
+        step: StepId,
+        run: RunNumber,
+        ask: AskId,
+    },
+    /// The patch completed.
     Completed,
 }
 
@@ -354,7 +367,7 @@ impl Decider for Patch {
                 now,
             } => {
                 let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
-                if started.worktree_ready {
+                if started.phase != Phase::AwaitingWorktree {
                     return Err(PatchError::WorktreeAlreadyReady);
                 }
                 let mut events = vec![PatchEvent::WorktreeReady {
@@ -368,15 +381,13 @@ impl Decider for Patch {
             }
             PatchCommand::TerminalStarted { terminal, now } => {
                 let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
-                let (step, run) = started
-                    .current
-                    .clone()
-                    .filter(|_| started.awaiting_terminal)
-                    .ok_or(PatchError::NoTerminalRequested)?;
+                let Phase::AwaitingTerminal { step, run } = &started.phase else {
+                    return Err(PatchError::NoTerminalRequested);
+                };
                 Ok(vec![PatchEvent::RunStarted {
                     terminal: *terminal,
-                    step,
-                    run,
+                    step: step.clone(),
+                    run: *run,
                     at: *now,
                 }])
             }
@@ -387,15 +398,18 @@ impl Decider for Patch {
                 now,
             } => {
                 let started = state.running()?;
-                let (step, run) = started.current.clone().ok_or(PatchError::NoRunInProgress)?;
-                if started.kind(&step)? == StepKind::Review {
-                    return Err(PatchError::AwaitingReview);
+                match &started.phase {
+                    Phase::Running {
+                        step,
+                        run,
+                        terminal: current,
+                    } if current == terminal => {
+                        started.finish(step.clone(), *run, outcome, *ask, *now)
+                    }
+                    Phase::Running { .. } => Err(PatchError::WrongTerminal(*terminal)),
+                    Phase::AwaitingReview { .. } => Err(PatchError::AwaitingReview),
+                    _ => Err(PatchError::NoRunInProgress),
                 }
-                let current = started.terminal.ok_or(PatchError::NoRunInProgress)?;
-                if current != *terminal {
-                    return Err(PatchError::WrongTerminal(*terminal));
-                }
-                started.finish(step, run, outcome, *ask, *now)
             }
             PatchCommand::HumanAnswered {
                 ask,
@@ -404,14 +418,17 @@ impl Decider for Patch {
                 now,
             } => {
                 let started = state.running()?;
-                let (step, run) = started.current.clone().ok_or(PatchError::NotAReview)?;
-                if started.kind(&step)? != StepKind::Review {
-                    return Err(PatchError::NotAReview);
+                match &started.phase {
+                    Phase::AwaitingReview {
+                        step,
+                        run,
+                        ask: open,
+                    } if open == ask => {
+                        started.finish(step.clone(), *run, outcome, *next_ask, *now)
+                    }
+                    Phase::AwaitingReview { .. } => Err(PatchError::UnknownAsk(*ask)),
+                    _ => Err(PatchError::NotAReview),
                 }
-                if started.review_ask != Some(*ask) {
-                    return Err(PatchError::UnknownAsk(*ask));
-                }
-                started.finish(step, run, outcome, *next_ask, *now)
             }
         }
     }
@@ -420,14 +437,9 @@ impl Decider for Patch {
         if let PatchEvent::PatchCreated { workflow, .. } = event {
             state.started = Some(Started {
                 workflow: ValidWorkflow::clone(workflow),
-                worktree_ready: false,
+                phase: Phase::AwaitingWorktree,
                 runs: BTreeMap::new(),
-                current: None,
-                awaiting_terminal: false,
-                terminal: None,
-                review_ask: None,
                 edge_takes: BTreeMap::new(),
-                ended: None,
             });
         } else if let Some(started) = state.started.as_mut() {
             started.evolve(event);
@@ -449,10 +461,10 @@ impl PatchState {
     /// The started patch, while it still takes runs.
     fn running(&self) -> Result<&Started, PatchError> {
         let started = self.started.as_ref().ok_or(PatchError::NotStarted)?;
-        match started.ended {
-            None => Ok(started),
-            Some(End::Halted) => Err(PatchError::Halted),
-            Some(End::Completed) => Err(PatchError::Completed),
+        match started.phase {
+            Phase::Halted { .. } => Err(PatchError::Halted),
+            Phase::Completed => Err(PatchError::Completed),
+            _ => Ok(started),
         }
     }
 }
@@ -461,7 +473,13 @@ impl Started {
     /// The step the patch is in and its run.
     #[cfg(test)]
     fn current(&self) -> Option<(StepId, RunNumber)> {
-        self.current.clone()
+        match &self.phase {
+            Phase::AwaitingTerminal { step, run }
+            | Phase::Running { step, run, .. }
+            | Phase::AwaitingReview { step, run, .. }
+            | Phase::Halted { step, run, .. } => Some((step.clone(), *run)),
+            Phase::AwaitingWorktree | Phase::Completed => None,
+        }
     }
 
     /// The kind of `step` in the pinned workflow.
@@ -590,33 +608,60 @@ impl Started {
         }
     }
 
+    /// Folds one event; the phase changes only on events that carry its data.
     fn evolve(&mut self, event: &PatchEvent) {
         match event {
-            PatchEvent::WorktreeReady { .. } => self.worktree_ready = true,
             PatchEvent::StepEntered { step, run, .. } => {
                 self.runs.insert(step.clone(), *run);
-                self.current = Some((step.clone(), *run));
-                self.awaiting_terminal = false;
             }
-            PatchEvent::TerminalRequested { .. } => self.awaiting_terminal = true,
+            PatchEvent::TerminalRequested { step, run, .. } => {
+                self.phase = Phase::AwaitingTerminal {
+                    step: step.clone(),
+                    run: *run,
+                };
+            }
+            PatchEvent::RunStarted {
+                terminal,
+                step,
+                run,
+                ..
+            } => {
+                self.phase = Phase::Running {
+                    step: step.clone(),
+                    run: *run,
+                    terminal: *terminal,
+                };
+            }
             PatchEvent::AskRaised {
                 ask,
                 kind: AskKind::Review,
+                step,
+                run,
                 ..
-            } => self.review_ask = Some(*ask),
-            PatchEvent::RunStarted { terminal, .. } => {
-                self.awaiting_terminal = false;
-                self.terminal = Some(*terminal);
+            } => {
+                self.phase = Phase::AwaitingReview {
+                    step: step.clone(),
+                    run: *run,
+                    ask: *ask,
+                };
             }
-            PatchEvent::RunFinished { .. } => {
-                self.terminal = None;
-                self.review_ask = None;
+            PatchEvent::AskRaised {
+                ask,
+                kind: AskKind::Halted,
+                step,
+                run,
+                ..
+            } => {
+                self.phase = Phase::Halted {
+                    step: step.clone(),
+                    run: *run,
+                    ask: *ask,
+                };
             }
             PatchEvent::EdgeTaken { edge, .. } => {
                 *self.edge_takes.entry(*edge).or_insert(0) += 1;
             }
-            PatchEvent::PatchHalted { .. } => self.ended = Some(End::Halted),
-            PatchEvent::PatchCompleted { .. } => self.ended = Some(End::Completed),
+            PatchEvent::PatchCompleted { .. } => self.phase = Phase::Completed,
             _ => {}
         }
     }
