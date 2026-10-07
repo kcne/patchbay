@@ -32,6 +32,8 @@ struct Started {
     worktree_ready: bool,
     /// The latest run of each step entered so far.
     runs: BTreeMap<StepId, RunNumber>,
+    /// The run whose terminal was requested and hasn't started yet.
+    awaiting_terminal: Option<(StepId, RunNumber)>,
 }
 
 /// What the daemon asks the Patch decider to do.
@@ -116,17 +118,33 @@ pub enum PatchEvent {
 impl PatchEvent {
     /// The stored `type`: the variant's name.
     pub fn type_name(&self) -> &'static str {
-        todo!()
+        match self {
+            Self::PatchCreated { .. } => "PatchCreated",
+            Self::WorktreeRequested { .. } => "WorktreeRequested",
+            Self::WorktreeReady { .. } => "WorktreeReady",
+            Self::StepEntered { .. } => "StepEntered",
+            Self::TerminalRequested { .. } => "TerminalRequested",
+            Self::AskRaised { .. } => "AskRaised",
+            Self::RunStarted { .. } => "RunStarted",
+        }
     }
 
     /// The stored `v` (D25); 1 for every event today.
     pub fn version(&self) -> u32 {
-        todo!()
+        1
     }
 
     /// When it happened.
     pub fn at(&self) -> Timestamp {
-        todo!()
+        match self {
+            Self::PatchCreated { at, .. }
+            | Self::WorktreeRequested { at, .. }
+            | Self::WorktreeReady { at, .. }
+            | Self::StepEntered { at, .. }
+            | Self::TerminalRequested { at, .. }
+            | Self::AskRaised { at, .. }
+            | Self::RunStarted { at, .. } => *at,
+        }
     }
 }
 
@@ -250,7 +268,19 @@ impl Decider for Patch {
                 events.extend(started.enter(start, *ask, *now)?);
                 Ok(events)
             }
-            PatchCommand::TerminalStarted { .. } => todo!(),
+            PatchCommand::TerminalStarted { terminal, now } => {
+                let started = state.started.as_ref().ok_or(PatchError::NotStarted)?;
+                let (step, run) = started
+                    .awaiting_terminal
+                    .clone()
+                    .ok_or(PatchError::NoTerminalRequested)?;
+                Ok(vec![PatchEvent::RunStarted {
+                    terminal: *terminal,
+                    step,
+                    run,
+                    at: *now,
+                }])
+            }
         }
     }
 
@@ -260,6 +290,7 @@ impl Decider for Patch {
                 workflow: workflow.clone(),
                 worktree_ready: false,
                 runs: BTreeMap::new(),
+                awaiting_terminal: None,
             });
         } else if let Some(started) = state.started.as_mut() {
             started.evolve(event);
@@ -324,6 +355,10 @@ impl Started {
             PatchEvent::StepEntered { step, run, .. } => {
                 self.runs.insert(step.clone(), *run);
             }
+            PatchEvent::TerminalRequested { step, run, .. } => {
+                self.awaiting_terminal = Some((step.clone(), *run));
+            }
+            PatchEvent::RunStarted { .. } => self.awaiting_terminal = None,
             _ => {}
         }
     }
