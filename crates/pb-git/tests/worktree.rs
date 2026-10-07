@@ -214,3 +214,180 @@ fn excludes_in_common_dir_from_a_worktree() {
         "pb/x"
     );
 }
+
+#[test]
+fn qa_repo_without_commits_is_error_and_creates_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    assert!(!at.exists());
+}
+
+#[test]
+fn qa_missing_parent_folders_of_at_are_created() {
+    // The default worktree path's parents don't exist on a first run.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("AS/worktrees/repo-abc123/x");
+
+    let worktree = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(worktree.path, at);
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/x"
+    );
+}
+
+#[test]
+fn qa_repo_given_as_a_subfolder_excludes_in_its_git_dir() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let sub = repo.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    GitCli
+        .create_worktree(&sub, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    let exclude = fs::read_to_string(exclude_file(&repo)).unwrap();
+    assert_eq!(handoff_lines(&exclude), 1, "{exclude}");
+    assert!(!sub.join(".git").exists());
+}
+
+#[test]
+fn qa_existing_entry_with_crlf_is_not_added_again() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let before = "*.log\r\n.patchbay/handoffs/\r\n";
+    fs::write(exclude_file(&repo), before).unwrap();
+
+    GitCli
+        .create_worktree(
+            &repo,
+            &Branch::new("pb/x"),
+            &repo.parent().unwrap().join("wt"),
+        )
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(exclude_file(&repo)).unwrap(), before);
+}
+
+#[test]
+fn qa_missing_info_dir_is_created() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    fs::remove_dir_all(repo.join(".git/info")).unwrap();
+
+    GitCli
+        .create_worktree(
+            &repo,
+            &Branch::new("pb/x"),
+            &repo.parent().unwrap().join("wt"),
+        )
+        .unwrap();
+
+    let exclude = fs::read_to_string(exclude_file(&repo)).unwrap();
+    assert_eq!(exclude, ".patchbay/handoffs/\n");
+}
+
+#[test]
+fn qa_handoffs_are_ignored_in_the_new_worktree() {
+    // The point of the exclude (D24): handoffs never show in `git status`.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+    fs::create_dir_all(at.join(".patchbay/handoffs")).unwrap();
+    fs::write(at.join(".patchbay/handoffs/plan.md"), "plan").unwrap();
+    fs::write(at.join(".patchbay/workflow.toml"), "x").unwrap();
+
+    let status = git(&at, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
+
+    assert_eq!(status, "?? .patchbay/workflow.toml");
+}
+
+#[test]
+#[ignore = "qa: a non-UTF-8 info/exclude blocks every worktree with GitError::Exclude"]
+fn qa_non_utf8_exclude_still_gets_the_entry() {
+    // Git reads `info/exclude` as bytes; a Latin-1 pattern is valid there.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let before: &[u8] = b"caf\xe9.txt\n";
+    fs::write(exclude_file(&repo), before).unwrap();
+
+    let result = GitCli.create_worktree(
+        &repo,
+        &Branch::new("pb/x"),
+        &repo.parent().unwrap().join("wt"),
+    );
+
+    assert!(result.is_ok(), "{result:?}");
+    let after = fs::read(exclude_file(&repo)).unwrap();
+    assert!(after.starts_with(before));
+    assert!(after.ends_with(b".patchbay/handoffs/\n"));
+}
+
+#[test]
+fn qa_dangling_symlink_at_path_is_path_exists() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    std::os::unix::fs::symlink(repo.parent().unwrap().join("nowhere"), &at).unwrap();
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::PathExists { .. }), "{err:?}");
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa_branch_git_rejects_is_error_and_creates_nothing() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let result = GitCli.create_worktree(&repo, &Branch::new("pb/a..b"), &at);
+
+    assert!(
+        matches!(&result, Err(GitError::Failed { .. })),
+        "{result:?}"
+    );
+    assert!(!at.exists());
+}
+
+#[test]
+fn qa_base_is_head_of_the_checked_out_branch_not_main() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "second"]).unwrap();
+    let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    let worktree = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(worktree.base.as_str(), head);
+    assert_eq!(git(&at, &["rev-parse", "HEAD"]).unwrap(), head);
+}
+
+#[test]
+fn qa_branch_name_in_a_tag_namespace_collision_still_creates_branch() {
+    // A tag with the same name is not a branch; creation goes ahead.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["tag", "pb/x"]).unwrap();
+    let at = repo.parent().unwrap().join("wt");
+
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert!(branch_exists(&repo, "pb/x").unwrap());
+}
