@@ -331,8 +331,12 @@ pub struct PatchName(String);
 impl PatchName {
     /// Parses a patch name; fails on anything that isn't safe as one path segment.
     pub fn new(name: impl Into<String>) -> Result<Self, ParseError> {
-        let _ = name.into();
-        todo!()
+        let name = name.into();
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || name.starts_with('-') || !name.chars().all(allowed) {
+            return Err(ParseError::InvalidPatchName { name });
+        }
+        Ok(Self(name))
     }
 
     /// The name.
