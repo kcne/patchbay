@@ -400,7 +400,22 @@ impl Decider for Patch {
                 }
                 started.finish(step, run, outcome, *ask, *now)
             }
-            PatchCommand::HumanAnswered { .. } => todo!(),
+            PatchCommand::HumanAnswered {
+                ask,
+                outcome,
+                next_ask,
+                now,
+            } => {
+                let started = state.running()?;
+                let (step, run) = started.current.clone().ok_or(PatchError::NotAReview)?;
+                if started.kind(&step)? != StepKind::Review {
+                    return Err(PatchError::NotAReview);
+                }
+                if started.review_ask != Some(*ask) {
+                    return Err(PatchError::UnknownAsk(*ask));
+                }
+                started.finish(step, run, outcome, *next_ask, *now)
+            }
         }
     }
 
