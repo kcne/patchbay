@@ -63,7 +63,7 @@ impl WorkflowFile {
             .step
             .into_iter()
             .enumerate()
-            .map(|(index, table)| read_step(index, table))
+            .map(|(index, table)| read_step(&format!("step[{index}]"), table))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             name: raw.name,
@@ -84,25 +84,64 @@ impl WorkflowFile {
     }
 }
 
-/// Reads one `[[step]]` table: its `kind`, then that kind's settings.
-fn read_step(index: usize, mut table: toml::Table) -> Result<Step, WorkflowError> {
-    let at = format!("step[{index}]");
-    let Some(kind) = table.remove("kind") else {
+/// A step's raw table: TOML in a workflow file, a JSON object in a stored
+/// patch event. Both are read the same way, kind first.
+pub(super) trait StepTable {
+    /// What a key's value or the whole table deserializes from.
+    type Value;
+
+    /// Takes `kind` out, leaving the kind's settings.
+    fn take_kind(&mut self) -> Option<Self::Value>;
+
+    /// The table as a value, to deserialize the settings from.
+    fn into_value(self) -> Self::Value;
+
+    /// Deserializes `value`, which sits at path `at`; a failure reports the
+    /// full path to the bad key.
+    fn deserialize_at<T: DeserializeOwned>(
+        at: &str,
+        value: Self::Value,
+    ) -> Result<T, WorkflowError>;
+}
+
+impl StepTable for toml::Table {
+    type Value = toml::Value;
+
+    fn take_kind(&mut self) -> Option<toml::Value> {
+        self.remove("kind")
+    }
+
+    fn into_value(self) -> toml::Value {
+        toml::Value::Table(self)
+    }
+
+    fn deserialize_at<T: DeserializeOwned>(
+        at: &str,
+        value: toml::Value,
+    ) -> Result<T, WorkflowError> {
+        deserialize_at(at, value)
+    }
+}
+
+/// Reads one step table at path `at` (`step[0]`): its `kind`, then that
+/// kind's settings.
+pub(super) fn read_step<S: StepTable>(at: &str, mut table: S) -> Result<Step, WorkflowError> {
+    let Some(kind) = table.take_kind() else {
         return Err(WorkflowError::Shape {
-            path: at,
+            path: at.to_string(),
             message: "missing field `kind`".to_string(),
         });
     };
-    let kind: StepKind = deserialize_at(&format!("{at}.kind"), kind)?;
-    let settings = toml::Value::Table(table);
+    let kind: StepKind = S::deserialize_at(&format!("{at}.kind"), kind)?;
+    let settings = table.into_value();
     let step = match kind {
-        StepKind::Agent => Step::Agent(deserialize_at(&at, settings)?),
-        StepKind::Shell => Step::Shell(deserialize_at(&at, settings)?),
-        StepKind::Review => Step::Review(deserialize_at(&at, settings)?),
-        StepKind::Route => Step::Route(deserialize_at(&at, settings)?),
-        StepKind::Fanout => Step::Fanout(deserialize_at(&at, settings)?),
-        StepKind::Pick => Step::Pick(deserialize_at(&at, settings)?),
-        StepKind::Merge => Step::Merge(deserialize_at(&at, settings)?),
+        StepKind::Agent => Step::Agent(S::deserialize_at(at, settings)?),
+        StepKind::Shell => Step::Shell(S::deserialize_at(at, settings)?),
+        StepKind::Review => Step::Review(S::deserialize_at(at, settings)?),
+        StepKind::Route => Step::Route(S::deserialize_at(at, settings)?),
+        StepKind::Fanout => Step::Fanout(S::deserialize_at(at, settings)?),
+        StepKind::Pick => Step::Pick(S::deserialize_at(at, settings)?),
+        StepKind::Merge => Step::Merge(S::deserialize_at(at, settings)?),
     };
     Ok(step)
 }
@@ -117,7 +156,7 @@ fn deserialize_at<T: DeserializeOwned>(at: &str, value: toml::Value) -> Result<T
 }
 
 /// Joins a path prefix and a `serde_path_to_error` path (`.` when empty).
-fn join_path(at: &str, rest: &str) -> String {
+pub(super) fn join_path(at: &str, rest: &str) -> String {
     if rest == "." {
         at.to_string()
     } else if at.is_empty() || rest.starts_with('[') {
