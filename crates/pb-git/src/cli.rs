@@ -21,10 +21,10 @@ impl Git for GitCli {
         branch: &Branch,
         at: &Path,
     ) -> Result<Worktree, GitError> {
-        // Every check that can fail comes before git creates anything, so a
-        // failure leaves no branch or worktree behind.
+        // Every check that can fail comes before anything is created, and a failing
+        // `worktree add` is rolled back, so an error leaves no branch or worktree behind.
         if at.is_relative() {
-            // The pre-check would resolve it against the cwd, git against `repo`.
+            // `claim` would resolve it against the cwd, git against `repo`.
             return Err(GitError::RelativePath {
                 path: at.to_path_buf(),
             });
@@ -32,17 +32,13 @@ impl Git for GitCli {
         let common_dir = common_dir(repo)?;
         exclude_handoffs(&common_dir)?;
         let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
-        if fs::symlink_metadata(at).is_ok() {
-            return Err(GitError::PathExists {
-                path: at.to_path_buf(),
-            });
-        }
         if branch_exists(repo, branch)? {
             return Err(GitError::BranchExists {
                 branch: branch.clone(),
                 stderr: String::new(),
             });
         }
+        claim(at)?;
 
         let args = [
             OsStr::new("worktree"),
@@ -56,21 +52,25 @@ impl Git for GitCli {
         let run = git(repo, &args)?;
         if !run.success {
             let err = worktree_add_failed(branch, &args, run.stderr);
+            // `at` is this call's: `claim` made it. A failing `post-checkout` hook
+            // leaves it checked out; other failures leave it empty or let git delete it.
+            // Best effort: the original error is the one to report.
+            if checked_out_on(at, branch) {
+                let remove = [
+                    OsStr::new("worktree"),
+                    OsStr::new("remove"),
+                    OsStr::new("--force"),
+                    OsStr::new("--"),
+                    at.as_os_str(),
+                ];
+                let _ = git(repo, &remove);
+            } else {
+                let _ = fs::remove_dir(at);
+            }
             if !matches!(err, GitError::BranchExists { .. }) {
-                // `worktree add -b` makes the branch before the folder and keeps it when
-                // the folder fails; a failing `post-checkout` hook keeps both. The
-                // pre-check proved `at` absent, so this call made it. Best effort:
-                // the original error is the one to report.
-                if fs::symlink_metadata(at).is_ok() {
-                    let remove = [
-                        OsStr::new("worktree"),
-                        OsStr::new("remove"),
-                        OsStr::new("--force"),
-                        OsStr::new("--"),
-                        at.as_os_str(),
-                    ];
-                    let _ = git(repo, &remove);
-                }
+                // `worktree add -b` makes the branch before the folder and keeps it
+                // when the folder fails. A racer's branch makes git fail as
+                // `BranchExists`, and that branch is not ours to delete.
                 let _ = git(repo, &["branch", "-D", "--", branch.as_str()]);
             }
             return Err(err);
@@ -116,6 +116,33 @@ fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
             stderr: run.stderr,
         })
     }
+}
+
+/// Creates `at` as an empty folder, failing if anything is there already. Creating it
+/// is atomic, so of several calls racing to one `at` exactly one goes on to run git; the
+/// others never reach git, whose own cleanup would delete the winner's folder.
+fn claim(at: &Path) -> Result<(), GitError> {
+    let made = match at.parent() {
+        Some(parent) => fs::create_dir_all(parent).and_then(|()| fs::create_dir(at)),
+        None => fs::create_dir(at),
+    };
+    match made {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(GitError::PathExists {
+            path: at.to_path_buf(),
+        }),
+        Err(source) => Err(GitError::WorktreeFolder {
+            path: at.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Whether `at` is a checkout whose HEAD is `branch`.
+fn checked_out_on(at: &Path, branch: &Branch) -> bool {
+    fs::symlink_metadata(at).is_ok()
+        && git(at, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .is_ok_and(|run| run.success && run.stdout == branch.as_str())
 }
 
 /// The repo's git common dir: `.git` of the main checkout, also when `repo` is a linked worktree.

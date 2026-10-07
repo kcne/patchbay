@@ -581,7 +581,6 @@ fn failing_post_checkout_hook(hooks: &Path, body: &str) -> Setup<()> {
 }
 
 #[test]
-#[ignore = "qa: a losing racer at the same path worktree-removes the winner's worktree"]
 fn qa4_racing_creates_at_one_path_keep_the_winners_worktree() {
     // Callers with different branches pass the `PathExists` pre-check together; the loser's
     // rollback must not `worktree remove` the folder the winner just made.
