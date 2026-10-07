@@ -1066,10 +1066,7 @@ fn final_step_fail_halts_patch() {
 
 #[test]
 fn discard_without_edge_halts_patch() {
-    let history = ready(
-        FEATURE,
-        [in_review("review", 1, "Check the rate limiter")],
-    );
+    let history = ready(FEATURE, [in_review("review", 1, "Check the rate limiter")]);
 
     let when = given::<Patch>(history).when(human_answered(Outcome::Discard));
 

@@ -120,7 +120,11 @@ impl ValidWorkflow {
     }
 
     /// The edge leaving `step` on `outcome` and its id, if any.
-    pub(crate) fn outgoing_edge(&self, step: &StepId, outcome: &Outcome) -> Option<(EdgeId, &Edge)> {
+    pub(crate) fn outgoing_edge(
+        &self,
+        step: &StepId,
+        outcome: &Outcome,
+    ) -> Option<(EdgeId, &Edge)> {
         self.workflow
             .edges
             .iter()

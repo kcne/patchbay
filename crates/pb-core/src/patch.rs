@@ -1,5 +1,5 @@
 //! The Patch decider (D11): routes one brief through its workflow, from
-//! `StartPatch` to the start step's first run.
+//! `StartPatch` along the edges its runs' outcomes pick, until it halts or completes.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -387,10 +387,7 @@ impl Decider for Patch {
                 now,
             } => {
                 let started = state.running()?;
-                let (step, run) = started
-                    .current
-                    .clone()
-                    .ok_or(PatchError::NoRunInProgress)?;
+                let (step, run) = started.current.clone().ok_or(PatchError::NoRunInProgress)?;
                 if started.kind(&step)? == StepKind::Review {
                     return Err(PatchError::AwaitingReview);
                 }
