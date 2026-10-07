@@ -22,7 +22,7 @@ One brief becomes one patch: a worktree, a workflow run step by step, and a PR a
 
 ## Decisions
 
-D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct.
+D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct.
 
 | # | Decision | Why |
 | --- | --- | --- |
@@ -52,12 +52,14 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D24 | Worktrees live under App Support. Handoffs are excluded via the repo's `.git/info/exclude`. | No changes to the user's committed files |
 | D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. | Schema can evolve without rewriting history |
 | D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/skills/*/SKILL.md`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
-| D27 | **The plan lives on GitHub.** Milestones M0–M3; epic issues with native sub-issues; blocked-by links; a Projects board with Status (Todo, Ready, In progress, Review, Done), Workstream (Engine, UI) and Size (S, M, L). Issues are self-contained: spec, types, acceptance test names. Open questions are settled by the issue that needs the answer, which edits this table. | One place to see what's next; agents need no private links |
+| D27 | **The plan lives on GitHub.** Milestones M0–M3; epic issues with native sub-issues; blocked-by links; a Projects board with Status (Todo, Ready, In progress, Review, Done), Workstream (Engine, UI) and Size (S, M, L). Issues are self-contained: spec, types, acceptance test names; how far ahead they are written is D33. Open questions are settled by the issue that needs the answer, which edits this table. | One place to see what's next; agents need no private links |
 | D28 | **Two workstreams.** Engine and UI run in parallel. The UI workstream starts once `pb-proto` lands, against a mock daemon. | UI and protocol meet early |
 | D29 | **CI split.** ubuntu runs fmt, clippy and nextest for non-UI crates. macOS runs `pb-theme`, `pb-term`, `pb-ui` and e2e, only when those paths change or on `main`. | Private-repo macOS minutes cost 10x |
 | D30 | **Design system port by screen.** Components are ported to GPUI when a milestone's screens need them. Each component issue carries its rules, its props as the Rust API, and its tokens. A gallery binary in `pb-ui` shows every ported component for comparison with the design previews. | Screens ship first; the design stays exact |
 | D31 | **Patchbay naming everywhere.** RACK was the design codename; code, crates and the design system use Patchbay. | One name |
 | D32 | **One vocabulary.** `VOCABULARY.md` names every Patchbay concept: one concept, one word, in code, UI, protocol, docs and issues. When anything else names a concept differently, `VOCABULARY.md` wins and the other place is fixed. A new term goes into it in the PR that introduces the term. | Agents and humans read the same words; crates, UI and issues don't drift apart |
+| D33 | **Plan two epics ahead.** Detailed sub-issues exist only for the current and the next epic. Epics further out stay mid-level: goal, shape, key decisions, done when. When an epic becomes next, its sub-issues are written against the code as it is then. | Issues written weeks ahead drifted from the code and the vocabulary within days, and agents read stale detail as spec |
+| D34 | **Walking skeleton first.** Before RPC, the store and the UI, `patchbayd start <workflow> "<brief>"` carries a patch in the foreground: worktree, shell, review and headless Claude Code (`claude -p`) steps, events as JSON lines in `<data>/patches/<patch>.jsonl`. The loop lives in `pb-daemon`; the patch actor later wraps it behind a channel. SQLite comes with the daemon's store when it needs queries and subscriptions. The Claude Code hook contracts are proven by a spike before the adapter is built. | Something usable early, so Patchbay's own development runs on it; every later layer is built against something that runs; the riskiest assumptions are tested first |
 
 ## Process model
 
@@ -523,7 +525,7 @@ command = "./check.sh"
 
 ## Milestones
 
-M0 is one patch end to end on Claude Code. It runs as two workstreams (D28); each item below is an epic issue on GitHub, split into sub-issues of one crate and one behaviour each.
+M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; the rest follow in the order listed, each epic's sub-issues written when it is next (D33). It runs as two workstreams (D28); each item below is an epic issue on GitHub, split into sub-issues of one crate and one behaviour each.
 
 **M0 — one patch end to end**
 
@@ -531,10 +533,11 @@ M0 is one patch end to end on Claude Code. It runs as two workstreams (D28); eac
 
 1. Scaffold: workspace, CI (D29), justfile, `CLAUDE.md`, agents, issue form.
 2. `pb-core` workflow model: IDs, outcome-routed edges, TOML parse/serialize, fingerprint, validation diagnostics + proptest.
-3. `pb-core` Patch decider: enter step, run finished, outcome routing, loops, loop cap, handoff gate cap.
+3. `pb-core` Patch decider: enter step, run finished, outcome routing, loops, loop cap, phase lifecycle; then handoff gate cap and lifecycle commands.
+3a. Walking skeleton (D34): events as JSON lines, `pb-git` worktree creation, `patchbayd start` in the foreground, agent steps through `claude -p`. Alongside it, the Claude Code hook spike.
 4. `pb-core` ask model, autonomy (manual / auto / bypass) and permission rules (allow / ask / deny).
 5. `pb-proto`: `initialize`, `workflow.*`, `patch.*`, `ask.*`, `terminal.*`, `subscribe`; schema snapshot.
-6. `pb-store`: picks rusqlite or sqlx; event log with versioned events and upcasters, projections, replay from cursor.
+6. `pb-store`: picks rusqlite or sqlx; event log with versioned events and upcasters, projections, replay from cursor. Until then a patch's log is a JSON-lines file (D34).
 7. `pb-git`: worktrees under App Support, branch naming, `info/exclude`, diff stat + unified diff.
 8. `pb-pty`: in-process `TerminalHost`, resize, input, raw-byte recorder with keyframes.
 9. `tools/fake-agent` + integration harness (temp repo, daemon on a temp socket).
@@ -568,7 +571,7 @@ Each has the issue that settles it.
 
 | Question | Settled in |
 | --- | --- |
-| `rusqlite` vs `sqlx` for `pb-store`. Leaning `rusqlite` + `refinery`, synchronous on a dedicated thread. | M0 store epic |
+| `rusqlite` vs `sqlx` for `pb-store`. Leaning `rusqlite` + `refinery`, synchronous on a dedicated thread. JSON lines until then (D34). | M0 store epic |
 | Exact field for "allow for this session" in the `PermissionRequest` reply | M0 e2e epic |
 | Take-over interrupt per harness (Claude Code: Esc? a hook?) | M0 e2e epic, then M1 for Codex |
 | Can a TUI Codex session's approvals go through `codex app-server`? If not, drive Codex through app-server only. | M1 spike |
@@ -581,6 +584,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-07 | Re-plan after the first two days: plan two epics ahead (D33), walking skeleton first with events as JSON lines and a Claude Code hook spike (D34). Detailed sub-issues beyond the decider and skeleton epics closed; epics kept mid-level. Stage skills probe the domain: plan explains behaviour and trade-offs, qa attacks invariants, inspect reviews design against the next issues, resolve fixes small findings. |
 | 2026-10-06 | Vocabulary review: `VOCABULARY.md` names every concept (D26, D32). Renamed throughout: Track → Patch, Session → Terminal (`TerminalHost`), attention item → Ask, Workspace → Repo, source → brief, edge `max` → `loop_cap`, loop limit → loop cap, workflow version → fingerprint, validation checks → diagnostics, Stop gate → handoff gate. Step kinds are `agent`, `shell`, `review`, `route`, `fanout`, `pick`, `merge`; ask kinds `halted`, `overlap`, `idle`, `timeout` replace `failure`, `collision`, `stalled`; autonomy is manual / auto / bypass; lanes and judges name agents with `{ harness, model }`; the build process's lanes are workstreams (D27, D28). The Workspace aggregate becomes `Account`. |
 | 2026-10-05 | `cargo xtask ship` (`just ship-stages`) replaces the `ship-stages` workflow: stages run as headless `claude -p`, so `/ship` no longer needs the workflow tool (D19). |
 | 2026-10-05 | Stage skills replace the four build agents: `/ship` runs plan, build, qa, inspect and resolve, each later stage a fresh agent in its own worktree (D19, D26). |

@@ -15,7 +15,12 @@ Plan issue #$issue with the owner. Write no code and no tests.
 1. Read `gh issue view $issue --comments`, the `ARCHITECTURE.md` sections and decisions it references, `CLAUDE.md`, and the code in the crates it touches. Look facts up yourself; never ask the owner something the repo answers.
 2. Check the fit: one crate (two at most), one behaviour, about 200–500 lines. If it doesn't fit, propose a split and stop.
 3. Check the dependency rule: list every internal crate the change will use and confirm `tools/xtask/src/deps.rs` allows it.
-4. Interview the owner on the decisions the issue and `ARCHITECTURE.md` leave open. Use AskUserQuestion: one decision per question, 2–4 options, the recommended one first with a one-line reason. Work out the next question from the answers. No open decisions: skip this step.
+4. Interview the owner, domain first. Before any question, explain in plain words how the behaviour works for a person using Patchbay: what happens, in what order, and what they see. Then:
+   - **Domain edge cases.** Ask at least one "what happens when…" question about the behaviour itself (a run that ends twice, an answer that arrives late, a loop that recovers), not about the code.
+   - **Open decisions.** For each decision the issue and `ARCHITECTURE.md` leave open, say before asking: what it means for the person using Patchbay; which later epics and issues it constrains; whether it lands in stored events or a file format (hard to undo, D25); the alternatives and their trade-offs. Then recommend one.
+   - Use AskUserQuestion: one decision per question, 2–4 options, the recommended one first. Each option's description names its trade-off, not just what it is. Work out the next question from the answers.
+   - When the owner accepts every recommendation without comment, ask once whether the trade-offs were clear; a silent yes is not a reviewed decision.
+   No open decisions: still explain the behaviour and ask the edge-case question.
 5. Summarize the goal, acceptance tests, design decisions and out of scope. Get the owner's explicit approval.
 6. If the interview changed the spec, ask before updating the issue (`gh issue edit`). If it changed a decision, add a task to edit that row in `ARCHITECTURE.md`.
 7. `just wt-new $issue` creates the worktree (or reuses it) and prints its absolute path.
@@ -33,8 +38,10 @@ Worktree: <absolute path>
 The issue's test names, exactly, then any extras. Each: file, given/when/then in one line, why it fails today.
 ## Types and signatures
 The public API the issue adds, as Rust signatures with one-line doc comments. Keep `pub` minimal.
+## Domain
+How the behaviour works for a person using Patchbay, in plain words; the domain edge cases asked about and their answers.
 ## Design notes
-Decisions from the issue and the interview, with the reason for each.
+Decisions from the issue and the interview: the choice, the alternatives rejected, the trade-off, what later work it constrains, and whether it is stored (events, files).
 ## Tasks
 Smallest steps in TDD order, one commit each.
 ## Out of scope
