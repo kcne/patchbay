@@ -20,7 +20,7 @@ disable-model-invocation: true
 5. `just lint` and `just test-touched` must pass. Fix every warning.
 6. Write the handoff (below).
 
-UI work in `pb-ui`, `pb-term` or `pb-theme` follows the `gpui` skill.
+UI work in `pb-ui`, `pb-term`, `pb-theme` or `design/` first reads `.claude/skills/gpui/SKILL.md` and follows it.
 
 ## Test style
 
