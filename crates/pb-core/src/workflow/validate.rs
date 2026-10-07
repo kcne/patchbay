@@ -303,9 +303,10 @@ impl<'a> Graph<'a> {
         let mut diagnostics = self.unreachable(&reached);
         diagnostics.extend(self.uncapped(loop_edges));
         diagnostics.extend(self.no_end(&reached));
+        let closes = self.merge_pairs();
         for step in 0..self.workflow.steps.len() {
             diagnostics.extend(self.route_errors(step));
-            diagnostics.extend(self.unclosed_fanout(step));
+            diagnostics.extend(self.unclosed_fanout(step, &closes));
         }
         diagnostics.extend(self.ships_unreviewed());
         diagnostics.extend(self.unrouted_fails(&reached));
@@ -382,9 +383,8 @@ impl<'a> Graph<'a> {
     }
 
     /// A takes fan-out needs a pick step of it; a parts fan-out needs a merge
-    /// step of it, or a merge with no `of` for which it is the only nearest
-    /// parts fan-out.
-    fn unclosed_fanout(&self, step: usize) -> Option<Diagnostic> {
+    /// step that `closes` pairs with it.
+    fn unclosed_fanout(&self, step: usize, closes: &[Option<usize>]) -> Option<Diagnostic> {
         let Step::Fanout(fanout) = &self.workflow.steps[step] else {
             return None;
         };
@@ -394,15 +394,7 @@ impl<'a> Graph<'a> {
                 .steps
                 .iter()
                 .any(|other| matches!(other, Step::Pick(pick) if pick.of == fanout.id)),
-            FanoutMode::Parts => {
-                (0..self.workflow.steps.len()).any(|other| match &self.workflow.steps[other] {
-                    Step::Merge(merge) => match &merge.of {
-                        Some(of) => *of == fanout.id,
-                        None => self.parts_reaching(other) == [step],
-                    },
-                    _ => false,
-                })
-            }
+            FanoutMode::Parts => closes.contains(&Some(step)),
         };
         let id = self.id(step);
         let closer = match fanout.mode {
@@ -418,23 +410,73 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// The parts fan-outs nearest before `step`: those with a path to it
-    /// that enters no other parts fan-out or merge step on the way.
-    fn parts_reaching(&self, step: usize) -> Vec<usize> {
-        let is_parts = |s: usize| {
-            matches!(
-                &self.workflow.steps[s],
-                Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
-            )
-        };
+    fn is_parts(&self, step: usize) -> bool {
+        matches!(
+            &self.workflow.steps[step],
+            Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
+        )
+    }
+
+    /// Per merge step, the step it closes, paired like brackets.
+    ///
+    /// A merge with `of` closes that step. A merge without `of` closes its
+    /// one nearest parts fan-out, found again each round: a path from the
+    /// fan-out to the merge may pass parts fan-outs and merges already
+    /// paired, but not the fan-out's own merges nor anything still unpaired.
+    /// So in `p1 → p2 → m2 → m1`, `m2` closes `p2` first, then `m1` closes
+    /// `p1`.
+    fn merge_pairs(&self) -> Vec<Option<usize>> {
+        let steps = &self.workflow.steps;
+        let mut closes = vec![None; steps.len()];
+        let mut settled = vec![false; steps.len()];
+        for (at, step) in steps.iter().enumerate() {
+            if let Step::Merge(merge) = step
+                && let Some(of) = &merge.of
+            {
+                settled[at] = true;
+                closes[at] = steps.iter().position(|other| other.id() == of);
+            }
+        }
+        loop {
+            let paired: Vec<bool> = (0..steps.len())
+                .map(|step| closes.contains(&Some(step)))
+                .collect();
+            let found: Vec<(usize, usize)> = (0..steps.len())
+                .filter(|merge| matches!(steps[*merge], Step::Merge(_)) && !settled[*merge])
+                .filter_map(
+                    |merge| match self.nearest_parts(merge, &closes, &settled, &paired)[..] {
+                        [only] => Some((merge, only)),
+                        _ => None,
+                    },
+                )
+                .collect();
+            if found.is_empty() {
+                return closes;
+            }
+            for (merge, fanout) in found {
+                settled[merge] = true;
+                closes[merge] = Some(fanout);
+            }
+        }
+    }
+
+    /// The parts fan-outs nearest before the unsettled `merge`, given the
+    /// pairs so far.
+    fn nearest_parts(
+        &self,
+        merge: usize,
+        closes: &[Option<usize>],
+        settled: &[bool],
+        paired: &[bool],
+    ) -> Vec<usize> {
         (0..self.workflow.steps.len())
-            .filter(|from| is_parts(*from))
+            .filter(|from| self.is_parts(*from))
             .filter(|from| {
                 self.reachable(*from, |s| {
-                    s != *from
-                        && s != step
-                        && (is_parts(s) || matches!(self.workflow.steps[s], Step::Merge(_)))
-                })[step]
+                    let open_merge = matches!(self.workflow.steps[s], Step::Merge(_))
+                        && (!settled[s] || closes[s] == Some(*from));
+                    s != *from && s != merge && (open_merge || (self.is_parts(s) && !paired[s]))
+                })[merge]
             })
             .collect()
     }

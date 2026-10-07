@@ -701,7 +701,6 @@ fn nested_parts_inner_merge_without_of_leaves_outer_unclosed() {
 }
 
 #[test]
-#[ignore = "qa: the outer merge without `of` in p1 → p2 → m2 → m1 closes nothing"]
 fn nested_parts_each_closed_by_its_own_merge_without_of() {
     // p1 → p2 → m2 → m1: m2 closes p2, and m1 is p1's own merge. Every path
     // from p1 to m1 enters p2 and m2, so p1 is never "nearest" to m1.
