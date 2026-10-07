@@ -1,0 +1,82 @@
+# Every step kind with every optional field set, and every edge field; each
+# value is written once so a test can change exactly one of them.
+name = "Every field"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+label = "Plan"
+harness = "claude-code"
+model = "opus"
+effort = "medium"
+prompt = "Write the plan"
+handoff.required = ["Decisions"]
+devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+
+[[step]]
+id = "checks"
+kind = "shell"
+label = "Checks"
+command = "just test"
+
+[[step]]
+id = "review"
+kind = "review"
+label = "Review"
+prompt = "Look at the diff"
+
+[[step]]
+id = "route"
+kind = "route"
+label = "Route"
+harness = "codex"
+model = "gpt-5.3"
+effort = "low"
+prompt = "Pick a size"
+
+[[step]]
+id = "takes"
+kind = "fanout"
+label = "Takes"
+mode = "takes"
+lanes = [{ harness = "acp:gemini", model = "sonnet" }, { harness = "acp:goose" }]
+count = 2
+on_lane_fail = "retry_once"
+
+[[step]]
+id = "parts"
+kind = "fanout"
+label = "Parts"
+mode = "parts"
+lanes_from = { step = "plan", section = "Subtasks" }
+on_lane_fail = "continue"
+
+[[step]]
+id = "pick"
+kind = "pick"
+label = "Pick"
+of = "takes"
+picker = "judge"
+judge = { harness = "acp:qwen", model = "haiku" }
+criteria = "Smallest diff"
+
+[[step]]
+id = "merge"
+kind = "merge"
+label = "Merge"
+of = "parts"
+merge = "handoffs"
+on_conflict = "agent"
+
+[[edge]]
+from = "plan"
+to = "checks"
+label = "go"
+
+[[edge]]
+from = "review"
+to = "plan"
+on = "changes"
+loop_cap = 2
+label = "again"

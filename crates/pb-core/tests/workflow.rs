@@ -1,5 +1,8 @@
 //! Acceptance tests for reading and writing workflow files (#44).
 
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
 use pb_core::{
     Edge, FanoutMode, HarnessId, MergeBy, OnConflict, OnLaneFail, Outcome, Picker, Step, StepId,
     StepKind, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
@@ -7,6 +10,7 @@ use pb_core::{
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
 const FANOUT: &str = include_str!("fixtures/fanout.toml");
+const EVERY_FIELD: &str = include_str!("fixtures/every_field.toml");
 
 fn workflow_id(id: &str) -> WorkflowId {
     match WorkflowId::new(id) {
@@ -314,4 +318,174 @@ fn fingerprint_values_are_pinned() {
         fanout.as_str(),
         "016ed7d45bad46d7fecc81311de2a18839778f262a0e896cdfe9d0dc5826a6c5"
     );
+}
+
+/// `value` with every object's keys in sorted order.
+fn sorted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted_keys(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
+        other => other,
+    }
+}
+
+#[test]
+fn fingerprint_hashes_serialized_model() {
+    let workflow = parse(EVERY_FIELD);
+    let edges: Vec<Edge> = workflow
+        .edges
+        .iter()
+        .map(|edge| Edge {
+            on: workflow.edge_outcome(edge),
+            ..edge.clone()
+        })
+        .collect();
+    let model = serde_json::json!({
+        "name": workflow.name,
+        "start": workflow.start,
+        "steps": workflow.steps,
+        "edges": edges,
+    });
+    let digest = Sha256::digest(sorted_keys(model).to_string());
+    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+
+    let fingerprint = workflow.fingerprint();
+
+    assert_eq!(fingerprint.as_str(), expected);
+}
+
+#[test]
+fn every_field_changes_fingerprint() {
+    let edits = [
+        ("name", r#"name = "Every field""#, r#"name = "Some fields""#),
+        ("start", r#"start = "plan""#, r#"start = "review""#),
+        ("step id", r#"id = "checks""#, r#"id = "tests""#),
+        ("step label", r#"label = "Plan""#, r#"label = "Draft""#),
+        (
+            "agent harness",
+            r#"harness = "claude-code""#,
+            r#"harness = "acp:claude""#,
+        ),
+        ("agent model", r#"model = "opus""#, r#"model = "fable""#),
+        ("agent effort", r#"effort = "medium""#, r#"effort = "high""#),
+        (
+            "agent prompt",
+            r#"prompt = "Write the plan""#,
+            r#"prompt = "Plan it""#,
+        ),
+        (
+            "agent handoff.required",
+            r#"["Decisions"]"#,
+            r#"["Decisions", "Risks"]"#,
+        ),
+        ("agent write", r#"write = "allow""#, r#"write = "ask""#),
+        ("agent shell", r#"shell = "ask""#, r#"shell = "allow""#),
+        ("agent network", r#"network = "deny""#, r#"network = "ask""#),
+        (
+            "agent git_push",
+            r#"git_push = "deny""#,
+            r#"git_push = "allow""#,
+        ),
+        (
+            "shell command",
+            r#"command = "just test""#,
+            r#"command = "just lint""#,
+        ),
+        (
+            "review prompt",
+            r#"prompt = "Look at the diff""#,
+            r#"prompt = "Look""#,
+        ),
+        (
+            "route harness",
+            r#"harness = "codex""#,
+            r#"harness = "claude-code""#,
+        ),
+        ("route model", r#"model = "gpt-5.3""#, r#"model = "gpt-5""#),
+        ("route effort", r#"effort = "low""#, r#"effort = "high""#),
+        (
+            "route prompt",
+            r#"prompt = "Pick a size""#,
+            r#"prompt = "Size it""#,
+        ),
+        ("fanout mode", r#"mode = "takes""#, r#"mode = "parts""#),
+        (
+            "fanout lane harness",
+            r#"harness = "acp:gemini""#,
+            r#"harness = "codex""#,
+        ),
+        (
+            "fanout lane model",
+            r#"model = "sonnet""#,
+            r#"model = "opus""#,
+        ),
+        (
+            "fanout lane count",
+            r#"{ harness = "acp:goose" }"#,
+            r#"{ harness = "acp:goose" }, { harness = "codex" }"#,
+        ),
+        (
+            "fanout lanes_from step",
+            r#"step = "plan""#,
+            r#"step = "review""#,
+        ),
+        (
+            "fanout lanes_from section",
+            r#"section = "Subtasks""#,
+            r#"section = "Parts""#,
+        ),
+        ("fanout count", "count = 2", "count = 3"),
+        (
+            "fanout on_lane_fail",
+            r#"on_lane_fail = "retry_once""#,
+            r#"on_lane_fail = "continue""#,
+        ),
+        ("pick of", r#"of = "takes""#, r#"of = "parts""#),
+        ("pick picker", r#"picker = "judge""#, r#"picker = "human""#),
+        (
+            "pick judge harness",
+            r#"harness = "acp:qwen""#,
+            r#"harness = "codex""#,
+        ),
+        (
+            "pick judge model",
+            r#"model = "haiku""#,
+            r#"model = "opus""#,
+        ),
+        (
+            "pick criteria",
+            r#"criteria = "Smallest diff""#,
+            r#"criteria = "Fewest files""#,
+        ),
+        ("merge of", r#"of = "parts""#, r#"of = "takes""#),
+        ("merge merge", r#"merge = "handoffs""#, r#"merge = "git""#),
+        (
+            "merge on_conflict",
+            r#"on_conflict = "agent""#,
+            r#"on_conflict = "ask""#,
+        ),
+        ("edge from", r#"from = "review""#, r#"from = "route""#),
+        ("edge to", r#"to = "checks""#, r#"to = "review""#),
+        ("edge on", r#"on = "changes""#, r#"on = "discard""#),
+        ("edge loop_cap", "loop_cap = 2", "loop_cap = 3"),
+        ("edge label", r#"label = "go""#, r#"label = "next""#),
+    ];
+    let base = fingerprint(EVERY_FIELD);
+
+    let unchanged: Vec<&str> = edits
+        .iter()
+        .filter(|(_, from, to)| fingerprint(&replace_once(EVERY_FIELD, from, to)) == base)
+        .map(|(field, _, _)| *field)
+        .collect();
+
+    assert!(unchanged.is_empty(), "fingerprint ignores {unchanged:?}");
 }
