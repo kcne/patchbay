@@ -44,13 +44,14 @@ pub struct Violation {
 /// Every edge in `members` that § Crates does not allow; empty when the workspace obeys the rule.
 pub fn violations(members: &[Member]) -> Vec<Violation> {
     // Tools (under `tools/`) may depend on anything; they are never linked into the product.
+    // A crate depending on itself is no edge: it dev-depends on itself to turn on its `fake` feature.
     members
         .iter()
         .filter(|m| is_product(m))
         .flat_map(|m| {
             m.internal_deps
                 .iter()
-                .filter(|dep| !allowed(&m.name).contains(&dep.as_str()))
+                .filter(|dep| **dep != m.name && !allowed(&m.name).contains(&dep.as_str()))
                 .map(|dep| Violation {
                     from: m.name.clone(),
                     to: dep.clone(),
