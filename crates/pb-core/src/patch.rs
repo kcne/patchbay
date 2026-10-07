@@ -453,9 +453,18 @@ impl Decider for Patch {
 }
 
 impl PatchState {
-    /// The patch's status.
+    /// The patch's status: None before `PatchCreated`; Running while it awaits
+    /// its worktree or a terminal or a run is in progress; NeedsYou at a review
+    /// or halted ask; Done once completed.
     pub fn status(&self) -> Option<PatchStatus> {
-        todo!()
+        let status = match self.started.as_ref()?.phase {
+            Phase::AwaitingWorktree | Phase::AwaitingTerminal { .. } | Phase::Running { .. } => {
+                PatchStatus::Running
+            }
+            Phase::AwaitingReview { .. } | Phase::Halted { .. } => PatchStatus::NeedsYou,
+            Phase::Completed => PatchStatus::Done,
+        };
+        Some(status)
     }
 
     /// The started patch, while it still takes runs.
