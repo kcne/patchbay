@@ -380,7 +380,26 @@ impl Decider for Patch {
                     at: *now,
                 }])
             }
-            PatchCommand::RunFinished { .. } => todo!(),
+            PatchCommand::RunFinished {
+                terminal,
+                outcome,
+                ask,
+                now,
+            } => {
+                let started = state.running()?;
+                let (step, run) = started
+                    .current
+                    .clone()
+                    .ok_or(PatchError::NoRunInProgress)?;
+                if started.kind(&step)? == StepKind::Review {
+                    return Err(PatchError::AwaitingReview);
+                }
+                let current = started.terminal.ok_or(PatchError::NoRunInProgress)?;
+                if current != *terminal {
+                    return Err(PatchError::WrongTerminal(*terminal));
+                }
+                started.finish(step, run, outcome, *ask, *now)
+            }
             PatchCommand::HumanAnswered { .. } => todo!(),
         }
     }
@@ -409,7 +428,85 @@ impl Decider for Patch {
     }
 }
 
+impl PatchState {
+    /// The started patch, while it still takes runs.
+    fn running(&self) -> Result<&Started, PatchError> {
+        let started = self.started.as_ref().ok_or(PatchError::NotStarted)?;
+        match started.ended {
+            None => Ok(started),
+            Some(End::Halted) => Err(PatchError::Halted),
+            Some(End::Completed) => Err(PatchError::Completed),
+        }
+    }
+}
+
 impl Started {
+    /// The kind of `step` in the pinned workflow.
+    fn kind(&self, step: &StepId) -> Result<StepKind, PatchError> {
+        self.workflow
+            .workflow()
+            .step(step)
+            .map(Step::kind)
+            .ok_or_else(|| PatchError::UnknownStep(step.clone()))
+    }
+
+    /// Ends run `run` of `step` with `outcome`, then routes on it: takes the
+    /// matching edge into the next step, completes the patch at a final
+    /// step's default outcome, or halts it with an ask (with id `ask`).
+    fn finish(
+        &self,
+        step: StepId,
+        run: RunNumber,
+        outcome: &Outcome,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let kind = self.kind(&step)?;
+        if !kind.ends_with(outcome) {
+            return Err(PatchError::OutcomeNotForKind {
+                kind,
+                outcome: outcome.clone(),
+            });
+        }
+        let mut events = vec![PatchEvent::RunFinished {
+            step: step.clone(),
+            run,
+            outcome: outcome.clone(),
+            at: now,
+        }];
+        match self.workflow.outgoing_edge(&step, outcome) {
+            Some((edge, next)) => {
+                events.push(PatchEvent::EdgeTaken {
+                    edge,
+                    outcome: outcome.clone(),
+                    at: now,
+                });
+                events.extend(self.enter(next.to.clone(), ask, now)?);
+            }
+            None if self.is_final(&step) && kind.default_outcome().as_ref() == Some(outcome) => {
+                events.push(PatchEvent::PatchCompleted { at: now });
+            }
+            None => events.extend(halt(
+                ask,
+                step,
+                run,
+                format!("no route for outcome {outcome}"),
+                now,
+            )),
+        }
+        Ok(events)
+    }
+
+    /// True when no edge leaves `step`.
+    fn is_final(&self, step: &StepId) -> bool {
+        !self
+            .workflow
+            .workflow()
+            .edges
+            .iter()
+            .any(|edge| &edge.from == step)
+    }
+
     /// Enters `step` as its next run, then requests what the step needs:
     /// a terminal, or an ask (with id `ask`) for a review step.
     fn enter(
@@ -418,12 +515,7 @@ impl Started {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let kind = self
-            .workflow
-            .workflow()
-            .step(&step)
-            .ok_or_else(|| PatchError::UnknownStep(step.clone()))?
-            .kind();
+        let kind = self.kind(&step)?;
         let run = self
             .runs
             .get(&step)
@@ -495,6 +587,21 @@ impl Started {
             _ => {}
         }
     }
+}
+
+/// Halts the patch at run `run` of `step`, raising a halted ask that says why.
+fn halt(ask: AskId, step: StepId, run: RunNumber, text: String, now: Timestamp) -> [PatchEvent; 2] {
+    [
+        PatchEvent::PatchHalted { at: now },
+        PatchEvent::AskRaised {
+            ask,
+            kind: AskKind::Halted,
+            step,
+            run,
+            text,
+            at: now,
+        },
+    ]
 }
 
 /// Whether a patch can enter a step of this kind yet.

@@ -116,9 +116,19 @@ impl ValidWorkflow {
 
     /// The edge leaving `step` on `outcome`, if any.
     pub fn outgoing(&self, step: &StepId, outcome: &Outcome) -> Option<&Edge> {
-        self.workflow.edges.iter().find(|edge| {
-            &edge.from == step && self.workflow.edge_outcome(edge).as_ref() == Some(outcome)
-        })
+        self.outgoing_edge(step, outcome).map(|(_, edge)| edge)
+    }
+
+    /// The edge leaving `step` on `outcome` and its id, if any.
+    pub(crate) fn outgoing_edge(&self, step: &StepId, outcome: &Outcome) -> Option<(EdgeId, &Edge)> {
+        self.workflow
+            .edges
+            .iter()
+            .enumerate()
+            .find(|(_, edge)| {
+                &edge.from == step && self.workflow.edge_outcome(edge).as_ref() == Some(outcome)
+            })
+            .map(|(at, edge)| (edge_id(at), edge))
     }
 }
 
