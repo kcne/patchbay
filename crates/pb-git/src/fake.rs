@@ -78,7 +78,8 @@ pub enum RestorePointCall {
 
 /// Records calls in memory; touches no disk and runs no git (D21). Like [`crate::ShadowRepo`],
 /// `snapshot` of an unchanged workdir returns the latest restore point, and a restore
-/// records the replaced state first. The workdir is a made-up tree; `diff_stat` is empty.
+/// records the replaced state first. The workdir is a made-up tree; `diff_stat` is empty,
+/// and `restore_point` is a lookup, not a recorded call.
 #[derive(Debug, Default)]
 pub struct FakeRestorePoints {
     state: Mutex<FakeShadow>,
@@ -173,5 +174,16 @@ impl RestorePoints for FakeRestorePoints {
             b: b.clone(),
         });
         Ok(Vec::new())
+    }
+
+    fn restore_point(&self, commit: &str) -> Result<RestorePoint, GitError> {
+        self.lock()
+            .points
+            .iter()
+            .find(|point| point.commit.as_str() == commit)
+            .cloned()
+            .ok_or_else(|| GitError::UnknownRestorePoint {
+                commit: commit.to_owned(),
+            })
     }
 }

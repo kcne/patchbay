@@ -41,6 +41,8 @@ pub trait RestorePoints {
     fn restore(&self, to: &RestorePoint) -> Result<RestorePoint, GitError>;
     /// Per-file line counts from `a` to `b`.
     fn diff_stat(&self, a: &RestorePoint, b: &RestorePoint) -> Result<Vec<FileStat>, GitError>;
+    /// The restore point whose commit is `commit`, a full sha, e.g. read back from an event.
+    fn restore_point(&self, commit: &str) -> Result<RestorePoint, GitError>;
 }
 
 /// A commit in a shadow repo and its tree.
@@ -155,6 +157,12 @@ impl ShadowRepo {
 
     /// Runs `git <args>` in the shadow repo and returns its stdout.
     fn shadow_git(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, GitError> {
+        // Else git can't start in it, and that would read as git missing.
+        if !self.workdir.is_dir() {
+            return Err(GitError::WorkdirMissing {
+                path: self.workdir.clone(),
+            });
+        }
         checked(self.git().args(args), &args.join(" "), stdin)
     }
 
@@ -164,14 +172,14 @@ impl ShadowRepo {
         Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
     }
 
-    /// The latest restore point and its number.
-    fn latest(&self) -> Result<Option<(u64, RestorePoint)>, GitError> {
+    /// Every restore point with its number, in no particular order.
+    fn points(&self) -> Result<Vec<(u64, RestorePoint)>, GitError> {
         let refs = self.shadow_line(&[
             "for-each-ref",
             "--format=%(refname) %(objectname) %(tree)",
             RESTORE_REFS,
         ])?;
-        let latest = refs
+        let points = refs
             .lines()
             .filter_map(|line| {
                 let mut fields = line.split(' ');
@@ -182,8 +190,13 @@ impl ShadowRepo {
                 };
                 Some((n, point))
             })
-            .max_by_key(|(n, _)| *n);
-        Ok(latest)
+            .collect();
+        Ok(points)
+    }
+
+    /// The latest restore point and its number.
+    fn latest(&self) -> Result<Option<(u64, RestorePoint)>, GitError> {
+        Ok(self.points()?.into_iter().max_by_key(|(n, _)| *n))
     }
 
     /// What restore points leave out besides ignored files and handoffs, relative to
@@ -391,6 +404,16 @@ impl RestorePoints for ShadowRepo {
             &[],
         )?;
         Ok(nul_separated(&numstat).filter_map(file_stat).collect())
+    }
+
+    fn restore_point(&self, commit: &str) -> Result<RestorePoint, GitError> {
+        self.points()?
+            .into_iter()
+            .map(|(_, point)| point)
+            .find(|point| point.commit.as_str() == commit)
+            .ok_or_else(|| GitError::UnknownRestorePoint {
+                commit: commit.to_owned(),
+            })
     }
 }
 

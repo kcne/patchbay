@@ -535,6 +535,7 @@ fn qa_caller_git_env_does_not_leak_into_shadow() {
 
 /// Run by `qa_caller_git_env_does_not_leak_into_shadow` under a caller's `GIT_*` env.
 #[test]
+#[ignore = "child process of qa_caller_git_env_does_not_leak_into_shadow"]
 fn qa_child_snapshot() {
     let (Some(shadow), Some(workdir)) = (
         std::env::var_os("QA_SHADOW"),
@@ -780,4 +781,46 @@ fn qa_snapshot_while_the_user_repo_index_is_locked() {
         vec!["README.md", "src/lib.rs"]
     );
     assert_eq!(fs::read(wt_git_dir.join("index.lock")).unwrap(), b"");
+}
+
+#[test]
+fn restore_point_from_its_commit() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let first = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+    let a = first.snapshot().unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+    first.snapshot().unwrap();
+    // A daemon restart: only the commit survives, in the event log.
+    let reopened = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+
+    let found = reopened.restore_point(a.commit.as_str()).unwrap();
+    let unknown = reopened.restore_point(&a.tree.to_string());
+
+    assert_eq!(found, a);
+    reopened.restore(&found).unwrap();
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "hello\n"
+    );
+    assert!(
+        matches!(&unknown, Err(GitError::UnknownRestorePoint { commit }) if commit == a.tree.as_str()),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn missing_workdir_is_named() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+    fs::remove_dir_all(&workdir).unwrap();
+
+    let result = shadow.snapshot();
+
+    assert!(
+        matches!(&result, Err(GitError::WorkdirMissing { path }) if *path == workdir),
+        "{result:?}"
+    );
 }
