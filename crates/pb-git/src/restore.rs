@@ -305,8 +305,19 @@ impl RestorePoints for ShadowRepo {
     }
 
     fn diff_stat(&self, a: &RestorePoint, b: &RestorePoint) -> Result<Vec<FileStat>, GitError> {
-        let _ = (a, b);
-        todo!()
+        let numstat = self.shadow_git(
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--numstat",
+                "--no-renames",
+                a.tree.as_str(),
+                b.tree.as_str(),
+            ],
+            &[],
+        )?;
+        Ok(nul_separated(&numstat).filter_map(file_stat).collect())
     }
 }
 
@@ -354,6 +365,20 @@ fn tracked_by_user_repo(workdir: &Path) -> Result<HashSet<Vec<u8>>, GitError> {
     }
     let tracked = checked(user_git().args(["ls-files", "-z"]), "ls-files -z", &[])?;
     Ok(nul_separated(&tracked).map(<[u8]>::to_vec).collect())
+}
+
+/// One `added<TAB>removed<TAB>path` line of `--numstat -z`; git prints `-` counts for binary files.
+fn file_stat(line: &[u8]) -> Option<FileStat> {
+    let mut fields = line.splitn(3, |&b| b == b'\t');
+    let count = |field: &[u8]| std::str::from_utf8(field).ok()?.parse().ok();
+    let added = count(fields.next()?);
+    let removed = count(fields.next()?);
+    let path = PathBuf::from(OsStr::from_bytes(fields.next()?));
+    Some(FileStat {
+        path,
+        added,
+        removed,
+    })
 }
 
 /// The entries of git's `-z` output.
