@@ -128,8 +128,8 @@ fn every_event() -> Vec<PatchEvent> {
             outcome: Outcome::Fail,
             at: at(4),
         },
-        PatchEvent::LoopCapReached {
-            edge: EdgeId::new(3),
+        PatchEvent::RunCapReached {
+            step: step("impl"),
             at: at(5),
         },
         PatchEvent::PatchHalted { at: at(5) },
@@ -271,8 +271,7 @@ fn patch_event_json_snapshot() {
     insta::assert_json_snapshot!(log);
 }
 
-/// Drives a patch through feature.toml to completion: plan, impl, tc,
-/// review (approved), pr.
+/// Drives a patch through feature.toml to completion: plan, impl, tc, pr.
 fn feature_log() -> Vec<PatchEvent> {
     let commands = vec![
         PatchCommand::StartPatch {
@@ -295,14 +294,8 @@ fn feature_log() -> Vec<PatchEvent> {
         finished(2, Outcome::Success, 3, 5),
         started(3, 6),
         finished(3, Outcome::Success, 4, 7),
-        PatchCommand::HumanAnswered {
-            ask: ask_id(4),
-            outcome: Outcome::Approve,
-            next_ask: ask_id(5),
-            now: at(8),
-        },
-        started(5, 9),
-        finished(5, Outcome::Success, 6, 10),
+        started(4, 8),
+        finished(4, Outcome::Success, 5, 9),
     ];
     let mut state = Patch::initial();
     let mut log = Vec::new();

@@ -9,6 +9,7 @@ mod step;
 mod validate;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,8 +21,8 @@ use file::WorkflowFile;
 pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
 pub use step::{
-    AgentStep, Devices, Effort, FanoutMode, FanoutStep, HandoffSpec, LaneSpec, LanesFrom, MergeBy,
-    MergeStep, OnConflict, OnLaneFail, Permissions, PickStep, Picker, ReviewStep, RouteStep,
+    AgentStep, Devices, Effort, FanoutMode, FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom,
+    MergeBy, OnConflict, OnLaneFail, Permissions, Picker, Review, ReviewScope, Reviewer, RouteStep,
     ShellStep, Step, Verdict,
 };
 pub use validate::{Diagnostic, DiagnosticId, Severity, ValidWorkflow};
@@ -35,6 +36,8 @@ pub struct Workflow {
     pub name: String,
     /// The step a patch starts at.
     pub start: StepId,
+    /// How many runs each step may have, unless it sets its own; 3 when absent.
+    pub max_runs: Option<NonZeroU32>,
     /// The `[[step]]` entries, in file order.
     pub steps: Vec<Step>,
     /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
@@ -55,9 +58,6 @@ pub struct Edge {
     /// of the step it leaves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Outcome>,
-    /// How many times a loop edge may be taken in one patch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loop_cap: Option<u32>,
     /// Text drawn on the edge in the editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -83,6 +83,7 @@ impl Workflow {
             id,
             name: file.name,
             start: file.start,
+            max_runs: file.max_runs,
             steps: file.steps,
             edges: file.edges,
             layout: file.layout,
@@ -94,6 +95,7 @@ impl Workflow {
         let file = WorkflowFile {
             name: self.name.clone(),
             start: self.start.clone(),
+            max_runs: self.max_runs,
             steps: self.steps.clone(),
             edges: self.edges.clone(),
             layout: self.layout.clone(),

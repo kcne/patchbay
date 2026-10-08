@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::fmt::Write;
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +48,10 @@ impl fmt::Display for WorkflowFingerprint {
 struct Canonical<'a> {
     name: &'a str,
     start: &'a StepId,
+    // Absent stays absent, so a workflow written before `max_runs` keeps its
+    // fingerprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_runs: Option<NonZeroU32>,
     steps: &'a [Step],
     edges: Vec<Edge>,
 }
@@ -60,6 +65,7 @@ fn canonical(workflow: &Workflow) -> Value {
         id: _,
         name,
         start,
+        max_runs,
         steps,
         edges,
         layout: _,
@@ -74,6 +80,7 @@ fn canonical(workflow: &Workflow) -> Value {
     let canonical = Canonical {
         name,
         start,
+        max_runs: *max_runs,
         steps,
         edges,
     };

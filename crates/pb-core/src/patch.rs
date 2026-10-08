@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, Edge, EdgeId, Outcome, ParseError, PatchId, PatchStatus,
+    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, ParseError, PatchId, PatchStatus,
     RunNumber, Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
@@ -36,10 +36,8 @@ struct Started {
     workflow: ValidWorkflow,
     /// Where the patch is in its lifecycle.
     phase: Phase,
-    /// The latest run of each step entered so far.
+    /// The latest run of each step entered so far; run caps count these.
     runs: BTreeMap<StepId, RunNumber>,
-    /// How many times the patch took each edge; loop caps count these.
-    edge_takes: BTreeMap<EdgeId, u32>,
 }
 
 /// Where a started patch is, with only the data that phase has.
@@ -55,7 +53,7 @@ enum Phase {
         run: RunNumber,
         terminal: TerminalId,
     },
-    /// Run `run` of review `step` waits for a person to answer `ask`.
+    /// Run `run` of reviewed `step` waits for a person to answer `ask`.
     AwaitingReview {
         step: StepId,
         run: RunNumber,
@@ -84,7 +82,8 @@ pub enum PatchCommand {
         autonomy: Autonomy,
         now: Timestamp,
     },
-    /// The daemon created the worktree; `ask` is used if the start step raises one.
+    /// The daemon created the worktree; `ask` is kept for a start step that
+    /// raises one, which no step kind does today.
     WorktreeCreated {
         path: PathBuf,
         branch: Branch,
@@ -179,8 +178,8 @@ pub enum PatchEvent {
         outcome: Outcome,
         at: Timestamp,
     },
-    /// Taking `edge` again would pass its loop cap.
-    LoopCapReached { edge: EdgeId, at: Timestamp },
+    /// Entering `step` again would pass its run cap (D22).
+    RunCapReached { step: StepId, at: Timestamp },
     /// Patchbay halted the patch; a halted ask says why.
     PatchHalted { at: Timestamp },
     /// The patch reached a step with no edges out and ended on its default outcome.
@@ -200,7 +199,7 @@ impl PatchEvent {
             Self::RunStarted { .. } => "RunStarted",
             Self::RunFinished { .. } => "RunFinished",
             Self::EdgeTaken { .. } => "EdgeTaken",
-            Self::LoopCapReached { .. } => "LoopCapReached",
+            Self::RunCapReached { .. } => "RunCapReached",
             Self::PatchHalted { .. } => "PatchHalted",
             Self::PatchCompleted { .. } => "PatchCompleted",
         }
@@ -223,7 +222,7 @@ impl PatchEvent {
             | Self::RunStarted { at, .. }
             | Self::RunFinished { at, .. }
             | Self::EdgeTaken { at, .. }
-            | Self::LoopCapReached { at, .. }
+            | Self::RunCapReached { at, .. }
             | Self::PatchHalted { at }
             | Self::PatchCompleted { at } => *at,
         }
@@ -269,11 +268,11 @@ pub enum PatchError {
     /// The command names another terminal than the current run's.
     #[error("terminal `{0}` isn't the current run's")]
     WrongTerminal(TerminalId),
-    /// A review step ends when a person answers its ask, not when a terminal finishes.
-    #[error("the review step waits for a person's answer")]
+    /// A reviewed run ends when a person answers its ask, not when a terminal finishes.
+    #[error("the run waits for its review")]
     AwaitingReview,
-    /// The patch isn't in a review step, so there is nothing to answer.
-    #[error("the patch isn't in a review step")]
+    /// The patch isn't waiting for a review, so there is nothing to answer.
+    #[error("the patch isn't waiting for a review")]
     NotAReview,
     /// The patch has no open review ask with this id.
     #[error("the patch has no open review ask `{0}`")]
@@ -370,9 +369,9 @@ impl Decider for Patch {
             PatchCommand::WorktreeCreated {
                 path,
                 branch,
-                ask,
+                ask: _,
                 now,
-            } => state.live()?.create_worktree(path, branch, *ask, *now),
+            } => state.live()?.create_worktree(path, branch, *now),
             PatchCommand::TerminalStarted { terminal, now } => {
                 state.live()?.start_terminal(*terminal, *now)
             }
@@ -397,7 +396,6 @@ impl Decider for Patch {
                 workflow: ValidWorkflow::clone(workflow),
                 phase: Phase::AwaitingWorktree,
                 runs: BTreeMap::new(),
-                edge_takes: BTreeMap::new(),
             });
         } else if let Some(started) = state.started.as_mut() {
             started.evolve(event);
@@ -443,8 +441,8 @@ impl PatchState {
         let kind = workflow
             .workflow()
             .step(start)
-            .ok_or_else(|| PatchError::UnknownStep(start.clone()))?
-            .kind();
+            .map(Step::kind)
+            .ok_or_else(|| PatchError::UnknownStep(start.clone()))?;
         if !can_enter(kind) {
             return Err(PatchError::UnsupportedStep(kind));
         }
@@ -483,7 +481,6 @@ impl Started {
         &self,
         path: &Path,
         branch: &Branch,
-        ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         if self.phase != Phase::AwaitingWorktree {
@@ -495,7 +492,7 @@ impl Started {
             at: now,
         }];
         let start = self.workflow.workflow().start.clone();
-        events.extend(self.enter(start, ask, now)?);
+        events.extend(self.enter(start, now)?);
         Ok(events)
     }
 
@@ -568,18 +565,18 @@ impl Started {
         }
     }
 
-    /// The kind of `step` in the pinned workflow.
-    fn kind(&self, step: &StepId) -> Result<StepKind, PatchError> {
+    /// `step` in the pinned workflow.
+    fn step(&self, step: &StepId) -> Result<&Step, PatchError> {
         self.workflow
             .workflow()
             .step(step)
-            .map(Step::kind)
             .ok_or_else(|| PatchError::UnknownStep(step.clone()))
     }
 
     /// Ends run `run` of `step` with `outcome`, then routes on it: takes the
     /// matching edge into the next step, completes the patch at a final
-    /// step's default outcome, or halts it with an ask (with id `ask`).
+    /// step's default outcome, or halts it with an ask (with id `ask`), also
+    /// when the next step has had all the runs its cap allows.
     fn finish(
         &self,
         step: StepId,
@@ -588,8 +585,9 @@ impl Started {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let kind = self.kind(&step)?;
-        if !kind.ends_with(outcome) {
+        let ending = self.step(&step)?;
+        let kind = ending.kind();
+        if !ending.can_end_with(outcome) {
             return Err(PatchError::OutcomeNotForKind {
                 kind,
                 outcome: outcome.clone(),
@@ -602,9 +600,17 @@ impl Started {
             at: now,
         }];
         match self.workflow.outgoing_edge(&step, outcome) {
-            Some((edge, next)) if self.loop_cap_reached(edge, next) => {
-                events.push(PatchEvent::LoopCapReached { edge, at: now });
-                events.extend(halt(ask, step, run, "loop cap reached".to_string(), now));
+            Some((_, next)) if self.run_cap_reached(&next.to) => {
+                let text = format!(
+                    "`{}` has had all {} of its runs",
+                    next.to,
+                    self.workflow.max_runs(&next.to)
+                );
+                events.push(PatchEvent::RunCapReached {
+                    step: next.to.clone(),
+                    at: now,
+                });
+                events.extend(halt(ask, step, run, text, now));
             }
             Some((edge, next)) => {
                 events.push(PatchEvent::EdgeTaken {
@@ -612,7 +618,7 @@ impl Started {
                     outcome: outcome.clone(),
                     at: now,
                 });
-                events.extend(self.enter(next.to.clone(), ask, now)?);
+                events.extend(self.enter(next.to.clone(), now)?);
             }
             None if self.is_final(&step) && kind.default_outcome().as_ref() == Some(outcome) => {
                 events.push(PatchEvent::PatchCompleted { at: now });
@@ -628,10 +634,10 @@ impl Started {
         Ok(events)
     }
 
-    /// True when `edge` is a loop edge already taken as often as its cap allows.
-    fn loop_cap_reached(&self, id: EdgeId, edge: &Edge) -> bool {
-        let taken = self.edge_takes.get(&id).copied().unwrap_or(0);
-        self.workflow.loop_edges().contains(&id) && edge.loop_cap.is_some_and(|cap| taken >= cap)
+    /// True when `step` already had as many runs as its run cap allows.
+    fn run_cap_reached(&self, step: &StepId) -> bool {
+        let _ = step;
+        todo!()
     }
 
     /// True when no edge leaves `step`.
@@ -644,15 +650,9 @@ impl Started {
             .any(|edge| &edge.from == step)
     }
 
-    /// Enters `step` as its next run, then requests what the step needs:
-    /// a terminal, or an ask (with id `ask`) for a review step.
-    fn enter(
-        &self,
-        step: StepId,
-        ask: AskId,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        let kind = self.kind(&step)?;
+    /// Enters `step` as its next run, then requests its terminal.
+    fn enter(&self, step: StepId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        let kind = self.step(&step)?.kind();
         let run = self
             .runs
             .get(&step)
@@ -670,28 +670,9 @@ impl Started {
                 kind: TerminalKind::Shell,
                 at: now,
             },
-            StepKind::Review => PatchEvent::AskRaised {
-                ask,
-                kind: AskKind::Review,
-                step: step.clone(),
-                run,
-                text: self.review_text(&step),
-                at: now,
-            },
             _ => return Err(PatchError::UnsupportedStep(kind)),
         };
         Ok(vec![PatchEvent::StepEntered { step, run, at: now }, effect])
-    }
-
-    /// What a review step's ask says: its prompt, else `Review <step>`.
-    fn review_text(&self, step: &StepId) -> String {
-        match self.workflow.workflow().step(step) {
-            Some(Step::Review(review)) => review
-                .prompt
-                .clone()
-                .unwrap_or_else(|| format!("Review {step}")),
-            _ => format!("Review {step}"),
-        }
     }
 
     /// Folds one event; the phase changes only on events that carry its data.
@@ -744,9 +725,6 @@ impl Started {
                     ask: *ask,
                 };
             }
-            PatchEvent::EdgeTaken { edge, .. } => {
-                *self.edge_takes.entry(*edge).or_insert(0) += 1;
-            }
             PatchEvent::PatchCompleted { .. } => self.phase = Phase::Completed,
             _ => {}
         }
@@ -770,8 +748,5 @@ fn halt(ask: AskId, step: StepId, run: RunNumber, text: String, now: Timestamp) 
 
 /// Whether a patch can enter a step of this kind yet.
 fn can_enter(kind: StepKind) -> bool {
-    matches!(
-        kind,
-        StepKind::Agent | StepKind::Route | StepKind::Shell | StepKind::Review
-    )
+    matches!(kind, StepKind::Agent | StepKind::Route | StepKind::Shell)
 }

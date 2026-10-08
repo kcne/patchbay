@@ -65,9 +65,15 @@ fn outcome_parses_from_edge_on_strings() {
     let cases = [
         ("success", Outcome::Success),
         ("fail", Outcome::Fail),
-        ("approve", Outcome::Approve),
         ("changes", Outcome::Changes),
-        ("discard", Outcome::Discard),
+        (
+            "approve",
+            Outcome::Custom(CustomOutcome::new("approve").unwrap()),
+        ),
+        (
+            "discard",
+            Outcome::Custom(CustomOutcome::new("discard").unwrap()),
+        ),
         (
             "small",
             Outcome::Custom(CustomOutcome::new("small").unwrap()),
@@ -89,9 +95,6 @@ fn default_outcome_per_step_kind() {
         (StepKind::Agent, Some(Outcome::Success)),
         (StepKind::Shell, Some(Outcome::Success)),
         (StepKind::Fanout, Some(Outcome::Success)),
-        (StepKind::Pick, Some(Outcome::Success)),
-        (StepKind::Merge, Some(Outcome::Success)),
-        (StepKind::Review, Some(Outcome::Approve)),
         (StepKind::Route, None),
     ];
 

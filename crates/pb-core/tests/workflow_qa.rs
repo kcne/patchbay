@@ -97,7 +97,7 @@ fn unknown_judge_key_reports_judge_path() {
         "judge = { harness = \"claude-code\", modle = \"opus\" }",
     );
 
-    assert_eq!(shape_path(&parse_error(&text)), "step[2].judge.modle");
+    assert_eq!(shape_path(&parse_error(&text)), "step[1].join.judge.modle");
 }
 
 #[test]
@@ -122,11 +122,11 @@ fn unknown_layout_table_key_is_not_a_step_check() {
     // Layout keys are step ids; any id parses (dangling ones are #45's job).
     let text = replace_once(
         FEATURE,
-        "pr = [790, 190]",
-        "pr = [790, 190]\nghost = [1, 2]",
+        "pr = [600, 190]",
+        "pr = [600, 190]\nghost = [1, 2]",
     );
 
-    assert_eq!(parse(&text).layout.0.len(), 6);
+    assert_eq!(parse(&text).layout.0.len(), 5);
 }
 
 #[test]
@@ -209,26 +209,22 @@ fn empty_step_id_reports_its_path() {
 }
 
 #[test]
-fn negative_loop_cap_reports_edge_path() {
-    let text = replace_once(
-        FEATURE,
-        "on = \"fail\"\nloop_cap = 3",
-        "on = \"fail\"\nloop_cap = -1",
-    );
+fn negative_max_runs_reports_step_path() {
+    let text = replace_once(FEATURE, "max_runs = 4", "max_runs = -1");
 
-    assert_eq!(shape_path(&parse_error(&text)), "edge[3].loop_cap");
+    assert_eq!(shape_path(&parse_error(&text)), "step[1].max_runs");
 }
 
 #[test]
 fn layout_with_one_coordinate_reports_layout_path() {
-    let text = replace_once(FEATURE, "pr = [790, 190]", "pr = [790]");
+    let text = replace_once(FEATURE, "pr = [600, 190]", "pr = [600]");
 
     assert_eq!(shape_path(&parse_error(&text)), "layout.pr");
 }
 
 #[test]
 fn layout_coordinate_beyond_i32_is_an_error() {
-    let text = replace_once(FEATURE, "pr = [790, 190]", "pr = [3000000000, 190]");
+    let text = replace_once(FEATURE, "pr = [600, 190]", "pr = [3000000000, 190]");
 
     assert!(shape_path(&parse_error(&text)).starts_with("layout.pr"));
 }
@@ -298,17 +294,7 @@ id = "fan"
 kind = "fanout"
 mode = "parts"
 count = 4
-
-[[step]]
-id = "join"
-kind = "merge"
-merge = "handoffs"
-
-[[step]]
-id = "look"
-kind = "pick"
-of = "fan"
-picker = "human"
+join = { merge = "handoffs" }
 
 [[step]]
 id = "work"
@@ -317,6 +303,8 @@ harness = "codex"
 effort = "medium"
 handoff = {}
 devices = { permissions = { network = "ask" } }
+max_runs = 1
+review = { by = "judge", judge = { harness = "codex" }, scope = "sweep" }
 
 [[edge]]
 from = "size"
@@ -328,7 +316,6 @@ label = "small change"
 from = "size"
 to = "work"
 on = "big"
-loop_cap = 0
 "#;
     let workflow = parse(text);
 
@@ -368,7 +355,11 @@ loop_cap = 0
             CustomOutcome::new("small").unwrap_or_else(|e| panic!("{e}"))
         ))
     );
-    assert_eq!(workflow.edges[1].loop_cap, Some(0));
+    assert_eq!(
+        work.max_runs.map(std::num::NonZeroU32::get),
+        Some(1),
+        "work's max_runs"
+    );
 }
 
 #[test]
@@ -469,8 +460,8 @@ fn fingerprint_ignores_comments_whitespace_and_key_order() {
 fn explicit_review_default_keeps_fingerprint() {
     let explicit = replace_once(
         FEATURE,
-        "to = \"pr\"          # on = \"approve\" (default)",
-        "to = \"pr\"\non = \"approve\"",
+        "review = { by = \"human\", scope = \"sweep\" }",
+        "review = { by = \"human\", rounds = 3, scope = \"sweep\" }",
     );
 
     assert_eq!(parse(&explicit).fingerprint(), parse(FEATURE).fingerprint());
@@ -478,22 +469,14 @@ fn explicit_review_default_keeps_fingerprint() {
 
 #[test]
 fn non_default_on_changes_fingerprint() {
-    let other = replace_once(
-        FEATURE,
-        "to = \"pr\"          # on = \"approve\" (default)",
-        "to = \"pr\"\non = \"discard\"",
-    );
+    let other = replace_once(FEATURE, "to = \"pr\"\n", "to = \"pr\"\non = \"changes\"\n");
 
     assert_ne!(parse(&other).fingerprint(), parse(FEATURE).fingerprint());
 }
 
 #[test]
-fn loop_cap_change_changes_fingerprint() {
-    let other = replace_once(
-        FEATURE,
-        "on = \"fail\"\nloop_cap = 3",
-        "on = \"fail\"\nloop_cap = 4",
-    );
+fn max_runs_change_changes_fingerprint() {
+    let other = replace_once(FEATURE, "max_runs = 4", "max_runs = 5");
 
     assert_ne!(parse(&other).fingerprint(), parse(FEATURE).fingerprint());
 }
@@ -569,7 +552,8 @@ command = "echo 'x' \"y\""
 
 [[step]]
 id = "two words"
-kind = "review"
+kind = "shell"
+command = "true"
 
 [[edge]]
 from = "a.b"
@@ -588,21 +572,17 @@ to = "two words"
 #[test]
 fn explicit_empty_lanes_roundtrip() {
     let workflow = parse(&one_step(
-        "id = \"a\"\nkind = \"fanout\"\nmode = \"parts\"\nlanes = []\ncount = 2",
+        "id = \"a\"\nkind = \"fanout\"\nmode = \"parts\"\nlanes = []\ncount = 2\njoin = { merge = \"git\" }",
     ));
 
     assert_eq!(roundtrip(&workflow), workflow);
 }
 
 #[test]
-fn loop_cap_beyond_u32_reports_edge_path() {
-    let text = replace_once(
-        FEATURE,
-        "on = \"fail\"\nloop_cap = 3",
-        "on = \"fail\"\nloop_cap = 5000000000",
-    );
+fn max_runs_beyond_u32_reports_its_path() {
+    let text = replace_once(FEATURE, "max_runs = 3", "max_runs = 5000000000");
 
-    assert_eq!(shape_path(&parse_error(&text)), "edge[3].loop_cap");
+    assert_eq!(shape_path(&parse_error(&text)), "max_runs");
 }
 
 #[test]
@@ -611,7 +591,11 @@ fn second_error_is_not_reported_before_first() {
     // over a bad step further down.
     let text = format!(
         "nmae = \"x\"\n{}",
-        replace_once(FEATURE, "kind = \"review\"", "kind = \"nope\"")
+        replace_once(
+            FEATURE,
+            "kind = \"agent\"\nlabel = \"Plan\"",
+            "kind = \"nope\""
+        )
     );
 
     assert_eq!(shape_path(&parse_error(&text)), "nmae");

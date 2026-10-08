@@ -2,6 +2,8 @@
 //! whole model, id and layout included, so the pinned workflow reads back as
 //! the patch saw it.
 
+use std::num::NonZeroU32;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -16,6 +18,8 @@ struct WorkflowJson<'a> {
     id: &'a WorkflowId,
     name: &'a str,
     start: &'a StepId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_runs: Option<NonZeroU32>,
     steps: &'a [Step],
     edges: &'a [Edge],
     layout: &'a Layout,
@@ -29,6 +33,8 @@ struct RawWorkflowJson {
     id: WorkflowId,
     name: String,
     start: StepId,
+    #[serde(default)]
+    max_runs: Option<NonZeroU32>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
     layout: Layout,
@@ -51,13 +57,14 @@ impl StepTable for Map<String, Value> {
 }
 
 impl Workflow {
-    /// The workflow as one JSON object: `id`, `name`, `start`, `steps`,
-    /// `edges`, `layout`.
+    /// The workflow as one JSON object: `id`, `name`, `start`, `max_runs`
+    /// (when set), `steps`, `edges`, `layout`.
     pub(crate) fn to_json(&self) -> Value {
         let json = WorkflowJson {
             id: &self.id,
             name: &self.name,
             start: &self.start,
+            max_runs: self.max_runs,
             steps: &self.steps,
             edges: &self.edges,
             layout: &self.layout,
@@ -88,6 +95,7 @@ impl Workflow {
             id: raw.id,
             name: raw.name,
             start: raw.start,
+            max_runs: raw.max_runs,
             steps,
             edges: raw.edges,
             layout: raw.layout,

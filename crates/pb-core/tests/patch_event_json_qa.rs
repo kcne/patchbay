@@ -120,11 +120,11 @@ fn every_event() -> Vec<PatchEvent> {
         },
         PatchEvent::EdgeTaken {
             edge: EdgeId::new(u32::MAX),
-            outcome: Outcome::Discard,
+            outcome: Outcome::Changes,
             at: at(4),
         },
-        PatchEvent::LoopCapReached {
-            edge: EdgeId::new(0),
+        PatchEvent::RunCapReached {
+            step: step("tc"),
             at: at(5),
         },
         PatchEvent::PatchHalted { at: at(5) },
@@ -182,7 +182,7 @@ fn unusual_values_roundtrip() {
 }
 
 #[test]
-fn fanout_pick_and_merge_steps_roundtrip_inside_patch_created() {
+fn fanout_steps_and_reviews_roundtrip_inside_patch_created() {
     for text in [FEATURE, FANOUT] {
         let event = patch_created_with(valid(text));
 
@@ -645,14 +645,14 @@ fn built_in_outcome_name_reads_back_as_built_in() {
         .find(|event| event.type_name() == "RunFinished")
         .map(|event| event.to_json())
         .unwrap_or(Value::Null);
-    object(&mut json).insert("outcome".to_string(), json!("approve"));
+    object(&mut json).insert("outcome".to_string(), json!("changes"));
 
     let event = read(json);
 
     let PatchEvent::RunFinished { outcome, .. } = event else {
         panic!("expected RunFinished, got {event:?}");
     };
-    assert_eq!(outcome, Outcome::Approve);
+    assert_eq!(outcome, Outcome::Changes);
 }
 
 #[test]

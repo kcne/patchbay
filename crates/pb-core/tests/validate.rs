@@ -1,9 +1,12 @@
-//! Acceptance tests for validating a workflow into diagnostics (#45).
+//! Acceptance tests for validating a workflow into diagnostics (#45), with
+//! reviews and joins (#139).
 
 use std::collections::{BTreeSet, VecDeque};
+use std::num::NonZeroU32;
 
 use pb_core::{
-    AgentStep, Diagnostic, DiagnosticId, Edge, EdgeId, HarnessId, Layout, Outcome, Severity,
+    AgentStep, CustomOutcome, Diagnostic, DiagnosticId, Edge, FanoutMode, FanoutStep, HarnessId,
+    Join, Layout, MergeBy, Outcome, Picker, Review, ReviewScope, Reviewer, RouteStep, Severity,
     ShellStep, Step, StepId, ValidWorkflow, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
@@ -126,51 +129,6 @@ to = "b"
     );
 }
 
-#[test]
-fn loop_edge_without_loop_cap_is_error() {
-    let text = r#"
-name = "x"
-start = "impl"
-
-[[step]]
-id = "impl"
-kind = "agent"
-harness = "claude-code"
-
-[[step]]
-id = "tc"
-kind = "shell"
-command = "true"
-
-[[step]]
-id = "done"
-kind = "shell"
-command = "true"
-
-[[edge]]
-from = "impl"
-to = "tc"
-
-[[edge]]
-from = "tc"
-to = "done"
-
-[[edge]]
-from = "tc"
-to = "impl"
-on = "fail"
-"#;
-
-    let diagnostics = invalid(text);
-
-    assert!(has(
-        &diagnostics,
-        DiagnosticId::LoopWithoutCap,
-        Severity::Error,
-        Some("tc")
-    ));
-}
-
 const ROUTE_ONE_OUT: &str = r#"
 name = "x"
 start = "r"
@@ -224,62 +182,46 @@ to = \"b\"
     assert!(!has_id(&without_outcome, DiagnosticId::RouteNeedsTwoOuts));
 }
 
-#[test]
-fn fanout_without_pick_or_merge_is_error() {
-    let takes = r#"
+const FANOUT_JOIN: &str = r#"
 name = "x"
-start = "takes"
+start = "fan"
 
 [[step]]
-id = "takes"
+id = "fan"
 kind = "fanout"
-mode = "takes"
-lanes = [{ harness = "claude-code" }, { harness = "codex" }]
-
-[[step]]
-id = "done"
-kind = "shell"
-command = "true"
-
-[[edge]]
-from = "takes"
-to = "done"
-"#;
-    let parts_with_pick = r#"
-name = "x"
-start = "parts"
-
-[[step]]
-id = "parts"
-kind = "fanout"
-mode = "parts"
+mode = "MODE"
 count = 2
-
-[[step]]
-id = "pick"
-kind = "pick"
-of = "parts"
-picker = "human"
-
-[[edge]]
-from = "parts"
-to = "pick"
+join = JOIN
 "#;
 
-    let unclosed = invalid(takes);
-    let mismatched = invalid(parts_with_pick);
+#[test]
+fn fanout_join_must_match_mode() {
+    let fanout = |mode: &str, join: &str| FANOUT_JOIN.replace("MODE", mode).replace("JOIN", join);
+
+    let takes_merged = invalid(&fanout("takes", r#"{ merge = "git" }"#));
+    let parts_picked = invalid(&fanout("parts", r#"{ pick = "human" }"#));
+    let takes_picked = valid(&fanout("takes", r#"{ pick = "human" }"#));
+    let parts_merged = valid(&fanout("parts", r#"{ merge = "handoffs" }"#));
 
     assert!(has(
-        &unclosed,
-        DiagnosticId::FanoutNotClosed,
+        &takes_merged,
+        DiagnosticId::JoinNotForMode,
         Severity::Error,
-        Some("takes")
+        Some("fan")
     ));
     assert!(has(
-        &mismatched,
-        DiagnosticId::FanoutNotClosed,
+        &parts_picked,
+        DiagnosticId::JoinNotForMode,
         Severity::Error,
-        Some("parts")
+        Some("fan")
+    ));
+    assert!(!has_id(
+        takes_picked.diagnostics(),
+        DiagnosticId::JoinNotForMode
+    ));
+    assert!(!has_id(
+        parts_merged.diagnostics(),
+        DiagnosticId::JoinNotForMode
     ));
 }
 
@@ -306,7 +248,6 @@ to = "b"
 [[edge]]
 from = "b"
 to = "a"
-loop_cap = 3
 "#;
 
     let diagnostics = invalid(text);
@@ -337,25 +278,31 @@ command = "gh pr create --fill"
 #[test]
 fn ship_without_review_is_warning() {
     let direct = format!("{SHIP}\n[[edge]]\nfrom = \"plan\"\nto = \"pr\"\n");
-    let reviewed = format!(
+    // plan → check (reviewed) → pr, but plan's fail edge goes around check.
+    let around = format!(
         "{SHIP}
 [[step]]
-id = \"review\"
-kind = \"review\"
+id = \"check\"
+kind = \"agent\"
+harness = \"codex\"
+review = {{ by = \"human\" }}
 
 [[edge]]
 from = \"plan\"
-to = \"review\"
+to = \"check\"
 
 [[edge]]
-from = \"review\"
+from = \"check\"
 to = \"pr\"
+
+[[edge]]
+from = \"plan\"
+to = \"pr\"
+on = \"fail\"
 "
     );
-    let around = format!("{reviewed}\n[[edge]]\nfrom = \"plan\"\nto = \"pr\"\non = \"fail\"\n");
 
     let direct = valid(&direct);
-    let reviewed = valid(&reviewed);
     let around = valid(&around);
 
     assert!(has(
@@ -364,12 +311,62 @@ to = \"pr\"
         Severity::Warning,
         Some("pr")
     ));
+    assert!(has(
+        around.diagnostics(),
+        DiagnosticId::ShipWithoutReview,
+        Severity::Warning,
+        Some("pr")
+    ));
+}
+
+/// SHIP with `plan` set to `review`, and plan → pr.
+fn ship_after_review(review: &str) -> String {
+    let plan = "harness = \"claude-code\"\n";
+    let reviewed = SHIP.replacen(plan, &format!("{plan}review = {review}\n"), 1);
+    format!("{reviewed}\n[[edge]]\nfrom = \"plan\"\nto = \"pr\"\n")
+}
+
+#[test]
+fn ship_without_review_is_silent_after_a_reviewed_step() {
+    let reviewed = valid(&ship_after_review(r#"{ by = "human" }"#));
+    let unreviewed = valid(&format!("{SHIP}\n[[edge]]\nfrom = \"plan\"\nto = \"pr\"\n"));
+
     assert!(!has_id(
         reviewed.diagnostics(),
         DiagnosticId::ShipWithoutReview
     ));
     assert!(has(
-        around.diagnostics(),
+        unreviewed.diagnostics(),
+        DiagnosticId::ShipWithoutReview,
+        Severity::Warning,
+        Some("pr")
+    ));
+}
+
+#[test]
+fn judge_review_silences_ship_without_review() {
+    let text = ship_after_review(r#"{ by = "judge", judge = { harness = "codex" } }"#);
+
+    let valid = valid(&text);
+
+    assert!(!has_id(
+        valid.diagnostics(),
+        DiagnosticId::ShipWithoutReview
+    ));
+}
+
+#[test]
+fn ship_review_on_the_shipping_step_itself_still_warns() {
+    // pr's own review comes after it already pushed.
+    let text = format!(
+        "{}\nreview = {{ by = \"human\" }}\n\n[[edge]]\nfrom = \"plan\"\nto = \"pr\"\n",
+        SHIP.trim_end()
+    );
+
+    let valid = valid(&text);
+
+    assert!(has(
+        valid.diagnostics(),
         DiagnosticId::ShipWithoutReview,
         Severity::Warning,
         Some("pr")
@@ -462,7 +459,103 @@ on = "approve"
 }
 
 #[test]
-fn unrouted_fail_is_info() {
+fn unrouted_outcome_names_changes_on_reviewed_step() {
+    let text = r#"
+name = "x"
+start = "a"
+
+[[step]]
+id = "a"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human" }
+
+[[step]]
+id = "b"
+kind = "shell"
+command = "true"
+
+[[step]]
+id = "c"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "a"
+to = "b"
+
+[[edge]]
+from = "b"
+to = "c"
+"#;
+
+    let valid = valid(text);
+
+    let unrouted: Vec<(String, String)> = valid
+        .diagnostics()
+        .iter()
+        .filter(|d| d.id == DiagnosticId::UnroutedOutcome)
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Info);
+            let step = d.step.as_ref().map(StepId::as_str).unwrap_or_default();
+            let outcome = ["changes", "fail", "success"]
+                .into_iter()
+                .find(|on| d.message.contains(on))
+                .unwrap_or_default();
+            (step.to_string(), outcome.to_string())
+        })
+        .collect();
+    assert_eq!(
+        unrouted,
+        vec![
+            ("a".to_string(), "fail".to_string()),
+            ("a".to_string(), "changes".to_string()),
+            ("b".to_string(), "fail".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn reviewed_step_can_end_with_changes() {
+    let text = r#"
+name = "x"
+start = "a"
+
+[[step]]
+id = "a"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human" }
+
+[[step]]
+id = "b"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "a"
+to = "b"
+
+[[edge]]
+from = "a"
+to = "a"
+on = "changes"
+"#;
+
+    let valid = valid(text);
+
+    let a = valid.workflow().step(&step_id("a"));
+    assert_eq!(a.map(|a| a.can_end_with(&Outcome::Changes)), Some(true));
+    assert_eq!(
+        valid
+            .outgoing(&step_id("a"), &Outcome::Changes)
+            .map(|edge| &edge.to),
+        Some(&step_id("a"))
+    );
+}
+
+#[test]
+fn changes_edge_on_unreviewed_step_is_outcome_not_for_kind() {
     let text = r#"
 name = "x"
 start = "a"
@@ -474,55 +567,61 @@ harness = "claude-code"
 
 [[step]]
 id = "b"
-kind = "review"
+kind = "shell"
+command = "true"
 
 [[edge]]
 from = "a"
 to = "b"
+
+[[edge]]
+from = "a"
+to = "a"
+on = "changes"
 "#;
 
-    let valid = valid(text);
+    let diagnostics = invalid(text);
 
     assert!(has(
-        valid.diagnostics(),
-        DiagnosticId::UnroutedFail,
-        Severity::Info,
+        &diagnostics,
+        DiagnosticId::OutcomeNotForKind,
+        Severity::Error,
         Some("a")
     ));
-    // A review step can't fail.
-    assert!(!has(
-        valid.diagnostics(),
-        DiagnosticId::UnroutedFail,
-        Severity::Info,
-        Some("b")
-    ));
+    let a = parse(text);
+    assert_eq!(
+        a.step(&step_id("a"))
+            .map(|a| a.can_end_with(&Outcome::Changes)),
+        Some(false)
+    );
 }
 
 #[test]
-fn merge_without_of_closes_nearest_parts() {
-    let text = r#"
-name = "x"
-start = "parts"
+fn reviewed_route_step_may_route_changes() {
+    let reviewed = ROUTE_ONE_OUT.replace(
+        "harness = \"claude-code\"\n",
+        "harness = \"claude-code\"\nreview = { by = \"human\" }\n",
+    );
+    let changes = "\n[[edge]]\nfrom = \"r\"\nto = \"r\"\non = \"changes\"\n";
+    let two_routes = format!(
+        "{reviewed}{changes}\n[[step]]\nid = \"b\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"r\"\nto = \"b\"\non = \"large\"\n"
+    );
+    let one_route = format!("{reviewed}{changes}");
 
-[[step]]
-id = "parts"
-kind = "fanout"
-mode = "parts"
-count = 2
+    let two_routes = valid(&two_routes);
+    let one_route = invalid(&one_route);
 
-[[step]]
-id = "merge"
-kind = "merge"
-merge = "git"
-
-[[edge]]
-from = "parts"
-to = "merge"
-"#;
-
-    let valid = valid(text);
-
-    assert!(!has_id(valid.diagnostics(), DiagnosticId::FanoutNotClosed));
+    assert!(!has_id(
+        two_routes.diagnostics(),
+        DiagnosticId::RouteEdgeWithoutOutcome
+    ));
+    assert!(has(
+        &one_route,
+        DiagnosticId::RouteNeedsTwoOuts,
+        Severity::Error,
+        Some("r")
+    ));
+    assert!(!has_id(&one_route, DiagnosticId::RouteEdgeWithoutOutcome));
 }
 
 #[test]
@@ -530,12 +629,20 @@ fn feature_and_fanout_fixtures_are_valid() {
     let feature = valid(FEATURE);
     let fanout = valid(FANOUT);
 
-    let loop_edges: BTreeSet<EdgeId> = feature.loop_edges().iter().copied().collect();
-    assert_eq!(loop_edges, BTreeSet::from([EdgeId::new(3), EdgeId::new(5)]));
-    assert_eq!(feature.loop_edges().len(), 2);
-    let approve = feature.outgoing(&step_id("review"), &Outcome::Approve);
-    assert_eq!(approve.map(|edge| &edge.to), Some(&step_id("pr")));
-    assert!(fanout.loop_edges().is_empty());
+    let changes = feature.outgoing(&step_id("tc"), &Outcome::Changes);
+    assert_eq!(changes.map(|edge| &edge.to), Some(&step_id("impl")));
+    let success = feature.outgoing(&step_id("tc"), &Outcome::Success);
+    assert_eq!(success.map(|edge| &edge.to), Some(&step_id("pr")));
+    assert!(!has_id(
+        feature.diagnostics(),
+        DiagnosticId::ShipWithoutReview
+    ));
+    assert!(
+        fanout
+            .diagnostics()
+            .iter()
+            .all(|d| d.severity == Severity::Info)
+    );
 }
 
 // ---- properties ----
@@ -556,18 +663,22 @@ fn step(index: usize, agent: bool) -> Step {
             prompt: None,
             handoff: None,
             devices: None,
+            max_runs: None,
+            review: None,
         })
     } else {
         Step::Shell(ShellStep {
             id,
             label: None,
             command: "true".to_string(),
+            max_runs: None,
+            review: None,
         })
     }
 }
 
 /// A workflow of agent and shell steps `s0..`, starting at `s0`, with the
-/// given edges; every edge has a loop cap.
+/// given edges.
 fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
     let id = match WorkflowId::new("prop") {
         Ok(id) => id,
@@ -577,6 +688,7 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
         id,
         name: "prop".to_string(),
         start: step_id("s0"),
+        max_runs: None,
         steps: kinds
             .iter()
             .enumerate()
@@ -588,7 +700,6 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
                 from: step_id(&format!("s{from}")),
                 to: step_id(&format!("s{to}")),
                 on: fail.then_some(Outcome::Fail),
-                loop_cap: Some(2),
                 label: None,
             })
             .collect(),
@@ -619,19 +730,141 @@ fn random_workflow() -> impl Strategy<Value = (Vec<bool>, Vec<(usize, usize, boo
     })
 }
 
-/// A chain `s0 → s1 → … → s(n-1)` plus random edges that never leave the
-/// last step, so every step is reachable and the last one is an end.
-fn valid_random_workflow() -> impl Strategy<Value = (Vec<bool>, Vec<(usize, usize, bool)>)> {
-    (2usize..=8).prop_flat_map(|count| {
+/// One step of any kind, as the `validation_never_panics` generator draws it:
+/// kind, run cap, review (0 none, 1 human, 2 judge), fan-out mode and join.
+type AnyStep = (u8, Option<u32>, u8, bool, bool);
+
+/// An edge's `on`: none, a built-in outcome, or one of two custom ones.
+fn any_on(pick: u8) -> Option<Outcome> {
+    let custom = |name: &str| CustomOutcome::new(name).ok().map(Outcome::Custom);
+    match pick % 6 {
+        0 => None,
+        1 => Some(Outcome::Success),
+        2 => Some(Outcome::Fail),
+        3 => Some(Outcome::Changes),
+        4 => custom("small"),
+        _ => custom("large"),
+    }
+}
+
+fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> Step {
+    let id = step_id(&format!("s{index}"));
+    let max_runs = max_runs.and_then(NonZeroU32::new);
+    let lane = || pb_core::LaneSpec {
+        harness: harness(),
+        model: None,
+    };
+    let review = match review % 3 {
+        0 => None,
+        by => Some(Review {
+            by: if by == 1 {
+                Reviewer::Human
+            } else {
+                Reviewer::Judge(lane())
+            },
+            rounds: NonZeroU32::MIN,
+            scope: ReviewScope::Run,
+        }),
+    };
+    match kind % 4 {
+        0 => Step::Agent(AgentStep {
+            id,
+            label: None,
+            harness: harness(),
+            model: None,
+            effort: None,
+            prompt: None,
+            handoff: None,
+            devices: None,
+            max_runs,
+            review,
+        }),
+        1 => Step::Shell(ShellStep {
+            id,
+            label: None,
+            command: "git push".to_string(),
+            max_runs,
+            review,
+        }),
+        2 => Step::Route(RouteStep {
+            id,
+            label: None,
+            harness: harness(),
+            model: None,
+            effort: None,
+            prompt: None,
+            max_runs,
+            review,
+        }),
+        _ => Step::Fanout(FanoutStep {
+            id,
+            label: None,
+            mode: if takes {
+                FanoutMode::Takes
+            } else {
+                FanoutMode::Parts
+            },
+            lanes: vec![lane()],
+            lanes_from: None,
+            count: None,
+            on_lane_fail: None,
+            join: if picked {
+                Join::Pick {
+                    picker: Picker::Human,
+                }
+            } else {
+                Join::Merge {
+                    by: MergeBy::Git,
+                    on_conflict: None,
+                }
+            },
+            max_runs,
+            review,
+        }),
+    }
+}
+
+fn any_workflow() -> impl Strategy<Value = Workflow> {
+    (1usize..=8).prop_flat_map(|count| {
         (
-            prop::collection::vec(any::<bool>(), count),
-            prop::collection::vec((0..count - 1, 0..count, any::<bool>()), 0..=count * 2),
+            prop::collection::vec(
+                (
+                    any::<u8>(),
+                    prop::option::of(0u32..5),
+                    any::<u8>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                ),
+                count,
+            ),
+            prop::collection::vec((0..count + 1, 0..count + 1, any::<u8>()), 0..=count * 2),
+            prop::option::of(0u32..5),
+            0..count + 1,
         )
-            .prop_map(move |(kinds, extra)| {
-                let mut edges: Vec<(usize, usize, bool)> =
-                    (0..count - 1).map(|from| (from, from + 1, false)).collect();
-                edges.extend(extra);
-                (kinds, edges)
+            .prop_map(|(steps, edges, max_runs, start)| {
+                let name = |at: usize| step_id(&format!("s{at}"));
+                Workflow {
+                    id: WorkflowId::new("prop").unwrap_or_else(|e| panic!("{e}")),
+                    name: "prop".to_string(),
+                    // One past the last step names no step.
+                    start: name(start),
+                    max_runs: max_runs.and_then(NonZeroU32::new),
+                    steps: steps
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, drawn)| any_step(at, drawn))
+                        .collect(),
+                    edges: edges
+                        .into_iter()
+                        .map(|(from, to, on)| Edge {
+                            from: name(from),
+                            to: name(to),
+                            on: any_on(on),
+                            label: None,
+                        })
+                        .collect(),
+                    layout: Layout::default(),
+                }
             })
     })
 }
@@ -659,48 +892,21 @@ proptest! {
     }
 
     #[test]
-    fn proptest_loop_edges_close_cycles((kinds, edges) in valid_random_workflow()) {
-        let valid = match workflow(&kinds, &edges).validate() {
-            Ok(valid) => valid,
-            Err(diagnostics) => panic!("expected Ok, got {diagnostics:#?}"),
-        };
+    fn validation_never_panics(workflow in any_workflow()) {
+        let steps: Vec<StepId> = workflow.steps.iter().map(|step| step.id().clone()).collect();
 
-        let loops: BTreeSet<usize> = valid
-            .loop_edges()
-            .iter()
-            .map(|edge| edge.get() as usize)
-            .collect();
-        let plain: Vec<(usize, usize)> = edges.iter().map(|(from, to, _)| (*from, *to)).collect();
-        for index in &loops {
-            let (from, to) = plain[*index];
-            prop_assert!(bfs(kinds.len(), &plain, to).contains(&from));
-        }
-        let forward: Vec<(usize, usize)> = plain
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !loops.contains(index))
-            .map(|(_, edge)| *edge)
-            .collect();
-        prop_assert!(is_acyclic(kinds.len(), &forward));
-    }
-}
+        let result = workflow.validate();
 
-/// Kahn's algorithm: true when every node can be ordered.
-fn is_acyclic(count: usize, edges: &[(usize, usize)]) -> bool {
-    let mut incoming = vec![0usize; count];
-    for (_, to) in edges {
-        incoming[*to] += 1;
-    }
-    let mut ready: Vec<usize> = (0..count).filter(|node| incoming[*node] == 0).collect();
-    let mut ordered = 0;
-    while let Some(node) = ready.pop() {
-        ordered += 1;
-        for (_, to) in edges.iter().filter(|(from, _)| *from == node) {
-            incoming[*to] -= 1;
-            if incoming[*to] == 0 {
-                ready.push(*to);
+        match result {
+            Ok(valid) => {
+                prop_assert!(valid.diagnostics().iter().all(|d| d.severity != Severity::Error));
+                for step in &steps {
+                    prop_assert!(valid.max_runs(step) >= 1);
+                }
+            }
+            Err(diagnostics) => {
+                prop_assert!(diagnostics.iter().any(|d| d.severity == Severity::Error));
             }
         }
     }
-    ordered == count
 }

@@ -2,8 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{Edge, FanoutMode, Step, Workflow};
-use crate::{EdgeId, Outcome, StepId, StepKind};
+use super::{Edge, FanoutMode, Join, Step, Workflow};
+use crate::{EdgeId, Outcome, StepId};
+
+/// A step's run cap when neither it nor its workflow sets one (D22).
+const DEFAULT_MAX_RUNS: u32 = 3;
 
 /// One result of validating a workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,28 +47,26 @@ pub enum DiagnosticId {
     OutcomeNotForKind,
     /// No path from start reaches the step.
     Unreachable,
-    /// A loop edge has no `loop_cap`.
-    LoopWithoutCap,
     /// A route step has fewer than two outgoing edges.
     RouteNeedsTwoOuts,
     /// An edge leaving a route step names no custom outcome.
     RouteEdgeWithoutOutcome,
-    /// A fan-out has no pick or merge step that closes it.
-    FanoutNotClosed,
+    /// A fan-out's join doesn't fit its mode: takes are picked, parts merged.
+    JoinNotForMode,
     /// Every reachable step has an outgoing edge.
     NoEnd,
-    /// A step ships work on a path with no review step.
+    /// A step ships work on a path with no reviewed step.
     ShipWithoutReview,
-    /// A step can fail and has no `fail` edge.
-    UnroutedFail,
+    /// A step can end with an outcome that has no edge, so the sweep ends
+    /// there on it (D36).
+    UnroutedOutcome,
 }
 
-/// A workflow whose graph passed validation: every edge joins known steps,
-/// routes on an outcome its source can end with, and every loop edge has a cap.
+/// A workflow whose graph passed validation: every edge joins known steps and
+/// routes on an outcome its source can end with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidWorkflow {
     workflow: Workflow,
-    loop_edges: Vec<EdgeId>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -76,12 +77,10 @@ impl Workflow {
     /// errors are reported: the graph rules would only add noise.
     pub fn validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>> {
         let mut diagnostics = shape_errors(&self);
-        let mut loop_edges = Vec::new();
         if diagnostics.is_empty()
             && let Some(graph) = Graph::new(&self)
         {
-            loop_edges = graph.loop_edges();
-            diagnostics.extend(graph.diagnostics(&loop_edges));
+            diagnostics.extend(graph.diagnostics());
         }
         diagnostics.sort_by(|a, b| (a.severity, &a.step).cmp(&(b.severity, &b.step)));
         if diagnostics
@@ -92,7 +91,6 @@ impl Workflow {
         }
         Ok(ValidWorkflow {
             workflow: self,
-            loop_edges,
             diagnostics,
         })
     }
@@ -109,9 +107,10 @@ impl ValidWorkflow {
         &self.diagnostics
     }
 
-    /// The loop edges, in DFS order.
-    pub fn loop_edges(&self) -> &[EdgeId] {
-        &self.loop_edges
+    /// The step's run cap: its own, else the workflow's, else 3.
+    pub fn max_runs(&self, step: &StepId) -> u32 {
+        let _ = (step, DEFAULT_MAX_RUNS);
+        todo!()
     }
 
     /// The edge leaving `step` on `outcome`, if any.
@@ -203,12 +202,20 @@ fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
         }
     }
     if let (Some(from), Some(on)) = (workflow.step(&edge.from), &edge.on)
-        && !from.kind().ends_with(on)
+        && !from.can_end_with(on)
     {
+        let message = if *on == Outcome::Changes {
+            format!(
+                "`changes` comes from a review, and `{}` has none",
+                edge.from
+            )
+        } else {
+            format!("a {} step never ends with `{on}`", from.kind())
+        };
         errors.push(Diagnostic::error(
             DiagnosticId::OutcomeNotForKind,
             Some(&edge.from),
-            format!("a {} step never ends with `{on}`", from.kind()),
+            message,
         ));
     }
     errors
@@ -221,7 +228,7 @@ struct Graph<'a> {
     start: usize,
     /// Per edge, the index of the step it enters.
     to: Vec<usize>,
-    /// Per step, the indexes of its edges in the order the DFS visits them.
+    /// Per step, the indexes of its edges, in file order.
     outgoing: Vec<Vec<usize>>,
 }
 
@@ -240,10 +247,6 @@ impl<'a> Graph<'a> {
         for (at, edge) in workflow.edges.iter().enumerate() {
             outgoing[*index.get(&edge.from)?].push(at);
             to.push(*index.get(&edge.to)?);
-        }
-        for edges in &mut outgoing {
-            // Stable: equal ranks keep file order.
-            edges.sort_by_key(|at| visit_rank(workflow, &workflow.edges[*at]));
         }
         Some(Self {
             workflow,
@@ -278,52 +281,17 @@ impl<'a> Graph<'a> {
         reached
     }
 
-    /// The edges a DFS from start finds entering a step still on its stack.
-    ///
-    /// Each step's edges are followed in `visit_rank` order: its default
-    /// outcome, then other outcomes in file order, then `fail`.
-    fn loop_edges(&self) -> Vec<EdgeId> {
-        let mut on_stack = vec![false; self.workflow.steps.len()];
-        let mut visited = vec![false; self.workflow.steps.len()];
-        let mut loops = Vec::new();
-        // Each entry is a step and how many of its edges are done.
-        let mut stack = vec![(self.start, 0)];
-        visited[self.start] = true;
-        on_stack[self.start] = true;
-        while let Some(&(step, done)) = stack.last() {
-            let Some(&edge) = self.outgoing[step].get(done) else {
-                on_stack[step] = false;
-                stack.pop();
-                continue;
-            };
-            if let Some(top) = stack.last_mut() {
-                top.1 += 1;
-            }
-            let next = self.to[edge];
-            if on_stack[next] {
-                loops.push(edge_id(edge));
-            } else if !visited[next] {
-                visited[next] = true;
-                on_stack[next] = true;
-                stack.push((next, 0));
-            }
-        }
-        loops
-    }
-
-    /// Every diagnostic that needs the graph, given its loop edges.
-    fn diagnostics(&self, loop_edges: &[EdgeId]) -> Vec<Diagnostic> {
+    /// Every diagnostic that needs the graph.
+    fn diagnostics(&self) -> Vec<Diagnostic> {
         let reached = self.reachable(self.start, |_| false);
         let mut diagnostics = self.unreachable(&reached);
-        diagnostics.extend(self.uncapped(loop_edges));
         diagnostics.extend(self.no_end(&reached));
-        let closes = self.merge_pairs();
         for step in 0..self.workflow.steps.len() {
             diagnostics.extend(self.route_errors(step));
-            diagnostics.extend(self.unclosed_fanout(step, &closes));
+            diagnostics.extend(self.join_error(step));
         }
         diagnostics.extend(self.ships_unreviewed());
-        diagnostics.extend(self.unrouted_fails(&reached));
+        diagnostics.extend(self.unrouted_outcomes(&reached));
         diagnostics
     }
 
@@ -340,21 +308,6 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    fn uncapped(&self, loop_edges: &[EdgeId]) -> Vec<Diagnostic> {
-        loop_edges
-            .iter()
-            .map(|id| &self.workflow.edges[id.get() as usize])
-            .filter(|edge| edge.loop_cap.is_none())
-            .map(|edge| {
-                Diagnostic::error(
-                    DiagnosticId::LoopWithoutCap,
-                    Some(&edge.from),
-                    format!("the loop edge {} → {} needs a loop_cap", edge.from, edge.to),
-                )
-            })
-            .collect()
-    }
-
     fn no_end(&self, reached: &[bool]) -> Option<Diagnostic> {
         let ends = (0..reached.len()).any(|step| reached[step] && self.outgoing[step].is_empty());
         (!ends).then(|| {
@@ -366,22 +319,28 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// A route step needs two edges out, each naming a custom outcome.
+    /// A route step needs two edges out, each naming a custom outcome. A
+    /// `changes` edge from a reviewed route step is no route: it is neither
+    /// counted nor checked.
     fn route_errors(&self, step: usize) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         if !matches!(self.workflow.steps[step], Step::Route(_)) {
             return errors;
         }
         let id = self.id(step);
-        if self.outgoing[step].len() < 2 {
+        let routes: Vec<&Edge> = self.outgoing[step]
+            .iter()
+            .map(|edge| &self.workflow.edges[*edge])
+            .filter(|edge| edge.on != Some(Outcome::Changes))
+            .collect();
+        if routes.len() < 2 {
             errors.push(Diagnostic::error(
                 DiagnosticId::RouteNeedsTwoOuts,
                 Some(id),
                 format!("the route step `{id}` needs at least two edges out"),
             ));
         }
-        for edge in &self.outgoing[step] {
-            let edge = &self.workflow.edges[*edge];
+        for edge in routes {
             if !matches!(edge.on, Some(Outcome::Custom(_))) {
                 errors.push(Diagnostic::error(
                     DiagnosticId::RouteEdgeWithoutOutcome,
@@ -396,143 +355,76 @@ impl<'a> Graph<'a> {
         errors
     }
 
-    /// A takes fan-out needs a pick step of it; a parts fan-out needs a merge
-    /// step that `closes` pairs with it.
-    fn unclosed_fanout(&self, step: usize, closes: &[Option<usize>]) -> Option<Diagnostic> {
+    /// A takes fan-out joins with a pick, a parts fan-out with a merge.
+    fn join_error(&self, step: usize) -> Option<Diagnostic> {
         let Step::Fanout(fanout) = &self.workflow.steps[step] else {
             return None;
         };
-        let closed = match fanout.mode {
-            FanoutMode::Takes => self
-                .workflow
-                .steps
-                .iter()
-                .any(|other| matches!(other, Step::Pick(pick) if pick.of == fanout.id)),
-            FanoutMode::Parts => closes.contains(&Some(step)),
+        let (fits, wanted) = match (fanout.mode, &fanout.join) {
+            (FanoutMode::Takes, join) => (matches!(join, Join::Pick { .. }), "takes need a pick"),
+            (FanoutMode::Parts, join) => (matches!(join, Join::Merge { .. }), "parts need a merge"),
         };
         let id = self.id(step);
-        let closer = match fanout.mode {
-            FanoutMode::Takes => "pick",
-            FanoutMode::Parts => "merge",
-        };
-        (!closed).then(|| {
+        (!fits).then(|| {
             Diagnostic::error(
-                DiagnosticId::FanoutNotClosed,
+                DiagnosticId::JoinNotForMode,
                 Some(id),
-                format!("the fan-out `{id}` needs a {closer} step to close it"),
+                format!("the fan-out `{id}` joins the wrong way: {wanted}"),
             )
         })
     }
 
-    fn is_parts(&self, step: usize) -> bool {
-        matches!(
-            &self.workflow.steps[step],
-            Step::Fanout(fanout) if fanout.mode == FanoutMode::Parts
-        )
-    }
-
-    /// Per merge step, the step it closes, paired like brackets.
-    ///
-    /// A merge with `of` closes that step. A merge without `of` closes its
-    /// one nearest parts fan-out, found again each round: a path from the
-    /// fan-out to the merge may pass parts fan-outs and merges already
-    /// paired, but not the fan-out's own merges nor anything still unpaired.
-    /// So in `p1 → p2 → m2 → m1`, `m2` closes `p2` first, then `m1` closes
-    /// `p1`.
-    fn merge_pairs(&self) -> Vec<Option<usize>> {
-        let steps = &self.workflow.steps;
-        let mut closes = vec![None; steps.len()];
-        let mut settled = vec![false; steps.len()];
-        for (at, step) in steps.iter().enumerate() {
-            if let Step::Merge(merge) = step
-                && let Some(of) = &merge.of
-            {
-                settled[at] = true;
-                closes[at] = steps.iter().position(|other| other.id() == of);
-            }
-        }
-        loop {
-            let paired: Vec<bool> = (0..steps.len())
-                .map(|step| closes.contains(&Some(step)))
-                .collect();
-            let found: Vec<(usize, usize)> = (0..steps.len())
-                .filter(|merge| matches!(steps[*merge], Step::Merge(_)) && !settled[*merge])
-                .filter_map(
-                    |merge| match self.nearest_parts(merge, &closes, &settled, &paired)[..] {
-                        [only] => Some((merge, only)),
-                        _ => None,
-                    },
-                )
-                .collect();
-            if found.is_empty() {
-                return closes;
-            }
-            for (merge, fanout) in found {
-                settled[merge] = true;
-                closes[merge] = Some(fanout);
-            }
-        }
-    }
-
-    /// The parts fan-outs nearest before the unsettled `merge`, given the
-    /// pairs so far.
-    fn nearest_parts(
-        &self,
-        merge: usize,
-        closes: &[Option<usize>],
-        settled: &[bool],
-        paired: &[bool],
-    ) -> Vec<usize> {
-        (0..self.workflow.steps.len())
-            .filter(|from| self.is_parts(*from))
-            .filter(|from| {
-                self.reachable(*from, |s| {
-                    let open_merge = matches!(self.workflow.steps[s], Step::Merge(_))
-                        && (!settled[s] || closes[s] == Some(*from));
-                    s != *from && s != merge && (open_merge || (self.is_parts(s) && !paired[s]))
-                })[merge]
-            })
-            .collect()
-    }
-
     /// A warning per shipping step that start reaches without passing a
-    /// review step.
+    /// reviewed step. The shipping step's own review doesn't count: it is
+    /// approved only after it shipped.
     fn ships_unreviewed(&self) -> Vec<Diagnostic> {
-        let unreviewed = self.reachable(self.start, |step| {
-            self.workflow.steps[step].kind() == StepKind::Review
-        });
-        (0..unreviewed.len())
-            .filter(|step| unreviewed[*step] && ships(&self.workflow.steps[*step]))
+        let steps = &self.workflow.steps;
+        (0..steps.len())
+            .filter(|step| ships(&steps[*step]))
+            .filter(|ship| {
+                self.reachable(self.start, |step| {
+                    step != *ship && steps[step].review().is_some()
+                })[*ship]
+            })
             .map(|step| {
                 let id = self.id(step);
                 Diagnostic::warning(
                     DiagnosticId::ShipWithoutReview,
                     Some(id),
-                    format!("`{id}` ships on a path where no person reviews"),
+                    format!("`{id}` ships on a path with no reviewed step"),
                 )
             })
             .collect()
     }
 
-    /// An info per reachable step that can fail and has no `fail` edge.
-    fn unrouted_fails(&self, reached: &[bool]) -> Vec<Diagnostic> {
-        (0..reached.len())
-            .filter(|step| reached[*step])
-            .filter(|step| self.workflow.steps[*step].kind().ends_with(&Outcome::Fail))
-            .filter(|step| {
-                !self.outgoing[*step].iter().any(|edge| {
-                    self.workflow.edge_outcome(&self.workflow.edges[*edge]) == Some(Outcome::Fail)
-                })
-            })
-            .map(|step| {
-                let id = self.id(step);
-                Diagnostic::info(
-                    DiagnosticId::UnroutedFail,
-                    Some(id),
-                    format!("`{id}` has no fail edge: on fail, the patch halts here"),
-                )
-            })
-            .collect()
+    /// An info per reachable step with edges out and per outcome it can end
+    /// with that has no edge: `success`, `fail`, and `changes` when reviewed.
+    /// A route step's custom outcomes are exactly its edges, so they never
+    /// count.
+    fn unrouted_outcomes(&self, reached: &[bool]) -> Vec<Diagnostic> {
+        let mut infos = Vec::new();
+        for step in (0..reached.len()).filter(|step| reached[*step]) {
+            if self.outgoing[step].is_empty() {
+                continue;
+            }
+            let id = self.id(step);
+            for outcome in [Outcome::Success, Outcome::Fail, Outcome::Changes] {
+                let routed = self.outgoing[step].iter().any(|edge| {
+                    self.workflow
+                        .edge_outcome(&self.workflow.edges[*edge])
+                        .as_ref()
+                        == Some(&outcome)
+                });
+                if self.workflow.steps[step].can_end_with(&outcome) && !routed {
+                    infos.push(Diagnostic::info(
+                        DiagnosticId::UnroutedOutcome,
+                        Some(id),
+                        format!("`{id}` has no {outcome} edge: on {outcome}, the sweep ends here"),
+                    ));
+                }
+            }
+        }
+        infos
     }
 }
 
@@ -544,22 +436,6 @@ fn ships(step: &Step) -> bool {
     ["gh pr create", "gh pr merge", "git push"]
         .iter()
         .any(|command| shell.command.contains(command))
-}
-
-/// When the loop-finding DFS follows an edge among its step's edges: the
-/// default outcome first (0), `fail` last (2), anything else between.
-fn visit_rank(workflow: &Workflow, edge: &Edge) -> u8 {
-    let outcome = workflow.edge_outcome(edge);
-    let default = workflow
-        .step(&edge.from)
-        .and_then(|step| step.kind().default_outcome());
-    if outcome.is_some() && outcome == default {
-        0
-    } else if outcome == Some(Outcome::Fail) {
-        2
-    } else {
-        1
-    }
 }
 
 fn edge_id(at: usize) -> EdgeId {
