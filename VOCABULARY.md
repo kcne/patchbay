@@ -10,72 +10,89 @@ Each entry says what the thing is, then its names in code, and the words to avoi
 A graph of steps joined by edges, stored as TOML in `.patchbay/workflows/`. A recipe; it never runs by itself. One workflow carried out on a patch is a sweep.
 Code: `Workflow`, `ValidWorkflow` (a workflow with no error diagnostics), `WorkflowError` (a file that can't be read or written). _Avoid:_ recipe, playbook, pipeline.
 
+**Script**
+A sweep's plan written as code instead of a graph (M2), its calls replayed from the log. Its language is settled by a spike.
+Code: `driver = "script"`.
+
+**Driver**
+What decides a sweep's next run: a `graph` (a workflow) or a `script`. A code word; people see a workflow or a script.
+Code: `Driver`. _Avoid:_ runner, conductor, plan (that's the Plan view).
+
 **Workflow id**
 The stable name that says "this is the same workflow" across edits: the file stem, so `feature.toml` is `feature`. The `name =` field is a display label only, so rewording it never splits History.
 Code: `WorkflowId`. _Avoid:_ workflow name (for the id), slug.
 
 **Workflow fingerprint**
-Computed from a workflow's steps, edges and settings, not its canvas layout. It changes whenever the workflow's behaviour changes, so every patch records exactly which form of the workflow it ran. A workflow edited and changed back gets its old fingerprint again.
+Computed from a workflow's steps, edges and settings, not its canvas layout, or from a script's content. It changes whenever behaviour changes, so every sweep records exactly which form it ran. A workflow edited and changed back gets its old fingerprint again.
 Code: `WorkflowFingerprint`. _Avoid:_ workflow version, workflow hash, revision, digest.
 
 **Step**
-One unit of work in a workflow, with a kind, a label and its own settings. Executing a step creates a run.
+One unit of work in a workflow, with a kind, a label and its own settings. Entering a step spawns a run.
 Code: `Step`, `StepId`. _Avoid:_ node (except on the editor canvas), stage, task, job.
 
 **Step kind**
 What a step does:
 
-- **Agent step** (`agent`): a harness works on the worktree from a prompt and writes its own handoff, with its outcome.
-- **Shell step** (`shell`): Patchbay runs a shell command in the worktree. Exit 0 is success, anything else is fail.
-- **Review step** (`review`): waits for a person to look at the work and approve or ask for changes; they can also cancel or remove the patch. Raises a review ask.
-- **Route step** (`route`): sends the patch down one of several paths. An agent picks one of the step's custom outcomes and writes it as its handoff's outcome; it is checked against them (one retry, then a halted ask).
-- **Fan-out step** (`fanout`): starts several lanes at once, each in its own worktree. A pick step or a merge step closes it.
-- **Pick step** (`pick`): waits for a takes fan-out's lanes, then a person or a judge picks one take.
-- **Merge step** (`merge`): waits for a parts fan-out's lanes, then merges the parts, by git or by handoffs.
+- **Agent step** (`agent`): a harness works on the workdir from a prompt, writes its own handoff and reports its outcome.
+- **Shell step** (`shell`): Patchbay runs a shell command in the workdir. Exit 0 is success, anything else is fail.
+- **Route step** (`route`): sends the patch down one of several paths. An agent reports one of the step's custom outcomes; one outside them makes the handoff invalid.
+- **Fan-out step** (`fanout`): runs several lanes at once, each in its own workdir, and joins them: a pick for takes, a merge for parts.
 
-Code: `StepKind`; each kind's settings are `AgentStep`, `ShellStep`, `ReviewStep`, `RouteStep`, `FanoutStep`, `PickStep`, `MergeStep`. _Avoid:_ node kind; the kinds human, command, branch, switch, join.
+Code: `StepKind`; each kind's settings are `AgentStep`, `ShellStep`, `RouteStep`, `FanoutStep`. _Avoid:_ node kind; the kinds human, command, branch, switch, join; review, pick and merge as step kinds.
 
 **`prompt`**
-What a step asks of whoever does it: the agent's prompt for an agent step, the text shown to the reviewer for a review step.
+What a step asks of whoever does it: the agent's prompt for an agent step, the text shown to the reviewer for a review.
 _Avoid:_ check, look_for.
 
 **`command`**
-The shell command a shell step runs.
+The shell command a shell step or a service runs.
 _Avoid:_ run, cmd, exec.
+
+**Review**
+A setting on any step: its run isn't done until a person, or a judge, approves it. `changes` resumes the same run with the comments as the prompt, up to `rounds`; `scope` is the run's diff or the whole sweep's.
+Code: `review = { by, rounds, scope }`, `Review`. _Avoid:_ review step, gate.
+
+**Service**
+A process a workflow keeps running for the length of a sweep, such as a dev server for tests, with a readiness check and its own `$PORT`.
+Code: `[[service]]`, `Service`. _Avoid:_ daemon, sidecar.
+
+**Output**
+A file a step produces and declares, such as a report. The patch lists its outputs.
+Code: `outputs = ["report.md"]`. _Avoid:_ artifact (A2A's word for a remote agent's output).
 
 **Edge**
 A connection from one step to another, taken when the step it leaves ends with a matching outcome (`on`).
 Code: `Edge`, `EdgeId`, `[[edge]]`; `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
 
 **Outcome**
-The named result a run ends with; it picks the edge to take next: `success`, `fail`, `approve`, `changes`, or a custom outcome. An agent writes its own in its handoff (`Outcome: success`).
-Code: `Outcome`. _Avoid:_ result, exit, status, decision; `discard` (cancel and remove close a patch, they don't route it).
+The named result a run ends with; it picks the edge to take next: `success`, `fail`, `changes` (from a review), or a custom outcome. An agent reports its own with `patchbay report --outcome`.
+Code: `Outcome`. _Avoid:_ result, exit, status, decision; `discard` and `approve` (close ends a patch; approving keeps the step's own outcome).
+
+**Report**
+How an agent tells Patchbay its run's outcome: `patchbay report --outcome success`, or the MCP `report` tool.
+Code: `Report`, `run.report`.
 
 **Custom outcome**
 An outcome a route step defines itself. A route step `size` might end `small` or `large`, and each edge leaving it says `on = "small"` or `on = "large"`.
 Code: `Outcome::Custom(CustomOutcome)`. _Avoid:_ case.
 
 **Default outcome**
-The outcome an edge routes on when it names none: `success` for agent, shell, fan-out, pick and merge steps; `approve` for review steps; none for route steps.
+The outcome an edge routes on when it names none: `success` for agent, shell and fan-out steps; none for route steps.
 Code: `StepKind::default_outcome()`.
 
 **Loop**
-A path back to an earlier step through a loop edge. Each pass creates a new run.
-_Avoid:_ retry (a retry repeats the same run; a loop starts a new one), cycle.
+A path back to an earlier step. Each pass spawns a new run of that step.
+_Avoid:_ retry (Retry is an answer), cycle.
 
-**Loop edge**
-The edge that closes a loop, found by a DFS from the start step that follows each step's default outcome first and `fail` last. Every loop edge needs a loop cap.
-_Avoid:_ back edge.
-
-**Loop cap**
-How many times a loop edge may be taken in one sweep. Taking it once more halts the patch and raises a halted ask.
-Code: `loop_cap = 3`, `LoopCapReached`. _Avoid:_ max, max_loops, loop limit.
+**Run cap**
+How many runs a step may have in one sweep: `max_runs`, 3 by default. Entering it once more opens a `next` ask with `cap`.
+Code: `max_runs = 3`. _Avoid:_ loop cap, loop limit, max, max_loops.
 
 **Start step**
 The step a sweep enters first. Code: `start = "plan"`.
 
 **End**
-Any outcome with no edge: the sweep ends there with that outcome, and the patch is at a decision point. A step with no edges out is an end on every outcome. Validation notes an end on a step that has other edges (info `UnroutedOutcome`) and never rejects it.
+Any outcome with no edge: the sweep ends there with that outcome, and the patch opens a `next` ask. A step with no edges out is an end on every outcome. Validation notes an end on a step that has other edges (info `UnroutedOutcome`) and never rejects it.
 _Avoid:_ end step (any step can be one), exit, terminal step.
 
 **Layout**
@@ -92,106 +109,148 @@ _Avoid:_ using it for validation results or reviewer instructions.
 ## Patches and execution
 
 **Patch**
-One brief carried through one or more sweeps in its own worktree and branch, ending in a PR: a proposed change to the code. The central thing Patchbay runs and shows. It ends only when a person closes it: merged, cancelled or removed. A `.patch` diff file is a different thing.
-Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchError`), `PatchId`. _Avoid:_ track, job, task, run, ticket.
+One brief carried through one or more sweeps in its own workdir: a proposed change. The central thing Patchbay runs and shows. It ends when someone closes it. A `.patch` diff file is a different thing.
+Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchWant`, `PatchError`), `PatchId`. _Avoid:_ track, job, task, run, ticket.
 
 **Brief**
 The GitHub issue or note that describes the work a patch does. Briefs not yet started wait in the Plan inbox.
 Code: `Brief`. _Avoid:_ source, inbox item, ticket, spec.
 
 **Patch name**
-A patch's short readable name, e.g. `rate-limit`, used in its branch `pb/rate-limit` and its worktree path.
+A patch's short readable name, e.g. `rate-limit`, used in its branch `pb/rate-limit` and its workdir path.
 Code: `PatchName`. _Avoid:_ slug, track slug.
 
 **Sweep**
-One workflow carried out on a patch, from its start step to an end, pinned to that workflow's fingerprint. A patch's first sweep starts from its brief; each later one starts from the last handoff, at a decision point. Run numbers and loop caps count per sweep, and the same workflow can sweep a patch more than once.
+One workflow or script carried out on a patch, pinned to its fingerprint. A patch's first sweep starts from its brief; each later one starts from the last handoff, after a Follow up. Run numbers and run caps count per sweep, and the same workflow can sweep a patch more than once.
 Code: `Sweep`, `SweepStarted`, `SweepEnded`. _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
 
+**Event**
+Something that happened, stored in a patch's log: an input recorded, or a decision such as an edge taken. Never an effect: what must happen next is a want.
+Code: `PatchEvent`, with `type` and `v` on every stored event. _Avoid:_ fact, effect event.
+
+**Want**
+Something the core says must be true now: a workdir, a live terminal for a run, an open ask, a message delivered, a wake-up. The daemon makes it true. Computed from the state, never stored. A code word.
+Code: `wants(state)`, `PatchWant`. _Avoid:_ effect event, intent, need.
+
 **Decision point**
-Where a patch waits to be told what next, with a reason: its sweep **ended** on an outcome, it **halted**, or it was **stopped**. The answers: retry the step, instruct, continue anyway (after a loop cap), start a sweep with a workflow, resume or resteer (after a stop), open the PR, cancel, remove. Each reason suggests one: an ended `fail` suggests retry, an ended `changes` instruct with the review comments, an ended `success` the PR. A person or the orchestrator answers.
-_Avoid:_ checkpoint, gate.
+Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `changes`, `handed off`, `person`, `limit`, `lost`, `handoff invalid`, `stuck`, `refusal`, `deadlock`, `failed(effect)`), the answers that are legal in that state, and a suggested one. Its answers are Resume, Retry, Set outcome, Follow up and Close.
+_Avoid:_ checkpoint, gate, halt.
+
+**Resume / Retry / Set outcome / Follow up / Close**
+The five answers to a decision point. **Resume** continues the same run in a new terminal, with an optional prompt. **Retry** spawns a new run of the step, with an optional note, optionally restoring the workdir first. **Set outcome** routes as if the run had ended that way. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
+Code: `Answer::{Resume, Retry, SetOutcome, FollowUp, Close}`. _Avoid:_ instruct and sweep as answers, continue, cancel, remove.
 
 **Instruct**
-Answer a decision point with a prompt: a sweep of one inline agent step that does what the prompt says, from the last handoff.
-_Avoid:_ follow-up step, ad-hoc step.
+The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
+Code: `.patchbay/workflows/instruct.toml`. _Avoid:_ follow-up step, ad-hoc step.
+
+**Ship**
+The repo's workflow for turning a patch's work into its ending: a PR, a commit, files. The decision point suggests it after success.
+Code: `ship = "pr"` in `.patchbay/config.toml`. _Avoid:_ deliver, publish (for a patch).
 
 **Orchestrator**
-A long-lived agent that can answer asks and decision points in a person's place, from the ask, the handoffs and the log. Its answers are events, like a person's.
-Code: `answered_by = "orchestrator"` (a person is `"human"`). _Avoid:_ supervisor, manager, root agent.
+A long-lived agent that can answer asks in a person's place, from the ask, the handoffs and the log. Its answers are events, like a person's.
+Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 
 **Patch status**
-Where a patch stands, as its badge in the Patches view shows: `queued`, `running`, `needs-you`, `paused`, `failed`, `done`. Only patches have a status; a run is in progress or finished with an outcome.
-Code: `PatchStatus`. _Avoid:_ work state, state, track status.
+Where a patch stands, as its badge in the Patches view shows, computed from its wants: `running`, `needs-you`, `waiting` (on a wake-up, a limit or the orchestrator), `closed`. Only patches have a status; a run has a state.
+Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
 
 **`needs-you`**
 The patch can't continue until a person answers an ask.
 Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.
 
 **Run**
-One execution of one step in a sweep. Entering a step again through a loop creates run 2, 3… Resuming a stopped run continues the same run in a new terminal. Patches are started, not run.
-Code: `Run`, `RunNumber` (starts at 1); `RunStarted`, `RunInterrupted`, `RunResumed`, `RunFinished`. _Avoid:_ attempt, iteration, execution, RunNo.
+One execution of one step, or of a spawned agent, in a sweep. It is pending, live, stopped or done, and can span several terminals. Entering a step again spawns run 2, 3… Patches are started, not run.
+Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`), `RunState`; `RunSpawned`, `RunStopped`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
 
-**Stop / resume**
-A person stops a patch: its run is interrupted, neither success nor fail, so nothing routes. Resume continues the same run where it was: the same agent conversation, or a shell step's command again. A usage limit stops and resumes the same way.
-Code: `PatchStopped`, `RunInterrupted`, `RunResumed`. _Avoid:_ kill, abort, halt (Patchbay halts; a person stops).
+**Stopped**
+A run that didn't finish and can be resumed. Its cause: `person`, `limit`, `lost` (a crash or a daemon restart), `handoff invalid`, `stuck`, `refusal`, `deadlock`. Lost and limit resume by themselves first.
+Code: `RunState::Stopped`, `StopCause`. _Avoid:_ interrupted, halted, killed, aborted.
+
+**Done**
+A run that is finished for good, with an optional outcome and an optional handoff. A done run is never resumed.
+Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
+
+**Stop**
+A person stops a patch: its live runs become stopped, neither success nor fail, so nothing routes.
+Code: `patch.stop`, `StopCause::Person`. _Avoid:_ kill, abort, halt, pause.
 
 **Resteer**
-Stop the running agent and give it a new prompt in the same run.
-Code: `RunResteered`. _Avoid:_ redirect, nudge.
+Resume with a prompt while the run is live: a new direction in the same run, in place where the harness can steer a live turn.
+Code: `patch.resume {prompt}`. _Avoid:_ redirect, nudge.
 
 **Stop and hand off**
-Stop the running agent and have it write its handoff; the sweep ends there, and a new one can start from that handoff.
+Stop the running agent and have it write its handoff; the run is done with no outcome, and a decision point follows.
 Code: `patch.hand_off`. _Avoid:_ checkpoint.
 
-**Cancel / remove**
-A person closes a patch without merging it. Cancel keeps its worktree, branch and log to look at; remove also deletes the worktree and branch. The log stays in History either way.
-Code: `PatchCancelled`, `PatchRemoved`. _Avoid:_ discard, delete, abandon.
+**Close**
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch whose workdir was kept can be reopened.
+Code: `PatchClosed{resolution, cleanup}`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
-**Halted**
-A patch halts when something unexpected happens at runtime: a loop cap is reached, a run crashes, a route agent's outcome is outside its step's twice, or the handoff gate runs out. A `halted` ask says why, and answering it is a decision point. A missing edge never halts: it is an end.
-Code: `PatchHalted`. _Avoid:_ stuck, failed, stopped (a person stops a patch).
-
-**Sweep ended / patch closed**
-A sweep ends at an end, with that run's outcome. A patch is closed only by a person: merged, cancelled or removed.
-Code: `SweepEnded`, `PatchMerged`, `PatchCancelled`, `PatchRemoved`. _Avoid:_ completed, finished (for a patch).
+**Restore point**
+A snapshot of a workdir at a run boundary, a commit in the patch's private shadow repo. Retry can go back to one.
+Code: `RestorePoint`, `<data>/patches/<id>/shadow.git`. _Avoid:_ checkpoint, snapshot (insta's), ghost commit.
 
 **Terminal**
-The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and take over. Review steps have none.
-Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
+The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and take over. A run can have several, one after another.
+Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps and services). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
+
+**Session**
+A harness's own conversation, which Resume continues. Bound to a run with its harness, version and directory.
+Code: `SessionBound`. _Avoid:_ session for a terminal.
 
 **Handoff**
 The markdown a run leaves for the next step. Agents write their own; Patchbay writes the rest. Steps share handoffs, never a conversation.
 Code: `Handoff`. _Avoid:_ summary, report, notes, context.
 
 **Handoff section**
-A required `##` heading in a handoff. A handoff is valid when every required section exists and isn't empty. Code: `handoff.required`, `HandoffSpec`.
+A required `##` heading in a handoff. A handoff is valid when an outcome was reported and every required section exists and isn't empty. Code: `handoff.required`, `HandoffSpec`.
 
 **Handoff gate**
-A run doesn't finish until its handoff is valid. For Claude Code it blocks the Stop hook, at most twice per run (D23); after that the run ends with **handoff missing** (`HandoffMissing`) and raises a halted ask.
+A run isn't done until it has reported an outcome and its handoff is valid. For Claude Code it blocks the Stop hook, at most twice per run (D23); after that the run stops with `handoff invalid`.
 _Avoid:_ stop gate.
 
 **Take-over / hand back**
 A person takes over a terminal, which pauses the agent. Handing back resumes it, and the commands they ran go into the next handoff. Whoever holds the keyboard is **driving**.
 Code: `TookOver`, `HandedBack`.
 
+## Topologies
+
+**Spawn**
+Start a child run, in a shared or an isolated workdir. Entering a step is a spawn; an agent step given the `spawn` capability can spawn runs itself.
+Code: `RunSpawned{key, parent, spec, by}`, `run.spawn`, `can = ["spawn"]`. _Avoid:_ fork, launch.
+
+**Message**
+Something one run sends another while both are live, delivered through the harness. A capability an agent step can be given.
+Code: `MessageSent`, `Deliver`, `run.send`, `can = ["message"]`. _Avoid:_ mail, signal.
+
+**Worker / operator**
+The two kinds of caller. A worker is a run, calling with its run token, and can only act on its own run. An operator is a person's client: the app, the CLI, or Claude Code through `patchbay mcp`.
+Code: `initialize {token}`, `PATCHBAY_TOKEN`. _Avoid:_ agent and user for the scopes.
+
 ## Fan-out
 
 **Lane**
-One parallel line of work inside a fan-out, with its own worktree, harness and model: `lanes = [{ harness = "codex", model = "gpt-5.3" }, …]`.
+One parallel line of work inside a fan-out, with its own workdir, harness and model: `lanes = [{ harness = "codex", model = "gpt-5.3" }, …]`.
 Code: `Lane`, `LaneId`, `LaneSpec` (a lane's harness and model, also a judge's). _Avoid:_ lane for anything else (see Workstream and Row), worker, fork.
 
+**Join**
+How a fan-out step ends: a pick for takes, a merge for parts.
+Code: `join = { pick = … }` or `join = { merge = … }`, `Join`.
+
 **Takes mode / take**
-Every lane does the same work with a different agent. Each lane's result is a take, and a pick step picks one.
+Every lane does the same work with a different agent. Each lane's result is a take, and the join picks one.
 Code: `mode = "takes"` (`FanoutMode`), `TakePicked`.
 
 **Parts mode / part**
-The work is divided across lanes, one part per lane, and a merge step merges the parts. A clash while merging is a **merge conflict**.
-The lanes come from a handoff section (`lanes_from = { step, section }`, `LanesFrom`) or a `count`. The merge step merges by `git` or `handoffs` (`MergeBy`) and on a merge conflict asks or lets an agent resolve it (`on_conflict`, `OnConflict`).
+The work is divided across lanes, one part per lane, and the join merges the parts. A clash while merging is a **merge conflict**.
+The lanes come from a handoff section (`lanes_from = { step, section }`, `LanesFrom`) or a `count`. The join merges by `git` or `handoffs` (`MergeBy`) and on a merge conflict asks or lets an agent resolve it (`on_conflict`, `OnConflict`).
 Code: `mode = "parts"`, `Part`, `PartsMerged`, `MergeConflict`. _Avoid:_ split mode.
 
 **Judge**
-An agent that compares takes against criteria and picks one for a pick step.
-Code: `picker = "judge"` (`Picker`; a person is `picker = "human"`), `judge = { harness = "claude-code", model = "opus" }`, `criteria`.
+An agent that compares work against criteria: picks a take, or reviews a step.
+Code: `pick = "judge"`, `review = { by = "judge" }`, `judge = { harness = "claude-code", model = "opus" }`, `criteria`.
 
 **Lane failure**
 What a fan-out does when one lane fails: keep the others going (`continue`) or run the lane once more (`retry_once`).
@@ -200,36 +259,50 @@ Code: `on_lane_fail`, `OnLaneFail`.
 ## Asks and autonomy
 
 **Ask**
-Something only a person can answer, raised by a patch and answered from the one queue.
-Code: `Ask`, `AskId`. _Avoid:_ attention item, notification, alert, request, prompt.
+Something a patch needs answered, raised from the one queue. It carries its options and a suggested answer.
+Code: `Ask`, `AskId`, `AskOpened`. _Avoid:_ attention item, notification, alert, request, prompt.
 
 **Ask queue**
-Every open ask from every patch, in one list: the ⌘K layer over every view.
+Every open ask from every patch, in one list: the ⌘K layer over every view, and `patchbay asks` in the terminal.
 Code: `ask.list`. _Avoid:_ attention queue, inbox.
 
 **Ask kind**
 Why an ask was raised.
 Code: `AskKind`. _Avoid:_ attention kind.
 
+- `next`: a decision point; the sweep can't go on.
 - `permission`: an agent wants to use a tool that no permission rule decides.
-- `question`: an agent asks the person something.
-- `review`: a review step wants a decision: approve or changes, or cancel or remove the patch.
-- `pick`: a pick step waits for a person to pick a take.
-- `halted`: Patchbay halted the patch and needs a decision: loop cap reached, a route agent's outcome outside its step's, handoff missing, or a crashed run. (A person stopping a patch is `PatchStopped`, not this.)
+- `question`: an agent asks something.
+- `review`: a reviewed step's run waits for approval.
+- `pick`: a takes fan-out's join waits for a person to pick a take.
 - `overlap`: two open patches changed the same file. An early warning, raised as soon as it happens; lanes never raise it.
-- `limit`: an account ran out of a limit window.
 - `idle`: the agent sits at its prompt doing nothing.
 - `timeout`: a run went past its step's time limit.
 
-**Answer / action**
-What a person does to an ask: an action (allow, deny, approve, pick…) with an optional payload.
-Code: `ask.answer`, `AskAnswered`. _Avoid:_ resolve, respond.
+**Answer**
+What answers an ask: an option, text, or both, with who gave it (`by`), through which client (`via`), and who confirmed it. Each ask kind says what text alone means.
+Code: `ask.answer {ask, option?, text?}`, `Answered`. _Avoid:_ resolve, respond.
+
+**Answer policy**
+Who may answer an ask: rules, then the orchestrator, then a person. Permission rules and steering are its two settings. A spawned run's ask goes to its parent run first.
+Code: `AnswerPolicy`. _Avoid:_ policy on its own, routing.
+
+**Steering**
+The answer policy's setting for `next` asks: a person, rules, or the orchestrator.
+Code: `steering = "human" | "rules" | "orchestrator"`.
+
+**Auto-safe**
+An answer that may be taken without a person: its effects stay inside the workdir, where a restore point can undo them, and it overrides no judgment. Resume, Retry and a Follow up with `instruct` are; Set outcome, shipping and Close are not.
+
+**Budget**
+How much a patch may do without a person: automatic answers since a person's last answer, spawns, messages, sweeps, cost, hours. When it runs out, or an answer repeats, the ask is **escalated** to a person.
+Code: `budget`, `Escalated`.
 
 **Autonomy**
-How much a patch may do without asking, chosen when it starts:
+How much an agent may do without asking for permission, chosen when a patch starts:
 
 - `manual`: ask for every permission that no permission rule explicitly allows.
-- `auto`: manual plus a small built-in set of safe rules, like Codex's Auto mode and Claude Code's accept-edits mode. Reading anything, editing inside the patch's worktree and running the workflow's shell steps are allowed; network access, `git push` and anything outside the worktree are asked.
+- `auto`: manual plus a small built-in set of safe rules, like Codex's Auto mode and Claude Code's accept-edits mode. Reading anything, editing inside the patch's workdir and running the workflow's shell steps are allowed; network access, `git push` and anything outside the workdir are asked.
 - `bypass`: allow everything except what a permission rule explicitly denies. Nothing is asked.
 
 Code: `Autonomy`. _Avoid:_ ask, guarded, safe and full as level names.
@@ -241,11 +314,11 @@ Code: `PermissionRule`, `Verdict`. _Avoid:_ autonomy rule, policy.
 ## Agents and harnesses
 
 **Harness**
-An agent CLI Patchbay drives: Claude Code, Codex or an ACP agent, through an adapter.
-Code: `Harness`, `HarnessId` (`claude-code`, `codex`, `acp:<name>`; the name is an `AcpName`). _Avoid:_ provider, backend, agent type.
+An agent CLI or remote agent Patchbay drives: Claude Code, Codex, an ACP agent, or an A2A agent, through an adapter.
+Code: `Harness`, `HarnessId` (`claude-code`, `codex`, `acp:<name>`, `a2a:<name>`; the name is an `AcpName`). _Avoid:_ provider, backend, agent type.
 
 **Agent**
-A harness with a model and effort, at work in a terminal for an agent step, a lane or a judge.
+A harness with a model and effort, at work in a terminal for an agent step, a lane, a judge or a spawned run.
 _Avoid:_ bot, assistant.
 
 **`harness` / `model` / `effort`**
@@ -255,22 +328,26 @@ _Avoid:_ `agent =` for the harness field, `"harness:model"` strings.
 **Hook**
 An event a harness reports to Patchbay while it runs, through `patchbay hook <event>`. Hooks from the user's own Claude settings are **user hooks**; they still run.
 
-## Repos and git
+## Repos and workdirs
 
 **Repo**
 A git repository registered with Patchbay, holding its workflows in `.patchbay/`.
 Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), project.
 
+**Workdir**
+The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open.
+Code: `Workdir`, `WorkdirProvider`. _Avoid:_ workspace, sandbox, checkout.
+
 **Worktree**
-A git worktree Patchbay creates per patch and per lane, under App Support.
-Code: `Worktree`, `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ checkout, sandbox.
+A git worktree: the `worktree` workdir provider, and each lane's workdir in a repo.
+Code: `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ worktree for any workdir.
 
 **Base**
 The commit a worktree's branch started from: the repo's HEAD when the worktree was created.
 Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
 
 **Branch**
-A git branch, and only that. Each patch gets `pb/<patch-name>`.
+A git branch, and only that. Each patch in a worktree gets `pb/<patch-name>`.
 Code: `Branch`.
 
 ## Accounts and limits
@@ -333,9 +410,9 @@ One of the two parallel lines of work that build Patchbay, Engine and UI (D28), 
 _Avoid:_ lane, stream.
 
 **Decider**
-The pure core of an aggregate (Patch, Account): `decide` turns a command into events or rejects it, `evolve` folds an event into state (D11). It never performs I/O; time and IDs arrive in commands.
+The pure core of an aggregate (Patch, Account): `decide` turns a command into events or rejects it, `evolve` folds an event into state, `wants` says what must be true now (D11). It never performs I/O; time and IDs arrive in commands.
 Code: `Decider`. _Avoid:_ state machine, reducer, handler.
 
 ## Retired words
 
-Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo), attention item, node kind, work state, edge `max`, loop limit, stop gate, human / command / branch / switch / join steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard` (as an outcome or action), completed (for a patch), leg, chapter, act (for a sweep).
+Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo or a workdir), attention item, node kind, work state, edge `max`, loop limit, loop cap, `loop_cap`, loop edge, stop gate, human / command / branch / switch / join / review / pick / merge steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard`, cancel and remove (for closing a patch), completed (for a patch), halted, interrupted, pause (for a patch), `approve` (as an outcome), instruct (as an answer), leg, chapter, act (for a sweep).
