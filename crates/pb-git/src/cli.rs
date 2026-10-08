@@ -4,7 +4,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use pb_core::Branch;
 
@@ -92,17 +93,33 @@ struct GitRun {
 
 /// Runs `git -C <repo> <args>`; fails only when git can't be started.
 fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map_err(|source| GitError::GitMissing { source })?;
+    let output = run(Command::new("git").arg("-C").arg(repo).args(args), &[])?;
     Ok(GitRun {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
+}
+
+/// Runs a prepared git `command` with `stdin` as its input; fails only when git can't be started.
+pub(crate) fn run(command: &mut Command, stdin: &[u8]) -> Result<Output, GitError> {
+    let git_missing = |source| GitError::GitMissing { source };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(git_missing)?;
+    let input = child.stdin.take();
+    // Another thread writes stdin, so a git that prints while it reads can't fill its
+    // stdout pipe and wait on us while we wait on it. A failed write shows in git's exit.
+    thread::scope(|scope| {
+        if let Some(mut pipe) = input {
+            scope.spawn(move || pipe.write_all(stdin));
+        }
+        child.wait_with_output()
+    })
+    .map_err(git_missing)
 }
 
 /// Runs git and returns its trimmed stdout, or [`GitError::Failed`].
@@ -157,7 +174,7 @@ fn common_dir(repo: &Path) -> Result<PathBuf, GitError> {
 }
 
 /// Adds `.patchbay/handoffs/` to `<common dir>/info/exclude` unless a line already says it.
-fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
+pub(crate) fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
     let path = common_dir.join("info").join("exclude");
     append_once(&path).map_err(|source| GitError::Exclude { path, source })
 }

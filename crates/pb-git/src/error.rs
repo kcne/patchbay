@@ -56,6 +56,14 @@ pub enum GitError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// The shadow repo's `objects/info/alternates` could not be written.
+    #[error("could not write `{}`: {source}", path.display())]
+    Alternates {
+        /// The alternates file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// The shadow repo lacks objects the restore point needs, e.g. ones the user's repo
     /// pruned after lending them through alternates. The workdir was left as it was.
     #[error("restore point {commit} is incomplete: {missing}")]
