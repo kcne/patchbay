@@ -225,8 +225,8 @@ Code: `RunSpawned{key, parent, spec, by}`, `run.spawn`, `can = ["spawn"]`. _Avoi
 Something one run sends another while both are live, delivered through the harness. A capability an agent step can be given.
 Code: `MessageSent`, `Deliver`, `run.send`, `can = ["message"]`. _Avoid:_ mail, signal.
 
-**Worker / operator**
-The two kinds of caller. A worker is a run, calling with its run token, and can only act on its own run. An operator is a person's client: the app, the CLI, or Claude Code through `patchbay mcp`.
+**Worker / operator / observer**
+The three kinds of caller. A worker is a run, calling with its run token, and can only act on its own run. An operator is a person's client: the app, the CLI, or Claude Code through `patchbay mcp`. An observer only reads: patches, asks and History, for a shared feed or a dashboard.
 Code: `initialize {token}`, `PATCHBAY_TOKEN`. _Avoid:_ agent and user for the scopes.
 
 ## Fan-out
