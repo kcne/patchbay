@@ -8,6 +8,7 @@ mod error;
 #[cfg(feature = "fake")]
 mod fake;
 mod path;
+mod restore;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -17,8 +18,9 @@ use pb_core::Branch;
 pub use cli::GitCli;
 pub use error::GitError;
 #[cfg(feature = "fake")]
-pub use fake::FakeGit;
+pub use fake::{FakeGit, FakeRestorePoints, RestorePointCall};
 pub use path::default_worktree_path;
+pub use restore::{FileStat, RestorePoint, RestorePoints, ShadowRepo, TreeSha};
 
 /// The line `create_worktree` keeps in the repo's `info/exclude`: handoffs stay
 /// out of `git status` without touching committed files (D24).

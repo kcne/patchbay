@@ -1,9 +1,9 @@
-//! `FakeGit` (feature `fake`) records worktrees like the real one creates them (#126).
+//! `FakeGit` and `FakeRestorePoints` (feature `fake`) record calls like the real ones (#126, #143).
 
 use std::path::Path;
 
 use pb_core::Branch;
-use pb_git::{FakeGit, Git, GitError};
+use pb_git::{FakeGit, FakeRestorePoints, Git, GitError, RestorePointCall, RestorePoints};
 
 #[test]
 fn fake_records_created_worktrees() {
@@ -50,4 +50,31 @@ fn qa_fake_base_is_a_full_sha() {
 
     assert_eq!(w.base.as_str().len(), 40);
     assert!(w.base.as_str().chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
+fn fake_restore_points_record_calls() {
+    let points = FakeRestorePoints::new();
+
+    let a = points.snapshot().unwrap();
+    let again = points.snapshot().unwrap();
+    points.change_workdir();
+    let b = points.snapshot().unwrap();
+    let replaced = points.restore(&a).unwrap();
+    let stats = points.diff_stat(&a, &b).unwrap();
+
+    assert_eq!(again, a);
+    assert_ne!(b, a);
+    assert_eq!(replaced, b);
+    assert!(stats.is_empty());
+    assert_eq!(
+        points.calls(),
+        vec![
+            RestorePointCall::Snapshot,
+            RestorePointCall::Snapshot,
+            RestorePointCall::Snapshot,
+            RestorePointCall::Restore { to: a.clone() },
+            RestorePointCall::DiffStat { a, b },
+        ]
+    );
 }

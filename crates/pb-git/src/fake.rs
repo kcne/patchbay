@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use pb_core::Branch;
 
-use crate::{CommitSha, Git, GitError, Worktree};
+use crate::{CommitSha, FileStat, Git, GitError, RestorePoint, RestorePoints, Worktree};
 
 /// Records the worktrees it is asked to create; touches no disk and runs no git.
 /// Every worktree starts from the same made-up commit.
@@ -53,5 +53,60 @@ impl Git for FakeGit {
         };
         created.push(worktree.clone());
         Ok(worktree)
+    }
+}
+
+/// A call made to [`FakeRestorePoints`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestorePointCall {
+    /// [`RestorePoints::snapshot`].
+    Snapshot,
+    /// [`RestorePoints::restore`].
+    Restore {
+        /// Where the workdir went back to.
+        to: RestorePoint,
+    },
+    /// [`RestorePoints::diff_stat`].
+    DiffStat {
+        /// From.
+        a: RestorePoint,
+        /// To.
+        b: RestorePoint,
+    },
+}
+
+/// Records calls in memory; touches no disk and runs no git (D21).
+#[derive(Debug, Default)]
+pub struct FakeRestorePoints {}
+
+impl FakeRestorePoints {
+    /// A fake with no restore points.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes the workdir differ from every restore point so far.
+    pub fn change_workdir(&self) {
+        todo!()
+    }
+
+    /// The calls so far, oldest first.
+    pub fn calls(&self) -> Vec<RestorePointCall> {
+        todo!()
+    }
+}
+
+impl RestorePoints for FakeRestorePoints {
+    fn snapshot(&self) -> Result<RestorePoint, GitError> {
+        todo!()
+    }
+
+    fn restore(&self, _to: &RestorePoint) -> Result<RestorePoint, GitError> {
+        todo!()
+    }
+
+    fn diff_stat(&self, _a: &RestorePoint, _b: &RestorePoint) -> Result<Vec<FileStat>, GitError> {
+        todo!()
     }
 }
