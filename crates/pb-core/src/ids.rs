@@ -246,7 +246,11 @@ pub struct RunSegment {
 
 impl fmt::Display for RunSegment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        f.write_str(self.step.as_str())?;
+        if let Some(lane) = self.lane {
+            write!(f, ".{lane}")?;
+        }
+        write!(f, "#{}", self.n)
     }
 }
 
@@ -276,7 +280,11 @@ impl RunKey {
 
 impl fmt::Display for RunKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        write!(f, "{}", self.sweep)?;
+        for segment in &self.path {
+            write!(f, "/{segment}")?;
+        }
+        Ok(())
     }
 }
 
