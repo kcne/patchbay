@@ -16,6 +16,12 @@ pub enum ParseError {
         /// The text that was given.
         id: String,
     },
+    /// Not a run key as `Display` writes one: `s<sweep>/<step>[.<lane>]#<n>/…`.
+    #[error("invalid run key `{key}`: expected a path like `s1/impl#2`")]
+    InvalidRunKey {
+        /// The text that was given.
+        key: String,
+    },
     /// Run numbers start at 1.
     #[error("run number must be at least 1")]
     ZeroRunNumber,
