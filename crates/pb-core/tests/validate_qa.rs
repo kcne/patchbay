@@ -517,3 +517,211 @@ fn valid_workflow_keeps_the_workflow_unchanged() {
     assert_eq!(valid.workflow(), &workflow);
     assert_eq!(valid.workflow().fingerprint(), workflow.fingerprint());
 }
+
+// ---- run caps, reviews and joins (#139, qa) ----
+
+fn fanout(id: &str, mode: &str, join: &str) -> String {
+    format!("\n[[step]]\nid = \"{id}\"\nkind = \"fanout\"\nmode = \"{mode}\"\njoin = {join}\n")
+}
+
+#[test]
+fn max_runs_resolves_step_then_workflow_then_three() {
+    let with_top = [
+        header("a"),
+        "max_runs = 7\n".to_string(),
+        shell("a", "true"),
+        "max_runs = 1\n".to_string(),
+        shell("b", "true"),
+        edge("a", "b"),
+    ]
+    .concat();
+    let without_top = [
+        header("a"),
+        shell("a", "true"),
+        shell("b", "true"),
+        edge("a", "b"),
+    ]
+    .concat();
+
+    let with_top = valid(&with_top);
+    let without_top = valid(&without_top);
+
+    // A step's own cap wins even when it is below the workflow's.
+    assert_eq!(with_top.max_runs(&step_id("a")), 1);
+    assert_eq!(with_top.max_runs(&step_id("b")), 7);
+    assert_eq!(without_top.max_runs(&step_id("a")), 3);
+    assert_eq!(without_top.max_runs(&step_id("b")), 3);
+}
+
+#[test]
+fn reviewed_shell_and_fanout_steps_may_route_changes() {
+    let text = [
+        header("tc"),
+        format!(
+            "{}review = {{ by = \"human\" }}\n",
+            shell("tc", "cargo test")
+        ),
+        format!(
+            "{}review = {{ by = \"human\" }}\n",
+            fanout("fan", "takes", "{ pick = \"human\" }")
+        ),
+        shell("done", "true"),
+        edge("tc", "fan"),
+        edge_on("tc", "tc", "changes"),
+        edge("fan", "done"),
+        edge_on("fan", "tc", "changes"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert!(
+        valid
+            .outgoing(&step_id("fan"), &Outcome::Changes)
+            .is_some_and(|edge| edge.to == step_id("tc"))
+    );
+}
+
+#[test]
+fn changes_edge_on_unreviewed_fanout_is_outcome_not_for_kind() {
+    let text = [
+        header("fan"),
+        fanout("fan", "parts", "{ merge = \"git\" }"),
+        shell("done", "true"),
+        edge("fan", "done"),
+        edge_on("fan", "done", "changes"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::OutcomeNotForKind),
+        vec![Some("fan".to_string())]
+    );
+}
+
+#[test]
+fn join_not_for_mode_names_each_wrong_fanout() {
+    let text = [
+        header("t"),
+        fanout("t", "takes", "{ merge = \"git\" }"),
+        fanout("p", "parts", "{ pick = \"human\" }"),
+        fanout("ok", "parts", "{ merge = \"handoffs\" }"),
+        edge("t", "p"),
+        edge("p", "ok"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::JoinNotForMode),
+        vec![Some("p".to_string()), Some("t".to_string())]
+    );
+}
+
+#[test]
+fn ship_behind_a_reviewed_ship_is_not_warned() {
+    // a → push (reviewed, ships) → pr (ships): push warns, pr is behind push's review.
+    let text = [
+        header("a"),
+        agent("a"),
+        format!(
+            "{}review = {{ by = \"human\" }}\n",
+            shell("push", "git push")
+        ),
+        shell("pr", "gh pr create --fill"),
+        edge("a", "push"),
+        edge("push", "pr"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert_eq!(
+        ids(valid.diagnostics(), DiagnosticId::ShipWithoutReview),
+        vec![Some("push".to_string())]
+    );
+}
+
+#[test]
+fn review_two_steps_upstream_covers_a_ship() {
+    let text = [
+        header("plan"),
+        reviewed("plan"),
+        agent("impl"),
+        shell("tc", "cargo test"),
+        shell("pr", "gh pr merge --auto"),
+        edge("plan", "impl"),
+        edge("impl", "tc"),
+        edge("tc", "pr"),
+        edge_on("tc", "impl", "fail"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert!(ids(valid.diagnostics(), DiagnosticId::ShipWithoutReview).is_empty());
+}
+
+#[test]
+fn reviewed_step_with_only_a_changes_edge_notes_success_and_fail() {
+    let text = [header("a"), reviewed("a"), edge_on("a", "a", "changes")].concat();
+
+    let diagnostics = invalid(&text);
+    // a's only edge loops, so there is no end; the infos still name a's open outcomes.
+    let infos: Vec<&str> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.id == DiagnosticId::UnroutedOutcome)
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+
+    assert_eq!(ids(&diagnostics, DiagnosticId::NoEnd), vec![None]);
+    assert_eq!(infos.len(), 2, "{infos:?}");
+    assert!(infos.iter().any(|message| message.contains("success")));
+    assert!(infos.iter().any(|message| message.contains("fail")));
+}
+
+#[test]
+fn reviewed_route_step_notes_only_its_missing_changes_edge() {
+    let text = [
+        header("r"),
+        reviewed_route("r"),
+        shell("a", "true"),
+        shell("b", "true"),
+        edge_on("r", "a", "small"),
+        edge_on("r", "b", "big"),
+    ]
+    .concat();
+
+    let valid = valid(&text);
+
+    assert_eq!(
+        ids(valid.diagnostics(), DiagnosticId::UnroutedOutcome),
+        vec![Some("r".to_string())]
+    );
+    assert!(valid.diagnostics().iter().any(|diagnostic| {
+        diagnostic.id == DiagnosticId::UnroutedOutcome && diagnostic.message.contains("changes")
+    }));
+}
+
+#[test]
+fn reviewed_route_with_only_changes_edges_needs_two_outs() {
+    let text = [
+        header("r"),
+        reviewed_route("r"),
+        shell("a", "true"),
+        edge_on("r", "a", "changes"),
+        edge_on("r", "r", "changes"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::RouteNeedsTwoOuts),
+        vec![Some("r".to_string())]
+    );
+    assert!(ids(&diagnostics, DiagnosticId::RouteEdgeWithoutOutcome).is_empty());
+}
