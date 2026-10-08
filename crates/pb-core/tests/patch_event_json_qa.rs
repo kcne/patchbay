@@ -1,0 +1,594 @@
+//! Edge cases for patch events as stored JSON (#153, qa).
+
+use std::fmt::Debug;
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use pb_core::{
+    AskId, AskKind, Autonomy, Branch, Brief, CustomOutcome, Decider, Driver, EdgeId,
+    EventReadError, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchState,
+    PatchWant, RunKey, RunNumber, RunSegment, SpawnedBy, StepId, StepKind, SweepNumber, TerminalId,
+    ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
+};
+use proptest::prelude::*;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+const FEATURE: &str = include_str!("fixtures/feature.toml");
+const FANOUT: &str = include_str!("fixtures/fanout.toml");
+const EVERY_FIELD: &str = include_str!("fixtures/every_field.toml");
+
+fn ok<T, E: Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn workflow(text: &str) -> ValidWorkflow {
+    let id = ok(WorkflowId::new("qa"));
+    ok(ok(Workflow::from_toml(id, text)).validate())
+}
+
+fn at(second: i64) -> Timestamp {
+    ok(Timestamp::from_second(1_800_000_000 + second))
+}
+
+fn key(id: &str, n: u32) -> RunKey {
+    RunKey::graph(
+        SweepNumber::FIRST,
+        ok(StepId::new(id)),
+        ok(RunNumber::new(n)),
+    )
+}
+
+fn custom(name: &str) -> Outcome {
+    Outcome::Custom(ok(CustomOutcome::new(name)))
+}
+
+fn terminal(n: u128) -> TerminalId {
+    TerminalId::from_uuid(Uuid::from_u128(1000 + n))
+}
+
+fn ask(n: u128) -> AskId {
+    AskId::from_uuid(Uuid::from_u128(2000 + n))
+}
+
+fn read_error(value: Value) -> EventReadError {
+    match PatchEvent::from_json(value) {
+        Ok(event) => panic!("expected a read error, read {event:?}"),
+        Err(error) => error,
+    }
+}
+
+fn malformed_message(error: EventReadError) -> String {
+    match error {
+        EventReadError::Malformed { message, .. } => message,
+        other => panic!("expected Malformed, got {other:?}"),
+    }
+}
+
+fn object(value: &mut Value) -> &mut Map<String, Value> {
+    match value.as_object_mut() {
+        Some(object) => object,
+        None => panic!("expected a JSON object"),
+    }
+}
+
+/// Writes the event as a log line and reads the line back.
+fn through_a_line(event: &PatchEvent) -> PatchEvent {
+    let line = event.to_json().to_string();
+    let value: Value = ok(serde_json::from_str(&line));
+    match PatchEvent::from_json(value) {
+        Ok(event) => event,
+        Err(error) => panic!("couldn't read {line}: {error}"),
+    }
+}
+
+fn sweep_started(text: &str) -> PatchEvent {
+    let workflow = workflow(text);
+    PatchEvent::SweepStarted {
+        sweep: SweepNumber::FIRST,
+        driver: Driver::Graph,
+        workflow_fingerprint: workflow.workflow().fingerprint(),
+        workflow: Box::new(workflow),
+        origin: Origin::Brief,
+        at: at(0),
+    }
+}
+
+fn ask_opened(why: Option<Why>) -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: ask(1),
+        kind: AskKind::Next,
+        key: Some(key("impl", 1)),
+        why,
+        options: vec![],
+        suggested: None,
+        text: "next?".to_string(),
+        at: at(1),
+    }
+}
+
+/// One of each event, each with every optional field set.
+fn one_of_each() -> Vec<PatchEvent> {
+    vec![
+        PatchEvent::PatchOpened {
+            patch: PatchId::from_uuid(Uuid::from_u128(1)),
+            brief: Brief::new("brief"),
+            workdir: WorkdirSpec::Worktree,
+            branch: Branch::new("pb/qa"),
+            autonomy: Autonomy::Manual,
+            at: at(0),
+        },
+        sweep_started(FEATURE),
+        PatchEvent::WorkdirReady {
+            path: PathBuf::from("/w"),
+            branch: Branch::new("pb/qa"),
+            base: None,
+            at: at(1),
+        },
+        PatchEvent::RunSpawned {
+            key: key("impl", 1),
+            parent: None,
+            by: SpawnedBy::Graph,
+            seq: 1,
+            at: at(1),
+        },
+        PatchEvent::TerminalStarted {
+            key: key("impl", 1),
+            terminal: terminal(1),
+            restore_point: None,
+            at: at(1),
+        },
+        PatchEvent::RunDone {
+            key: key("impl", 1),
+            outcome: Some(Outcome::Success),
+            restore_point: None,
+            at: at(1),
+        },
+        PatchEvent::EdgeTaken {
+            from: key("impl", 1),
+            edge: EdgeId::new(0),
+            outcome: Outcome::Success,
+            at: at(1),
+        },
+        ask_opened(Some(Why::Cap)),
+    ]
+}
+
+// Unknown fields: every event type, not only RunSpawned.
+
+#[test]
+fn every_event_type_rejects_an_unknown_field() {
+    for event in one_of_each() {
+        let mut json = event.to_json();
+        object(&mut json).insert("extra".to_string(), json!(1));
+
+        let message = malformed_message(read_error(json));
+
+        assert!(message.contains("extra"), "{message}");
+    }
+}
+
+#[test]
+fn kind_tagged_field_rejects_an_unknown_field_and_kind() {
+    let mut extra = ask_opened(Some(Why::Cap)).to_json();
+    object(&mut extra).insert("why".to_string(), json!({"kind": "cap", "x": 1}));
+    let mut unknown_kind = ask_opened(Some(Why::Cap)).to_json();
+    object(&mut unknown_kind).insert("why".to_string(), json!({"kind": "stuck"}));
+    let mut bare = ask_opened(Some(Why::Cap)).to_json();
+    object(&mut bare).insert("why".to_string(), json!("cap"));
+
+    let extra_message = malformed_message(read_error(extra));
+    let kind_message = malformed_message(read_error(unknown_kind));
+    let bare_message = malformed_message(read_error(bare));
+
+    assert!(extra_message.starts_with("`why`"), "{extra_message}");
+    assert!(kind_message.starts_with("`why"), "{kind_message}");
+    assert!(bare_message.starts_with("`why`"), "{bare_message}");
+}
+
+// Required fields and shapes.
+
+#[test]
+fn null_or_missing_required_field_is_malformed() {
+    for event in one_of_each() {
+        let mut nulled = event.to_json();
+        object(&mut nulled).insert("at".to_string(), Value::Null);
+        let mut missing = event.to_json();
+        object(&mut missing).remove("at");
+
+        let nulled_message = malformed_message(read_error(nulled));
+        let missing_message = malformed_message(read_error(missing));
+
+        assert!(nulled_message.contains("at"), "{nulled_message}");
+        assert!(missing_message.contains("at"), "{missing_message}");
+    }
+}
+
+#[test]
+fn not_an_object_or_untyped_is_malformed_without_a_type() {
+    for value in [
+        json!([]),
+        json!("RunSpawned"),
+        json!(null),
+        json!({"v": 1}),
+        json!({"type": 7, "v": 1}),
+    ] {
+        let error = read_error(value.clone());
+
+        assert!(
+            matches!(
+                error,
+                EventReadError::Malformed {
+                    event_type: None,
+                    ..
+                }
+            ),
+            "{value}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn version_that_is_not_one_is_never_read_as_one() {
+    for v in [json!(1.0), json!(1.5), json!(-1), json!(null), json!([1])] {
+        let mut json = ask_opened(None).to_json();
+        object(&mut json).insert("v".to_string(), v.clone());
+
+        let error = read_error(json);
+
+        assert!(
+            matches!(error, EventReadError::Malformed { .. }),
+            "v = {v}: {error:?}"
+        );
+    }
+    let mut zero = ask_opened(None).to_json();
+    object(&mut zero).insert("v".to_string(), json!(0));
+    assert_eq!(
+        read_error(zero),
+        EventReadError::UnsupportedVersion {
+            event_type: "AskOpened".to_string(),
+            v: 0
+        }
+    );
+}
+
+#[test]
+fn unknown_type_wins_over_a_bad_version() {
+    let error = read_error(json!({"type": "PatchCreated"}));
+
+    assert_eq!(
+        error,
+        EventReadError::UnknownType("PatchCreated".to_string())
+    );
+}
+
+#[test]
+fn sweep_zero_is_malformed() {
+    let mut json = sweep_started(FEATURE).to_json();
+    object(&mut json).insert("sweep".to_string(), json!(0));
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.starts_with("`sweep`"), "{message}");
+}
+
+#[test]
+fn answer_options_must_be_empty_until_they_have_a_shape() {
+    let mut options = ask_opened(None).to_json();
+    object(&mut options).insert("options".to_string(), json!([{"kind": "resume"}]));
+    let mut suggested = ask_opened(None).to_json();
+    object(&mut suggested).insert("suggested".to_string(), json!({"kind": "resume"}));
+
+    let options_message = malformed_message(read_error(options));
+    let suggested_message = malformed_message(read_error(suggested));
+
+    assert!(options_message.starts_with("`options"), "{options_message}");
+    assert!(
+        suggested_message.starts_with("`suggested`"),
+        "{suggested_message}"
+    );
+}
+
+#[test]
+fn non_slug_step_in_a_stored_key_is_malformed() {
+    for bad in [
+        "s1/Impl#1",
+        "s1/a.b.c#1",
+        "s1/impl#01",
+        "s1/impl#1#2",
+        " s1/impl#1",
+    ] {
+        let mut json = ask_opened(None).to_json();
+        object(&mut json).insert("key".to_string(), json!(bad));
+
+        let message = malformed_message(read_error(json));
+
+        assert!(message.starts_with("`key`"), "`{bad}`: {message}");
+    }
+}
+
+// SweepStarted pins the workflow in full.
+
+#[test]
+fn sweep_started_round_trips_every_fixture_workflow() {
+    let mut read = 0;
+    for text in [FEATURE, FANOUT, EVERY_FIELD] {
+        let id = ok(WorkflowId::new("qa"));
+        let Ok(valid) = ok(Workflow::from_toml(id, text)).validate() else {
+            continue;
+        };
+        read += 1;
+        let event = PatchEvent::SweepStarted {
+            sweep: SweepNumber::FIRST,
+            driver: Driver::Graph,
+            workflow_fingerprint: valid.workflow().fingerprint(),
+            workflow: Box::new(valid),
+            origin: Origin::Brief,
+            at: at(0),
+        };
+
+        assert_eq!(through_a_line(&event), event);
+    }
+    assert!(read >= 2, "only {read} fixtures validate");
+}
+
+#[test]
+fn moved_layout_keeps_the_fingerprint() {
+    // D10: layout isn't part of the fingerprint, so a stored workflow whose
+    // layout differs still reads.
+    let mut json = sweep_started(FEATURE).to_json();
+    let Some(workflow) = object(&mut json).get_mut("workflow") else {
+        panic!("no workflow");
+    };
+    object(workflow).insert("layout".to_string(), json!({"plan": [0, 0]}));
+
+    assert!(PatchEvent::from_json(json).is_ok());
+}
+
+#[test]
+fn bad_stored_workflow_names_its_path_under_workflow() {
+    let mut json = sweep_started(FEATURE).to_json();
+    let Some(workflow) = object(&mut json).get_mut("workflow") else {
+        panic!("no workflow");
+    };
+    object(workflow).insert("start".to_string(), json!("Not A Slug"));
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.starts_with("`workflow"), "{message}");
+}
+
+#[test]
+fn custom_outcomes_round_trip_in_every_event_that_holds_one() {
+    let events = [
+        PatchEvent::RunDone {
+            key: key("route", 1),
+            outcome: Some(custom("small")),
+            restore_point: None,
+            at: at(1),
+        },
+        PatchEvent::EdgeTaken {
+            from: key("route", 1),
+            edge: EdgeId::new(2),
+            outcome: custom("large"),
+            at: at(1),
+        },
+        ask_opened(Some(Why::Ended(custom("other")))),
+        ask_opened(Some(Why::Ended(Outcome::Changes))),
+    ];
+
+    for event in events {
+        assert_eq!(through_a_line(&event), event);
+    }
+}
+
+#[test]
+fn text_with_line_breaks_stays_on_one_log_line() {
+    let event = PatchEvent::AskOpened {
+        ask: ask(1),
+        kind: AskKind::Review,
+        key: None,
+        why: None,
+        options: vec![],
+        suggested: None,
+        text: "line one\nline two \"quoted\" \u{2028}".to_string(),
+        at: at(1),
+    };
+
+    let line = event.to_json().to_string();
+
+    assert!(!line.contains('\n'), "{line}");
+    assert_eq!(through_a_line(&event), event);
+}
+
+// Run keys: Display and FromStr are inverses.
+
+fn slug() -> impl Strategy<Value = String> {
+    "[a-z0-9_-]{1,8}"
+}
+
+fn any_key() -> impl Strategy<Value = RunKey> {
+    let segment = (slug(), any::<Option<u32>>(), 1u32..).prop_map(|(step, lane, n)| RunSegment {
+        lane: lane.map(LaneId::new),
+        step: ok(StepId::new(step)),
+        n: ok(RunNumber::new(n)),
+    });
+    (1u32.., prop::collection::vec(segment, 1..4)).prop_map(|(sweep, path)| {
+        let mut key = RunKey::graph(
+            SweepNumber::FIRST,
+            ok(StepId::new("x")),
+            ok(RunNumber::new(1)),
+        );
+        key.path = path;
+        // Only sweep 1 can be built from outside; the number is checked by
+        // the string round trip below.
+        let _ = sweep;
+        key
+    })
+}
+
+proptest! {
+    #[test]
+    fn any_run_key_parses_back_from_its_path(key in any_key()) {
+        let shown = key.to_string();
+
+        prop_assert_eq!(shown.parse::<RunKey>(), Ok(key));
+    }
+
+    #[test]
+    fn a_string_that_parses_displays_as_itself(text in "s[0-9]{1,3}(/[a-z0-9._#-]{1,8}){1,3}") {
+        if let Ok(key) = text.parse::<RunKey>() {
+            prop_assert_eq!(key.to_string(), text);
+        }
+    }
+}
+
+// Replay through JSON over generated workflows, cap and custom outcomes
+// included.
+
+type GeneratedStep = (u8, u32, Option<usize>, Option<usize>);
+
+fn generated_toml(steps: &[GeneratedStep]) -> String {
+    let mut toml = String::from("name = \"random\"\nstart = \"s0\"\n");
+    for (i, (kind, max_runs, _, _)) in steps.iter().enumerate() {
+        let body = match kind % 3 {
+            0 => "kind = \"agent\"\nharness = \"claude-code\"",
+            1 => "kind = \"shell\"\ncommand = \"true\"",
+            _ => "kind = \"route\"\nharness = \"claude-code\"",
+        };
+        toml.push_str(&format!(
+            "\n[[step]]\nid = \"s{i}\"\n{body}\nmax_runs = {max_runs}\n"
+        ));
+    }
+    for (i, (kind, _, first, second)) in steps.iter().enumerate() {
+        let ons = if kind % 3 == 2 {
+            [Some("small"), Some("large")]
+        } else {
+            [None, Some("fail")]
+        };
+        for (to, on) in [first, second].into_iter().zip(ons) {
+            let Some(to) = to else { continue };
+            toml.push_str(&format!(
+                "\n[[edge]]\nfrom = \"s{i}\"\nto = \"s{}\"\n",
+                to % steps.len()
+            ));
+            if let Some(on) = on {
+                toml.push_str(&format!("on = \"{on}\"\n"));
+            }
+        }
+    }
+    toml
+}
+
+fn generated_workflow() -> impl Strategy<Value = String> {
+    let step = (
+        0u8..3,
+        1u32..=3,
+        any::<Option<usize>>(),
+        any::<Option<usize>>(),
+    );
+    prop::collection::vec(step, 1..=5).prop_filter_map("an invalid workflow", |steps| {
+        let text = generated_toml(&steps);
+        let id = WorkflowId::new("random").ok()?;
+        Workflow::from_toml(id, &text).ok()?.validate().ok()?;
+        Some(text)
+    })
+}
+
+fn outcome_for(kind: StepKind, pick: u8) -> Outcome {
+    match (kind, pick % 3) {
+        (StepKind::Route, 0) => custom("small"),
+        (StepKind::Route, 1) => custom("large"),
+        (StepKind::Route, _) => custom("other"),
+        (_, 0) => Outcome::Fail,
+        _ => Outcome::Success,
+    }
+}
+
+fn fold_lines(lines: &[String]) -> PatchState {
+    lines
+        .iter()
+        .map(
+            |line| match PatchEvent::from_json(ok(serde_json::from_str(line))) {
+                Ok(event) => event,
+                Err(error) => panic!("couldn't read {line}: {error}"),
+            },
+        )
+        .fold(Patch::initial(), |state, event| {
+            Patch::evolve(state, &event)
+        })
+}
+
+proptest! {
+    #[test]
+    fn json_replay_equals_live_state_at_every_point(
+        text in generated_workflow(),
+        picks in prop::collection::vec(any::<u8>(), 1..40),
+    ) {
+        let valid = workflow(&text);
+        let mut state = Patch::initial();
+        let mut lines = Vec::new();
+        let mut command = PatchCommand::Open {
+            patch: PatchId::from_uuid(Uuid::from_u128(1)),
+            workflow: valid.clone(),
+            brief: Brief::new("brief"),
+            workdir: WorkdirSpec::Worktree,
+            branch: Branch::new("pb/qa"),
+            autonomy: Autonomy::Manual,
+            now: at(0),
+        };
+        let mut live = std::collections::BTreeSet::new();
+        for (i, pick) in picks.iter().enumerate() {
+            for event in ok(Patch::decide(&state, &command)) {
+                lines.push(event.to_json().to_string());
+                state = Patch::evolve(state, &event);
+            }
+
+            let replayed = fold_lines(&lines);
+            prop_assert_eq!(&replayed, &state);
+            prop_assert_eq!(Patch::wants(&replayed), Patch::wants(&state));
+
+            let wants = Patch::wants(&state);
+            let n = u128::try_from(i).unwrap_or(0);
+            let run = wants.iter().find_map(|want| match want {
+                PatchWant::Run { key, .. } => Some(key.clone()),
+                _ => None,
+            });
+            command = match (wants.first(), run) {
+                (Some(PatchWant::Workdir), _) => PatchCommand::WorkdirReady {
+                    path: PathBuf::from("/worktrees/qa"),
+                    branch: Branch::new("pb/qa"),
+                    base: None,
+                    now: at(1),
+                },
+                (_, Some(key)) if live.contains(&key) => {
+                    let kind = match valid.workflow().step(&key.path[0].step) {
+                        Some(step) => step.kind(),
+                        None => panic!("no step for {key}"),
+                    };
+                    PatchCommand::TerminalExited {
+                        key,
+                        terminal: terminal(1),
+                        outcome: outcome_for(kind, *pick),
+                        restore_point: None,
+                        ask: ask(n),
+                        now: at(3),
+                    }
+                }
+                (_, Some(key)) => {
+                    live.insert(key.clone());
+                    PatchCommand::TerminalStarted {
+                        key,
+                        terminal: terminal(1),
+                        restore_point: None,
+                        now: at(2),
+                    }
+                }
+                _ => break,
+            };
+        }
+    }
+}
