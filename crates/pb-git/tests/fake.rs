@@ -78,3 +78,22 @@ fn fake_restore_points_record_calls() {
         ]
     );
 }
+
+#[test]
+fn qa_fake_restore_points_mirror_the_real_sequences() {
+    let points = FakeRestorePoints::new();
+    let a = points.snapshot().unwrap();
+
+    // Restoring to the current point records nothing new, like the real one.
+    assert_eq!(points.restore(&a).unwrap(), a);
+    points.change_workdir();
+    let b = points.snapshot().unwrap();
+    let replaced = points.restore(&a).unwrap();
+    // Back at A's tree after a restore: a new point, since only the latest is reused.
+    let after = points.snapshot().unwrap();
+
+    assert_eq!(replaced, b);
+    assert_eq!(after.tree, a.tree);
+    assert_ne!(after.commit, a.commit);
+    assert_eq!(points.snapshot().unwrap(), after);
+}
