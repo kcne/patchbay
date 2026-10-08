@@ -507,8 +507,9 @@ impl PatchState {
     }
 
     /// Routes run `key` of `step` on `outcome`: takes the edge it matches and
-    /// spawns the edge's step, or opens a `next` ask when no edge matches or
-    /// the edge's step has had all its runs (D22, D36).
+    /// spawns the edge's step, or opens a `next` ask when no edge matches,
+    /// the edge's step can't be entered yet, or it has had all its runs
+    /// (D22, D36).
     fn route(
         &self,
         sweep: &OpenSweep,
@@ -524,6 +525,16 @@ impl PatchState {
             let why = Why::Ended(outcome.clone());
             return Ok(vec![next_ask(ask, key, why, text, now)]);
         };
+        // A workflow may hold steps patches can't enter yet (fan-out). The
+        // run is still done, so it asks rather than rejecting the exit.
+        if let Err(PatchError::UnsupportedStep(kind)) = enterable_step(&sweep.workflow, &next.to) {
+            let text = format!(
+                "run `{key}` ended with `{outcome}`, and its edge leads into `{}`, a `{kind}` step patches can't enter yet",
+                next.to
+            );
+            let why = Why::Ended(outcome.clone());
+            return Ok(vec![next_ask(ask, key, why, text, now)]);
+        }
         let taken = PatchEvent::EdgeTaken {
             from: key.clone(),
             edge,
