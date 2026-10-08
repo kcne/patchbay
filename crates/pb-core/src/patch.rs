@@ -2,9 +2,9 @@
 //! what happened as events and says what must be true now as wants; the
 //! daemon makes each want true and reports back through commands.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,8 @@ pub struct PatchState {
     sweep: Option<OpenSweep>,
     /// Every run spawned, by key.
     runs: BTreeMap<RunKey, Run>,
-    /// The asks no one has answered yet.
-    asks: BTreeSet<AskId>,
+    /// The asks no one has answered yet, in the order they opened.
+    asks: Vec<AskId>,
     /// The `seq` of the latest `RunSpawned`; 0 before any.
     seq: u32,
 }
@@ -359,15 +359,46 @@ impl Decider for Patch {
     type Error = PatchError;
 
     fn decide(state: &PatchState, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!()
+        match cmd {
+            PatchCommand::Open {
+                patch,
+                workflow,
+                brief,
+                workdir,
+                branch,
+                autonomy,
+                now,
+            } => state.open(*patch, workflow, brief, *workdir, branch, *autonomy, *now),
+            PatchCommand::WorkdirReady {
+                path,
+                branch,
+                base,
+                now,
+            } => state.ready_workdir(path, branch, base, *now),
+            PatchCommand::TerminalStarted {
+                key,
+                terminal,
+                restore_point,
+                now,
+            } => state.start_terminal(key, *terminal, restore_point, *now),
+            PatchCommand::TerminalExited {
+                key,
+                terminal,
+                outcome,
+                restore_point,
+                ask,
+                now,
+            } => state.exit_terminal(key, *terminal, outcome, restore_point, *ask, *now),
+        }
     }
 
-    fn evolve(state: PatchState, event: &PatchEvent) -> PatchState {
-        todo!()
+    fn evolve(mut state: PatchState, event: &PatchEvent) -> PatchState {
+        state.apply(event);
+        state
     }
 
     fn wants(state: &PatchState) -> Vec<PatchWant> {
-        todo!()
+        state.wants()
     }
 
     fn initial() -> PatchState {
@@ -379,6 +410,328 @@ impl PatchState {
     /// The patch's status: None before `PatchOpened`; NeedsYou while an ask
     /// is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
-        todo!()
+        if !self.opened {
+            return None;
+        }
+        if self.asks.is_empty() {
+            Some(PatchStatus::Running)
+        } else {
+            Some(PatchStatus::NeedsYou)
+        }
+    }
+
+    /// Opens the patch and starts its first sweep, pinning the workflow.
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        &self,
+        patch: PatchId,
+        workflow: &ValidWorkflow,
+        brief: &Brief,
+        workdir: WorkdirSpec,
+        branch: &Branch,
+        autonomy: Autonomy,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if self.opened {
+            return Err(PatchError::AlreadyOpened);
+        }
+        // Checked now, so no workdir is made for a patch that can't run.
+        enterable_step(workflow, &workflow.workflow().start)?;
+        Ok(vec![
+            PatchEvent::PatchOpened {
+                patch,
+                brief: brief.clone(),
+                workdir,
+                branch: branch.clone(),
+                autonomy,
+                at: now,
+            },
+            PatchEvent::SweepStarted {
+                sweep: SweepNumber::FIRST,
+                driver: Driver::Graph,
+                workflow: Box::new(workflow.clone()),
+                workflow_fingerprint: workflow.workflow().fingerprint(),
+                origin: Origin::Brief,
+                at: now,
+            },
+        ])
+    }
+
+    /// The workdir exists: the sweep spawns its start step's first run.
+    fn ready_workdir(
+        &self,
+        path: &Path,
+        branch: &Branch,
+        base: &Option<CommitSha>,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let sweep = self.sweep()?;
+        if self.workdir_ready {
+            return Err(PatchError::WorkdirAlreadyReady);
+        }
+        let start = &sweep.workflow.workflow().start;
+        Ok(vec![
+            PatchEvent::WorkdirReady {
+                path: path.to_path_buf(),
+                branch: branch.clone(),
+                base: base.clone(),
+                at: now,
+            },
+            self.spawn(sweep, start, now)?,
+        ])
+    }
+
+    /// The daemon started `terminal` for run `key`. The same terminal again
+    /// changes nothing (D11); another one is rejected until a run can be
+    /// stopped and resumed (#50).
+    fn start_terminal(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        restore_point: &Option<CommitSha>,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        match self.run(key)?.state {
+            RunState::Pending => Ok(vec![PatchEvent::TerminalStarted {
+                key: key.clone(),
+                terminal,
+                restore_point: restore_point.clone(),
+                at: now,
+            }]),
+            RunState::Live { terminal: live } if live == terminal => Ok(vec![]),
+            RunState::Live { .. } => Err(PatchError::RunAlreadyLive(key.clone())),
+            RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
+        }
+    }
+
+    /// Run `key`'s terminal exited with `outcome`: the run is done, and the
+    /// sweep routes on the outcome.
+    fn exit_terminal(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        outcome: &Outcome,
+        restore_point: &Option<CommitSha>,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        match run.state {
+            RunState::Pending => return Err(PatchError::RunNotLive(key.clone())),
+            RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
+            RunState::Live { terminal: live } if live != terminal => {
+                return Err(PatchError::WrongTerminal(terminal));
+            }
+            RunState::Live { .. } => {}
+        }
+        let sweep = self.sweep()?;
+        let step = step_in(&sweep.workflow, &run.step)?;
+        if !step.can_end_with(outcome) {
+            return Err(PatchError::OutcomeNotForKind {
+                kind: step.kind(),
+                outcome: outcome.clone(),
+            });
+        }
+        let mut events = vec![PatchEvent::RunDone {
+            key: key.clone(),
+            outcome: Some(outcome.clone()),
+            restore_point: restore_point.clone(),
+            at: now,
+        }];
+        events.extend(self.route(sweep, key, &run.step, outcome, ask, now)?);
+        Ok(events)
+    }
+
+    /// Routes run `key` of `step` on `outcome`: takes the edge it matches and
+    /// spawns the edge's step, or opens a `next` ask when no edge matches or
+    /// the edge's step has had all its runs (D22, D36).
+    fn route(
+        &self,
+        sweep: &OpenSweep,
+        key: &RunKey,
+        step: &StepId,
+        outcome: &Outcome,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let Some((edge, next)) = sweep.workflow.outgoing_edge(step, outcome) else {
+            let text =
+                format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
+            let why = Why::Ended(outcome.clone());
+            return Ok(vec![next_ask(ask, key, why, text, now)]);
+        };
+        let taken = PatchEvent::EdgeTaken {
+            from: key.clone(),
+            edge,
+            outcome: outcome.clone(),
+            at: now,
+        };
+        // The edge is recorded even when the cap stops its step, so the
+        // answer knows which step was blocked.
+        let then = if sweep.at_cap(&next.to) {
+            let cap = sweep.workflow.max_runs(&next.to);
+            let text = format!("`{}` has had all {cap} of its runs", next.to);
+            next_ask(ask, key, Why::Cap, text, now)
+        } else {
+            self.spawn(sweep, &next.to, now)?
+        };
+        Ok(vec![taken, then])
+    }
+
+    /// Spawns the next run of `step` in the sweep. One spawn per command, so
+    /// its `seq` is the latest one plus 1.
+    fn spawn(
+        &self,
+        sweep: &OpenSweep,
+        step: &StepId,
+        now: Timestamp,
+    ) -> Result<PatchEvent, PatchError> {
+        enterable_step(&sweep.workflow, step)?;
+        let n = sweep
+            .runs_per_step
+            .get(step)
+            .map_or(RunNumber::FIRST, |latest| latest.next());
+        Ok(PatchEvent::RunSpawned {
+            key: RunKey::graph(sweep.number, step.clone(), n),
+            parent: None,
+            by: SpawnedBy::Graph,
+            seq: self.seq.saturating_add(1),
+            at: now,
+        })
+    }
+
+    /// The sweep under way; there is one from `Open` on.
+    fn sweep(&self) -> Result<&OpenSweep, PatchError> {
+        self.sweep.as_ref().ok_or(PatchError::NotOpened)
+    }
+
+    /// Run `key`, once the patch is open.
+    fn run(&self, key: &RunKey) -> Result<&Run, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        self.runs
+            .get(key)
+            .ok_or_else(|| PatchError::UnknownRun(key.clone()))
+    }
+
+    /// Folds one event.
+    fn apply(&mut self, event: &PatchEvent) {
+        match event {
+            PatchEvent::PatchOpened { .. } => self.opened = true,
+            PatchEvent::SweepStarted {
+                sweep, workflow, ..
+            } => {
+                self.sweep = Some(OpenSweep {
+                    number: *sweep,
+                    workflow: workflow.clone(),
+                    runs_per_step: BTreeMap::new(),
+                });
+            }
+            PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
+            PatchEvent::RunSpawned { key, seq, .. } => self.spawned(key, *seq),
+            PatchEvent::TerminalStarted { key, terminal, .. } => {
+                self.set_run_state(
+                    key,
+                    RunState::Live {
+                        terminal: *terminal,
+                    },
+                );
+            }
+            PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
+            PatchEvent::AskOpened { ask, .. } => {
+                self.asks.push(*ask);
+            }
+            PatchEvent::EdgeTaken { .. } => {}
+        }
+    }
+
+    /// Records run `key` as pending, and as its step's latest run in the sweep.
+    fn spawned(&mut self, key: &RunKey, seq: u32) {
+        self.seq = seq;
+        let Some(segment) = key.path.last() else {
+            return;
+        };
+        self.runs.insert(
+            key.clone(),
+            Run {
+                step: segment.step.clone(),
+                state: RunState::Pending,
+            },
+        );
+        if let Some(sweep) = self.sweep.as_mut() {
+            sweep.runs_per_step.insert(segment.step.clone(), segment.n);
+        }
+    }
+
+    fn set_run_state(&mut self, key: &RunKey, state: RunState) {
+        if let Some(run) = self.runs.get_mut(key) {
+            run.state = state;
+        }
+    }
+
+    /// The workdir until it is ready, then a terminal for every run that
+    /// isn't done, then every open ask.
+    fn wants(&self) -> Vec<PatchWant> {
+        if !self.opened {
+            return vec![];
+        }
+        let mut wants = Vec::new();
+        if !self.workdir_ready {
+            wants.push(PatchWant::Workdir);
+        }
+        for (key, run) in &self.runs {
+            if run.state != RunState::Done {
+                wants.push(PatchWant::Run {
+                    key: key.clone(),
+                    resume: None,
+                    prompt: None,
+                });
+            }
+        }
+        for ask in &self.asks {
+            wants.push(PatchWant::Ask { ask: *ask });
+        }
+        wants
+    }
+}
+
+impl OpenSweep {
+    /// True when `step` has had as many runs in this sweep as its cap allows.
+    fn at_cap(&self, step: &StepId) -> bool {
+        self.runs_per_step
+            .get(step)
+            .is_some_and(|latest| latest.get() >= self.workflow.max_runs(step))
+    }
+}
+
+/// A `next` ask about run `key` (D38). Its options and suggestion come with
+/// the answers (#141).
+fn next_ask(ask: AskId, key: &RunKey, why: Why, text: String, now: Timestamp) -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask,
+        kind: AskKind::Next,
+        key: Some(key.clone()),
+        why: Some(why),
+        options: vec![],
+        suggested: None,
+        text,
+        at: now,
+    }
+}
+
+/// `step` in `workflow`.
+fn step_in<'a>(workflow: &'a ValidWorkflow, step: &StepId) -> Result<&'a Step, PatchError> {
+    workflow
+        .workflow()
+        .step(step)
+        .ok_or_else(|| PatchError::UnknownStep(step.clone()))
+}
+
+/// Checks that a patch can enter `step` yet: fan-out steps come later.
+fn enterable_step(workflow: &ValidWorkflow, step: &StepId) -> Result<(), PatchError> {
+    match step_in(workflow, step)?.kind() {
+        StepKind::Agent | StepKind::Route | StepKind::Shell => Ok(()),
+        kind => Err(PatchError::UnsupportedStep(kind)),
     }
 }
