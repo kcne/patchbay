@@ -208,6 +208,34 @@ fn null_or_missing_required_field_is_malformed() {
 }
 
 #[test]
+fn missing_optional_field_is_malformed_not_none() {
+    let optional = [
+        "base",
+        "parent",
+        "restore_point",
+        "outcome",
+        "key",
+        "why",
+        "suggested",
+    ];
+    let mut removed = 0;
+    for event in one_of_each() {
+        for field in optional {
+            let mut missing = event.to_json();
+            if object(&mut missing).remove(field).is_none() {
+                continue;
+            }
+            removed += 1;
+
+            let message = malformed_message(read_error(missing));
+
+            assert!(message.contains(field), "{field}: {message}");
+        }
+    }
+    assert!(removed >= optional.len(), "removed only {removed} fields");
+}
+
+#[test]
 fn not_an_object_or_untyped_is_malformed_without_a_type() {
     for value in [
         json!([]),
