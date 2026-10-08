@@ -1,4 +1,5 @@
-//! Given/when/then for deciders: `given(events).when(cmd).then(expected)`.
+//! Given/when/then for deciders: `given(events).when(cmd).then(expected)`,
+//! and `.then_wants(expected)` after `given` or `then`.
 
 use std::fmt::Debug;
 
@@ -9,9 +10,15 @@ pub(crate) struct Given<D: Decider> {
     state: D::State,
 }
 
-/// What `decide` returned for the command.
+/// What `decide` returned for the command, and the state it was decided on.
 pub(crate) struct When<D: Decider> {
+    state: D::State,
     result: Result<Vec<D::Event>, D::Error>,
+}
+
+/// The state after the decided events, for checking its wants.
+pub(crate) struct Then<D: Decider> {
+    state: D::State,
 }
 
 /// Folds `events` through `D::evolve`, starting from `D::initial()`.
@@ -25,9 +32,20 @@ pub(crate) fn given<D: Decider>(events: impl IntoIterator<Item = D::Event>) -> G
 impl<D: Decider> Given<D> {
     /// Runs `D::decide` for `cmd` against the given state.
     pub(crate) fn when(self, cmd: D::Command) -> When<D> {
+        let result = D::decide(&self.state, &cmd);
         When {
-            result: D::decide(&self.state, &cmd),
+            state: self.state,
+            result,
         }
+    }
+
+    /// Panics with a per-index diff unless the given state wants exactly these.
+    #[track_caller]
+    pub(crate) fn then_wants(self, expected: impl IntoIterator<Item = D::Want>)
+    where
+        D::Want: PartialEq + Debug,
+    {
+        assert_wants::<D>(&self.state, expected);
     }
 }
 
@@ -36,18 +54,23 @@ where
     D::Event: PartialEq + Debug,
     D::Error: PartialEq + Debug,
 {
-    /// Panics with a per-index event diff unless `decide` returned exactly these events.
+    /// Panics with a per-index event diff unless `decide` returned exactly
+    /// these events; else folds them, so `then_wants` can follow.
     #[track_caller]
-    pub(crate) fn then(self, expected: impl IntoIterator<Item = D::Event>) {
+    pub(crate) fn then(self, expected: impl IntoIterator<Item = D::Event>) -> Then<D> {
         let actual = match self.result {
             Ok(events) => events,
             Err(error) => panic!("expected events, but decide rejected the command: {error:?}"),
         };
         let expected: Vec<D::Event> = expected.into_iter().collect();
-        let diff = event_diff(&expected, &actual);
+        let diff = diff_lines("event", &expected, &actual);
         if !diff.is_empty() {
             panic!("decide returned other events:\n{}", diff.join("\n"));
         }
+        let state = actual
+            .iter()
+            .fold(self.state, |state, event| D::evolve(state, event));
+        Then { state }
     }
 
     /// Panics unless `decide` rejected the command with exactly this error.
@@ -61,15 +84,38 @@ where
     }
 }
 
-/// One line per index where the events differ; indexes count from 0.
-fn event_diff<E: PartialEq + Debug>(expected: &[E], actual: &[E]) -> Vec<String> {
+impl<D: Decider> Then<D>
+where
+    D::Want: PartialEq + Debug,
+{
+    /// Panics with a per-index diff unless the state after the events wants exactly these.
+    #[track_caller]
+    pub(crate) fn then_wants(self, expected: impl IntoIterator<Item = D::Want>) {
+        assert_wants::<D>(&self.state, expected);
+    }
+}
+
+#[track_caller]
+fn assert_wants<D: Decider>(state: &D::State, expected: impl IntoIterator<Item = D::Want>)
+where
+    D::Want: PartialEq + Debug,
+{
+    let expected: Vec<D::Want> = expected.into_iter().collect();
+    let diff = diff_lines("want", &expected, &D::wants(state));
+    if !diff.is_empty() {
+        panic!("wants returned other wants:\n{}", diff.join("\n"));
+    }
+}
+
+/// One line per index where the items differ; indexes count from 0.
+fn diff_lines<E: PartialEq + Debug>(item: &str, expected: &[E], actual: &[E]) -> Vec<String> {
     let len = expected.len().max(actual.len());
     (0..len)
         .filter_map(|i| match (expected.get(i), actual.get(i)) {
             (Some(e), Some(a)) if e == a => None,
-            (Some(e), Some(a)) => Some(format!("  event {i}: expected {e:?}, got {a:?}")),
-            (Some(e), None) => Some(format!("  event {i}: missing {e:?}")),
-            (None, Some(a)) => Some(format!("  event {i}: unexpected {a:?}")),
+            (Some(e), Some(a)) => Some(format!("  {item} {i}: expected {e:?}, got {a:?}")),
+            (Some(e), None) => Some(format!("  {item} {i}: missing {e:?}")),
+            (None, Some(a)) => Some(format!("  {item} {i}: unexpected {a:?}")),
             (None, None) => None,
         })
         .collect()
@@ -96,6 +142,12 @@ mod tests {
         WasReset,
     }
 
+    /// At its cap, the counter wants a reset.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Want {
+        Reset,
+    }
+
     #[derive(Debug, Clone, PartialEq)]
     enum Error {
         TooBig,
@@ -108,6 +160,7 @@ mod tests {
         type State = u32;
         type Command = Command;
         type Event = Event;
+        type Want = Want;
         type Error = Error;
 
         fn decide(state: &u32, cmd: &Command) -> Result<Vec<Event>, Error> {
@@ -130,13 +183,23 @@ mod tests {
             }
         }
 
+        fn wants(state: &u32) -> Vec<Want> {
+            if *state == CAP {
+                vec![Want::Reset]
+            } else {
+                vec![]
+            }
+        }
+
         fn initial() -> u32 {
             0
         }
     }
 
-    fn panic_message(f: impl FnOnce()) -> String {
-        let payload = catch_unwind(AssertUnwindSafe(f)).expect_err("expected a panic");
+    fn panic_message<R>(f: impl FnOnce() -> R) -> String {
+        let Err(payload) = catch_unwind(AssertUnwindSafe(f)) else {
+            panic!("expected a panic");
+        };
         payload
             .downcast_ref::<String>()
             .cloned()
@@ -413,5 +476,26 @@ mod tests {
                 (file!().to_string(), then_err_line)
             ]
         );
+    }
+
+    #[test]
+    fn then_wants_checks_the_state_after_the_decided_events() {
+        given::<Counter>([Event::Added(4)])
+            .when(Command::Add(vec![6]))
+            .then([Event::Added(6)])
+            .then_wants([Want::Reset]);
+    }
+
+    #[test]
+    fn then_wants_works_without_a_command() {
+        given::<Counter>([Event::Added(10)]).then_wants([Want::Reset]);
+        given::<Counter>([Event::Added(9)]).then_wants([]);
+    }
+
+    #[test]
+    fn then_wants_reports_a_want_diff_on_mismatch() {
+        let message = panic_message(|| given::<Counter>([]).then_wants([Want::Reset]));
+
+        assert!(message.contains("want 0: missing Reset"), "{message}");
     }
 }

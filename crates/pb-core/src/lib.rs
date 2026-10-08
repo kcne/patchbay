@@ -15,10 +15,13 @@ pub use domain::{
     AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, StepKind,
 };
 pub use error::ParseError;
-pub use ids::{AskId, EdgeId, LaneId, PatchId, RepoId, RunNumber, StepId, TerminalId, WorkflowId};
+pub use ids::{
+    AskId, CommitSha, EdgeId, LaneId, PatchId, RepoId, RunKey, RunNumber, RunSegment, StepId,
+    SweepNumber, TerminalId, WorkflowId,
+};
 pub use patch::{
-    Branch, Brief, EventReadError, Patch, PatchCommand, PatchError, PatchEvent, PatchName,
-    PatchState, TerminalKind,
+    AnswerOption, Branch, Brief, Driver, Origin, Patch, PatchCommand, PatchError, PatchEvent,
+    PatchName, PatchState, PatchWant, Resume, SpawnedBy, Why, WorkdirSpec,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,

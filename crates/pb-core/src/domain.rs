@@ -177,34 +177,29 @@ impl JsonSchema for Outcome {
     }
 }
 
-/// Where a patch stands, as its badge in the Patches view shows.
+/// Where a patch stands, as its badge in the Patches view shows, computed
+/// from its wants.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PatchStatus {
-    /// Waiting to start.
-    Queued,
-    /// A run is in progress.
+    /// Patchbay is working on it: a workdir or a run is under way.
     Running,
-    /// An ask is open for this patch.
+    /// It can't continue until a person answers an ask.
     NeedsYou,
-    /// A person paused it.
-    Paused,
-    /// It ended without reaching the end step.
-    Failed,
-    /// It reached the end step.
-    Done,
+    /// It waits on a wake-up, a limit or the orchestrator.
+    Waiting,
+    /// Someone closed it.
+    Closed,
 }
 
 impl fmt::Display for PatchStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Self::Queued => "queued",
             Self::Running => "running",
             Self::NeedsYou => "needs-you",
-            Self::Paused => "paused",
-            Self::Failed => "failed",
-            Self::Done => "done",
+            Self::Waiting => "waiting",
+            Self::Closed => "closed",
         };
         f.write_str(name)
     }
@@ -223,8 +218,8 @@ pub enum AskKind {
     Review,
     /// A fan-out's pick join waits for a person to pick a take.
     Pick,
-    /// Patchbay halted the patch and needs a decision.
-    Halted,
+    /// A decision point: the sweep can't go on until someone says what next.
+    Next,
     /// Two open patches changed the same file.
     Overlap,
     /// An account ran out of a limit window.
@@ -242,7 +237,7 @@ impl fmt::Display for AskKind {
             Self::Question => "question",
             Self::Review => "review",
             Self::Pick => "pick",
-            Self::Halted => "halted",
+            Self::Next => "next",
             Self::Overlap => "overlap",
             Self::Limit => "limit",
             Self::Idle => "idle",
