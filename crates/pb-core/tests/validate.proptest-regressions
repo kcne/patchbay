@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 7302987f5c46bcb4215aafddbe4f0eae4e22074beef0b22543de0afad7890d98 # shrinks to (kinds, edges) = ([false, false], [(0, 1, false)])
 cc d787c7b708b130e5f79614cda9822ca2568c00eccd9a59996515ddab19bbdd2b # shrinks to (kinds, edges) = ([false], [])
+cc 63895efa3e7acafc26976d40d85f928d27b127264c518d865044b6456531dd2f # shrinks to workflow = Workflow { id: WorkflowId("prop"), name: "prop", start: StepId("s0"), max_runs: None, steps: [Fanout(FanoutStep { id: StepId("s0"), label: None, mode: Takes, lanes: [LaneSpec { harness: ClaudeCode, model: None }], lanes_from: None, count: None, on_lane_fail: None, join: Pick { picker: Human }, max_runs: None, review: None })], edges: [], layout: Layout({}) }

@@ -161,8 +161,15 @@ pub(super) fn read_step<S: StepTable>(at: &str, mut table: S) -> Result<Step, Wo
 /// Reads one edge table at path `at` (`edge[0]`); an old `loop_cap` fails
 /// with a pointer to `max_runs` (D22).
 fn read_edge(at: &str, table: toml::Table) -> Result<Edge, WorkflowError> {
-    let _ = (at, table);
-    todo!()
+    if table.contains_key("loop_cap") {
+        return Err(WorkflowError::Shape {
+            path: format!("{at}.loop_cap"),
+            message: "edges have no loop cap any more: set `max_runs` on the step it enters, \
+                      or on the workflow"
+                .to_string(),
+        });
+    }
+    deserialize_at(at, toml::Value::Table(table))
 }
 
 /// Deserializes `value`, which sits at TOML path `at` in the file; a failure
