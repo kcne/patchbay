@@ -148,7 +148,9 @@ fn located(event_type: &str, error: &serde_path_to_error::Error<serde_json::Erro
 }
 
 /// v1 of every patch event as stored; `PatchEvent` itself has no serde so
-/// its shape can change without touching stored events.
+/// its shape can change without touching stored events. An `Option` field is
+/// written as `null` and must be present on read, so a cut line isn't read as
+/// `None`.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum StoredEvent {
@@ -172,11 +174,13 @@ enum StoredEvent {
     WorkdirReady {
         path: PathBuf,
         branch: Branch,
+        #[serde(deserialize_with = "Option::deserialize")]
         base: Option<String>,
         at: Timestamp,
     },
     RunSpawned {
         key: StoredKey,
+        #[serde(deserialize_with = "Option::deserialize")]
         parent: Option<StoredKey>,
         by: StoredSpawnedBy,
         seq: u32,
@@ -185,12 +189,15 @@ enum StoredEvent {
     TerminalStarted {
         key: StoredKey,
         terminal: TerminalId,
+        #[serde(deserialize_with = "Option::deserialize")]
         restore_point: Option<String>,
         at: Timestamp,
     },
     RunDone {
         key: StoredKey,
+        #[serde(deserialize_with = "Option::deserialize")]
         outcome: Option<Outcome>,
+        #[serde(deserialize_with = "Option::deserialize")]
         restore_point: Option<String>,
         at: Timestamp,
     },
@@ -203,9 +210,12 @@ enum StoredEvent {
     AskOpened {
         ask: AskId,
         kind: AskKind,
+        #[serde(deserialize_with = "Option::deserialize")]
         key: Option<StoredKey>,
+        #[serde(deserialize_with = "Option::deserialize")]
         why: Option<StoredWhy>,
         options: Vec<StoredAnswerOption>,
+        #[serde(deserialize_with = "Option::deserialize")]
         suggested: Option<StoredAnswerOption>,
         text: String,
         at: Timestamp,
