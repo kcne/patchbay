@@ -1,7 +1,10 @@
 //! Restore points (D40): a patch's workdir recorded as commits in its private shadow repo.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,6 +13,9 @@ use crate::{CommitSha, GitError};
 
 /// Files the user's repo doesn't track are left out above this size, unless overridden.
 const DEFAULT_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
+
+/// Restore point `n` is the ref `refs/restore/<n>`, counting from 1; the highest is the latest.
+const RESTORE_REFS: &str = "refs/restore/";
 
 /// Variables through which the caller's environment would point git at another repo,
 /// index or object store, or change how pathspecs read. Shadow commands never inherit them.
@@ -132,9 +138,128 @@ impl ShadowRepo {
     }
 }
 
+impl ShadowRepo {
+    /// `git` in the shadow repo, with the workdir as its work tree and cwd, and a fixed
+    /// identity, so machines without `user.email` work too.
+    fn git(&self) -> Command {
+        let mut git = caller_free_git();
+        git.env("GIT_DIR", &self.shadow)
+            .env("GIT_WORK_TREE", &self.workdir)
+            .env("GIT_AUTHOR_NAME", "Patchbay")
+            .env("GIT_AUTHOR_EMAIL", "patchbay@localhost")
+            .env("GIT_COMMITTER_NAME", "Patchbay")
+            .env("GIT_COMMITTER_EMAIL", "patchbay@localhost")
+            .current_dir(&self.workdir);
+        git
+    }
+
+    /// Runs `git <args>` in the shadow repo and returns its stdout.
+    fn shadow_git(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, GitError> {
+        checked(self.git().args(args), &args.join(" "), stdin)
+    }
+
+    /// Like [`Self::shadow_git`], as one trimmed line.
+    fn shadow_line(&self, args: &[&str]) -> Result<String, GitError> {
+        let stdout = self.shadow_git(args, &[])?;
+        Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+    }
+
+    /// The latest restore point and its number.
+    fn latest(&self) -> Result<Option<(u64, RestorePoint)>, GitError> {
+        let refs = self.shadow_line(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(tree)",
+            RESTORE_REFS,
+        ])?;
+        let latest = refs
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let n = fields.next()?.strip_prefix(RESTORE_REFS)?.parse().ok()?;
+                let point = RestorePoint {
+                    commit: CommitSha::new(fields.next()?),
+                    tree: TreeSha::new(fields.next()?),
+                };
+                Some((n, point))
+            })
+            .max_by_key(|(n, _)| *n);
+        Ok(latest)
+    }
+
+    /// Files over the size limit that the user's repo doesn't track, relative to the
+    /// workdir, as git prints them. A large file the user committed is still recorded.
+    fn large_untracked(&self) -> Result<Vec<Vec<u8>>, GitError> {
+        let candidates = self.shadow_git(
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            &[],
+        )?;
+        let large: Vec<&[u8]> = nul_separated(&candidates)
+            .filter(|path| self.is_large(path))
+            .collect();
+        if large.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tracked = tracked_by_user_repo(&self.workdir)?;
+        Ok(large
+            .into_iter()
+            .filter(|path| !tracked.contains(*path))
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    fn is_large(&self, path: &[u8]) -> bool {
+        fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > self.size_limit)
+    }
+}
+
 impl RestorePoints for ShadowRepo {
     fn snapshot(&self) -> Result<RestorePoint, GitError> {
-        todo!()
+        // Large untracked files leave the shadow index too, so the tree never holds a
+        // stale copy and a restore, which removes what the index has, leaves them be.
+        let left_out = self.large_untracked()?;
+        let pathspec_from_stdin = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+        if !left_out.is_empty() {
+            let mut rm = vec!["rm", "--quiet", "--cached", "--ignore-unmatch"];
+            rm.extend(pathspec_from_stdin);
+            self.shadow_git(&rm, &pathspecs(b"", &left_out, ":(literal)"))?;
+        }
+        let mut add = vec!["add", "--all"];
+        add.extend(pathspec_from_stdin);
+        self.shadow_git(&add, &pathspecs(b".\0", &left_out, ":(exclude,literal)"))?;
+        let tree = TreeSha::new(self.shadow_line(&["write-tree"])?);
+
+        let latest = self.latest()?;
+        if let Some((_, point)) = &latest
+            && point.tree == tree
+        {
+            return Ok(point.clone());
+        }
+        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
+        if let Some((_, parent)) = &latest {
+            commit_tree.extend(["-p", parent.commit.as_str()]);
+        }
+        commit_tree.push(tree.as_str());
+        let commit = CommitSha::new(self.shadow_line(&commit_tree)?);
+        let n = latest.map_or(1, |(n, _)| n + 1);
+        // The empty old value makes git refuse if the ref exists: two snapshots racing
+        // can't overwrite each other's restore point.
+        self.shadow_git(
+            &[
+                "update-ref",
+                &format!("{RESTORE_REFS}{n}"),
+                commit.as_str(),
+                "",
+            ],
+            &[],
+        )?;
+        Ok(RestorePoint { commit, tree })
     }
 
     fn restore(&self, to: &RestorePoint) -> Result<RestorePoint, GitError> {
@@ -176,4 +301,36 @@ fn write_alternates(shadow: &Path, objects: &Path) -> Result<(), GitError> {
     let mut line = objects.as_os_str().as_encoded_bytes().to_vec();
     line.push(b'\n');
     fs::write(&path, line).map_err(|source| GitError::Alternates { path, source })
+}
+
+/// The files the repo around `workdir` tracks, relative to `workdir`; none outside a repo.
+/// Read-only: optional locks are off, so git doesn't refresh the user's index either.
+fn tracked_by_user_repo(workdir: &Path) -> Result<HashSet<Vec<u8>>, GitError> {
+    let user_git = || {
+        let mut git = caller_free_git();
+        git.env("GIT_OPTIONAL_LOCKS", "0").current_dir(workdir);
+        git
+    };
+    let inside = run(user_git().args(["rev-parse", "--is-inside-work-tree"]), &[])?;
+    if !inside.status.success() || inside.stdout.trim_ascii() != b"true" {
+        return Ok(HashSet::new());
+    }
+    let tracked = checked(user_git().args(["ls-files", "-z"]), "ls-files -z", &[])?;
+    Ok(nul_separated(&tracked).map(<[u8]>::to_vec).collect())
+}
+
+/// The entries of git's `-z` output.
+fn nul_separated(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split(|&b| b == 0).filter(|entry| !entry.is_empty())
+}
+
+/// `first`, then each path behind `magic`, NUL-separated for `--pathspec-file-nul`.
+fn pathspecs(first: &[u8], paths: &[Vec<u8>], magic: &str) -> Vec<u8> {
+    let mut specs = first.to_vec();
+    for path in paths {
+        specs.extend_from_slice(magic.as_bytes());
+        specs.extend_from_slice(path);
+        specs.push(0);
+    }
+    specs
 }
