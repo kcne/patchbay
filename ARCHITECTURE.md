@@ -175,7 +175,7 @@ pub trait Decider {
 
 | Group | Events |
 | --- | --- |
-| Patch | `PatchOpened{brief, workdir, branch?, autonomy, policy, budget}`, `WorkdirReady{path, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
+| Patch | `PatchOpened{brief, workdir, branch?, autonomy, policy, budget}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
 | Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `RunStopped{key, cause, restore_point}`, `RunResumed{key, prompt?, by}`, `HandOffRequested{key, by}`, `RunDone{key, outcome?, handoff?, restore_point}` |
 | Handoffs | `HandoffWritten{key, path, sha}` |

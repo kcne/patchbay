@@ -178,7 +178,7 @@ impl JsonSchema for Outcome {
 }
 
 /// Where a patch stands, as its badge in the Patches view shows, computed
-/// from its wants.
+/// from the patch's state.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

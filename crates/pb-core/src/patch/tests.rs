@@ -491,25 +491,15 @@ fn open_next_ask_makes_the_patch_need_you() {
 
 #[test]
 fn entering_step_at_max_runs_opens_next_ask_cap() {
-    let history = tc_2_live();
+    let when = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
 
-    let when = given::<Patch>(history.clone()).when(terminal_exited("tc", 2, Outcome::Fail));
-    let events = Patch::decide(&fold(&history), &terminal_exited("tc", 2, Outcome::Fail)).unwrap();
-
-    when.then(events.clone())
-        .then_wants([PatchWant::Ask { ask: ask_id() }]);
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, PatchEvent::RunSpawned { .. })),
-        "{events:?}"
-    );
-    assert!(events.contains(&next_ask(
-        "tc",
-        2,
-        Why::Cap,
-        "`impl` has had all 2 of its runs"
-    )));
+    // No run of `impl` is spawned: the cap stops it and the patch asks.
+    when.then([
+        done("tc", 2, Outcome::Fail),
+        taken("tc", 2, 3, Outcome::Fail),
+        next_ask("tc", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+    ])
+    .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
 
 #[test]
