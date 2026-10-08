@@ -186,9 +186,11 @@ impl ShadowRepo {
         Ok(latest)
     }
 
-    /// Files over the size limit that the user's repo doesn't track, relative to the
-    /// workdir, as git prints them. A large file the user committed is still recorded.
-    fn large_untracked(&self) -> Result<Vec<Vec<u8>>, GitError> {
+    /// What restore points leave out besides ignored files and handoffs, relative to
+    /// the workdir, as git prints them: files over the size limit that the user's repo
+    /// doesn't track (a large file the user committed is still recorded), and nested
+    /// repos without a commit, which git can't add.
+    fn left_out(&self) -> Result<Vec<Vec<u8>>, GitError> {
         let candidates = self.shadow_git(
             &[
                 "ls-files",
@@ -199,18 +201,110 @@ impl ShadowRepo {
             ],
             &[],
         )?;
+        let mut left_out: Vec<Vec<u8>> = nul_separated(&candidates)
+            .filter(|path| self.is_unborn_repo(path))
+            .map(<[u8]>::to_vec)
+            .collect();
         let large: Vec<&[u8]> = nul_separated(&candidates)
             .filter(|path| self.is_large(path))
             .collect();
         if large.is_empty() {
-            return Ok(Vec::new());
+            return Ok(left_out);
         }
         let tracked = tracked_by_user_repo(&self.workdir)?;
-        Ok(large
-            .into_iter()
-            .filter(|path| !tracked.contains(*path))
-            .map(<[u8]>::to_vec)
-            .collect())
+        left_out.extend(
+            large
+                .into_iter()
+                .filter(|path| !tracked.contains(*path))
+                .map(<[u8]>::to_vec),
+        );
+        Ok(left_out)
+    }
+
+    /// Drops `paths`, and everything under them, from the index at `index`, or from
+    /// the shadow repo's own index. `--force`: a file recorded small that has since
+    /// grown differs from both its staged and its committed copy.
+    fn forget(&self, index: Option<&Path>, paths: &[Vec<u8>]) -> Result<(), GitError> {
+        let mut rm = self.git();
+        if let Some(index) = index {
+            rm.env("GIT_INDEX_FILE", index);
+        }
+        rm.args([
+            "rm",
+            "-r",
+            "--quiet",
+            "--cached",
+            "--force",
+            "--ignore-unmatch",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]);
+        checked(&mut rm, "rm --cached", &pathspecs(b"", paths, ":(literal)"))?;
+        Ok(())
+    }
+
+    /// Records the workdir as a restore point, and returns what it left out too.
+    fn record(&self) -> Result<(RestorePoint, Vec<Vec<u8>>), GitError> {
+        // Left-out paths leave the shadow index too, so the tree never holds a stale
+        // copy and a restore, which removes what the index has, leaves them be.
+        let left_out = self.left_out()?;
+        if !left_out.is_empty() {
+            self.forget(None, &left_out)?;
+        }
+        self.shadow_git(
+            &["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &pathspecs(b".\0", &left_out, ":(exclude,literal)"),
+        )?;
+        let tree = TreeSha::new(self.shadow_line(&["write-tree"])?);
+
+        let latest = self.latest()?;
+        if let Some((_, point)) = &latest
+            && point.tree == tree
+        {
+            return Ok((point.clone(), left_out));
+        }
+        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
+        if let Some((_, parent)) = &latest {
+            commit_tree.extend(["-p", parent.commit.as_str()]);
+        }
+        commit_tree.push(tree.as_str());
+        let commit = CommitSha::new(self.shadow_line(&commit_tree)?);
+        let n = latest.map_or(1, |(n, _)| n + 1);
+        // The empty old value makes git refuse if the ref exists: two calls racing
+        // can't overwrite each other's restore point.
+        self.shadow_git(
+            &[
+                "update-ref",
+                &format!("{RESTORE_REFS}{n}"),
+                commit.as_str(),
+                "",
+            ],
+            &[],
+        )?;
+        Ok((RestorePoint { commit, tree }, left_out))
+    }
+
+    /// `tree` without `paths`, so a restore leaves what the workdir's restore points
+    /// leave out alone, also where `tree` held it, e.g. a file recorded while it was small.
+    fn without(&self, tree: &TreeSha, paths: &[Vec<u8>]) -> Result<TreeSha, GitError> {
+        if paths.is_empty() {
+            return Ok(tree.clone());
+        }
+        let index = self.shadow.join("restore-index");
+        let mut read_tree = self.git();
+        read_tree
+            .env("GIT_INDEX_FILE", &index)
+            .args(["read-tree", tree.as_str()]);
+        checked(&mut read_tree, "read-tree", &[])?;
+        self.forget(Some(&index), paths)?;
+        let mut write_tree = self.git();
+        write_tree.env("GIT_INDEX_FILE", &index).arg("write-tree");
+        let written = checked(&mut write_tree, "write-tree", &[])?;
+        // Best effort: the next restore's `read-tree` overwrites it anyway.
+        let _ = fs::remove_file(&index);
+        Ok(TreeSha::new(
+            String::from_utf8_lossy(&written).trim().to_owned(),
+        ))
     }
 
     /// Fails with [`GitError::RestorePointIncomplete`] unless every object of `point`'s
@@ -246,6 +340,21 @@ impl ShadowRepo {
         }
     }
 
+    /// Whether `path` is a nested repo without a commit; git lists a nested repo as `<path>/`.
+    fn is_unborn_repo(&self, path: &[u8]) -> bool {
+        if !path.ends_with(b"/") {
+            return false;
+        }
+        let repo = self.workdir.join(OsStr::from_bytes(path));
+        if fs::symlink_metadata(repo.join(".git")).is_err() {
+            return false;
+        }
+        let mut head = caller_free_git();
+        head.current_dir(&repo)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        run(&mut head, &[]).is_ok_and(|output| !output.status.success())
+    }
+
     /// Whether `path` is a regular file over the size limit.
     fn is_large(&self, path: &[u8]) -> bool {
         fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
@@ -255,53 +364,16 @@ impl ShadowRepo {
 
 impl RestorePoints for ShadowRepo {
     fn snapshot(&self) -> Result<RestorePoint, GitError> {
-        // Large untracked files leave the shadow index too, so the tree never holds a
-        // stale copy and a restore, which removes what the index has, leaves them be.
-        let left_out = self.large_untracked()?;
-        let pathspec_from_stdin = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-        if !left_out.is_empty() {
-            let mut rm = vec!["rm", "--quiet", "--cached", "--ignore-unmatch"];
-            rm.extend(pathspec_from_stdin);
-            self.shadow_git(&rm, &pathspecs(b"", &left_out, ":(literal)"))?;
-        }
-        let mut add = vec!["add", "--all"];
-        add.extend(pathspec_from_stdin);
-        self.shadow_git(&add, &pathspecs(b".\0", &left_out, ":(exclude,literal)"))?;
-        let tree = TreeSha::new(self.shadow_line(&["write-tree"])?);
-
-        let latest = self.latest()?;
-        if let Some((_, point)) = &latest
-            && point.tree == tree
-        {
-            return Ok(point.clone());
-        }
-        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
-        if let Some((_, parent)) = &latest {
-            commit_tree.extend(["-p", parent.commit.as_str()]);
-        }
-        commit_tree.push(tree.as_str());
-        let commit = CommitSha::new(self.shadow_line(&commit_tree)?);
-        let n = latest.map_or(1, |(n, _)| n + 1);
-        // The empty old value makes git refuse if the ref exists: two calls racing
-        // can't overwrite each other's restore point.
-        self.shadow_git(
-            &[
-                "update-ref",
-                &format!("{RESTORE_REFS}{n}"),
-                commit.as_str(),
-                "",
-            ],
-            &[],
-        )?;
-        Ok(RestorePoint { commit, tree })
+        self.record().map(|(point, _)| point)
     }
 
     fn restore(&self, to: &RestorePoint) -> Result<RestorePoint, GitError> {
-        let replaced = self.snapshot()?;
+        let (replaced, left_out) = self.record()?;
         self.check_complete(to)?;
         // The index now matches `replaced`, so git removes exactly the files `replaced`
-        // has and `to` lacks: excluded files are never in the index and stay.
-        self.shadow_git(&["read-tree", "-u", "--reset", to.tree.as_str()], &[])?;
+        // has and `to` lacks: left-out files are never in the index and stay.
+        let target = self.without(&to.tree, &left_out)?;
+        self.shadow_git(&["read-tree", "-u", "--reset", target.as_str()], &[])?;
         Ok(replaced)
     }
 
