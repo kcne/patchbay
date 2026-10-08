@@ -57,22 +57,24 @@ uuid_id!(
     RepoId
 );
 
-/// Declares an ID written by hand in a workflow file; never empty.
+/// Declares an ID written by hand in a workflow file; never empty. `check`
+/// turns down any other text the id can't hold, and `schema` is its JSON Schema.
 macro_rules! text_id {
-    ($(#[$doc:meta])* $name:ident, $kind:literal) => {
+    ($(#[$doc:meta])* $name:ident, $kind:literal, $check:expr, $schema:tt) => {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
 
         impl $name {
-            /// Parses an id; fails on the empty string.
+            /// Parses an id; fails on the empty string, and on text the id can't hold.
             pub fn new(id: impl Into<String>) -> Result<Self, ParseError> {
                 let id = id.into();
                 if id.is_empty() {
                     return Err(ParseError::EmptyId { kind: $kind });
                 }
-                Ok(Self(id))
+                let check: fn(String) -> Result<String, ParseError> = $check;
+                check(id).map(Self)
             }
 
             /// The id as written in the workflow.
@@ -101,7 +103,7 @@ macro_rules! text_id {
             }
 
             fn json_schema(_: &mut SchemaGenerator) -> Schema {
-                json_schema!({ "type": "string", "minLength": 1 })
+                json_schema!($schema)
             }
         }
 
@@ -114,15 +116,31 @@ macro_rules! text_id {
 }
 
 text_id!(
-    /// A step's id as written in the workflow (`id = "plan"`).
+    /// A step's id as written in the workflow (`id = "plan"`): a slug of
+    /// lowercase ASCII letters, digits, `-` and `_`. Never `/`, `#` or `.`,
+    /// which run keys use as separators (`s1/research#1/reader.2#1`).
     StepId,
-    "step"
+    "step",
+    slug,
+    { "type": "string", "pattern": "^[a-z0-9_-]+$" }
 );
 text_id!(
     /// A workflow's file stem (`feature.toml` → `feature`).
     WorkflowId,
-    "workflow"
+    "workflow",
+    Ok,
+    { "type": "string", "minLength": 1 }
 );
+
+/// `id` when it is a slug: lowercase ASCII letters, digits, `-` and `_`.
+fn slug(id: String) -> Result<String, ParseError> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    if id.chars().all(allowed) {
+        Ok(id)
+    } else {
+        Err(ParseError::InvalidStepId { id })
+    }
+}
 
 /// One execution of a step in a patch; starts at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

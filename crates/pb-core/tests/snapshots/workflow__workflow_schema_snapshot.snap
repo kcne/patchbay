@@ -177,16 +177,19 @@ expression: schema
       "type": "object"
     },
     "Layout": {
-      "additionalProperties": {
-        "items": {
-          "format": "int32",
-          "type": "integer"
-        },
-        "maxItems": 2,
-        "minItems": 2,
-        "type": "array"
-      },
+      "additionalProperties": false,
       "description": "Canvas positions of steps; editor only, not part of the fingerprint.",
+      "patternProperties": {
+        "^[a-z0-9_-]+$": {
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "MergeBy": {
@@ -521,7 +524,7 @@ expression: schema
       ]
     },
     "StepId": {
-      "minLength": 1,
+      "pattern": "^[a-z0-9_-]+$",
       "type": "string"
     },
     "Verdict": {

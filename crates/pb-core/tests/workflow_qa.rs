@@ -539,29 +539,30 @@ fn schema_rejects_unknown_top_level_keys() {
 }
 
 #[test]
-fn ids_that_need_quoting_roundtrip() {
+fn values_that_need_quoting_roundtrip() {
+    // Step ids are slugs (#153), so only names, labels and commands need quoting.
     let text = r#"
 name = "Quoted \"ids\""
-start = "a.b"
+start = "a-b"
 
 [[step]]
-id = "a.b"
+id = "a-b"
 kind = "shell"
 label = "tab\there\nnewline"
 command = "echo 'x' \"y\""
 
 [[step]]
-id = "two words"
+id = "two_words"
 kind = "shell"
 command = "true"
 
 [[edge]]
-from = "a.b"
-to = "two words"
+from = "a-b"
+to = "two_words"
 
 [layout]
-"a.b" = [-5, 0]
-"two words" = [10, -20]
+"a-b" = [-5, 0]
+"two_words" = [10, -20]
 "#;
     let workflow = parse(text);
 
