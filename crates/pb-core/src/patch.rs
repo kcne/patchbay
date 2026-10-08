@@ -636,8 +636,9 @@ impl Started {
 
     /// True when `step` already had as many runs as its run cap allows.
     fn run_cap_reached(&self, step: &StepId) -> bool {
-        let _ = step;
-        todo!()
+        self.runs
+            .get(step)
+            .is_some_and(|latest| latest.get() >= self.workflow.max_runs(step))
     }
 
     /// True when no edge leaves `step`.

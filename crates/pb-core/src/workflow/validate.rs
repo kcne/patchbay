@@ -1,6 +1,7 @@
 //! Validating a workflow's graph into the diagnostics the editor shows (D22).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU32;
 
 use super::{Edge, FanoutMode, Join, Step, Workflow};
 use crate::{EdgeId, Outcome, StepId};
@@ -109,8 +110,11 @@ impl ValidWorkflow {
 
     /// The step's run cap: its own, else the workflow's, else 3.
     pub fn max_runs(&self, step: &StepId) -> u32 {
-        let _ = (step, DEFAULT_MAX_RUNS);
-        todo!()
+        self.workflow
+            .step(step)
+            .and_then(Step::max_runs)
+            .or(self.workflow.max_runs)
+            .map_or(DEFAULT_MAX_RUNS, NonZeroU32::get)
     }
 
     /// The edge leaving `step` on `outcome`, if any.
