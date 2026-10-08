@@ -63,8 +63,9 @@ pub enum EventReadError {
 impl PatchEvent {
     /// The stored JSON: `type`, `v`, then the event's fields; times as RFC 3339.
     pub fn to_json(&self) -> Value {
-        // Ids, names, numbers, timestamps and UTF-8 paths all serialize, so
-        // this only fails on a path that isn't UTF-8; pb-core doesn't panic.
+        // Every event `decide` emits serializes: `decide` rejects a workdir
+        // path that isn't UTF-8, the only field serde can't write. The
+        // `null`s below are unreachable; pb-core doesn't panic.
         let json = serde_json::to_value(StoredEvent::from(self)).unwrap_or(Value::Null);
         // Serde writes `{ <type>: fields }`; stored events are flat.
         let Value::Object(tagged) = json else {

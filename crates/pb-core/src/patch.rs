@@ -266,6 +266,9 @@ pub enum PatchError {
     /// The patch already has its workdir.
     #[error("the patch already has its workdir")]
     WorkdirAlreadyReady,
+    /// The workdir's path isn't UTF-8, so its event couldn't be stored.
+    #[error("workdir path `{}` isn't UTF-8", .0.display())]
+    WorkdirPathNotUtf8(PathBuf),
     /// The workflow has no step with this id.
     #[error("the workflow has no step `{0}`")]
     UnknownStep(StepId),
@@ -435,6 +438,9 @@ impl PatchState {
         let sweep = self.sweep()?;
         if self.workdir_ready {
             return Err(PatchError::WorkdirAlreadyReady);
+        }
+        if path.to_str().is_none() {
+            return Err(PatchError::WorkdirPathNotUtf8(path.to_path_buf()));
         }
         let start = &sweep.workflow.workflow().start;
         Ok(vec![

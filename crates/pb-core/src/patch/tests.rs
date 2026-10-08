@@ -567,6 +567,23 @@ fn workdir_ready_twice_is_rejected() {
     when.then_err(PatchError::WorkdirAlreadyReady);
 }
 
+#[cfg(unix)]
+#[test]
+fn workdir_path_that_isnt_utf8_is_rejected() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = PathBuf::from(OsStr::from_bytes(b"/worktrees/\xff"));
+    let when = given::<Patch>(opened(AGENT)).when(PatchCommand::WorkdirReady {
+        path: path.clone(),
+        branch: branch(),
+        base: Some(base()),
+        now: at(1),
+    });
+
+    when.then_err(PatchError::WorkdirPathNotUtf8(path));
+}
+
 #[test]
 fn terminal_started_for_unknown_run_is_rejected() {
     let when =
