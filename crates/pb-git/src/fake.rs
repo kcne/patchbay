@@ -77,7 +77,7 @@ pub enum RestorePointCall {
 }
 
 /// Records calls in memory; touches no disk and runs no git (D21). Like [`crate::ShadowRepo`],
-/// a snapshot of an unchanged workdir returns the latest restore point, and a restore
+/// `snapshot` of an unchanged workdir returns the latest restore point, and a restore
 /// records the replaced state first. The workdir is a made-up tree; `diff_stat` is empty.
 #[derive(Debug, Default)]
 pub struct FakeRestorePoints {

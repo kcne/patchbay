@@ -45,15 +45,12 @@ fn shadow_git(shadow: &Path, args: &[&str]) -> Setup<String> {
 }
 
 /// The paths in a restore point's tree, sorted.
-fn tree_paths(shadow: &Path, point: &RestorePoint) -> Vec<String> {
-    shadow_git(
+fn tree_paths(shadow: &Path, point: &RestorePoint) -> Setup<Vec<String>> {
+    let listed = shadow_git(
         shadow,
         &["ls-tree", "-r", "--name-only", point.tree.as_str()],
-    )
-    .unwrap()
-    .lines()
-    .map(str::to_owned)
-    .collect()
+    )?;
+    Ok(listed.lines().map(str::to_owned).collect())
 }
 
 /// A canonical temp dir (macOS temp dirs sit behind the `/var` → `/private/var` symlink).
@@ -144,7 +141,7 @@ fn snapshot_works_without_a_repo() {
     let point = shadow.snapshot().unwrap();
 
     assert_eq!(
-        tree_paths(&shadow_dir, &point),
+        tree_paths(&shadow_dir, &point).unwrap(),
         vec!["README.md", "src/main.rs"]
     );
     assert_eq!(
@@ -201,7 +198,7 @@ fn snapshot_skips_handoffs_ignored_and_large_untracked() {
     let point = shadow.snapshot().unwrap();
 
     assert_eq!(
-        tree_paths(&shadow_dir, &point),
+        tree_paths(&shadow_dir, &point).unwrap(),
         vec![".gitignore", "README.md", "src/main.rs"]
     );
 }
@@ -317,9 +314,11 @@ fn large_file_tracked_by_user_repo_is_kept() {
     let point = shadow.snapshot().unwrap();
 
     assert!(
-        tree_paths(&shadow_dir, &point).contains(&"asset.bin".to_owned()),
-        "{:?}",
         tree_paths(&shadow_dir, &point)
+            .unwrap()
+            .contains(&"asset.bin".to_owned()),
+        "{:?}",
+        tree_paths(&shadow_dir, &point).unwrap()
     );
 }
 

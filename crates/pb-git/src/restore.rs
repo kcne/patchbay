@@ -246,6 +246,7 @@ impl ShadowRepo {
         }
     }
 
+    /// Whether `path` is a regular file over the size limit.
     fn is_large(&self, path: &[u8]) -> bool {
         fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
             .is_ok_and(|meta| meta.is_file() && meta.len() > self.size_limit)
@@ -281,7 +282,7 @@ impl RestorePoints for ShadowRepo {
         commit_tree.push(tree.as_str());
         let commit = CommitSha::new(self.shadow_line(&commit_tree)?);
         let n = latest.map_or(1, |(n, _)| n + 1);
-        // The empty old value makes git refuse if the ref exists: two snapshots racing
+        // The empty old value makes git refuse if the ref exists: two calls racing
         // can't overwrite each other's restore point.
         self.shadow_git(
             &[
