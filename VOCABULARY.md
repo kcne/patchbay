@@ -122,7 +122,7 @@ Code: `PatchName`. _Avoid:_ slug, track slug.
 
 **Sweep**
 One workflow or script carried out on a patch, pinned to its fingerprint. A patch's first sweep starts from its brief; each later one starts from the last handoff, after a Follow up. Run numbers and run caps count per sweep, and the same workflow can sweep a patch more than once.
-Code: `Sweep`, `SweepStarted`, `SweepEnded`. _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
+Code: `Sweep`, `SweepNumber` (`s1`, from 1), `SweepStarted`, `SweepEnded`, `Origin` (the brief or a handoff it starts from). _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
 
 **Event**
 Something that happened, stored in a patch's log: an input recorded, or a decision such as an edge taken. Never an effect: what must happen next is a want.
@@ -134,7 +134,7 @@ Code: `wants(state)`, `PatchWant`. _Avoid:_ effect event, intent, need.
 
 **Decision point**
 Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `changes`, `handed off`, `person`, `limit`, `lost`, `handoff invalid`, `stuck`, `refusal`, `deadlock`, `failed(effect)`), the answers that are legal in that state, and a suggested one. Its answers are Resume, Retry, Set outcome, Follow up and Close.
-_Avoid:_ checkpoint, gate, halt.
+Code: `AskKind::Next`, `Why`, `AnswerOption`. _Avoid:_ checkpoint, gate, halt.
 
 **Resume / Retry / Set outcome / Follow up / Close**
 The five answers to a decision point. **Resume** continues the same run in a new terminal, with an optional prompt. **Retry** spawns a new run of the step, with an optional note, optionally restoring the workdir first. **Set outcome** routes as if the run had ended that way. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
@@ -162,7 +162,7 @@ Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.
 
 **Run**
 One execution of one step, or of a spawned agent, in a sweep. It is pending, live, stopped or done, and can span several terminals. Entering a step again spawns run 2, 3… Patches are started, not run.
-Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`), `RunState`; `RunSpawned`, `RunStopped`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
+Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`, one `RunSegment` per level), `RunState`; `RunSpawned`, `RunStopped`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
 
 **Stopped**
 A run that didn't finish and can be resumed. Its cause: `person`, `limit`, `lost` (a crash or a daemon restart), `handoff invalid`, `stuck`, `refusal`, `deadlock`. Lost and limit resume by themselves first.
@@ -219,7 +219,7 @@ Code: `TookOver`, `HandedBack`.
 
 **Spawn**
 Start a child run, in a shared or an isolated workdir. Entering a step is a spawn; an agent step given the `spawn` capability can spawn runs itself.
-Code: `RunSpawned{key, parent, spec, by}`, `run.spawn`, `can = ["spawn"]`. _Avoid:_ fork, launch.
+Code: `RunSpawned{key, parent, spec, by}` (`SpawnedBy`), `run.spawn`, `can = ["spawn"]`. _Avoid:_ fork, launch.
 
 **Message**
 Something one run sends another while both are live, delivered through the harness. A capability an agent step can be given.
@@ -336,7 +336,7 @@ Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), projec
 
 **Workdir**
 The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open.
-Code: `Workdir`, `WorkdirProvider`. _Avoid:_ workspace, sandbox, checkout.
+Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with). _Avoid:_ workspace, sandbox, checkout.
 
 **Worktree**
 A git worktree: the `worktree` workdir provider, and each lane's workdir in a repo.
