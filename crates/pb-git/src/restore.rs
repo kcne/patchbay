@@ -213,6 +213,39 @@ impl ShadowRepo {
             .collect())
     }
 
+    /// Fails with [`GitError::RestorePointIncomplete`] unless every object of `point`'s
+    /// tree is there, so a restore never stops halfway through the workdir.
+    fn check_complete(&self, point: &RestorePoint) -> Result<(), GitError> {
+        let incomplete = |missing: String| GitError::RestorePointIncomplete {
+            commit: point.commit.as_str().to_owned(),
+            missing,
+        };
+        let output = run(
+            self.git().args([
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                point.tree.as_str(),
+            ]),
+            &[],
+        )?;
+        if !output.status.success() {
+            return Err(incomplete(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let missing: Vec<&str> = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix('?'))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(incomplete(missing.join(" ")))
+        }
+    }
+
     fn is_large(&self, path: &[u8]) -> bool {
         fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
             .is_ok_and(|meta| meta.is_file() && meta.len() > self.size_limit)
@@ -263,8 +296,12 @@ impl RestorePoints for ShadowRepo {
     }
 
     fn restore(&self, to: &RestorePoint) -> Result<RestorePoint, GitError> {
-        let _ = to;
-        todo!()
+        let replaced = self.snapshot()?;
+        self.check_complete(to)?;
+        // The index now matches `replaced`, so git removes exactly the files `replaced`
+        // has and `to` lacks: excluded files are never in the index and stay.
+        self.shadow_git(&["read-tree", "-u", "--reset", to.tree.as_str()], &[])?;
+        Ok(replaced)
     }
 
     fn diff_stat(&self, a: &RestorePoint, b: &RestorePoint) -> Result<Vec<FileStat>, GitError> {
