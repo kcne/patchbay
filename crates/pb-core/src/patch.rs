@@ -360,6 +360,7 @@ impl Decider for Patch {
 
     fn decide(state: &PatchState, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         match cmd {
+            PatchCommand::Open { .. } if state.opened => Err(PatchError::AlreadyOpened),
             PatchCommand::Open {
                 patch,
                 workflow,
@@ -368,7 +369,7 @@ impl Decider for Patch {
                 branch,
                 autonomy,
                 now,
-            } => state.open(*patch, workflow, brief, *workdir, branch, *autonomy, *now),
+            } => open(*patch, workflow, brief, *workdir, branch, *autonomy, *now),
             PatchCommand::WorkdirReady {
                 path,
                 branch,
@@ -418,43 +419,6 @@ impl PatchState {
         } else {
             Some(PatchStatus::NeedsYou)
         }
-    }
-
-    /// Opens the patch and starts its first sweep, pinning the workflow.
-    #[allow(clippy::too_many_arguments)]
-    fn open(
-        &self,
-        patch: PatchId,
-        workflow: &ValidWorkflow,
-        brief: &Brief,
-        workdir: WorkdirSpec,
-        branch: &Branch,
-        autonomy: Autonomy,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        if self.opened {
-            return Err(PatchError::AlreadyOpened);
-        }
-        // Checked now, so no workdir is made for a patch that can't run.
-        enterable_step(workflow, &workflow.workflow().start)?;
-        Ok(vec![
-            PatchEvent::PatchOpened {
-                patch,
-                brief: brief.clone(),
-                workdir,
-                branch: branch.clone(),
-                autonomy,
-                at: now,
-            },
-            PatchEvent::SweepStarted {
-                sweep: SweepNumber::FIRST,
-                driver: Driver::Graph,
-                workflow: Box::new(workflow.clone()),
-                workflow_fingerprint: workflow.workflow().fingerprint(),
-                origin: Origin::Brief,
-                at: now,
-            },
-        ])
     }
 
     /// The workdir exists: the sweep spawns its start step's first run.
@@ -703,6 +667,38 @@ impl OpenSweep {
             .get(step)
             .is_some_and(|latest| latest.get() >= self.workflow.max_runs(step))
     }
+}
+
+/// Opens a patch and starts its first sweep, pinning the workflow.
+fn open(
+    patch: PatchId,
+    workflow: &ValidWorkflow,
+    brief: &Brief,
+    workdir: WorkdirSpec,
+    branch: &Branch,
+    autonomy: Autonomy,
+    now: Timestamp,
+) -> Result<Vec<PatchEvent>, PatchError> {
+    // Checked now, so no workdir is made for a patch that can't run.
+    enterable_step(workflow, &workflow.workflow().start)?;
+    Ok(vec![
+        PatchEvent::PatchOpened {
+            patch,
+            brief: brief.clone(),
+            workdir,
+            branch: branch.clone(),
+            autonomy,
+            at: now,
+        },
+        PatchEvent::SweepStarted {
+            sweep: SweepNumber::FIRST,
+            driver: Driver::Graph,
+            workflow: Box::new(workflow.clone()),
+            workflow_fingerprint: workflow.workflow().fingerprint(),
+            origin: Origin::Brief,
+            at: now,
+        },
+    ])
 }
 
 /// A `next` ask about run `key` (D38). Its options and suggestion come with
