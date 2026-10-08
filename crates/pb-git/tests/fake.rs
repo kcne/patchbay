@@ -114,3 +114,17 @@ fn fake_restore_point_from_its_commit() {
         "{unknown:?}"
     );
 }
+
+#[test]
+fn qa_fake_restore_point_finds_the_replaced_point_and_records_no_call() {
+    let points = FakeRestorePoints::new();
+    let a = points.snapshot().unwrap();
+    points.change_workdir();
+    let replaced = points.restore(&a).unwrap();
+    let calls = points.calls();
+
+    let found = points.restore_point(replaced.commit.as_str()).unwrap();
+
+    assert_eq!(found, replaced);
+    assert_eq!(points.calls(), calls);
+}
