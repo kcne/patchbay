@@ -16,46 +16,23 @@ use crate::ParseError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepKind {
-    /// A harness works on the worktree from a prompt.
+    /// A harness works on the workdir from a prompt.
     Agent,
-    /// A shell command runs in the worktree.
+    /// A shell command runs in the workdir.
     Shell,
-    /// A person reviews the diff and the handoffs.
-    Review,
     /// An agent sends the patch down one of the step's custom outcomes.
     Route,
-    /// Starts several lanes at once, each in its own worktree.
+    /// Runs several lanes at once, each in its own workdir, and joins them.
     Fanout,
-    /// A person or a judge picks one take of a fan-out.
-    Pick,
-    /// Merges the parts of a fan-out.
-    Merge,
 }
 
 impl StepKind {
     /// The outcome an edge routes on when it names none.
     pub fn default_outcome(self) -> Option<Outcome> {
         match self {
-            Self::Agent | Self::Shell | Self::Fanout | Self::Pick | Self::Merge => {
-                Some(Outcome::Success)
-            }
-            Self::Review => Some(Outcome::Approve),
+            Self::Agent | Self::Shell | Self::Fanout => Some(Outcome::Success),
             // A route step only ends with its own custom outcomes.
             Self::Route => None,
-        }
-    }
-
-    /// True when a step of this kind can end with `outcome`.
-    pub(crate) fn ends_with(self, outcome: &Outcome) -> bool {
-        match self {
-            Self::Agent | Self::Shell | Self::Fanout | Self::Pick | Self::Merge => {
-                matches!(outcome, Outcome::Success | Outcome::Fail)
-            }
-            Self::Review => matches!(
-                outcome,
-                Outcome::Approve | Outcome::Changes | Outcome::Discard
-            ),
-            Self::Route => matches!(outcome, Outcome::Custom(_)),
         }
     }
 }
@@ -65,11 +42,8 @@ impl fmt::Display for StepKind {
         let name = match self {
             Self::Agent => "agent",
             Self::Shell => "shell",
-            Self::Review => "review",
             Self::Route => "route",
             Self::Fanout => "fanout",
-            Self::Pick => "pick",
-            Self::Merge => "merge",
         };
         f.write_str(name)
     }
@@ -84,12 +58,8 @@ pub enum Outcome {
     Success,
     /// `fail`
     Fail,
-    /// `approve`
-    Approve,
-    /// `changes`
+    /// `changes`: a review (D46) asked for changes.
     Changes,
-    /// `discard`
-    Discard,
     /// An outcome a route step defines itself, like `small`.
     Custom(CustomOutcome),
 }
@@ -101,8 +71,7 @@ pub enum Outcome {
 pub struct CustomOutcome(String);
 
 impl CustomOutcome {
-    /// Parses a custom outcome; fails on `success`, `fail`, `approve`,
-    /// `changes` and `discard`.
+    /// Parses a custom outcome; fails on `success`, `fail` and `changes`.
     pub fn new(on: impl Into<String>) -> Result<Self, ParseError> {
         let on = on.into();
         if built_in_outcome(&on).is_some() {
@@ -149,9 +118,7 @@ fn built_in_outcome(on: &str) -> Option<Outcome> {
     match on {
         "success" => Some(Outcome::Success),
         "fail" => Some(Outcome::Fail),
-        "approve" => Some(Outcome::Approve),
         "changes" => Some(Outcome::Changes),
-        "discard" => Some(Outcome::Discard),
         _ => None,
     }
 }
@@ -181,9 +148,7 @@ impl fmt::Display for Outcome {
         let on = match self {
             Self::Success => "success",
             Self::Fail => "fail",
-            Self::Approve => "approve",
             Self::Changes => "changes",
-            Self::Discard => "discard",
             Self::Custom(on) => on.as_str(),
         };
         f.write_str(on)
@@ -197,7 +162,7 @@ impl JsonSchema for Outcome {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "`success`, `fail`, `approve`, `changes`, `discard`, or a route step's custom outcome.",
+            "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
             "type": "string",
             "minLength": 1
         })
@@ -246,9 +211,9 @@ pub enum AskKind {
     Permission,
     /// An agent asks the person something.
     Question,
-    /// A review step wants a decision: approve, changes or discard.
+    /// A reviewed run waits for a person to approve it or ask for changes.
     Review,
-    /// A pick step waits for a person to pick a take.
+    /// A fan-out's pick join waits for a person to pick a take.
     Pick,
     /// Patchbay halted the patch and needs a decision.
     Halted,

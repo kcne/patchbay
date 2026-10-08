@@ -1,6 +1,7 @@
 # .patchbay/workflows/feature.toml
 name = "Feature"
 start = "plan"
+max_runs = 3
 
 [[step]]
 id = "plan"
@@ -20,18 +21,14 @@ harness = "claude-code"
 model = "sonnet"
 effort = "high"
 devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+max_runs = 4
 
 [[step]]
 id = "tc"
 kind = "shell"
 label = "Typecheck"
 command = "pnpm tsc --noEmit"
-
-[[step]]
-id = "review"
-kind = "review"
-label = "Review"
-prompt = "Diff, checks and handoff"
+review = { by = "human", scope = "sweep" }   # a person approves the sweep's diff once it typechecks
 
 [[step]]
 id = "pr"
@@ -49,27 +46,20 @@ to = "tc"
 
 [[edge]]
 from = "tc"
-to = "review"
+to = "pr"
 
 [[edge]]
 from = "tc"
 to = "impl"
 on = "fail"
-loop_cap = 3
 
 [[edge]]
-from = "review"
-to = "pr"          # on = "approve" (default)
-
-[[edge]]
-from = "review"
+from = "tc"
 to = "impl"
 on = "changes"
-loop_cap = 3
 
 [layout]            # editor only; not part of the fingerprint
 plan = [30, 190]
 impl = [220, 190]
 tc = [410, 190]
-review = [600, 190]
-pr = [790, 190]
+pr = [600, 190]

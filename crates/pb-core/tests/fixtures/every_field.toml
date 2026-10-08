@@ -2,6 +2,7 @@
 # value is written once so a test can change exactly one of them.
 name = "Every field"
 start = "plan"
+max_runs = 5
 
 [[step]]
 id = "plan"
@@ -13,18 +14,16 @@ effort = "medium"
 prompt = "Write the plan"
 handoff.required = ["Decisions"]
 devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+max_runs = 4
+review = { by = "human", rounds = 2, scope = "sweep" }
 
 [[step]]
 id = "checks"
 kind = "shell"
 label = "Checks"
 command = "just test"
-
-[[step]]
-id = "review"
-kind = "review"
-label = "Review"
-prompt = "Look at the diff"
+max_runs = 6
+review = { by = "judge", judge = { harness = "acp:kimi", model = "k2" } }
 
 [[step]]
 id = "route"
@@ -34,6 +33,7 @@ harness = "codex"
 model = "gpt-5.3"
 effort = "low"
 prompt = "Pick a size"
+max_runs = 7
 
 [[step]]
 id = "takes"
@@ -43,6 +43,8 @@ mode = "takes"
 lanes = [{ harness = "acp:gemini", model = "sonnet" }, { harness = "acp:goose" }]
 count = 2
 on_lane_fail = "retry_once"
+join = { pick = "judge", judge = { harness = "acp:qwen", model = "haiku" }, criteria = "Smallest diff" }
+max_runs = 8
 
 [[step]]
 id = "parts"
@@ -51,23 +53,7 @@ label = "Parts"
 mode = "parts"
 lanes_from = { step = "plan", section = "Subtasks" }
 on_lane_fail = "continue"
-
-[[step]]
-id = "pick"
-kind = "pick"
-label = "Pick"
-of = "takes"
-picker = "judge"
-judge = { harness = "acp:qwen", model = "haiku" }
-criteria = "Smallest diff"
-
-[[step]]
-id = "merge"
-kind = "merge"
-label = "Merge"
-of = "parts"
-merge = "handoffs"
-on_conflict = "agent"
+join = { merge = "handoffs", on_conflict = "agent" }
 
 [[edge]]
 from = "plan"
@@ -75,8 +61,7 @@ to = "checks"
 label = "go"
 
 [[edge]]
-from = "review"
+from = "checks"
 to = "plan"
 on = "changes"
-loop_cap = 2
 label = "again"

@@ -45,11 +45,8 @@ fn every_step_kind_displays_its_wire_name() {
     let kinds = [
         (StepKind::Agent, "agent"),
         (StepKind::Shell, "shell"),
-        (StepKind::Review, "review"),
         (StepKind::Route, "route"),
         (StepKind::Fanout, "fanout"),
-        (StepKind::Pick, "pick"),
-        (StepKind::Merge, "merge"),
     ];
 
     for (kind, name) in kinds {
@@ -221,7 +218,7 @@ fn outcome_is_case_sensitive_and_keeps_any_text() {
 
 #[test]
 fn custom_outcome_with_a_built_in_name_roundtrips() {
-    for on in ["success", "fail", "approve", "changes", "discard"] {
+    for on in ["success", "fail", "changes"] {
         assert_eq!(
             CustomOutcome::new(on),
             Err(ParseError::BuiltInOutcome(on.to_string()))
@@ -354,11 +351,11 @@ fn custom_outcome_rejects_non_strings() {
 
 #[test]
 fn built_in_outcome_error_names_the_text() {
-    let error = CustomOutcome::new("approve").unwrap_err();
+    let error = CustomOutcome::new("changes").unwrap_err();
 
     assert_eq!(
         error.to_string(),
-        "`approve` is a built-in outcome, not a custom one"
+        "`changes` is a built-in outcome, not a custom one"
     );
 }
 

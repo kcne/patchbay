@@ -22,7 +22,7 @@ pub use patch::{
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
-    HandoffSpec, LaneSpec, LanesFrom, Layout, MergeBy, MergeStep, OnConflict, OnLaneFail,
-    Permissions, PickStep, Picker, ReviewStep, RouteStep, Severity, ShellStep, Step, ValidWorkflow,
+    HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, OnConflict, OnLaneFail, Permissions,
+    Picker, Review, ReviewScope, Reviewer, RouteStep, Severity, ShellStep, Step, ValidWorkflow,
     Verdict, Workflow, WorkflowError, WorkflowFingerprint, workflow_schema,
 };

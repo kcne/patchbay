@@ -1,5 +1,7 @@
 //! The TOML file shape of a workflow, and reading it with each error's TOML path.
 
+use std::num::NonZeroU32;
+
 use schemars::generate::SchemaSettings;
 use schemars::transform::RecursiveTransform;
 use schemars::{JsonSchema, Schema};
@@ -20,6 +22,9 @@ pub(super) struct WorkflowFile {
     pub name: String,
     /// The step a patch starts at.
     pub start: StepId,
+    /// How many runs each step may have in one sweep, unless it sets its own; 3 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<NonZeroU32>,
     /// The steps; `kind` picks the settings each one takes.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
@@ -31,20 +36,23 @@ pub(super) struct WorkflowFile {
     pub layout: Layout,
 }
 
-/// A workflow file with its steps still raw tables.
+/// A workflow file with its steps and edges still raw tables.
 ///
 /// Steps are read in a second pass, kind first, because serde's tagged enums
 /// buffer their content and lose both unknown keys' paths and
-/// `deny_unknown_fields`.
+/// `deny_unknown_fields`. Edges are read in a second pass so an old
+/// `loop_cap` gets a hint, not just "unknown field".
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawWorkflowFile {
     name: String,
     start: StepId,
     #[serde(default)]
+    max_runs: Option<NonZeroU32>,
+    #[serde(default)]
     step: Vec<toml::Table>,
     #[serde(default)]
-    edge: Vec<Edge>,
+    edge: Vec<toml::Table>,
     #[serde(default)]
     layout: Layout,
 }
@@ -65,11 +73,18 @@ impl WorkflowFile {
             .enumerate()
             .map(|(index, table)| read_step(&format!("step[{index}]"), table))
             .collect::<Result<Vec<_>, _>>()?;
+        let edges = raw
+            .edge
+            .into_iter()
+            .enumerate()
+            .map(|(index, table)| read_edge(&format!("edge[{index}]"), table))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             name: raw.name,
             start: raw.start,
+            max_runs: raw.max_runs,
             steps,
-            edges: raw.edge,
+            edges,
             layout: raw.layout,
         })
     }
@@ -137,13 +152,17 @@ pub(super) fn read_step<S: StepTable>(at: &str, mut table: S) -> Result<Step, Wo
     let step = match kind {
         StepKind::Agent => Step::Agent(S::deserialize_at(at, settings)?),
         StepKind::Shell => Step::Shell(S::deserialize_at(at, settings)?),
-        StepKind::Review => Step::Review(S::deserialize_at(at, settings)?),
         StepKind::Route => Step::Route(S::deserialize_at(at, settings)?),
         StepKind::Fanout => Step::Fanout(S::deserialize_at(at, settings)?),
-        StepKind::Pick => Step::Pick(S::deserialize_at(at, settings)?),
-        StepKind::Merge => Step::Merge(S::deserialize_at(at, settings)?),
     };
     Ok(step)
+}
+
+/// Reads one edge table at path `at` (`edge[0]`); an old `loop_cap` fails
+/// with a pointer to `max_runs` (D22).
+fn read_edge(at: &str, table: toml::Table) -> Result<Edge, WorkflowError> {
+    let _ = (at, table);
+    todo!()
 }
 
 /// Deserializes `value`, which sits at TOML path `at` in the file; a failure

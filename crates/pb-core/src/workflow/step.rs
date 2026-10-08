@@ -1,9 +1,12 @@
 //! A workflow's steps, one struct per step kind with that kind's settings.
 
-use schemars::JsonSchema;
+use std::borrow::Cow;
+use std::num::NonZeroU32;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
-use crate::{HarnessId, StepId, StepKind};
+use crate::{HarnessId, Outcome, StepId, StepKind};
 
 /// One step, per kind (`kind = "agent"` …), with that kind's settings.
 // Written with its `kind` tag, but read by `Workflow::from_toml`, which picks
@@ -12,20 +15,14 @@ use crate::{HarnessId, StepId, StepKind};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
-    /// A harness works on the worktree from a prompt.
+    /// A harness works on the workdir from a prompt.
     Agent(AgentStep),
-    /// A shell command runs in the worktree.
+    /// A shell command runs in the workdir.
     Shell(ShellStep),
-    /// A person reviews the diff and the handoffs.
-    Review(ReviewStep),
     /// An agent sends the patch down one of the step's custom outcomes.
     Route(RouteStep),
-    /// Starts several lanes at once, each in its own worktree.
+    /// Runs several lanes at once, each in its own workdir, and joins them.
     Fanout(FanoutStep),
-    /// A person or a judge picks one take of a fan-out.
-    Pick(PickStep),
-    /// Merges the parts of a fan-out.
-    Merge(MergeStep),
 }
 
 impl Step {
@@ -34,11 +31,8 @@ impl Step {
         match self {
             Self::Agent(step) => &step.id,
             Self::Shell(step) => &step.id,
-            Self::Review(step) => &step.id,
             Self::Route(step) => &step.id,
             Self::Fanout(step) => &step.id,
-            Self::Pick(step) => &step.id,
-            Self::Merge(step) => &step.id,
         }
     }
 
@@ -47,11 +41,8 @@ impl Step {
         let label = match self {
             Self::Agent(step) => &step.label,
             Self::Shell(step) => &step.label,
-            Self::Review(step) => &step.label,
             Self::Route(step) => &step.label,
             Self::Fanout(step) => &step.label,
-            Self::Pick(step) => &step.label,
-            Self::Merge(step) => &step.label,
         };
         label.as_deref()
     }
@@ -61,16 +52,30 @@ impl Step {
         match self {
             Self::Agent(_) => StepKind::Agent,
             Self::Shell(_) => StepKind::Shell,
-            Self::Review(_) => StepKind::Review,
             Self::Route(_) => StepKind::Route,
             Self::Fanout(_) => StepKind::Fanout,
-            Self::Pick(_) => StepKind::Pick,
-            Self::Merge(_) => StepKind::Merge,
         }
+    }
+
+    /// The step's run cap, when set on the step.
+    pub fn max_runs(&self) -> Option<NonZeroU32> {
+        todo!()
+    }
+
+    /// The step's review, if it has one.
+    pub fn review(&self) -> Option<&Review> {
+        todo!()
+    }
+
+    /// True when a run of this step can end with `outcome`: its kind's
+    /// outcomes, plus `changes` when it is reviewed.
+    pub fn can_end_with(&self, outcome: &Outcome) -> bool {
+        let _ = outcome;
+        todo!()
     }
 }
 
-/// `kind = "agent"`: a harness works on the worktree from a prompt.
+/// `kind = "agent"`: a harness works on the workdir from a prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStep {
@@ -96,9 +101,15 @@ pub struct AgentStep {
     /// The step's devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Devices>,
+    /// How many runs the step may have; the workflow's `max_runs` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<NonZeroU32>,
+    /// Who approves a run before it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
-/// `kind = "shell"`: a shell command runs in the worktree.
+/// `kind = "shell"`: a shell command runs in the workdir.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShellStep {
@@ -109,20 +120,12 @@ pub struct ShellStep {
     pub label: Option<String>,
     /// The command line to run.
     pub command: String,
-}
-
-/// `kind = "review"`: a person reviews the diff and the handoffs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewStep {
-    /// The step's id.
-    pub id: StepId,
-    /// Display label.
+    /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// What the reviewer is asked to look at.
+    pub max_runs: Option<NonZeroU32>,
+    /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
+    pub review: Option<Review>,
 }
 
 /// `kind = "route"`: an agent picks one of the step's custom outcomes, the
@@ -146,9 +149,16 @@ pub struct RouteStep {
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// How many runs the step may have; the workflow's `max_runs` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<NonZeroU32>,
+    /// Who approves a run before it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
-/// `kind = "fanout"`: starts several lanes at once, each in its own worktree.
+/// `kind = "fanout"`: runs several lanes at once, each in its own workdir,
+/// and joins them (D41).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FanoutStep {
@@ -171,46 +181,185 @@ pub struct FanoutStep {
     /// What happens to the fan-out when one lane fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_lane_fail: Option<OnLaneFail>,
+    /// How the lanes end: a pick for takes, a merge for parts.
+    pub join: Join,
+    /// How many runs the step may have; the workflow's `max_runs` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<NonZeroU32>,
+    /// Who approves a run before it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
-/// `kind = "pick"`: a person or a judge picks one take of a fan-out.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PickStep {
-    /// The step's id.
-    pub id: StepId,
-    /// Display label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// The takes fan-out it closes.
-    pub of: StepId,
-    /// Who picks.
-    pub picker: Picker,
-    /// The harness and model that judge, when `picker = "judge"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judge: Option<LaneSpec>,
-    /// What the judge picks by.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub criteria: Option<String>,
+/// `review = { by, rounds, scope }` on a step: its run isn't done until a
+/// person or a judge approves it (D46).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ReviewFile", into = "ReviewFile")]
+pub struct Review {
+    /// Who approves.
+    pub by: Reviewer,
+    /// How many times `changes` resumes the run before a `next` ask.
+    pub rounds: NonZeroU32,
+    /// What is reviewed: the run's diff or the whole sweep's.
+    pub scope: ReviewScope,
 }
 
-/// `kind = "merge"`: merges the parts of a fan-out.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Who approves a reviewed run.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reviewer {
+    /// A person, through a review ask.
+    Human,
+    /// An agent with this harness and model.
+    Judge(LaneSpec),
+}
+
+/// What a review looks at.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewScope {
+    /// The run's own diff.
+    #[default]
+    Run,
+    /// The whole sweep's diff.
+    Sweep,
+}
+
+/// How a fan-out ends (D41): `{ pick = … }` for takes, `{ merge = … }` for parts.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "JoinFile", into = "JoinFile")]
+pub enum Join {
+    /// One take is picked.
+    Pick {
+        /// Who picks.
+        picker: Picker,
+    },
+    /// The parts are merged.
+    Merge {
+        /// How the parts come together.
+        by: MergeBy,
+        /// What happens on a merge conflict.
+        on_conflict: Option<OnConflict>,
+    },
+}
+
+/// Who picks a take.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picker {
+    /// A person, through a pick ask.
+    Human,
+    /// An agent with this harness and model, picking by `criteria`.
+    Judge {
+        /// The judge's harness and model.
+        judge: LaneSpec,
+        /// What the judge picks by.
+        criteria: Option<String>,
+    },
+}
+
+/// `human` or `judge`: who reviews or picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum By {
+    /// A person.
+    Human,
+    /// An agent, named by `judge`.
+    Judge,
+}
+
+/// `review` as written: `by = "judge"` comes with a `judge` table.
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MergeStep {
-    /// The step's id.
-    pub id: StepId,
-    /// Display label.
+#[schemars(rename = "Review")]
+struct ReviewFile {
+    /// Who approves: `human` or `judge`.
+    by: By,
+    /// The judge's harness and model; only with `by = "judge"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// The parts fan-out it closes.
+    judge: Option<LaneSpec>,
+    /// How many times `changes` resumes the run; 3 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub of: Option<StepId>,
-    /// How the parts come together.
-    pub merge: MergeBy,
-    /// What happens on a merge conflict.
+    rounds: Option<NonZeroU32>,
+    /// `run` (the default) or `sweep`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_conflict: Option<OnConflict>,
+    scope: Option<ReviewScope>,
+}
+
+/// `join` as written: either `pick` or `merge`, with the keys that go with it.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Join")]
+struct JoinFile {
+    /// Takes: who picks, `human` or `judge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pick: Option<By>,
+    /// The judge's harness and model; only with `pick = "judge"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    judge: Option<LaneSpec>,
+    /// What the judge picks by; only with `pick = "judge"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    criteria: Option<String>,
+    /// Parts: how they come together, `git` or `handoffs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge: Option<MergeBy>,
+    /// What happens on a merge conflict; only with `merge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_conflict: Option<OnConflict>,
+}
+
+impl TryFrom<ReviewFile> for Review {
+    type Error = String;
+
+    fn try_from(file: ReviewFile) -> Result<Self, Self::Error> {
+        let _ = file;
+        todo!()
+    }
+}
+
+impl From<Review> for ReviewFile {
+    fn from(review: Review) -> Self {
+        let _ = review;
+        todo!()
+    }
+}
+
+impl TryFrom<JoinFile> for Join {
+    type Error = String;
+
+    fn try_from(file: JoinFile) -> Result<Self, Self::Error> {
+        let _ = file;
+        todo!()
+    }
+}
+
+impl From<Join> for JoinFile {
+    fn from(join: Join) -> Self {
+        let _ = join;
+        todo!()
+    }
+}
+
+impl JsonSchema for Review {
+    fn schema_name() -> Cow<'static, str> {
+        ReviewFile::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        ReviewFile::json_schema(generator)
+    }
+}
+
+impl JsonSchema for Join {
+    fn schema_name() -> Cow<'static, str> {
+        JoinFile::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        JoinFile::json_schema(generator)
+    }
 }
 
 /// A lane's (or a judge's) harness and model: `{ harness = "codex", model = "gpt-5.3" }`.
@@ -301,9 +450,9 @@ pub enum Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FanoutMode {
-    /// Every lane does the same work; a pick step picks one take.
+    /// Every lane does the same work; the join picks one take.
     Takes,
-    /// The work is divided across lanes; a merge step merges the parts.
+    /// The work is divided across lanes; the join merges the parts.
     Parts,
 }
 
@@ -318,18 +467,7 @@ pub enum OnLaneFail {
     RetryOnce,
 }
 
-/// Who picks a take.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Picker {
-    /// A person, through a pick ask.
-    Human,
-    /// An agent, the judge.
-    Judge,
-}
-
-/// How a merge step brings the parts together.
+/// How a parts fan-out's merge brings the parts together.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -340,7 +478,7 @@ pub enum MergeBy {
     Handoffs,
 }
 
-/// What a merge step does on a merge conflict.
+/// What a merge does on a merge conflict.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

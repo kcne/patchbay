@@ -29,7 +29,7 @@ const TYPES: [&str; 12] = [
     "RunStarted",
     "RunFinished",
     "EdgeTaken",
-    "LoopCapReached",
+    "RunCapReached",
     "PatchHalted",
     "PatchCompleted",
 ];
@@ -208,8 +208,8 @@ enum StoredEvent {
         outcome: Outcome,
         at: Timestamp,
     },
-    LoopCapReached {
-        edge: EdgeId,
+    RunCapReached {
+        step: StepId,
         at: Timestamp,
     },
     PatchHalted {
@@ -294,7 +294,7 @@ impl From<&PatchEvent> for StoredEvent {
                 at,
             },
             PatchEvent::EdgeTaken { edge, outcome, at } => Self::EdgeTaken { edge, outcome, at },
-            PatchEvent::LoopCapReached { edge, at } => Self::LoopCapReached { edge, at },
+            PatchEvent::RunCapReached { step, at } => Self::RunCapReached { step, at },
             PatchEvent::PatchHalted { at } => Self::PatchHalted { at },
             PatchEvent::PatchCompleted { at } => Self::PatchCompleted { at },
         }
@@ -376,7 +376,7 @@ impl StoredEvent {
                 at,
             },
             Self::EdgeTaken { edge, outcome, at } => PatchEvent::EdgeTaken { edge, outcome, at },
-            Self::LoopCapReached { edge, at } => PatchEvent::LoopCapReached { edge, at },
+            Self::RunCapReached { step, at } => PatchEvent::RunCapReached { step, at },
             Self::PatchHalted { at } => PatchEvent::PatchHalted { at },
             Self::PatchCompleted { at } => PatchEvent::PatchCompleted { at },
         };
