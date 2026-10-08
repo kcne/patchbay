@@ -1548,6 +1548,13 @@ fn qa_new_errors_read_as_sentences() {
             },
             "a shell step can't end with `approve`",
         ),
+        (
+            PatchError::OutcomeNotForKind {
+                kind: StepKind::Agent,
+                outcome: custom("approve"),
+            },
+            "an agent step can't end with `approve`",
+        ),
         (PatchError::Halted, "the patch has halted"),
         (PatchError::Completed, "the patch has completed"),
     ];

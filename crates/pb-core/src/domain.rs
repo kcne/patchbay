@@ -35,6 +35,14 @@ impl StepKind {
             Self::Route => None,
         }
     }
+
+    /// The step kind with its indefinite article, for messages: "an agent", "a shell".
+    pub(crate) fn with_article(self) -> String {
+        match self {
+            Self::Agent => format!("an {self}"),
+            Self::Shell | Self::Route | Self::Fanout => format!("a {self}"),
+        }
+    }
 }
 
 impl fmt::Display for StepKind {

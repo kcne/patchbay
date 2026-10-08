@@ -192,6 +192,26 @@ fn agent_edge_on_custom_outcome_is_outcome_not_for_kind() {
 }
 
 #[test]
+fn outcome_not_for_kind_names_an_agent_step_with_an() {
+    let text = [
+        header("a"),
+        agent("a"),
+        shell("x", "true"),
+        edge_on("a", "x", "small"),
+    ]
+    .concat();
+
+    let diagnostics = invalid(&text);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.id == DiagnosticId::OutcomeNotForKind)
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+
+    assert_eq!(messages, vec!["an agent step never ends with `small`"]);
+}
+
+#[test]
 fn route_edge_on_success_is_outcome_not_for_kind() {
     let text = [
         header("r"),
