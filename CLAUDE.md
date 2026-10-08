@@ -1,8 +1,8 @@
 # Patchbay
 
-Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, in git worktrees, through workflows designed as graphs. A human comes back only when an agent needs them, through one ask queue.
+Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, each patch in its own workdir (a git worktree by default), through workflows designed as graphs. A human comes back only when an agent needs them, through one ask queue.
 
-`ARCHITECTURE.md` is the source of truth: decisions (D1–D34), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained. Detailed issues exist only for the current and next epic (D33).
+`ARCHITECTURE.md` is the source of truth: decisions (D1–D47), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained. Detailed issues exist only for the current and next epic (D33).
 
 `VOCABULARY.md` names every Patchbay concept (D32). Use its words in code, tests, docs and issues, and never a word from its retired list. A new concept gets its entry there in the same PR.
 
@@ -13,12 +13,12 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-core` | Domain types, workflow model + validation, decider, autonomy rules. No I/O, async, GPUI or SQLite. | nothing internal |
 | `pb-proto` | JSON-RPC types, JSON Schema, protocol version | `pb-core` |
 | `pb-store` | SQLite event log, projections, migrations, upcasters | `pb-core` |
-| `pb-git` | Worktrees, branches, diffs; shells out to `git` | `pb-core` |
+| `pb-git` | Workdirs (worktree, copy, dir), branches, diffs, restore points; shells out to `git` | `pb-core` |
 | `pb-pty` | Terminals in PTYs (`TerminalHost`), recorder | `pb-core` |
 | `pb-harness` | Claude Code / Codex / ACP adapters | `pb-core`, `pb-proto` |
 | `pb-devices` | Device manifests, plugin script runner | `pb-core` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
-| `pb-cli` | `patchbay`: hook, statusline, init, status, attach, export | `pb-proto`, `pb-harness` |
+| `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, report, attach, export; `mcp` from M1 | `pb-proto`, `pb-harness` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
 | `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
 | `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC. | `pb-proto`, `pb-theme`, `pb-term` |
@@ -72,18 +72,18 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 - **Unix**: one job per crate and per CLI subcommand.
 - **Predictable**: the engine is deterministic; time and IDs come in through commands. Tests are the spec.
 - **Idiomatic**: rustfmt, `clippy -D warnings`.
-- **Domain-based**: the words in `VOCABULARY.md`: Patch, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness… Never `Manager`, `Handler`, `Util`, `Helper`.
+- **Domain-based**: the words in `VOCABULARY.md`: Patch, Workdir, Sweep, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness… Never `Manager`, `Handler`, `Util`, `Helper`.
 
 ## Rust conventions
 
 - Edition 2024; toolchain pinned in `rust-toolchain.toml`. Exact versions for GPUI crates (`gpui-component =0.7.1`); add dependencies through `[workspace.dependencies]`.
 - Errors: `thiserror` in libraries, `anyhow` only in binaries and tools. No `unwrap`/`expect` outside tests (clippy denies them); return errors with `?`.
-- Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>` and `evolve(state, event) -> state`; it emits effect events and never calls I/O.
+- Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>`, `evolve(state, event) -> state` and `wants(state) -> Vec<Want>`; it never calls I/O, and effects are wants the daemon makes true, never stored events.
 - Actors over locks: one Tokio task per patch owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.
 - Types that rule out bugs: newtype IDs (`PatchId(Uuid)`), typestate lifecycles, parse don't validate.
 - Events carry `type` and `v`; never change a stored event's shape, add a version and an upcaster in `pb-store`.
 - Prefer plain, readable code: owned values and `.clone()` over lifetime puzzles, small functions, comments that say why.
-- Logging with `tracing`: spans `patch{id}` > `step{id,run}`.
+- Logging with `tracing`: spans `patch{id}` > `run{key}`, nested like the run tree.
 
 ## GPUI conventions
 
