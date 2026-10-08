@@ -398,7 +398,6 @@ to = "takes"
 "#;
 
 #[test]
-#[ignore = "qa: a run ending into a fan-out step is rejected, so the exited run stays live forever"]
 fn run_ending_into_a_fanout_step_is_still_recorded_done() {
     let (state, _) = drive(&[
         open(PLAN_THEN_FANOUT),
