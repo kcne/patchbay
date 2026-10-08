@@ -177,7 +177,7 @@ pub trait Decider {
 | --- | --- |
 | Patch | `PatchOpened{brief, workdir, branch?, autonomy, policy, budget}`, `WorkdirReady{path, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
-| Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `RunStopped{key, cause, restore_point}`, `RunDone{key, outcome?, handoff?, restore_point}` |
+| Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `RunStopped{key, cause, restore_point}`, `RunResumed{key, prompt?, by}`, `HandOffRequested{key, by}`, `RunDone{key, outcome?, handoff?, restore_point}` |
 | Handoffs | `HandoffWritten{key, path, sha}` |
 | Routing | `EdgeTaken{from, edge, outcome}` |
 | Asks | `AskOpened{ask, kind, key?, why?, options, suggested, prefill?}`, `Answered{ask, option?, text?, by, via, confirmed_by?}`, `Escalated{ask, why}` |
@@ -188,7 +188,7 @@ pub trait Decider {
 | Fan-out | `TakePicked`, `PartsMerged`, `MergeConflict` |
 | Limits | `LimitReading{account, window, used, resets_at, source, as_of}`, `LimitReached` |
 
-**Wants** (computed, never stored): `Workdir`, `Run{key, resume?, prompt?}`, `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}`, `Cleanup{what}`.
+**Wants** (computed, never stored): `Workdir`, `Run{key, resume?, prompt?}`, `Restore{to}`, `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}`, `Cleanup{what}`.
 
 **Commands:** `Open`, `Answer{ask, option?, text?, by}`, `Stop`, `Resume{prompt?}`, `HandOff`, `Report{outcome}`, `Spawn{spec}`, `Send{to, body}`, `TerminalStarted`, `TerminalExited`, `TerminalLost`, `Hook`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs.
 
