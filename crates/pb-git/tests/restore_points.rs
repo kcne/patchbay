@@ -382,7 +382,6 @@ fn diff_stat_lists_files_with_binary_as_none() {
 }
 
 #[test]
-#[ignore = "qa: a nested repo without commits (e.g. `cargo new` in a plain folder) makes every snapshot fail"]
 fn qa_snapshot_with_a_nested_repo_without_commits() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
@@ -434,7 +433,6 @@ fn qa_odd_file_names_round_trip() {
 }
 
 #[test]
-#[ignore = "qa: restore overwrites a large untracked file that was small in the target, losing it for good"]
 fn qa_restore_keeps_a_large_untracked_file_that_was_small_in_the_target() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
@@ -549,7 +547,6 @@ fn qa_child_snapshot() {
 }
 
 #[test]
-#[ignore = "qa: snapshot fails once a recorded untracked file grows past the size limit (`rm --cached` refuses)"]
 fn qa_snapshot_after_a_recorded_file_grows_past_the_limit() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
