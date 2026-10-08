@@ -59,19 +59,35 @@ impl Step {
 
     /// The step's run cap, when set on the step.
     pub fn max_runs(&self) -> Option<NonZeroU32> {
-        todo!()
+        match self {
+            Self::Agent(step) => step.max_runs,
+            Self::Shell(step) => step.max_runs,
+            Self::Route(step) => step.max_runs,
+            Self::Fanout(step) => step.max_runs,
+        }
     }
 
     /// The step's review, if it has one.
     pub fn review(&self) -> Option<&Review> {
-        todo!()
+        let review = match self {
+            Self::Agent(step) => &step.review,
+            Self::Shell(step) => &step.review,
+            Self::Route(step) => &step.review,
+            Self::Fanout(step) => &step.review,
+        };
+        review.as_ref()
     }
 
     /// True when a run of this step can end with `outcome`: its kind's
     /// outcomes, plus `changes` when it is reviewed.
     pub fn can_end_with(&self, outcome: &Outcome) -> bool {
-        let _ = outcome;
-        todo!()
+        let by_kind = match self.kind() {
+            StepKind::Agent | StepKind::Shell | StepKind::Fanout => {
+                matches!(outcome, Outcome::Success | Outcome::Fail)
+            }
+            StepKind::Route => matches!(outcome, Outcome::Custom(_)),
+        };
+        by_kind || (*outcome == Outcome::Changes && self.review().is_some())
     }
 }
 
@@ -310,19 +326,42 @@ struct JoinFile {
     on_conflict: Option<OnConflict>,
 }
 
+/// `rounds` when a review leaves it out (D46): 3.
+const DEFAULT_ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(2);
+
 impl TryFrom<ReviewFile> for Review {
     type Error = String;
 
     fn try_from(file: ReviewFile) -> Result<Self, Self::Error> {
-        let _ = file;
-        todo!()
+        let by = match (file.by, file.judge) {
+            (By::Human, None) => Reviewer::Human,
+            (By::Judge, Some(judge)) => Reviewer::Judge(judge),
+            (By::Judge, None) => return Err("`by = \"judge\"` needs a `judge` table".to_string()),
+            (By::Human, Some(_)) => {
+                return Err("a `judge` table goes with `by = \"judge\"` only".to_string());
+            }
+        };
+        Ok(Self {
+            by,
+            rounds: file.rounds.unwrap_or(DEFAULT_ROUNDS),
+            scope: file.scope.unwrap_or_default(),
+        })
     }
 }
 
 impl From<Review> for ReviewFile {
+    /// Defaults are left out, so writing a review back adds nothing to it.
     fn from(review: Review) -> Self {
-        let _ = review;
-        todo!()
+        let (by, judge) = match review.by {
+            Reviewer::Human => (By::Human, None),
+            Reviewer::Judge(judge) => (By::Judge, Some(judge)),
+        };
+        Self {
+            by,
+            judge,
+            rounds: (review.rounds != DEFAULT_ROUNDS).then_some(review.rounds),
+            scope: (review.scope != ReviewScope::default()).then_some(review.scope),
+        }
     }
 }
 
@@ -330,15 +369,71 @@ impl TryFrom<JoinFile> for Join {
     type Error = String;
 
     fn try_from(file: JoinFile) -> Result<Self, Self::Error> {
-        let _ = file;
-        todo!()
+        let JoinFile {
+            pick,
+            judge,
+            criteria,
+            merge,
+            on_conflict,
+        } = file;
+        match (pick, merge) {
+            (Some(_), Some(_)) | (None, None) => {
+                Err("a join is either `pick` or `merge`".to_string())
+            }
+            (Some(_), None) if on_conflict.is_some() => {
+                Err("`on_conflict` goes with `merge` only".to_string())
+            }
+            (Some(By::Human), None) if judge.is_some() || criteria.is_some() => {
+                Err("`judge` and `criteria` go with `pick = \"judge\"` only".to_string())
+            }
+            (Some(By::Human), None) => Ok(Self::Pick {
+                picker: Picker::Human,
+            }),
+            (Some(By::Judge), None) => {
+                let judge =
+                    judge.ok_or_else(|| "`pick = \"judge\"` needs a `judge` table".to_string())?;
+                Ok(Self::Pick {
+                    picker: Picker::Judge { judge, criteria },
+                })
+            }
+            (None, Some(_)) if judge.is_some() || criteria.is_some() => {
+                Err("`judge` and `criteria` go with `pick = \"judge\"` only".to_string())
+            }
+            (None, Some(by)) => Ok(Self::Merge { by, on_conflict }),
+        }
     }
 }
 
 impl From<Join> for JoinFile {
     fn from(join: Join) -> Self {
-        let _ = join;
-        todo!()
+        let empty = Self {
+            pick: None,
+            judge: None,
+            criteria: None,
+            merge: None,
+            on_conflict: None,
+        };
+        match join {
+            Join::Pick {
+                picker: Picker::Human,
+            } => Self {
+                pick: Some(By::Human),
+                ..empty
+            },
+            Join::Pick {
+                picker: Picker::Judge { judge, criteria },
+            } => Self {
+                pick: Some(By::Judge),
+                judge: Some(judge),
+                criteria,
+                ..empty
+            },
+            Join::Merge { by, on_conflict } => Self {
+                merge: Some(by),
+                on_conflict,
+                ..empty
+            },
+        }
     }
 }
 
