@@ -1977,3 +1977,122 @@ fn qa_patch_name_displays_as_given() {
         "rate-limit"
     );
 }
+
+// qa (#139): run caps and reviewed steps beyond the acceptance tests.
+
+/// `tc` loops on itself on fail with no cap of its own; the workflow allows
+/// one run per step. Edges by `EdgeId`: 0 tc→tc on fail, 1 tc→done.
+const ONE_RUN: &str = r#"
+name = "one-run"
+start = "tc"
+max_runs = 1
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "tc"
+to = "tc"
+on = "fail"
+
+[[edge]]
+from = "tc"
+to = "done"
+"#;
+
+#[test]
+fn qa_workflow_max_runs_caps_a_step_without_its_own() {
+    let history = ready(ONE_RUN, [ran("tc", 1, TerminalKind::Shell)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 1, Outcome::Fail),
+        PatchEvent::RunCapReached {
+            step: step("tc"),
+            at: at(3),
+        },
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "tc", 1, &run_cap_text("tc", 1)),
+    ]);
+}
+
+#[test]
+fn qa_run_cap_counts_the_entered_step_not_the_finishing_one() {
+    // tc has run three times (the default cap) but impl, which it enters on
+    // fail, has had one of its two runs: the edge is taken.
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 3, TerminalKind::Shell),
+        ],
+    );
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Fail));
+
+    when.then([
+        finished("tc", 3, Outcome::Fail),
+        taken(3, Outcome::Fail),
+        entered_at_3("impl", 2),
+        agent_requested_at_3("impl", 2),
+    ]);
+}
+
+#[test]
+fn qa_reviewed_step_reporting_changes_takes_its_changes_edge() {
+    // The decider leaves reviews to #142, but a reviewed step may end with
+    // changes, so the edge is routed like any other.
+    let history = ready(
+        FEATURE,
+        [
+            ran("impl", 1, TerminalKind::Agent),
+            routed("impl", 1, Outcome::Success, 1),
+            ran("tc", 1, TerminalKind::Shell),
+        ],
+    );
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Changes));
+
+    when.then([
+        finished("tc", 1, Outcome::Changes),
+        taken(4, Outcome::Changes),
+        entered_at_3("impl", 2),
+        agent_requested_at_3("impl", 2),
+    ]);
+}
+
+#[test]
+fn qa_reviewed_final_step_ending_with_changes_halts() {
+    let history = ready(REVIEWED, [ran("look", 1, TerminalKind::Agent)]);
+
+    let when = given::<Patch>(history).when(run_finished(Outcome::Changes));
+
+    when.then([
+        finished("look", 1, Outcome::Changes),
+        PatchEvent::PatchHalted { at: at(3) },
+        halted_ask(ask_id(), "look", 1, "no route for outcome changes"),
+    ]);
+}
+
+#[test]
+fn qa_run_cap_halt_replays_to_the_same_state() {
+    let history = ready(ONE_RUN, [ran("tc", 1, TerminalKind::Shell)]);
+    let state = replay(&history);
+
+    let events = Patch::decide(&state, &run_finished(Outcome::Fail)).unwrap();
+    let live = events.iter().fold(state, Patch::evolve);
+    let mut all = history.clone();
+    all.extend(events);
+
+    assert_eq!(replay(&all), live);
+    assert_eq!(live.status(), Some(PatchStatus::NeedsYou));
+}

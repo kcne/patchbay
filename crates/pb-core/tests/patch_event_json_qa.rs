@@ -818,3 +818,70 @@ fn workflow_with_no_steps_is_an_invalid_workflow() {
         "{error:?}"
     );
 }
+
+#[test]
+fn run_caps_reviews_and_joins_roundtrip_inside_patch_created() {
+    let text = r#"
+name = "Caps"
+start = "plan"
+max_runs = 5
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+max_runs = 2
+review = { by = "judge", judge = { harness = "codex", model = "gpt-5.3" }, rounds = 4, scope = "sweep" }
+
+[[step]]
+id = "takes"
+kind = "fanout"
+mode = "takes"
+lanes = [{ harness = "codex" }, { harness = "claude-code" }]
+join = { pick = "judge", judge = { harness = "codex" }, criteria = "Smallest diff" }
+review = { by = "human" }
+
+[[step]]
+id = "parts"
+kind = "fanout"
+mode = "parts"
+count = 2
+join = { merge = "git", on_conflict = "agent" }
+
+[[edge]]
+from = "plan"
+to = "takes"
+
+[[edge]]
+from = "plan"
+to = "plan"
+on = "changes"
+
+[[edge]]
+from = "takes"
+to = "parts"
+"#;
+    let event = patch_created_with(valid(text));
+
+    let json = event.to_json();
+
+    assert_eq!(read(json.clone()), event);
+    assert_eq!(read(json.clone()).to_json(), json);
+}
+
+#[test]
+fn pinned_workflow_edge_with_loop_cap_is_malformed() {
+    let mut json = patch_created_with(valid(FEATURE)).to_json();
+    let edges = workflow_of(&mut json)
+        .get_mut("edges")
+        .and_then(Value::as_array_mut)
+        .unwrap_or_else(|| panic!("the pinned workflow has no edges"));
+    let Some(Value::Object(edge)) = edges.first_mut() else {
+        panic!("first edge is not an object");
+    };
+    edge.insert("loop_cap".to_string(), json!(2));
+
+    let error = read_error(json);
+
+    assert_malformed(&error, Some("PatchCreated"), "loop_cap");
+}

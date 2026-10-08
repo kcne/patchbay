@@ -600,3 +600,169 @@ fn second_error_is_not_reported_before_first() {
 
     assert_eq!(shape_path(&parse_error(&text)), "nmae");
 }
+
+// ---- run caps, reviews and joins (#139, qa) ----
+
+#[test]
+fn unknown_review_key_reports_review_path() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nreview = { by = \"human\", bogus = 1 }",
+    ));
+
+    let path = shape_path(&error);
+    assert!(path.starts_with("step[0].review"), "{path}");
+    assert!(error.to_string().contains("bogus"), "{error}");
+}
+
+#[test]
+fn unknown_join_key_reports_join_path() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"fanout\"\nmode = \"takes\"\njoin = { pick = \"human\", bogus = 1 }",
+    ));
+
+    let path = shape_path(&error);
+    assert!(path.starts_with("step[0].join"), "{path}");
+    assert!(error.to_string().contains("bogus"), "{error}");
+}
+
+#[test]
+fn bad_review_values_report_their_paths() {
+    let reviews = [
+        "{ by = \"robot\" }",
+        "{ by = \"human\", scope = \"patch\" }",
+        "{ by = \"human\", rounds = -1 }",
+        "{ rounds = 2 }",
+    ];
+
+    for review in reviews {
+        let text = one_step(&format!(
+            "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"\nreview = {review}"
+        ));
+
+        let path = shape_path(&parse_error(&text));
+        assert!(path.starts_with("step[0].review"), "{review}: {path}");
+    }
+}
+
+#[test]
+fn max_runs_beyond_u32_or_not_a_number_reports_its_path() {
+    for value in ["4294967296", "\"3\"", "1.5"] {
+        let top = format!(
+            "name = \"QA\"\nstart = \"a\"\nmax_runs = {value}\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\n"
+        );
+        let step = one_step(&format!(
+            "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"\nmax_runs = {value}"
+        ));
+
+        assert_eq!(shape_path(&parse_error(&top)), "max_runs", "{value}");
+        assert_eq!(
+            shape_path(&parse_error(&step)),
+            "step[0].max_runs",
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn loop_cap_on_a_later_edge_names_that_edge() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"a\"\nto = \"a\"\non = \"fail\"\n\n[[edge]]\nfrom = \"a\"\nto = \"a\"\nloop_cap = 3\n";
+
+    let error = parse_error(text);
+
+    assert_eq!(shape_path(&error), "edge[1].loop_cap");
+    assert!(error.to_string().contains("max_runs"), "{error}");
+}
+
+#[test]
+fn max_runs_on_an_edge_is_unknown() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"a\"\nto = \"a\"\nmax_runs = 3\n";
+
+    assert!(shape_path(&parse_error(text)).starts_with("edge[0]"));
+}
+
+#[test]
+fn every_review_and_join_shape_roundtrips() {
+    let reviews = [
+        "{ by = \"human\" }",
+        "{ by = \"human\", rounds = 1 }",
+        "{ by = \"human\", rounds = 3, scope = \"run\" }",
+        "{ by = \"human\", scope = \"sweep\" }",
+        "{ by = \"judge\", judge = { harness = \"codex\", model = \"gpt-5.3\" }, rounds = 9 }",
+    ];
+    let joins = [
+        ("takes", "{ pick = \"human\" }"),
+        (
+            "takes",
+            "{ pick = \"judge\", judge = { harness = \"codex\" } }",
+        ),
+        (
+            "takes",
+            "{ pick = \"judge\", judge = { harness = \"codex\" }, criteria = \"Smallest\" }",
+        ),
+        ("parts", "{ merge = \"git\" }"),
+        ("parts", "{ merge = \"handoffs\", on_conflict = \"ask\" }"),
+    ];
+
+    for review in reviews {
+        let workflow = parse(&one_step(&format!(
+            "id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nmax_runs = 2\nreview = {review}"
+        )));
+        assert_eq!(roundtrip(&workflow), workflow, "{review}");
+        assert_eq!(
+            roundtrip(&workflow).fingerprint(),
+            workflow.fingerprint(),
+            "{review}"
+        );
+    }
+    for (mode, join) in joins {
+        let workflow = parse(&one_step(&format!(
+            "id = \"a\"\nkind = \"fanout\"\nmode = \"{mode}\"\njoin = {join}\nreview = {{ by = \"human\" }}"
+        )));
+        assert_eq!(roundtrip(&workflow), workflow, "{join}");
+    }
+}
+
+#[test]
+fn workflow_max_runs_roundtrips_and_stays_absent_when_unset() {
+    let with = parse(&format!(
+        "max_runs = 7\n{}",
+        one_step("id = \"a\"\nkind = \"shell\"\ncommand = \"true\"")
+    ));
+    let without = parse(&one_step(
+        "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"",
+    ));
+
+    assert_eq!(with.max_runs.map(std::num::NonZeroU32::get), Some(7));
+    assert_eq!(roundtrip(&with), with);
+    assert!(!to_toml(&without).contains("max_runs"));
+    assert_eq!(roundtrip(&without).max_runs, None);
+}
+
+#[test]
+fn explicit_run_scope_keeps_fingerprint() {
+    let step = "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"\nreview = { by = \"human\" }";
+    let bare = parse(&one_step(step));
+    let explicit = parse(&one_step(
+        &step.replace("{ by = \"human\" }", "{ by = \"human\", scope = \"run\" }"),
+    ));
+
+    assert_eq!(bare, explicit);
+    assert_eq!(bare.fingerprint(), explicit.fingerprint());
+}
+
+#[test]
+fn approve_and_discard_read_as_custom_outcomes() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"route\"\nharness = \"codex\"\n\n[[step]]\nid = \"b\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"a\"\nto = \"b\"\non = \"approve\"\n\n[[edge]]\nfrom = \"a\"\nto = \"b\"\non = \"discard\"\n";
+
+    let workflow = parse(text);
+
+    for (edge, name) in workflow.edges.iter().zip(["approve", "discard"]) {
+        assert_eq!(
+            edge.on,
+            Some(Outcome::Custom(
+                CustomOutcome::new(name).unwrap_or_else(|e| panic!("{e}"))
+            ))
+        );
+    }
+    assert!(workflow.validate().is_ok());
+}
