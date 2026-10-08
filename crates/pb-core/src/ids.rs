@@ -310,10 +310,53 @@ impl fmt::Display for RunKey {
 impl FromStr for RunKey {
     type Err = ParseError;
 
-    /// Parses a run key with the rules `Display` writes it with.
+    /// Parses a run key with the rules `Display` writes it with:
+    /// `s<sweep>`, then one `/<step>[.<lane>]#<n>` per level.
     fn from_str(key: &str) -> Result<Self, Self::Err> {
-        todo!("parse {key}")
+        let invalid = || ParseError::InvalidRunKey {
+            key: key.to_string(),
+        };
+        let mut parts = key.split('/');
+        let sweep = parts
+            .next()
+            .and_then(|sweep| sweep.strip_prefix('s'))
+            .and_then(positive)
+            .map(SweepNumber)
+            .ok_or_else(invalid)?;
+        let path = parts
+            .map(|segment| run_segment(segment).ok_or_else(invalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        if path.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self { sweep, path })
     }
+}
+
+/// Parses `<step>[.<lane>]#<n>`, as `RunSegment`'s `Display` writes it.
+/// Step ids are slugs, so the separators can't appear inside one.
+fn run_segment(segment: &str) -> Option<RunSegment> {
+    let (head, n) = segment.split_once('#')?;
+    let n = RunNumber(positive(n)?);
+    let (step, lane) = match head.split_once('.') {
+        Some((step, lane)) => (step, Some(LaneId(natural(lane)?))),
+        None => (head, None),
+    };
+    let step = StepId::new(step).ok()?;
+    Some(RunSegment { lane, step, n })
+}
+
+/// A number as `Display` writes one: decimal digits, no sign, no leading zero.
+fn natural(text: &str) -> Option<u32> {
+    let canonical = text.chars().all(|c| c.is_ascii_digit())
+        && !text.is_empty()
+        && (text == "0" || !text.starts_with('0'));
+    if canonical { text.parse().ok() } else { None }
+}
+
+/// A number from 1, as `Display` writes one.
+fn positive(text: &str) -> Option<NonZeroU32> {
+    natural(text).and_then(NonZeroU32::new)
 }
 
 /// A git commit id, in hex: a workdir's base or a restore point.
