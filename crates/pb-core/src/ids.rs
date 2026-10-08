@@ -146,7 +146,7 @@ impl RunNumber {
 
     /// The run a loop starts when it enters the step again.
     ///
-    /// Saturates at `u32::MAX`; a loop cap stops a patch long before that.
+    /// Saturates at `u32::MAX`; a run cap stops a patch long before that.
     pub fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
