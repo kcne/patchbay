@@ -56,6 +56,15 @@ pub enum GitError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// The shadow repo lacks objects the restore point needs, e.g. ones the user's repo
+    /// pruned after lending them through alternates. The workdir was left as it was.
+    #[error("restore point {commit} is incomplete: {missing}")]
+    RestorePointIncomplete {
+        /// The restore point's commit.
+        commit: String,
+        /// The missing objects, or what git printed.
+        missing: String,
+    },
     /// Any other git failure.
     #[error("`git {command}` failed: {stderr}")]
     Failed {
