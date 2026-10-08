@@ -824,3 +824,301 @@ fn missing_workdir_is_named() {
         "{result:?}"
     );
 }
+
+#[test]
+fn qa_restore_with_a_nested_repo_without_commits_keeps_it_and_restores_the_rest() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    fs::create_dir_all(workdir.join("app/src")).unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+    let b = shadow.snapshot().unwrap();
+
+    let replaced = shadow.restore(&a).unwrap();
+
+    assert_eq!(replaced, b);
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "hello\n"
+    );
+    assert_eq!(
+        fs::read_to_string(workdir.join("app/src/main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    shadow.restore(&b).unwrap();
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "changed\n"
+    );
+}
+
+#[test]
+fn qa_folder_recorded_then_turned_into_a_repo_without_commits() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::create_dir_all(workdir.join("app/src")).unwrap();
+    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/src/main.rs"), "fn main() { new() }\n").unwrap();
+
+    let b = shadow.snapshot().unwrap();
+    let recorded = shadow_git(
+        &shadow_dir,
+        &["show", &format!("{}:app/src/main.rs", b.tree)],
+    );
+    let replaced = shadow.restore(&a).unwrap();
+    let after_restore = fs::read_to_string(workdir.join("app/src/main.rs")).unwrap();
+    shadow.restore(&replaced).unwrap();
+
+    // Either left out (and kept through the restore) or recorded with its current
+    // content (and brought back by undoing the restore); never a stale copy.
+    match recorded {
+        Ok(content) => assert_eq!(content, "fn main() { new() }"),
+        Err(_) => assert_eq!(after_restore, "fn main() { new() }\n"),
+    }
+    assert_eq!(
+        fs::read_to_string(workdir.join("app/src/main.rs")).unwrap(),
+        "fn main() { new() }\n"
+    );
+    assert!(workdir.join("app/.git").is_dir());
+}
+
+#[test]
+fn qa_nested_repo_gets_its_first_commit_later() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::create_dir_all(workdir.join("app")).unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    git(&workdir.join("app"), &["add", "-A"]).unwrap();
+    git(&workdir.join("app"), &["commit", "-q", "-m", "first"]).unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+
+    let b = shadow.snapshot().unwrap();
+    shadow.restore(&a).unwrap();
+
+    assert_ne!(a, b);
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "hello\n"
+    );
+    assert_eq!(
+        fs::read_to_string(workdir.join("app/lib.rs")).unwrap(),
+        "x\n"
+    );
+}
+
+#[test]
+fn qa_nested_repo_with_a_broken_git_file_is_left_out() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::create_dir_all(workdir.join("app")).unwrap();
+    fs::write(workdir.join("app/.git"), "gitdir: /nowhere\n").unwrap();
+    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+
+    let result = shadow.snapshot();
+
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn qa_odd_named_files_grow_past_the_limit_and_survive_a_restore() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let names = ["*grow", ":(glob)x", "sp ace", "new\nline", "dir/[a]"];
+    fs::create_dir_all(workdir.join("dir")).unwrap();
+    for name in names {
+        fs::write(workdir.join(name), "small").unwrap();
+    }
+    // Neighbours a glob or prefix match would catch too.
+    fs::write(workdir.join("agrow"), "keep").unwrap();
+    fs::write(workdir.join("dir/a"), "keep").unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
+        .unwrap()
+        .with_size_limit(100);
+    let a = shadow.snapshot().unwrap();
+    let grown = vec![b'x'; 200];
+    for name in names {
+        fs::write(workdir.join(name), &grown).unwrap();
+    }
+    fs::write(workdir.join("agrow"), "changed").unwrap();
+    fs::write(workdir.join("dir/a"), "changed").unwrap();
+
+    let b = shadow.snapshot().unwrap();
+    shadow.restore(&a).unwrap();
+
+    assert_eq!(
+        tree_paths(&shadow_dir, &b).unwrap(),
+        vec!["README.md", "agrow", "dir/a", "src/main.rs"]
+    );
+    for name in names {
+        assert_eq!(fs::read(workdir.join(name)).unwrap(), grown, "{name:?}");
+    }
+    assert_eq!(fs::read_to_string(workdir.join("agrow")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(workdir.join("dir/a")).unwrap(), "keep");
+}
+
+#[test]
+fn qa_grown_file_shrinks_back_and_is_recorded_again() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("data.db"), "small").unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
+        .unwrap()
+        .with_size_limit(100);
+    let a = shadow.snapshot().unwrap();
+    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
+    shadow.snapshot().unwrap();
+    fs::write(workdir.join("data.db"), "again").unwrap();
+
+    let c = shadow.snapshot().unwrap();
+    shadow.restore(&a).unwrap();
+
+    assert!(
+        tree_paths(&shadow_dir, &c)
+            .unwrap()
+            .contains(&"data.db".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(workdir.join("data.db")).unwrap(),
+        "small"
+    );
+}
+
+#[test]
+fn qa_restore_leaves_no_index_behind_and_repeats() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("data.db"), "small").unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
+        .unwrap()
+        .with_size_limit(100);
+    let a = shadow.snapshot().unwrap();
+    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+
+    let b = shadow.restore(&a).unwrap();
+    shadow.restore(&b).unwrap();
+    shadow.restore(&a).unwrap();
+
+    assert!(!shadow_dir.join("restore-index").exists());
+    assert!(!shadow_dir.join("restore-index.lock").exists());
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "hello\n"
+    );
+}
+
+#[test]
+fn qa_restore_point_finds_the_point_a_restore_returned() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow_dir = root.join("shadow.git");
+    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    fs::write(workdir.join("README.md"), "unsnapshotted\n").unwrap();
+    let replaced = shadow.restore(&a).unwrap();
+    let reopened = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+
+    let found = reopened.restore_point(replaced.commit.as_str()).unwrap();
+    reopened.restore(&found).unwrap();
+
+    assert_eq!(found, replaced);
+    assert_eq!(
+        fs::read_to_string(workdir.join("README.md")).unwrap(),
+        "unsnapshotted\n"
+    );
+}
+
+#[test]
+fn qa_restore_point_rejects_abbreviated_empty_and_user_repo_commits() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let shadow = ShadowRepo::init(
+        &root.join("shadow.git"),
+        &wt,
+        Some(&repo.join(".git/objects")),
+    )
+    .unwrap();
+    let a = shadow.snapshot().unwrap();
+    let user_head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+
+    for commit in [
+        &a.commit.as_str()[..7],
+        "",
+        user_head.as_str(),
+        "HEAD",
+        "refs/restore/1",
+    ] {
+        let result = shadow.restore_point(commit);
+        assert!(
+            matches!(&result, Err(GitError::UnknownRestorePoint { commit: c }) if c == commit),
+            "{commit:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn qa_restore_point_on_a_new_shadow_is_unknown() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+
+    let result = shadow.restore_point(&"a".repeat(40));
+
+    assert!(
+        matches!(&result, Err(GitError::UnknownRestorePoint { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn qa_workdir_removed_between_snapshot_and_restore_is_named() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    fs::remove_dir_all(&workdir).unwrap();
+
+    let result = shadow.restore(&a);
+
+    assert!(
+        matches!(&result, Err(GitError::WorkdirMissing { path }) if *path == workdir),
+        "{result:?}"
+    );
+    assert!(!workdir.exists());
+}
+
+#[test]
+fn qa_restore_where_the_target_has_a_file_at_a_left_out_repos_path() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("app"), "a file\n").unwrap();
+    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
+    let a = shadow.snapshot().unwrap();
+    fs::remove_file(workdir.join("app")).unwrap();
+    fs::create_dir_all(workdir.join("app")).unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/main.rs"), "fn main() {}\n").unwrap();
+
+    let result = shadow.restore(&a);
+
+    // Restoring may fail, but never deletes the left-out repo's files.
+    assert_eq!(
+        fs::read_to_string(workdir.join("app/main.rs")).unwrap(),
+        "fn main() {}\n",
+        "{result:?}"
+    );
+}
