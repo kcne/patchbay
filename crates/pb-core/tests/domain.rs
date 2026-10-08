@@ -5,7 +5,8 @@ use std::str::FromStr;
 
 use pb_core::{
     AcpName, AskId, AskKind, Autonomy, CustomOutcome, EdgeId, HarnessId, LaneId, Outcome, PatchId,
-    PatchStatus, RepoId, RunNumber, StepId, StepKind, TerminalId, WorkflowId,
+    PatchStatus, RepoId, RunNumber, StepId, StepKind, TerminalId, Workflow, WorkflowError,
+    WorkflowId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -149,4 +150,24 @@ fn run_number_starts_at_one() {
     assert_eq!(first.get(), 1);
     assert_eq!(first.next().get(), 2);
     assert!(RunNumber::new(0).is_err());
+}
+
+#[test]
+fn step_id_must_be_a_slug() {
+    let rejected = ["", "Plan", "a/b", "fix#2", "v1.2", "fix it"];
+    let accepted = ["impl", "code-review", "step_2"];
+    let file = "name = \"Bad\"\nstart = \"plan\"\n\n[[step]]\nid = \"Plan\"\nkind = \"shell\"\ncommand = \"true\"\n";
+
+    let parsed = Workflow::from_toml(WorkflowId::new("bad").unwrap(), file);
+
+    for id in rejected {
+        assert!(StepId::new(id).is_err(), "`{id}` was accepted");
+    }
+    for id in accepted {
+        assert!(StepId::new(id).is_ok(), "`{id}` was rejected");
+    }
+    match parsed {
+        Err(WorkflowError::Shape { path, .. }) => assert_eq!(path, "step[0].id"),
+        other => panic!("expected a shape error at `step[0].id`, got {other:?}"),
+    }
 }
