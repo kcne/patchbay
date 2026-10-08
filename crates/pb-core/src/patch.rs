@@ -16,8 +16,11 @@ use crate::{
     WorkflowFingerprint,
 };
 
+mod json;
 #[cfg(test)]
 mod tests;
+
+pub use json::EventReadError;
 
 /// The Patch aggregate (D11): carries one brief through its sweeps.
 pub struct Patch;

@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::str::FromStr;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -288,6 +289,15 @@ impl fmt::Display for RunKey {
     }
 }
 
+impl FromStr for RunKey {
+    type Err = ParseError;
+
+    /// Parses a run key with the rules `Display` writes it with.
+    fn from_str(key: &str) -> Result<Self, Self::Err> {
+        todo!("parse {key}")
+    }
+}
+
 /// A git commit id, in hex: a workdir's base or a restore point.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommitSha(String);
@@ -332,5 +342,44 @@ mod tests {
         let shown = [graph_run.to_string(), lane_run.to_string()];
 
         assert_eq!(shown, ["s1/impl#2", "s1/research#1/reader.2#1"]);
+    }
+
+    #[test]
+    fn run_keys_parse_back_from_their_paths() {
+        for key in [
+            "s1/impl#2",
+            "s1/research#1/reader.2#1",
+            "s12/code-review#10",
+        ] {
+            let parsed: RunKey = key.parse().unwrap();
+
+            assert_eq!(parsed.to_string(), key);
+        }
+    }
+
+    #[test]
+    fn run_key_parse_rejects_malformed_keys() {
+        let malformed = [
+            "",
+            "impl#2",
+            "1/impl#2",
+            "s0/impl#2",
+            "sx/impl#2",
+            "s1",
+            "s1/",
+            "s1//impl#2",
+            "s1/impl#2/",
+            "s1/impl",
+            "s1/impl#0",
+            "s1/impl#x",
+            "s1/#1",
+            "s1/reader.x#1",
+            "s1/reader.#1",
+            "s1/Impl#1",
+        ];
+
+        for key in malformed {
+            assert!(key.parse::<RunKey>().is_err(), "`{key}` parsed");
+        }
     }
 }

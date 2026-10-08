@@ -20,8 +20,8 @@ pub use ids::{
     SweepNumber, TerminalId, WorkflowId,
 };
 pub use patch::{
-    AnswerOption, Branch, Brief, Driver, Origin, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchName, PatchState, PatchWant, Resume, SpawnedBy, Why, WorkdirSpec,
+    AnswerOption, Branch, Brief, Driver, EventReadError, Origin, Patch, PatchCommand, PatchError,
+    PatchEvent, PatchName, PatchState, PatchWant, Resume, SpawnedBy, Why, WorkdirSpec,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
