@@ -97,3 +97,20 @@ fn qa_fake_restore_points_mirror_the_real_sequences() {
     assert_ne!(after.commit, a.commit);
     assert_eq!(points.snapshot().unwrap(), after);
 }
+
+#[test]
+fn fake_restore_point_from_its_commit() {
+    let points = FakeRestorePoints::new();
+    let a = points.snapshot().unwrap();
+    points.change_workdir();
+    points.snapshot().unwrap();
+
+    let found = points.restore_point(a.commit.as_str()).unwrap();
+    let unknown = points.restore_point(&"f".repeat(40));
+
+    assert_eq!(found, a);
+    assert!(
+        matches!(&unknown, Err(GitError::UnknownRestorePoint { .. })),
+        "{unknown:?}"
+    );
+}

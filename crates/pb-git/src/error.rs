@@ -73,6 +73,18 @@ pub enum GitError {
         /// The missing objects, or what git printed.
         missing: String,
     },
+    /// The shadow repo has no restore point with this commit.
+    #[error("no restore point {commit}")]
+    UnknownRestorePoint {
+        /// The commit asked for.
+        commit: String,
+    },
+    /// The workdir isn't there any more, e.g. deleted or on an unmounted volume.
+    #[error("workdir `{}` is missing", path.display())]
+    WorkdirMissing {
+        /// The workdir.
+        path: PathBuf,
+    },
     /// Any other git failure.
     #[error("`git {command}` failed: {stderr}")]
     Failed {
