@@ -370,8 +370,8 @@ fn seq_counts_every_spawn_across_loops() {
     assert_eq!(seqs, [1, 2, 3]);
 }
 
-/// plan → takes (fan-out). The fan-out isn't the start step, so `Open` lets
-/// the patch in; plan's run then ends into a step patches can't enter yet.
+/// plan → takes (fan-out). The fan-out isn't the start step, but a patch
+/// can't enter it yet, so the workflow can't be carried to its end.
 const PLAN_THEN_FANOUT: &str = r#"
 name = "plan-then-fanout"
 start = "plan"
@@ -398,32 +398,12 @@ to = "takes"
 "#;
 
 #[test]
-fn run_ending_into_a_fanout_step_is_still_recorded_done() {
-    let (state, _) = drive(&[
-        open(PLAN_THEN_FANOUT),
-        workdir_ready(),
-        started(key("plan", 1), 1),
-    ]);
+fn open_rejects_workflow_with_a_later_fanout_step() {
+    // Rejected at Open, before a workdir is made or a run spends anything,
+    // rather than when plan's run ends into a step it can't enter.
+    let result = Patch::decide(&Patch::initial(), &open(PLAN_THEN_FANOUT));
 
-    let result = Patch::decide(&state, &exited(key("plan", 1), 1, Outcome::Success, 1));
-
-    // The terminal did exit: the decider must record it, and leave the patch
-    // wanting something other than a terminal for the finished run (D11, D43).
-    let events = ok(result);
-    assert!(
-        matches!(events.first(), Some(PatchEvent::RunDone { key: done, .. }) if *done == key("plan", 1)),
-        "{events:?}"
-    );
-    assert!(spawned_keys(&events).is_empty(), "{events:?}");
-    let after = events.iter().fold(state, Patch::evolve);
-    let wants = Patch::wants(&after);
-    assert!(!wants.is_empty());
-    assert!(
-        !wants
-            .iter()
-            .any(|want| matches!(want, PatchWant::Run { key: k, .. } if *k == key("plan", 1))),
-        "{wants:?}"
-    );
+    assert_eq!(result, Err(PatchError::UnsupportedStep(StepKind::Fanout)));
 }
 
 // Replay over generated workflows: the log folded from scratch equals the
