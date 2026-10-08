@@ -1,10 +1,36 @@
-//! Patch events as stored JSON (D8, D25): `{"type", "v", ...fields}`.
+//! Patch events as stored JSON (D8, D25): `{"type", "v", ...fields}`, one
+//! object per line of a patch's log.
 
-use serde_json::Value;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::PatchEvent;
-use crate::{Diagnostic, WorkflowFingerprint};
+use super::{AnswerOption, Branch, Brief, Driver, Origin, PatchEvent, SpawnedBy, Why, WorkdirSpec};
+use crate::{
+    AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, Outcome, ParseError, PatchId, RunKey,
+    SweepNumber, TerminalId, ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint,
+};
+
+/// The `v` every patch event is written with and the only one read (D25);
+/// older ones go through pb-store's upcasters first.
+const VERSION: u64 = 1;
+
+/// Every patch event `type`, so an unknown one is told apart from a
+/// malformed known one before `v` is checked.
+const TYPES: [&str; 8] = [
+    "PatchOpened",
+    "SweepStarted",
+    "WorkdirReady",
+    "RunSpawned",
+    "TerminalStarted",
+    "RunDone",
+    "EdgeTaken",
+    "AskOpened",
+];
 
 /// Why a stored patch event couldn't be read.
 #[non_exhaustive]
@@ -17,7 +43,7 @@ pub enum EventReadError {
     #[error("`{event_type}` has no reader for v{v}")]
     UnsupportedVersion { event_type: String, v: u64 },
     /// SweepStarted's workflow no longer validates.
-    #[error("the sweep's workflow doesn't validate")]
+    #[error("the sweep's workflow doesn't validate: {}", messages(.0))]
     InvalidWorkflow(Vec<Diagnostic>),
     /// SweepStarted's stored fingerprint isn't its workflow's.
     #[error("stored workflow fingerprint {stored} isn't the workflow's {computed}")]
@@ -25,7 +51,8 @@ pub enum EventReadError {
         stored: WorkflowFingerprint,
         computed: WorkflowFingerprint,
     },
-    /// Not an object, `type` or `v` missing, or a field of the wrong shape.
+    /// Not an object, `type` or `v` missing, an unknown field, or a field of
+    /// the wrong shape; `message` leads with the field's path.
     #[error("malformed {}: {message}", event_type.as_deref().unwrap_or("patch event"))]
     Malformed {
         event_type: Option<String>,
@@ -36,12 +63,507 @@ pub enum EventReadError {
 impl PatchEvent {
     /// The stored JSON: `type`, `v`, then the event's fields; times as RFC 3339.
     pub fn to_json(&self) -> Value {
-        todo!()
+        // Ids, names, numbers, timestamps and UTF-8 paths all serialize, so
+        // this only fails on a path that isn't UTF-8; pb-core doesn't panic.
+        let json = serde_json::to_value(StoredEvent::from(self)).unwrap_or(Value::Null);
+        // Serde writes `{ <type>: fields }`; stored events are flat.
+        let Value::Object(tagged) = json else {
+            return Value::Null;
+        };
+        let Some((event_type, Value::Object(mut fields))) = tagged.into_iter().next() else {
+            return Value::Null;
+        };
+        fields.insert("type".to_string(), Value::from(event_type));
+        fields.insert("v".to_string(), Value::from(VERSION));
+        Value::Object(fields)
     }
 
     /// Reads a stored event (`v` must be 1); re-validates SweepStarted's
-    /// workflow and fingerprint.
+    /// workflow and checks its fingerprint.
     pub fn from_json(value: Value) -> Result<Self, EventReadError> {
-        todo!("{value}")
+        let Value::Object(mut fields) = value else {
+            return Err(malformed(None, "a patch event is a JSON object"));
+        };
+        let event_type = read_type(&fields)?;
+        match fields.remove("v").as_ref().and_then(Value::as_u64) {
+            Some(VERSION) => {}
+            Some(v) => return Err(EventReadError::UnsupportedVersion { event_type, v }),
+            None => {
+                return Err(malformed(
+                    Some(event_type),
+                    "`v` is missing or not a number",
+                ));
+            }
+        }
+        fields.remove("type");
+        // Externally tagged, so serde reads the fields without buffering them
+        // and an error keeps the path of the field it is about.
+        let mut tagged = Map::new();
+        tagged.insert(event_type.clone(), Value::Object(fields));
+        let stored: StoredEvent = serde_path_to_error::deserialize(Value::Object(tagged))
+            .map_err(|error| malformed(Some(event_type.clone()), &located(&event_type, &error)))?;
+        stored.into_event()
     }
+}
+
+/// The event's `type`, if it is one Patchbay knows.
+fn read_type(fields: &Map<String, Value>) -> Result<String, EventReadError> {
+    let Some(Value::String(event_type)) = fields.get("type") else {
+        return Err(malformed(None, "`type` is missing or not a string"));
+    };
+    if !TYPES.contains(&event_type.as_str()) {
+        return Err(EventReadError::UnknownType(event_type.clone()));
+    }
+    Ok(event_type.clone())
+}
+
+/// The diagnostics' messages, joined for one line.
+fn messages(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn malformed(event_type: Option<String>, message: &str) -> EventReadError {
+    EventReadError::Malformed {
+        event_type,
+        message: message.to_string(),
+    }
+}
+
+/// A serde error led by the path of the field it is about, without the
+/// event's `type` that leads every path.
+fn located(event_type: &str, error: &serde_path_to_error::Error<serde_json::Error>) -> String {
+    let path = error.path().to_string();
+    match path
+        .strip_prefix(event_type)
+        .and_then(|p| p.strip_prefix('.'))
+    {
+        Some(field) => format!("`{field}`: {}", error.inner()),
+        None => error.inner().to_string(),
+    }
+}
+
+/// v1 of every patch event as stored; `PatchEvent` itself has no serde so
+/// its shape can change without touching stored events.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum StoredEvent {
+    PatchOpened {
+        patch: PatchId,
+        brief: Brief,
+        workdir: StoredWorkdir,
+        branch: Branch,
+        autonomy: Autonomy,
+        at: Timestamp,
+    },
+    SweepStarted {
+        sweep: NonZeroU32,
+        driver: StoredDriver,
+        /// The `Workflow` in full, re-validated on read.
+        workflow: Value,
+        workflow_fingerprint: WorkflowFingerprint,
+        origin: StoredOrigin,
+        at: Timestamp,
+    },
+    WorkdirReady {
+        path: PathBuf,
+        branch: Branch,
+        base: Option<String>,
+        at: Timestamp,
+    },
+    RunSpawned {
+        key: StoredKey,
+        parent: Option<StoredKey>,
+        by: StoredSpawnedBy,
+        seq: u32,
+        at: Timestamp,
+    },
+    TerminalStarted {
+        key: StoredKey,
+        terminal: TerminalId,
+        restore_point: Option<String>,
+        at: Timestamp,
+    },
+    RunDone {
+        key: StoredKey,
+        outcome: Option<Outcome>,
+        restore_point: Option<String>,
+        at: Timestamp,
+    },
+    EdgeTaken {
+        from: StoredKey,
+        edge: EdgeId,
+        outcome: Outcome,
+        at: Timestamp,
+    },
+    AskOpened {
+        ask: AskId,
+        kind: AskKind,
+        key: Option<StoredKey>,
+        why: Option<StoredWhy>,
+        options: Vec<StoredAnswerOption>,
+        suggested: Option<StoredAnswerOption>,
+        text: String,
+        at: Timestamp,
+    },
+}
+
+/// A run key as its path string, `s1/research#1/reader.2#1`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct StoredKey(RunKey);
+
+impl TryFrom<String> for StoredKey {
+    type Error = ParseError;
+
+    fn try_from(key: String) -> Result<Self, Self::Error> {
+        key.parse().map(Self)
+    }
+}
+
+impl From<StoredKey> for String {
+    fn from(key: StoredKey) -> Self {
+        key.0.to_string()
+    }
+}
+
+// The enum fields are objects tagged by `kind`, so a variant can gain fields
+// later without a new `v`.
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredWorkdir {
+    Worktree {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredDriver {
+    Graph {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredOrigin {
+    Brief {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredSpawnedBy {
+    Graph {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredWhy {
+    Ended { outcome: Outcome },
+    Cap {},
+}
+
+/// No answer option has a shape yet (#141), so only `[]` and `null` read.
+#[derive(Serialize, Deserialize)]
+enum StoredAnswerOption {}
+
+fn stored_key(key: &RunKey) -> StoredKey {
+    StoredKey(key.clone())
+}
+
+fn stored_sha(sha: &Option<CommitSha>) -> Option<String> {
+    sha.as_ref().map(|sha| sha.as_str().to_string())
+}
+
+fn commit_sha(sha: Option<String>) -> Option<CommitSha> {
+    sha.map(CommitSha::new)
+}
+
+fn stored_option(option: &AnswerOption) -> StoredAnswerOption {
+    match *option {}
+}
+
+fn answer_option(option: StoredAnswerOption) -> AnswerOption {
+    match option {}
+}
+
+impl From<&PatchEvent> for StoredEvent {
+    fn from(event: &PatchEvent) -> Self {
+        match event {
+            PatchEvent::PatchOpened {
+                patch,
+                brief,
+                workdir,
+                branch,
+                autonomy,
+                at,
+            } => Self::PatchOpened {
+                patch: *patch,
+                brief: brief.clone(),
+                workdir: match workdir {
+                    WorkdirSpec::Worktree => StoredWorkdir::Worktree {},
+                },
+                branch: branch.clone(),
+                autonomy: *autonomy,
+                at: *at,
+            },
+            PatchEvent::SweepStarted {
+                sweep,
+                driver,
+                workflow,
+                workflow_fingerprint,
+                origin,
+                at,
+            } => Self::SweepStarted {
+                sweep: sweep.as_non_zero(),
+                driver: match driver {
+                    Driver::Graph => StoredDriver::Graph {},
+                },
+                workflow: workflow.workflow().to_json(),
+                workflow_fingerprint: workflow_fingerprint.clone(),
+                origin: match origin {
+                    Origin::Brief => StoredOrigin::Brief {},
+                },
+                at: *at,
+            },
+            PatchEvent::WorkdirReady {
+                path,
+                branch,
+                base,
+                at,
+            } => Self::WorkdirReady {
+                path: path.clone(),
+                branch: branch.clone(),
+                base: stored_sha(base),
+                at: *at,
+            },
+            PatchEvent::RunSpawned {
+                key,
+                parent,
+                by,
+                seq,
+                at,
+            } => Self::RunSpawned {
+                key: stored_key(key),
+                parent: parent.as_ref().map(stored_key),
+                by: match by {
+                    SpawnedBy::Graph => StoredSpawnedBy::Graph {},
+                },
+                seq: *seq,
+                at: *at,
+            },
+            PatchEvent::TerminalStarted {
+                key,
+                terminal,
+                restore_point,
+                at,
+            } => Self::TerminalStarted {
+                key: stored_key(key),
+                terminal: *terminal,
+                restore_point: stored_sha(restore_point),
+                at: *at,
+            },
+            PatchEvent::RunDone {
+                key,
+                outcome,
+                restore_point,
+                at,
+            } => Self::RunDone {
+                key: stored_key(key),
+                outcome: outcome.clone(),
+                restore_point: stored_sha(restore_point),
+                at: *at,
+            },
+            PatchEvent::EdgeTaken {
+                from,
+                edge,
+                outcome,
+                at,
+            } => Self::EdgeTaken {
+                from: stored_key(from),
+                edge: *edge,
+                outcome: outcome.clone(),
+                at: *at,
+            },
+            PatchEvent::AskOpened {
+                ask,
+                kind,
+                key,
+                why,
+                options,
+                suggested,
+                text,
+                at,
+            } => Self::AskOpened {
+                ask: *ask,
+                kind: *kind,
+                key: key.as_ref().map(stored_key),
+                why: why.as_ref().map(|why| match why {
+                    Why::Ended(outcome) => StoredWhy::Ended {
+                        outcome: outcome.clone(),
+                    },
+                    Why::Cap => StoredWhy::Cap {},
+                }),
+                options: options.iter().map(stored_option).collect(),
+                suggested: suggested.as_ref().map(stored_option),
+                text: text.clone(),
+                at: *at,
+            },
+        }
+    }
+}
+
+impl StoredEvent {
+    /// The event, with SweepStarted's workflow read and checked.
+    fn into_event(self) -> Result<PatchEvent, EventReadError> {
+        let event = match self {
+            Self::PatchOpened {
+                patch,
+                brief,
+                workdir,
+                branch,
+                autonomy,
+                at,
+            } => PatchEvent::PatchOpened {
+                patch,
+                brief,
+                workdir: match workdir {
+                    StoredWorkdir::Worktree {} => WorkdirSpec::Worktree,
+                },
+                branch,
+                autonomy,
+                at,
+            },
+            Self::SweepStarted {
+                sweep,
+                driver,
+                workflow,
+                workflow_fingerprint,
+                origin,
+                at,
+            } => PatchEvent::SweepStarted {
+                sweep: SweepNumber::new(sweep),
+                driver: match driver {
+                    StoredDriver::Graph {} => Driver::Graph,
+                },
+                workflow: Box::new(read_workflow(workflow, &workflow_fingerprint)?),
+                workflow_fingerprint,
+                origin: match origin {
+                    StoredOrigin::Brief {} => Origin::Brief,
+                },
+                at,
+            },
+            Self::WorkdirReady {
+                path,
+                branch,
+                base,
+                at,
+            } => PatchEvent::WorkdirReady {
+                path,
+                branch,
+                base: commit_sha(base),
+                at,
+            },
+            Self::RunSpawned {
+                key,
+                parent,
+                by,
+                seq,
+                at,
+            } => PatchEvent::RunSpawned {
+                key: key.0,
+                parent: parent.map(|parent| parent.0),
+                by: match by {
+                    StoredSpawnedBy::Graph {} => SpawnedBy::Graph,
+                },
+                seq,
+                at,
+            },
+            Self::TerminalStarted {
+                key,
+                terminal,
+                restore_point,
+                at,
+            } => PatchEvent::TerminalStarted {
+                key: key.0,
+                terminal,
+                restore_point: commit_sha(restore_point),
+                at,
+            },
+            Self::RunDone {
+                key,
+                outcome,
+                restore_point,
+                at,
+            } => PatchEvent::RunDone {
+                key: key.0,
+                outcome,
+                restore_point: commit_sha(restore_point),
+                at,
+            },
+            Self::EdgeTaken {
+                from,
+                edge,
+                outcome,
+                at,
+            } => PatchEvent::EdgeTaken {
+                from: from.0,
+                edge,
+                outcome,
+                at,
+            },
+            Self::AskOpened {
+                ask,
+                kind,
+                key,
+                why,
+                options,
+                suggested,
+                text,
+                at,
+            } => PatchEvent::AskOpened {
+                ask,
+                kind,
+                key: key.map(|key| key.0),
+                why: why.map(|why| match why {
+                    StoredWhy::Ended { outcome } => Why::Ended(outcome),
+                    StoredWhy::Cap {} => Why::Cap,
+                }),
+                options: options.into_iter().map(answer_option).collect(),
+                suggested: suggested.map(answer_option),
+                text,
+                at,
+            },
+        };
+        Ok(event)
+    }
+}
+
+/// Reads SweepStarted's stored workflow; it must still validate and still
+/// have the fingerprint stored beside it.
+fn read_workflow(
+    workflow: Value,
+    stored: &WorkflowFingerprint,
+) -> Result<ValidWorkflow, EventReadError> {
+    let workflow = Workflow::from_json(workflow).map_err(|error| {
+        let message = match error {
+            WorkflowError::Shape { path, message } if !path.is_empty() => {
+                format!("`workflow.{path}`: {message}")
+            }
+            other => format!("`workflow`: {other}"),
+        };
+        malformed(Some("SweepStarted".to_string()), &message)
+    })?;
+    let workflow = workflow
+        .validate()
+        .map_err(EventReadError::InvalidWorkflow)?;
+    let computed = workflow.workflow().fingerprint();
+    if &computed != stored {
+        return Err(EventReadError::FingerprintMismatch {
+            stored: stored.clone(),
+            computed,
+        });
+    }
+    Ok(workflow)
 }

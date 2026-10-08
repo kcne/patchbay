@@ -239,6 +239,16 @@ impl SweepNumber {
     /// A patch's first sweep, started from its brief.
     pub const FIRST: Self = Self(NonZeroU32::MIN);
 
+    /// Sweep `n`, as a stored event names it.
+    pub(crate) fn new(n: NonZeroU32) -> Self {
+        Self(n)
+    }
+
+    /// The sweep number, as a stored event names it.
+    pub(crate) fn as_non_zero(self) -> NonZeroU32 {
+        self.0
+    }
+
     /// The sweep number as a plain integer.
     pub fn get(self) -> u32 {
         self.0.get()
