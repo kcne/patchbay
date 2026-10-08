@@ -214,7 +214,7 @@ fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
                 edge.from
             )
         } else {
-            format!("a {} step never ends with `{on}`", from.kind())
+            format!("{} step never ends with `{on}`", from.kind().with_article())
         };
         errors.push(Diagnostic::error(
             DiagnosticId::OutcomeNotForKind,

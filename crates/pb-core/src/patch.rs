@@ -278,7 +278,7 @@ pub enum PatchError {
     #[error("the patch has no open review ask `{0}`")]
     UnknownAsk(AskId),
     /// A step of this kind can't end with this outcome.
-    #[error("a {kind} step can't end with `{outcome}`")]
+    #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
     /// The patch halted; it takes no more runs until a person answers.
     #[error("the patch has halted")]
