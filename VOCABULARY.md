@@ -138,7 +138,7 @@ Code: `AskKind::Next`, `Why`, `AnswerOption`. _Avoid:_ checkpoint, gate, halt.
 
 **Resume / Retry / Set outcome / Follow up / Close**
 The five answers to a decision point. **Resume** continues the same run in a new terminal, with an optional prompt. **Retry** spawns a new run of the step, with an optional note, optionally restoring the workdir first. **Set outcome** routes as if the run had ended that way. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
-Code: `Answer::{Resume, Retry, SetOutcome, FollowUp, Close}`. _Avoid:_ instruct and sweep as answers, continue, cancel, remove.
+Code: `Answer::{Resume, Retry, SetOutcome, FollowUp, Close}`; `Resume` is also how a run's next terminal continues it, the `resume` field of a run want. _Avoid:_ instruct and sweep as answers, continue, cancel, remove.
 
 **Instruct**
 The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
