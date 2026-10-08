@@ -10,6 +10,12 @@ pub enum ParseError {
         /// Which id: `step` or `workflow`.
         kind: &'static str,
     },
+    /// A step id holds only lowercase letters, digits, `-` and `_`.
+    #[error("invalid step id `{id}`: use lowercase letters, digits, `-` and `_`")]
+    InvalidStepId {
+        /// The text that was given.
+        id: String,
+    },
     /// Run numbers start at 1.
     #[error("run number must be at least 1")]
     ZeroRunNumber,
