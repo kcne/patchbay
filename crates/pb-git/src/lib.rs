@@ -2,6 +2,8 @@
 //!
 //! [`Git`] is the port; [`GitCli`] runs the `git` binary on PATH, and `FakeGit`
 //! (feature `fake`) records calls in memory for other crates' tests (D21).
+//! [`RestorePoints`] is the port for one patch's restore points (D40); [`ShadowRepo`]
+//! keeps them in the patch's shadow repo, and `FakeRestorePoints` records calls.
 
 mod cli;
 mod error;
