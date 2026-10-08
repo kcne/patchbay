@@ -265,7 +265,12 @@ impl ShadowRepo {
             self.forget(None, &left_out)?;
         }
         self.shadow_git(
-            &["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &[
+                "add",
+                "--all",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
             &pathspecs(b".\0", &left_out, ":(exclude,literal)"),
         )?;
         let tree = TreeSha::new(self.shadow_line(&["write-tree"])?);
