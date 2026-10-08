@@ -578,3 +578,29 @@ fn read_workflow(
     }
     Ok(workflow)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A `StoredEvent` variant missing from `TYPES` would read as
+    /// `UnknownType`; serde's "expected one of" lists the variants.
+    #[test]
+    fn types_lists_every_stored_event() {
+        let error = match serde_json::from_value::<StoredEvent>(json!({"NoSuchEvent": {}})) {
+            Ok(_) => panic!("read a variant that doesn't exist"),
+            Err(error) => error.to_string(),
+        };
+        let Some((_, expected)) = error.split_once("expected one of ") else {
+            panic!("serde didn't list the variants: {error}");
+        };
+        let variants: Vec<&str> = expected
+            .split(", ")
+            .map(|variant| variant.trim_matches('`'))
+            .collect();
+
+        assert_eq!(variants, TYPES);
+    }
+}
