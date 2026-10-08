@@ -423,7 +423,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 **Restore points (D40)**
 
 - Each patch has a shadow repo, `<data>/patches/<id>/shadow.git`, whose work tree is the workdir. Its `objects/info/alternates` points at the user's repo when there is one, so objects aren't stored twice.
-- A restore point is `add -A`, `write-tree`, `commit-tree` in the shadow repo, leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit. Identical trees give identical commits. The user's branch, index and refs are never touched.
+- A restore point is `add -A`, `write-tree`, `commit-tree` in the shadow repo, leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit. A tree identical to the latest restore point's reuses that point; nested repos are recorded as gitlinks, or left out while they have no commit. The user's branch, index and refs are never touched.
 - Taken when a run's first terminal starts and when the run stops or is done; the daemon sends it with the result command. Retry with `from_start` restores the workdir to where its step last started. Close with `delete` moves the shadow repo to the trash for 7 days.
 
 **Services (D42)**
