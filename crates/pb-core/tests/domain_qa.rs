@@ -58,12 +58,10 @@ fn every_step_kind_displays_its_wire_name() {
 #[test]
 fn every_patch_status_displays_its_wire_name() {
     let statuses = [
-        (PatchStatus::Queued, "queued"),
         (PatchStatus::Running, "running"),
         (PatchStatus::NeedsYou, "needs-you"),
-        (PatchStatus::Paused, "paused"),
-        (PatchStatus::Failed, "failed"),
-        (PatchStatus::Done, "done"),
+        (PatchStatus::Waiting, "waiting"),
+        (PatchStatus::Closed, "closed"),
     ];
 
     for (status, name) in statuses {
@@ -79,7 +77,7 @@ fn every_ask_kind_displays_its_wire_name() {
         (AskKind::Question, "question"),
         (AskKind::Review, "review"),
         (AskKind::Pick, "pick"),
-        (AskKind::Halted, "halted"),
+        (AskKind::Next, "next"),
         (AskKind::Overlap, "overlap"),
         (AskKind::Limit, "limit"),
         (AskKind::Idle, "idle"),
@@ -113,7 +111,7 @@ fn enums_reject_other_spellings_of_their_wire_names() {
     assert!(serde_json::from_value::<PatchStatus>(json!("needsyou")).is_err());
     assert!(serde_json::from_value::<StepKind>(json!("Agent")).is_err());
     assert!(serde_json::from_value::<StepKind>(json!("fan-out")).is_err());
-    assert!(serde_json::from_value::<AskKind>(json!("HALTED")).is_err());
+    assert!(serde_json::from_value::<AskKind>(json!("NEXT")).is_err());
     assert!(serde_json::from_value::<Autonomy>(json!("")).is_err());
 }
 

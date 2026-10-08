@@ -211,3 +211,118 @@ index_id!(
     /// A lane's position in its fan-out's `lanes` list.
     LaneId
 );
+
+/// A sweep's number in its patch, from 1. Displays as `s1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SweepNumber(NonZeroU32);
+
+impl SweepNumber {
+    /// A patch's first sweep, started from its brief.
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
+    /// The sweep number as a plain integer.
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for SweepNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "s{}", self.0)
+    }
+}
+
+/// One level of a run key: an optional lane, a step and the run's number.
+/// Displays as `impl#2`, or `reader.2#1` in lane 2.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RunSegment {
+    /// The lane the run is in, for a lane's run.
+    pub lane: Option<LaneId>,
+    /// The step the run carries out.
+    pub step: StepId,
+    /// Which run of that step, from 1.
+    pub n: RunNumber,
+}
+
+impl fmt::Display for RunSegment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
+}
+
+/// A run's place in its sweep's tree of runs (D44): `s1/impl#2` for a step's
+/// run, `s1/research#1/reader.2#1` for a run spawned under another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RunKey {
+    /// The sweep the run belongs to.
+    pub sweep: SweepNumber,
+    /// From the sweep's top-level run down to this one.
+    pub path: Vec<RunSegment>,
+}
+
+impl RunKey {
+    /// The key of run `n` of `step`, spawned by the sweep's graph.
+    pub fn graph(sweep: SweepNumber, step: StepId, n: RunNumber) -> Self {
+        Self {
+            sweep,
+            path: vec![RunSegment {
+                lane: None,
+                step,
+                n,
+            }],
+        }
+    }
+}
+
+impl fmt::Display for RunKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
+}
+
+/// A git commit id, in hex: a workdir's base or a restore point.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommitSha(String);
+
+impl CommitSha {
+    /// Wraps a commit id the daemon read from git.
+    pub fn new(sha: impl Into<String>) -> Self {
+        Self(sha.into())
+    }
+
+    /// The commit id in hex.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_keys_display_as_paths() {
+        let step = |id: &str| StepId::new(id).unwrap();
+        let run = |n: u32| RunNumber::new(n).unwrap();
+        let graph_run = RunKey::graph(SweepNumber::FIRST, step("impl"), run(2));
+        let lane_run = RunKey {
+            sweep: SweepNumber::FIRST,
+            path: vec![
+                RunSegment {
+                    lane: None,
+                    step: step("research"),
+                    n: run(1),
+                },
+                RunSegment {
+                    lane: Some(LaneId::new(2)),
+                    step: step("reader"),
+                    n: run(1),
+                },
+            ],
+        };
+
+        let shown = [graph_run.to_string(), lane_run.to_string()];
+
+        assert_eq!(shown, ["s1/impl#2", "s1/research#1/reader.2#1"]);
+    }
+}

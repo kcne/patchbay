@@ -133,12 +133,12 @@ fn harness_id_parses_and_displays() {
 fn enums_use_lowercase_wire_names() {
     assert_roundtrips_as(PatchStatus::NeedsYou, json!("needs-you"));
     assert_roundtrips_as(StepKind::Fanout, json!("fanout"));
-    assert_roundtrips_as(AskKind::Halted, json!("halted"));
+    assert_roundtrips_as(AskKind::Next, json!("next"));
     assert_roundtrips_as(Autonomy::Bypass, json!("bypass"));
 
     assert_eq!(PatchStatus::NeedsYou.to_string(), "needs-you");
     assert_eq!(StepKind::Fanout.to_string(), "fanout");
-    assert_eq!(AskKind::Halted.to_string(), "halted");
+    assert_eq!(AskKind::Next.to_string(), "next");
     assert_eq!(Autonomy::Bypass.to_string(), "bypass");
 }
 

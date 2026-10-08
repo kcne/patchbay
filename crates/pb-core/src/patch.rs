@@ -1,291 +1,292 @@
-//! The Patch decider (D11): routes one brief through its workflow, from
-//! `StartPatch` along the edges its runs' outcomes pick, until it halts or completes.
+//! The Patch decider (D11): carries one brief through its sweeps. It records
+//! what happened as events and says what must be true now as wants; the
+//! daemon makes each want true and reports back through commands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, Decider, EdgeId, Outcome, ParseError, PatchId, PatchStatus,
-    RunNumber, Step, StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, Outcome, ParseError, PatchId,
+    PatchStatus, RunKey, RunNumber, Step, StepId, StepKind, SweepNumber, TerminalId, ValidWorkflow,
+    WorkflowFingerprint,
 };
 
-mod json;
 #[cfg(test)]
 mod tests;
 
-pub use json::EventReadError;
-
-/// The Patch aggregate (D11): routes one brief through its workflow.
+/// The Patch aggregate (D11): carries one brief through its sweeps.
 pub struct Patch;
 
 /// What the Patch decider knows, folded from its events.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PatchState {
-    /// None until `PatchCreated`.
-    started: Option<Started>,
+    /// True once `PatchOpened`.
+    opened: bool,
+    /// True once `WorkdirReady`.
+    workdir_ready: bool,
+    /// The sweep under way; a patch opens with its first.
+    sweep: Option<OpenSweep>,
+    /// Every run spawned, by key.
+    runs: BTreeMap<RunKey, Run>,
+    /// The asks no one has answered yet.
+    asks: BTreeSet<AskId>,
+    /// The `seq` of the latest `RunSpawned`; 0 before any.
+    seq: u32,
 }
 
-/// A started patch: its pinned workflow and where it is in it.
+/// The sweep under way: its pinned workflow and the runs each step has had.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Started {
-    workflow: ValidWorkflow,
-    /// Where the patch is in its lifecycle.
-    phase: Phase,
-    /// The latest run of each step entered so far; run caps count these.
-    runs: BTreeMap<StepId, RunNumber>,
+struct OpenSweep {
+    number: SweepNumber,
+    /// Boxed: a workflow dwarfs the rest of the state.
+    workflow: Box<ValidWorkflow>,
+    /// The latest run of each step entered in this sweep; run caps count these (D22).
+    runs_per_step: BTreeMap<StepId, RunNumber>,
 }
 
-/// Where a started patch is, with only the data that phase has.
+/// One run: the step it carries out and where it is (D37).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Phase {
-    /// The worktree was requested and isn't ready yet.
-    AwaitingWorktree,
-    /// Run `run` of `step` requested its terminal, which hasn't started yet.
-    AwaitingTerminal { step: StepId, run: RunNumber },
-    /// Run `run` of `step` is in progress in `terminal`.
-    Running {
-        step: StepId,
-        run: RunNumber,
-        terminal: TerminalId,
-    },
-    /// Run `run` of reviewed `step` waits for a person to answer `ask`.
-    AwaitingReview {
-        step: StepId,
-        run: RunNumber,
-        ask: AskId,
-    },
-    /// Patchbay halted the patch at run `run` of `step`; `ask` says why.
-    Halted {
-        step: StepId,
-        run: RunNumber,
-        ask: AskId,
-    },
-    /// The patch completed.
-    Completed,
+struct Run {
+    step: StepId,
+    state: RunState,
 }
 
-/// What the daemon asks the Patch decider to do.
+/// Where a run is. Stopped comes with stop and resume (#50).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    /// Spawned; its terminal hasn't started.
+    Pending,
+    /// Its terminal is running.
+    Live { terminal: TerminalId },
+    /// Finished for good.
+    Done,
+}
+
+/// What the daemon tells the Patch decider.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchCommand {
-    /// Start a patch: request its worktree.
-    StartPatch {
+    /// Open a patch on `workflow`, from `brief`.
+    Open {
         patch: PatchId,
         workflow: ValidWorkflow,
         brief: Brief,
+        workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
         now: Timestamp,
     },
-    /// The daemon created the worktree; `ask` is kept for a start step that
-    /// raises one, which no step kind does today.
-    WorktreeCreated {
+    /// The daemon made the patch's workdir.
+    WorkdirReady {
         path: PathBuf,
         branch: Branch,
-        ask: AskId,
+        base: Option<CommitSha>,
         now: Timestamp,
     },
-    /// The daemon started the requested terminal.
+    /// The daemon started `terminal` for run `key`.
     TerminalStarted {
+        key: RunKey,
         terminal: TerminalId,
+        restore_point: Option<CommitSha>,
         now: Timestamp,
     },
-    /// The run's terminal finished with `outcome`; `ask` is used if routing raises an ask.
-    RunFinished {
+    /// Run `key`'s terminal exited with `outcome`; `ask` is used if routing
+    /// opens a `next` ask.
+    TerminalExited {
+        key: RunKey,
         terminal: TerminalId,
         outcome: Outcome,
+        restore_point: Option<CommitSha>,
         ask: AskId,
-        now: Timestamp,
-    },
-    /// A person answered the open review ask with `outcome`; `next_ask` is
-    /// used if routing raises an ask.
-    HumanAnswered {
-        ask: AskId,
-        outcome: Outcome,
-        next_ask: AskId,
         now: Timestamp,
     },
 }
 
-/// What happened to a patch; the log of these is the patch (D8).
+/// What happened to a patch; the log of these is the patch (D8). Never an
+/// effect: what must happen next is a [`PatchWant`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchEvent {
-    /// The patch exists, pinned to its workflow.
-    PatchCreated {
+    /// The patch exists.
+    PatchOpened {
         patch: PatchId,
-        /// Boxed: a workflow dwarfs every other event.
-        workflow: Box<ValidWorkflow>,
-        workflow_fingerprint: WorkflowFingerprint,
         brief: Brief,
+        workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
         at: Timestamp,
     },
-    /// Effect: the daemon should create the patch's worktree on `branch`.
-    WorktreeRequested { branch: Branch, at: Timestamp },
-    /// The worktree exists at `path`.
-    WorktreeReady {
+    /// A sweep started, its workflow pinned in full (D38).
+    SweepStarted {
+        sweep: SweepNumber,
+        driver: Driver,
+        /// Boxed: a workflow dwarfs every other event.
+        workflow: Box<ValidWorkflow>,
+        workflow_fingerprint: WorkflowFingerprint,
+        origin: Origin,
+        at: Timestamp,
+    },
+    /// The patch's workdir exists at `path`.
+    WorkdirReady {
         path: PathBuf,
         branch: Branch,
+        base: Option<CommitSha>,
         at: Timestamp,
     },
-    /// The patch entered `step`, starting its run `run`.
-    StepEntered {
-        step: StepId,
-        run: RunNumber,
+    /// Run `key` was spawned; `seq` orders it among all the patch's runs, from 1.
+    RunSpawned {
+        key: RunKey,
+        parent: Option<RunKey>,
+        by: SpawnedBy,
+        seq: u32,
         at: Timestamp,
     },
-    /// Effect: the daemon should start a terminal for the run.
-    TerminalRequested {
-        step: StepId,
-        run: RunNumber,
-        kind: TerminalKind,
-        at: Timestamp,
-    },
-    /// Effect: an ask goes to the ask queue.
-    AskRaised {
-        ask: AskId,
-        kind: AskKind,
-        step: StepId,
-        run: RunNumber,
-        /// What the person is asked.
-        text: String,
-        at: Timestamp,
-    },
-    /// The run's terminal started.
-    RunStarted {
+    /// Run `key` is live in `terminal`.
+    TerminalStarted {
+        key: RunKey,
         terminal: TerminalId,
-        step: StepId,
-        run: RunNumber,
+        restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// The run ended with `outcome`.
-    RunFinished {
-        step: StepId,
-        run: RunNumber,
-        outcome: Outcome,
+    /// Run `key` is done. Its handoff comes with the handoff gate (#49).
+    RunDone {
+        key: RunKey,
+        outcome: Option<Outcome>,
+        restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// The patch followed `edge` because the run ended with `outcome`.
+    /// The sweep followed `edge` out of run `from` because it ended with
+    /// `outcome`. A run cap can still keep the edge's step from running.
     EdgeTaken {
+        from: RunKey,
         edge: EdgeId,
         outcome: Outcome,
         at: Timestamp,
     },
-    /// Entering `step` again would pass its run cap (D22).
-    RunCapReached { step: StepId, at: Timestamp },
-    /// Patchbay halted the patch; a halted ask says why.
-    PatchHalted { at: Timestamp },
-    /// The patch reached a step with no edges out and ended on its default outcome.
-    PatchCompleted { at: Timestamp },
+    /// An ask went to the ask queue.
+    AskOpened {
+        ask: AskId,
+        kind: AskKind,
+        key: Option<RunKey>,
+        why: Option<Why>,
+        options: Vec<AnswerOption>,
+        suggested: Option<AnswerOption>,
+        /// What the person is asked.
+        text: String,
+        at: Timestamp,
+    },
 }
 
-impl PatchEvent {
-    /// The stored `type`: the variant's name.
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Self::PatchCreated { .. } => "PatchCreated",
-            Self::WorktreeRequested { .. } => "WorktreeRequested",
-            Self::WorktreeReady { .. } => "WorktreeReady",
-            Self::StepEntered { .. } => "StepEntered",
-            Self::TerminalRequested { .. } => "TerminalRequested",
-            Self::AskRaised { .. } => "AskRaised",
-            Self::RunStarted { .. } => "RunStarted",
-            Self::RunFinished { .. } => "RunFinished",
-            Self::EdgeTaken { .. } => "EdgeTaken",
-            Self::RunCapReached { .. } => "RunCapReached",
-            Self::PatchHalted { .. } => "PatchHalted",
-            Self::PatchCompleted { .. } => "PatchCompleted",
-        }
-    }
-
-    /// The stored `v` (D25); 1 for every event today.
-    pub fn version(&self) -> u32 {
-        1
-    }
-
-    /// When it happened.
-    pub fn at(&self) -> Timestamp {
-        match self {
-            Self::PatchCreated { at, .. }
-            | Self::WorktreeRequested { at, .. }
-            | Self::WorktreeReady { at, .. }
-            | Self::StepEntered { at, .. }
-            | Self::TerminalRequested { at, .. }
-            | Self::AskRaised { at, .. }
-            | Self::RunStarted { at, .. }
-            | Self::RunFinished { at, .. }
-            | Self::EdgeTaken { at, .. }
-            | Self::RunCapReached { at, .. }
-            | Self::PatchHalted { at }
-            | Self::PatchCompleted { at } => *at,
-        }
-    }
-}
-
-/// What a terminal runs: a harness for agent and route steps, a command for shell steps.
+/// What must be true now for a patch; computed, never stored (D11).
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TerminalKind {
-    /// An agent CLI, the step's harness.
-    Agent,
-    /// The step's shell command.
-    Shell,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchWant {
+    /// The patch's workdir exists.
+    Workdir,
+    /// Run `key` has a live terminal.
+    Run {
+        key: RunKey,
+        resume: Option<Resume>,
+        prompt: Option<String>,
+    },
+    /// Ask `ask` is in the ask queue.
+    Ask { ask: AskId },
 }
+
+/// How a run's next terminal continues it. Stop and resume (#50) gives it variants.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resume {}
+
+/// Which workdir provider a patch uses. `copy` and `dir` come with their providers.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkdirSpec {
+    /// A git worktree on the patch's branch.
+    Worktree,
+}
+
+/// What decides a sweep's next run (D44). `script` is M2.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// The sweep's workflow graph.
+    Graph,
+}
+
+/// What a sweep starts from. A Follow up's handoff comes with #141.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The patch's brief.
+    Brief,
+}
+
+/// Who spawned a run.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnedBy {
+    /// The sweep's graph, entering a step.
+    Graph,
+}
+
+/// Why a `next` ask opened (D38).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// The run ended with an outcome no edge routes on.
+    Ended(Outcome),
+    /// An edge led into a step that has had all its runs.
+    Cap,
+}
+
+/// One legal answer to an ask. The five answers come with #141.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerOption {}
 
 /// Why the Patch decider rejected a command.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PatchError {
-    /// The patch was already started.
-    #[error("the patch was already started")]
-    AlreadyStarted,
-    /// The patch hasn't been started yet.
-    #[error("the patch hasn't been started")]
-    NotStarted,
-    /// The patch already has its worktree.
-    #[error("the patch already has its worktree")]
-    WorktreeAlreadyReady,
-    /// No terminal was requested, so none can start.
-    #[error("no terminal was requested")]
-    NoTerminalRequested,
+    /// The patch was already opened.
+    #[error("the patch was already opened")]
+    AlreadyOpened,
+    /// The patch hasn't been opened yet.
+    #[error("the patch hasn't been opened")]
+    NotOpened,
+    /// The patch already has its workdir.
+    #[error("the patch already has its workdir")]
+    WorkdirAlreadyReady,
     /// The workflow has no step with this id.
     #[error("the workflow has no step `{0}`")]
     UnknownStep(StepId),
     /// Patches can't enter this kind of step yet.
     #[error("a {0} step isn't supported yet")]
     UnsupportedStep(StepKind),
-    /// No run of the current step has started, so none can finish.
-    #[error("no run is in progress")]
-    NoRunInProgress,
-    /// The command names another terminal than the current run's.
-    #[error("terminal `{0}` isn't the current run's")]
+    /// The patch has no run with this key.
+    #[error("the patch has no run `{0}`")]
+    UnknownRun(RunKey),
+    /// The run has no terminal, so none can exit.
+    #[error("run `{0}` isn't live")]
+    RunNotLive(RunKey),
+    /// The run is live in another terminal.
+    #[error("run `{0}` is already live in another terminal")]
+    RunAlreadyLive(RunKey),
+    /// The run is done; a done run never runs again (D37).
+    #[error("run `{0}` is done")]
+    RunAlreadyDone(RunKey),
+    /// The command names another terminal than the run's.
+    #[error("terminal `{0}` isn't the run's")]
     WrongTerminal(TerminalId),
-    /// A reviewed run ends when a person answers its ask, not when a terminal finishes.
-    #[error("the run waits for its review")]
-    AwaitingReview,
-    /// The patch isn't waiting for a review, so there is nothing to answer.
-    #[error("the patch isn't waiting for a review")]
-    NotAReview,
-    /// The patch has no open review ask with this id.
-    #[error("the patch has no open review ask `{0}`")]
-    UnknownAsk(AskId),
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
-    /// The patch halted; it takes no more runs until a person answers.
-    #[error("the patch has halted")]
-    Halted,
-    /// The patch completed.
-    #[error("the patch has completed")]
-    Completed,
 }
 
 /// The issue or note a patch carries out.
@@ -354,53 +355,19 @@ impl Decider for Patch {
     type State = PatchState;
     type Command = PatchCommand;
     type Event = PatchEvent;
+    type Want = PatchWant;
     type Error = PatchError;
 
     fn decide(state: &PatchState, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
-        match cmd {
-            PatchCommand::StartPatch {
-                patch,
-                workflow,
-                brief,
-                branch,
-                autonomy,
-                now,
-            } => state.start(*patch, workflow, brief, branch, *autonomy, *now),
-            PatchCommand::WorktreeCreated {
-                path,
-                branch,
-                ask: _,
-                now,
-            } => state.live()?.create_worktree(path, branch, *now),
-            PatchCommand::TerminalStarted { terminal, now } => {
-                state.live()?.start_terminal(*terminal, *now)
-            }
-            PatchCommand::RunFinished {
-                terminal,
-                outcome,
-                ask,
-                now,
-            } => state.live()?.finish_run(*terminal, outcome, *ask, *now),
-            PatchCommand::HumanAnswered {
-                ask,
-                outcome,
-                next_ask,
-                now,
-            } => state.live()?.answer(*ask, outcome, *next_ask, *now),
-        }
+        todo!()
     }
 
-    fn evolve(mut state: PatchState, event: &PatchEvent) -> PatchState {
-        if let PatchEvent::PatchCreated { workflow, .. } = event {
-            state.started = Some(Started {
-                workflow: ValidWorkflow::clone(workflow),
-                phase: Phase::AwaitingWorktree,
-                runs: BTreeMap::new(),
-            });
-        } else if let Some(started) = state.started.as_mut() {
-            started.evolve(event);
-        }
-        state
+    fn evolve(state: PatchState, event: &PatchEvent) -> PatchState {
+        todo!()
+    }
+
+    fn wants(state: &PatchState) -> Vec<PatchWant> {
+        todo!()
     }
 
     fn initial() -> PatchState {
@@ -409,345 +376,9 @@ impl Decider for Patch {
 }
 
 impl PatchState {
-    /// The patch's status: None before `PatchCreated`; Running while it awaits
-    /// its worktree or a terminal or a run is in progress; NeedsYou at a review
-    /// or halted ask; Done once completed.
+    /// The patch's status: None before `PatchOpened`; NeedsYou while an ask
+    /// is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
-        let status = match self.started.as_ref()?.phase {
-            Phase::AwaitingWorktree | Phase::AwaitingTerminal { .. } | Phase::Running { .. } => {
-                PatchStatus::Running
-            }
-            Phase::AwaitingReview { .. } | Phase::Halted { .. } => PatchStatus::NeedsYou,
-            Phase::Completed => PatchStatus::Done,
-        };
-        Some(status)
+        todo!()
     }
-
-    /// Starts the patch: pins its workflow and requests its worktree.
-    fn start(
-        &self,
-        patch: PatchId,
-        workflow: &ValidWorkflow,
-        brief: &Brief,
-        branch: &Branch,
-        autonomy: Autonomy,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        if self.started.is_some() {
-            return Err(PatchError::AlreadyStarted);
-        }
-        // Checked now, so no worktree is created for a patch that can't run.
-        let start = &workflow.workflow().start;
-        let kind = workflow
-            .workflow()
-            .step(start)
-            .map(Step::kind)
-            .ok_or_else(|| PatchError::UnknownStep(start.clone()))?;
-        if !can_enter(kind) {
-            return Err(PatchError::UnsupportedStep(kind));
-        }
-        Ok(vec![
-            PatchEvent::PatchCreated {
-                patch,
-                workflow: Box::new(workflow.clone()),
-                workflow_fingerprint: workflow.workflow().fingerprint(),
-                brief: brief.clone(),
-                branch: branch.clone(),
-                autonomy,
-                at: now,
-            },
-            PatchEvent::WorktreeRequested {
-                branch: branch.clone(),
-                at: now,
-            },
-        ])
-    }
-
-    /// The started patch, while it still takes commands: checked before any
-    /// other, so an ended patch reports why it ended.
-    fn live(&self) -> Result<&Started, PatchError> {
-        let started = self.started.as_ref().ok_or(PatchError::NotStarted)?;
-        match started.phase {
-            Phase::Halted { .. } => Err(PatchError::Halted),
-            Phase::Completed => Err(PatchError::Completed),
-            _ => Ok(started),
-        }
-    }
-}
-
-impl Started {
-    /// The worktree is ready: enters the start step.
-    fn create_worktree(
-        &self,
-        path: &Path,
-        branch: &Branch,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        if self.phase != Phase::AwaitingWorktree {
-            return Err(PatchError::WorktreeAlreadyReady);
-        }
-        let mut events = vec![PatchEvent::WorktreeReady {
-            path: path.to_path_buf(),
-            branch: branch.clone(),
-            at: now,
-        }];
-        let start = self.workflow.workflow().start.clone();
-        events.extend(self.enter(start, now)?);
-        Ok(events)
-    }
-
-    /// The requested terminal started: its run is in progress.
-    fn start_terminal(
-        &self,
-        terminal: TerminalId,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        match &self.phase {
-            Phase::AwaitingTerminal { step, run } => Ok(vec![PatchEvent::RunStarted {
-                terminal,
-                step: step.clone(),
-                run: *run,
-                at: now,
-            }]),
-            _ => Err(PatchError::NoTerminalRequested),
-        }
-    }
-
-    /// The current run's terminal finished with `outcome`: routes on it.
-    fn finish_run(
-        &self,
-        terminal: TerminalId,
-        outcome: &Outcome,
-        ask: AskId,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        match &self.phase {
-            Phase::Running {
-                step,
-                run,
-                terminal: current,
-            } if *current == terminal => self.finish(step.clone(), *run, outcome, ask, now),
-            Phase::Running { .. } => Err(PatchError::WrongTerminal(terminal)),
-            Phase::AwaitingReview { .. } => Err(PatchError::AwaitingReview),
-            _ => Err(PatchError::NoRunInProgress),
-        }
-    }
-
-    /// A person answered the open review ask with `outcome`: routes on it.
-    fn answer(
-        &self,
-        ask: AskId,
-        outcome: &Outcome,
-        next_ask: AskId,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        match &self.phase {
-            Phase::AwaitingReview {
-                step,
-                run,
-                ask: open,
-            } if *open == ask => self.finish(step.clone(), *run, outcome, next_ask, now),
-            Phase::AwaitingReview { .. } => Err(PatchError::UnknownAsk(ask)),
-            _ => Err(PatchError::NotAReview),
-        }
-    }
-
-    /// The step the patch is in and its run, or where it halted; None before
-    /// it enters its start step and once it completes. Only tests read it.
-    #[cfg(test)]
-    fn current(&self) -> Option<(StepId, RunNumber)> {
-        match &self.phase {
-            Phase::AwaitingTerminal { step, run }
-            | Phase::Running { step, run, .. }
-            | Phase::AwaitingReview { step, run, .. }
-            | Phase::Halted { step, run, .. } => Some((step.clone(), *run)),
-            Phase::AwaitingWorktree | Phase::Completed => None,
-        }
-    }
-
-    /// `step` in the pinned workflow.
-    fn step(&self, step: &StepId) -> Result<&Step, PatchError> {
-        self.workflow
-            .workflow()
-            .step(step)
-            .ok_or_else(|| PatchError::UnknownStep(step.clone()))
-    }
-
-    /// Ends run `run` of `step` with `outcome`, then routes on it: takes the
-    /// matching edge into the next step, completes the patch at a final
-    /// step's default outcome, or halts it with an ask (with id `ask`), also
-    /// when the next step has had all the runs its cap allows.
-    fn finish(
-        &self,
-        step: StepId,
-        run: RunNumber,
-        outcome: &Outcome,
-        ask: AskId,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        let ending = self.step(&step)?;
-        let kind = ending.kind();
-        if !ending.can_end_with(outcome) {
-            return Err(PatchError::OutcomeNotForKind {
-                kind,
-                outcome: outcome.clone(),
-            });
-        }
-        let mut events = vec![PatchEvent::RunFinished {
-            step: step.clone(),
-            run,
-            outcome: outcome.clone(),
-            at: now,
-        }];
-        match self.workflow.outgoing_edge(&step, outcome) {
-            Some((_, next)) if self.run_cap_reached(&next.to) => {
-                let text = format!(
-                    "`{}` has had all {} of its runs",
-                    next.to,
-                    self.workflow.max_runs(&next.to)
-                );
-                events.push(PatchEvent::RunCapReached {
-                    step: next.to.clone(),
-                    at: now,
-                });
-                events.extend(halt(ask, step, run, text, now));
-            }
-            Some((edge, next)) => {
-                events.push(PatchEvent::EdgeTaken {
-                    edge,
-                    outcome: outcome.clone(),
-                    at: now,
-                });
-                events.extend(self.enter(next.to.clone(), now)?);
-            }
-            None if self.is_final(&step) && kind.default_outcome().as_ref() == Some(outcome) => {
-                events.push(PatchEvent::PatchCompleted { at: now });
-            }
-            None => events.extend(halt(
-                ask,
-                step,
-                run,
-                format!("no route for outcome {outcome}"),
-                now,
-            )),
-        }
-        Ok(events)
-    }
-
-    /// True when `step` already had as many runs as its run cap allows.
-    fn run_cap_reached(&self, step: &StepId) -> bool {
-        self.runs
-            .get(step)
-            .is_some_and(|latest| latest.get() >= self.workflow.max_runs(step))
-    }
-
-    /// True when no edge leaves `step`.
-    fn is_final(&self, step: &StepId) -> bool {
-        !self
-            .workflow
-            .workflow()
-            .edges
-            .iter()
-            .any(|edge| &edge.from == step)
-    }
-
-    /// Enters `step` as its next run, then requests its terminal.
-    fn enter(&self, step: StepId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
-        let kind = self.step(&step)?.kind();
-        let run = self
-            .runs
-            .get(&step)
-            .map_or(RunNumber::FIRST, |run| run.next());
-        let effect = match kind {
-            StepKind::Agent | StepKind::Route => PatchEvent::TerminalRequested {
-                step: step.clone(),
-                run,
-                kind: TerminalKind::Agent,
-                at: now,
-            },
-            StepKind::Shell => PatchEvent::TerminalRequested {
-                step: step.clone(),
-                run,
-                kind: TerminalKind::Shell,
-                at: now,
-            },
-            _ => return Err(PatchError::UnsupportedStep(kind)),
-        };
-        Ok(vec![PatchEvent::StepEntered { step, run, at: now }, effect])
-    }
-
-    /// Folds one event; the phase changes only on events that carry its data.
-    fn evolve(&mut self, event: &PatchEvent) {
-        match event {
-            PatchEvent::StepEntered { step, run, .. } => {
-                self.runs.insert(step.clone(), *run);
-            }
-            PatchEvent::TerminalRequested { step, run, .. } => {
-                self.phase = Phase::AwaitingTerminal {
-                    step: step.clone(),
-                    run: *run,
-                };
-            }
-            PatchEvent::RunStarted {
-                terminal,
-                step,
-                run,
-                ..
-            } => {
-                self.phase = Phase::Running {
-                    step: step.clone(),
-                    run: *run,
-                    terminal: *terminal,
-                };
-            }
-            PatchEvent::AskRaised {
-                ask,
-                kind: AskKind::Review,
-                step,
-                run,
-                ..
-            } => {
-                self.phase = Phase::AwaitingReview {
-                    step: step.clone(),
-                    run: *run,
-                    ask: *ask,
-                };
-            }
-            PatchEvent::AskRaised {
-                ask,
-                kind: AskKind::Halted,
-                step,
-                run,
-                ..
-            } => {
-                self.phase = Phase::Halted {
-                    step: step.clone(),
-                    run: *run,
-                    ask: *ask,
-                };
-            }
-            PatchEvent::PatchCompleted { .. } => self.phase = Phase::Completed,
-            _ => {}
-        }
-    }
-}
-
-/// Halts the patch at run `run` of `step`, raising a halted ask that says why.
-fn halt(ask: AskId, step: StepId, run: RunNumber, text: String, now: Timestamp) -> [PatchEvent; 2] {
-    [
-        PatchEvent::PatchHalted { at: now },
-        PatchEvent::AskRaised {
-            ask,
-            kind: AskKind::Halted,
-            step,
-            run,
-            text,
-            at: now,
-        },
-    ]
-}
-
-/// Whether a patch can enter a step of this kind yet.
-fn can_enter(kind: StepKind) -> bool {
-    matches!(kind, StepKind::Agent | StepKind::Route | StepKind::Shell)
 }
