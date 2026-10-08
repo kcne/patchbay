@@ -310,11 +310,11 @@ fn fingerprint_values_are_pinned() {
 
     assert_eq!(
         feature.as_str(),
-        "2c8ad2a7f5e6f7d9ce906cbe5a486e93c50c63ed251f8e26147d317b14bf85e7"
+        "f07ad02e4766188a1d9ed0215000905736773022833713878ee6359f706bcf24"
     );
     assert_eq!(
         fanout.as_str(),
-        "016ed7d45bad46d7fecc81311de2a18839778f262a0e896cdfe9d0dc5826a6c5"
+        "37d04abd7771bf4f093002ac20653498c7586ee085876c8204ff4a56fc460bbb"
     );
 }
 
@@ -350,6 +350,7 @@ fn fingerprint_hashes_serialized_model() {
     let model = serde_json::json!({
         "name": workflow.name,
         "start": workflow.start,
+        "max_runs": workflow.max_runs,
         "steps": workflow.steps,
         "edges": edges,
     });
@@ -511,7 +512,9 @@ fn every_field_changes_fingerprint() {
 }
 
 // qa: fingerprints computed with origin/main's hand-built canonical JSON, for
-// shapes where serde might write something different from it.
+// shapes where serde might write something different from it. #139 re-pinned
+// "empty lanes" and "big numbers", whose text had to change (a fan-out needs
+// a `join`, edges lost `loop_cap`); the others keep their fingerprints.
 const SHAPES: [(&str, &str); 8] = [
     (
         "minimal",
@@ -553,9 +556,9 @@ const SHAPE_FINGERPRINTS_ON_MAIN: [&str; 8] = [
     "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
     "e18028c975752f8b5db7fc2ce208226fb0a0f3a0054d4c512be7f9851f2f1f69",
     "68bde64bf55c0c5d45765b1748de1db5d42aea1bbf37ddbb47b18fe55eeaaece",
-    "35074d1cada4654b4879189f8e8c8e7f1e3c3b30d436b6bee89324bfcd12ea23",
+    "a984ab8720789964a633800db4f279747fe9287d28d4fd7ba289b393e1fdf841",
     "341cead818e4b0807e6148d2708de552ca6b97a0f578c9dd0c1753a006a23225",
-    "1fd00258f6d5c6749e7ee557eb05fe708477153f70000907c361166f7a8e1e2a",
+    "f03675464c438e566ec21d45c2695c0bd025d0077d09cf44ceb0a72f422665b7",
 ];
 
 #[test]
@@ -574,7 +577,7 @@ fn edge_shape_fingerprints_match_main() {
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "bbdda7b71c486bd3c416afdd0f879cad3cedd5d3ab1c3d8cb05499ad1e565293"
+        "036b4d87b316f45fd3b378a5a4dc366e5e9cc24df75d935e4e974620eca73600"
     );
 }
 

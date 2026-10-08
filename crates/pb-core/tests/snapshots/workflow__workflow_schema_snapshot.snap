@@ -4,6 +4,21 @@ expression: schema
 ---
 {
   "$defs": {
+    "By": {
+      "description": "`human` or `judge`: who reviews or picks.",
+      "oneOf": [
+        {
+          "const": "human",
+          "description": "A person.",
+          "type": "string"
+        },
+        {
+          "const": "judge",
+          "description": "An agent, named by `judge`.",
+          "type": "string"
+        }
+      ]
+    },
     "Devices": {
       "additionalProperties": false,
       "description": "A step's devices. Only Permissions is typed so far; any other key is unknown.",
@@ -26,12 +41,6 @@ expression: schema
         "label": {
           "description": "Text drawn on the edge in the editor.",
           "type": "string"
-        },
-        "loop_cap": {
-          "description": "How many times a loop edge may be taken in one patch.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         },
         "on": {
           "$ref": "#/$defs/Outcome",
@@ -73,12 +82,12 @@ expression: schema
       "oneOf": [
         {
           "const": "takes",
-          "description": "Every lane does the same work; a pick step picks one take.",
+          "description": "Every lane does the same work; the join picks one take.",
           "type": "string"
         },
         {
           "const": "parts",
-          "description": "The work is divided across lanes; a merge step merges the parts.",
+          "description": "The work is divided across lanes; the join merges the parts.",
           "type": "string"
         }
       ]
@@ -102,6 +111,33 @@ expression: schema
       "description": "`claude-code`, `codex` or `acp:<name>`.",
       "pattern": "^(claude-code|codex|acp:.+)$",
       "type": "string"
+    },
+    "Join": {
+      "additionalProperties": false,
+      "description": "How a fan-out ends: `pick` for takes, `merge` for parts, each with the keys\nthat go with it.",
+      "properties": {
+        "criteria": {
+          "description": "What the judge picks by; only with `pick = \"judge\"`.",
+          "type": "string"
+        },
+        "judge": {
+          "$ref": "#/$defs/LaneSpec",
+          "description": "The judge's harness and model; only with `pick = \"judge\"`."
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeBy",
+          "description": "Parts: how they come together, `git` or `handoffs`."
+        },
+        "on_conflict": {
+          "$ref": "#/$defs/OnConflict",
+          "description": "What happens on a merge conflict; only with `merge`."
+        },
+        "pick": {
+          "$ref": "#/$defs/By",
+          "description": "Takes: who picks, `human` or `judge`."
+        }
+      },
+      "type": "object"
     },
     "LaneSpec": {
       "additionalProperties": false,
@@ -154,7 +190,7 @@ expression: schema
       "type": "object"
     },
     "MergeBy": {
-      "description": "How a merge step brings the parts together.",
+      "description": "How a parts fan-out's merge brings the parts together.",
       "oneOf": [
         {
           "const": "git",
@@ -169,7 +205,7 @@ expression: schema
       ]
     },
     "OnConflict": {
-      "description": "What a merge step does on a merge conflict.",
+      "description": "What a merge does on a merge conflict.",
       "oneOf": [
         {
           "const": "ask",
@@ -199,7 +235,7 @@ expression: schema
       ]
     },
     "Outcome": {
-      "description": "`success`, `fail`, `approve`, `changes`, `discard`, or a route step's custom outcome.",
+      "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
       "minLength": 1,
       "type": "string"
     },
@@ -226,17 +262,45 @@ expression: schema
       },
       "type": "object"
     },
-    "Picker": {
-      "description": "Who picks a take.",
+    "Review": {
+      "additionalProperties": false,
+      "description": "`review = { by, rounds, scope }`: a run isn't done until it is approved\n(D46). `by = \"judge\"` comes with a `judge` table.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Who approves: `human` or `judge`."
+        },
+        "judge": {
+          "$ref": "#/$defs/LaneSpec",
+          "description": "The judge's harness and model; only with `by = \"judge\"`."
+        },
+        "rounds": {
+          "description": "How many times `changes` resumes the run; 3 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/ReviewScope",
+          "description": "`run` (the default) or `sweep`."
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "ReviewScope": {
+      "description": "What a review looks at.",
       "oneOf": [
         {
-          "const": "human",
-          "description": "A person, through a pick ask.",
+          "const": "run",
+          "description": "The run's own diff.",
           "type": "string"
         },
         {
-          "const": "judge",
-          "description": "An agent, the judge.",
+          "const": "sweep",
+          "description": "The whole sweep's diff.",
           "type": "string"
         }
       ]
@@ -246,7 +310,7 @@ expression: schema
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A harness works on the worktree from a prompt.",
+          "description": "A harness works on the workdir from a prompt.",
           "properties": {
             "devices": {
               "$ref": "#/$defs/Devices",
@@ -276,6 +340,12 @@ expression: schema
               "description": "Display label.",
               "type": "string"
             },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
             "model": {
               "description": "The model the harness uses; its own default when absent.",
               "type": "string"
@@ -283,6 +353,10 @@ expression: schema
             "prompt": {
               "description": "The prompt, or a path to a prompt file.",
               "type": "string"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
             }
           },
           "required": [
@@ -294,7 +368,7 @@ expression: schema
         },
         {
           "additionalProperties": false,
-          "description": "A shell command runs in the worktree.",
+          "description": "A shell command runs in the workdir.",
           "properties": {
             "command": {
               "description": "The command line to run.",
@@ -311,39 +385,22 @@ expression: schema
             "label": {
               "description": "Display label.",
               "type": "string"
+            },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
             }
           },
           "required": [
             "kind",
             "id",
             "command"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A person reviews the diff and the handoffs.",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/StepId",
-              "description": "The step's id."
-            },
-            "kind": {
-              "const": "review",
-              "type": "string"
-            },
-            "label": {
-              "description": "Display label.",
-              "type": "string"
-            },
-            "prompt": {
-              "description": "What the reviewer is asked to look at.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "id"
           ],
           "type": "object"
         },
@@ -371,6 +428,12 @@ expression: schema
               "description": "Display label.",
               "type": "string"
             },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
             "model": {
               "description": "The model the harness uses; its own default when absent.",
               "type": "string"
@@ -378,6 +441,10 @@ expression: schema
             "prompt": {
               "description": "The prompt, or a path to a prompt file.",
               "type": "string"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
             }
           },
           "required": [
@@ -389,7 +456,7 @@ expression: schema
         },
         {
           "additionalProperties": false,
-          "description": "Starts several lanes at once, each in its own worktree.",
+          "description": "Runs several lanes at once, each in its own workdir, and joins them.",
           "properties": {
             "count": {
               "description": "Parts mode: this many lanes.",
@@ -400,6 +467,10 @@ expression: schema
             "id": {
               "$ref": "#/$defs/StepId",
               "description": "The step's id."
+            },
+            "join": {
+              "$ref": "#/$defs/Join",
+              "description": "How the lanes end: a pick for takes, a merge for parts."
             },
             "kind": {
               "const": "fanout",
@@ -420,6 +491,12 @@ expression: schema
               "$ref": "#/$defs/LanesFrom",
               "description": "Parts mode: one lane per item of a handoff section."
             },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
             "mode": {
               "$ref": "#/$defs/FanoutMode",
               "description": "Takes (same work, pick one) or parts (divided work, merge all)."
@@ -427,89 +504,17 @@ expression: schema
             "on_lane_fail": {
               "$ref": "#/$defs/OnLaneFail",
               "description": "What happens to the fan-out when one lane fails."
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
             }
           },
           "required": [
             "kind",
             "id",
-            "mode"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A person or a judge picks one take of a fan-out.",
-          "properties": {
-            "criteria": {
-              "description": "What the judge picks by.",
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/$defs/StepId",
-              "description": "The step's id."
-            },
-            "judge": {
-              "$ref": "#/$defs/LaneSpec",
-              "description": "The harness and model that judge, when `picker = \"judge\"`."
-            },
-            "kind": {
-              "const": "pick",
-              "type": "string"
-            },
-            "label": {
-              "description": "Display label.",
-              "type": "string"
-            },
-            "of": {
-              "$ref": "#/$defs/StepId",
-              "description": "The takes fan-out it closes."
-            },
-            "picker": {
-              "$ref": "#/$defs/Picker",
-              "description": "Who picks."
-            }
-          },
-          "required": [
-            "kind",
-            "id",
-            "of",
-            "picker"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Merges the parts of a fan-out.",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/StepId",
-              "description": "The step's id."
-            },
-            "kind": {
-              "const": "merge",
-              "type": "string"
-            },
-            "label": {
-              "description": "Display label.",
-              "type": "string"
-            },
-            "merge": {
-              "$ref": "#/$defs/MergeBy",
-              "description": "How the parts come together."
-            },
-            "of": {
-              "$ref": "#/$defs/StepId",
-              "description": "The parts fan-out it closes."
-            },
-            "on_conflict": {
-              "$ref": "#/$defs/OnConflict",
-              "description": "What happens on a merge conflict."
-            }
-          },
-          "required": [
-            "kind",
-            "id",
-            "merge"
+            "mode",
+            "join"
           ],
           "type": "object"
         }
@@ -554,6 +559,12 @@ expression: schema
     "layout": {
       "$ref": "#/$defs/Layout",
       "description": "Canvas positions, `step = [x, y]`; editor only, not part of the fingerprint."
+    },
+    "max_runs": {
+      "description": "How many runs each step may have in one sweep, unless it sets its own; 3 when absent.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
     },
     "name": {
       "description": "Display label.",

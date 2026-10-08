@@ -23,21 +23,15 @@ expression: log
         },
         {
           "from": "tc",
-          "to": "review"
+          "to": "pr"
         },
         {
           "from": "tc",
-          "loop_cap": 3,
           "on": "fail",
           "to": "impl"
         },
         {
-          "from": "review",
-          "to": "pr"
-        },
-        {
-          "from": "review",
-          "loop_cap": 3,
+          "from": "tc",
           "on": "changes",
           "to": "impl"
         }
@@ -53,10 +47,6 @@ expression: log
           190
         ],
         "pr": [
-          790,
-          190
-        ],
-        "review": [
           600,
           190
         ],
@@ -65,6 +55,7 @@ expression: log
           190
         ]
       },
+      "max_runs": 3,
       "name": "Feature",
       "start": "plan",
       "steps": [
@@ -99,19 +90,18 @@ expression: log
           "id": "impl",
           "kind": "agent",
           "label": "Implement",
+          "max_runs": 4,
           "model": "sonnet"
         },
         {
           "command": "pnpm tsc --noEmit",
           "id": "tc",
           "kind": "shell",
-          "label": "Typecheck"
-        },
-        {
-          "id": "review",
-          "kind": "review",
-          "label": "Review",
-          "prompt": "Diff, checks and handoff"
+          "label": "Typecheck",
+          "review": {
+            "by": "human",
+            "scope": "sweep"
+          }
         },
         {
           "command": "gh pr create --fill",
@@ -121,7 +111,7 @@ expression: log
         }
       ]
     },
-    "workflow_fingerprint": "2c8ad2a7f5e6f7d9ce906cbe5a486e93c50c63ed251f8e26147d317b14bf85e7"
+    "workflow_fingerprint": "f07ad02e4766188a1d9ed0215000905736773022833713878ee6359f706bcf24"
   },
   {
     "at": "2027-01-15T08:00:00Z",
@@ -186,8 +176,8 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:05Z",
-    "edge": 3,
-    "type": "LoopCapReached",
+    "step": "impl",
+    "type": "RunCapReached",
     "v": 1
   },
   {

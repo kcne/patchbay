@@ -286,7 +286,8 @@ enum By {
     Judge,
 }
 
-/// `review` as written: `by = "judge"` comes with a `judge` table.
+/// `review = { by, rounds, scope }`: a run isn't done until it is approved
+/// (D46). `by = "judge"` comes with a `judge` table.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Review")]
@@ -304,7 +305,8 @@ struct ReviewFile {
     scope: Option<ReviewScope>,
 }
 
-/// `join` as written: either `pick` or `merge`, with the keys that go with it.
+/// How a fan-out ends: `pick` for takes, `merge` for parts, each with the keys
+/// that go with it.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Join")]
