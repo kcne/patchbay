@@ -1121,7 +1121,7 @@ fn stopping_run_has_no_run_want() {
     let mut stopping = start_live(AGENT, "impl");
     stopping.push(stop_requested("impl", 1));
 
-    // The daemon interrupts a terminal no `Run` want names.
+    // The daemon ends any terminal no `Run` want names.
     given::<Patch>(stopping).then_wants([]);
 }
 
