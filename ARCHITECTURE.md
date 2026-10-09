@@ -23,12 +23,12 @@ One brief becomes one patch: a workdir, one or more **sweeps** (a workflow carri
 
 ## Decisions
 
-D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct.
+D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct.
 
 | # | Decision | Why |
 | --- | --- | --- |
 | D1 | GPUI via **gpui-component 0.7.1**, which pins `gpui-pre =0.3.8`. Pin exact versions; upgrade deliberately. | GPU text at terminal density; dock, virtual tables, editor included. Webviews fall short on terminal input and IME. |
-| D2 | **macOS only** for v1. Then Linux, then Windows. | Focus |
+| D2 | **The app is macOS only** for v1, then Linux, then Windows. **The daemon and the CLI build and run on Linux** from M0 (D48). | Focus; cloud hosts run Linux |
 | D3 | Terminal: **alacritty\_terminal 0.26** + **portable-pty 0.9** | Same stack as Zed and Paneflow |
 | D4 | **App + daemon** (`patchbayd`) + **CLI** (`patchbay`). The daemon starts on first use. | Agents outlive the window; CLI for free; remote daemon later |
 | D5 | M0: the daemon owns PTYs behind `TerminalHost`. M2: a per-terminal shim (dtach-style, reattachable). Not tmux. | One decoder, exact rendering and replay |
@@ -74,10 +74,11 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D45 | **A2A at the boundaries.** A remote A2A agent is a harness: its task states map onto run states and asks, its artifacts onto outputs, a follow-up message onto Resume. Patchbay can serve A2A: saved workflows as skills on an Agent Card; an incoming task opens a patch, and its asks become `INPUT_REQUIRED`. Runs inside Patchbay message through events, not A2A. | Composes into larger systems without making local agents speak a protocol they don't |
 | D46 | **Review is a setting on any step.** `review = { by = "human" \| "judge", rounds, scope = "run" \| "sweep" }` on a step, plus a per-patch switch at start. A reviewed run isn't done until it's approved; the review is an ask under the answer policy. `changes` resumes the same run with the comments as the prompt, up to `rounds`, then opens a `next` ask (`changes`). An `on = "changes"` edge overrides resuming. There is no `review` step kind. | One review mechanism for any step, turned on per step or per patch; the agent keeps its context |
 | D47 | **Every surface is a client.** The daemon's RPC is the only API. The app, the CLI, the MCP server (`patchbay mcp`, for Claude Code, Codex or any MCP host), a Claude Code plugin and the A2A server are clients of it, and no feature lives in only one. `initialize` carries a run token (a **worker**: `run.*` for its own run), the user's session (an **operator**), or a read-only token (an **observer**: patches, asks and History, no answers). Reading natural language is the client's job; answers that aren't auto-safe need a person's confirmation. CLI commands in M0; the operator MCP server and plugin as M1's first epic. | Usable from the terminal and from Claude Code before the app; a worker can never act as an operator |
+| D48 | **Remote is a daemon elsewhere.** The daemon runs where the agents run: on the Mac, or on a Linux machine in the cloud. Clients reach it over a byte stream: the Unix socket locally; remotely first `ssh <host> patchbay proxy` (stdio bridged to the remote socket; SSH login authenticates the operator), then pairing tokens over a private network, then an outbound relay for phones. RPC frames assume nothing about the transport. The app never reads the daemon's filesystem: paths, files, diffs and handoffs come through RPC. The daemon and the CLI stay Linux-clean, with macOS specifics behind ports (D21). | Many people run agents in the cloud; the client is a window, as in Orca and Zed; nothing to undo later |
 
 ## Process model
 
-One daemon per user owns every agent, so agents keep running when the window closes. The app, the CLI and the MCP server are thin RPC clients (D47); agents reach the daemon only through `patchbay hook` and, as workers, `patchbay mcp`.
+One daemon per user owns every agent on its machine, so agents keep running when the window closes. The machine can be a remote host (D48): the agents, hooks, workdirs and recordings stay beside its daemon, and clients connect from elsewhere. The app, the CLI and the MCP server are thin RPC clients (D47); agents reach the daemon only through `patchbay hook` and, as workers, `patchbay mcp`.
 
 ```
 ┌──────────────┐  JSON-RPC (unix socket)  ┌──────────────────────────────────────────────┐
@@ -123,7 +124,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 
 ## Protocol
 
-JSON-RPC 2.0 as newline-delimited frames. Every connection starts with `initialize { client, protocol_version, token? }`. Method names are domain verbs.
+JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket locally, `ssh <host> patchbay proxy` remotely (D48). Every connection starts with `initialize { client, protocol_version, token? }`. Method names are domain verbs.
 
 | Method | Purpose |
 | --- | --- |
@@ -637,6 +638,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-09 | Remote hosts: the daemon runs where the agents run, clients reach it over any byte stream starting with `ssh <host> patchbay proxy`, the app never reads the daemon's filesystem, and the daemon and CLI stay Linux-clean (D48, D2; epic #160). After Orca, Zed, Claude Code Remote Control, Superset and Happy. |
 | 2026-10-08 | A read-only observer scope next to worker and operator (D47), after WCP's observer role in [Weft](https://github.com/celador/weft). |
 | 2026-10-08 | Patch lifecycle v3 ([RFC](https://claude.ai/artifact/LxZSw5CEFrxAbB29r7yajJ)). The engine is decide, evolve and wants; effects are computed, never stored, and recovery is the normal loop (D11). A run cap per step replaces edge loop caps and loop-edge detection (D22). Workdirs from providers replace worktrees as the general case (D24). New: one answer policy and a budget (D35); outcomes reported by command (D36); runs continue across terminals, with auto-resume (D37); everything that waits is an ask, and a decision point is the `next` ask with five answers (D38); close ends a patch and endings are workflows (D39); restore points in a shadow repo (D40), fan-out as a nested block (D41), services and outputs (D42), two properties (D43), topologies (D44), A2A at the boundaries (D45), review as a step setting (D46), every surface is a client (D47). Gone: the `review`, `pick` and `merge` step kinds, `loop_cap`, `LoopWithoutCap`, `FanoutNotClosed`, `discard`, `pause`, every effect event. |
 | 2026-10-07 | `cargo xtask ship` spends fewer tokens per issue: review rounds persist in `.work/rounds`, rechecks review only the new diff, qa blocks only on bugs met in normal use, stages load only the project's config with model and effort per stage, test output shows only failures, the summary shows tokens per stage (#136). |

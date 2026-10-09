@@ -391,7 +391,11 @@ History's clock-time view: one **row** per patch or lane, a bar for each run, in
 ## Product parts
 
 **Patchbay.app**, **patchbayd**, **patchbay**
-The macOS app, the daemon (one per user; it owns every patch and terminal), and the CLI (which also carries the hook and statusline shims).
+The macOS app, the daemon (one per user per machine; it owns every patch and terminal on that machine), and the CLI (which also carries the hook and statusline shims).
+
+**Host**
+A machine running `patchbayd`: the Mac itself, or a cloud or office machine reached remotely (D48). Its patches, workdirs and terminals live on it; clients are windows onto it, and the app can show several hosts at once.
+Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host).
 
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.
