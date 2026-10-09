@@ -1132,8 +1132,24 @@ fn stopping_run_has_no_run_want() {
     let mut stopping = start_live(AGENT, "impl");
     stopping.push(stop_requested("impl", 1));
 
-    // The daemon ends any terminal no `Run` want names.
-    given::<Patch>(stopping).then_wants([]);
+    given::<Patch>(stopping).then_wants([PatchWant::Stop {
+        key: key("impl", 1),
+        terminal: terminal_id(),
+    }]);
+}
+
+#[test]
+fn stop_want_goes_once_the_run_stops() {
+    let mut stopping = start_live(AGENT, "impl");
+    stopping.push(stop_requested("impl", 1));
+
+    let when = given::<Patch>(stopping).when(exited_without_outcome("impl", 1, terminal_id()));
+
+    when.then([
+        run_stopped("impl", 1, StopCause::Person, 5),
+        stopped_ask("impl", 1, StopCause::Person, 5),
+    ])
+    .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
 
 #[test]

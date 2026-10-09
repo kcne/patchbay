@@ -272,6 +272,10 @@ pub enum PatchWant {
         resume: Option<Resume>,
         prompt: Option<String>,
     },
+    /// Run `key`'s terminal `terminal` has exited, so its stop can complete:
+    /// wanted from `StopRequested` until the exit records `RunStopped`. The
+    /// daemon ends the terminal; nothing to do if it has already exited.
+    Stop { key: RunKey, terminal: TerminalId },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
 }
@@ -1052,8 +1056,8 @@ impl PatchState {
         }
     }
 
-    /// The workdir until it is ready, then a terminal for every run that
-    /// isn't done, then every open ask.
+    /// The workdir until it is ready, then a terminal for every pending or
+    /// live run (or its exit, for one stopping), then every open ask.
     fn wants(&self) -> Vec<PatchWant> {
         if !self.opened {
             return vec![];
@@ -1080,9 +1084,10 @@ impl Run {
         }
     }
 
-    /// A terminal while the run is pending or live, unless it is stopping.
-    /// A pending run's next terminal continues its bound session, with the
-    /// prompt it was resumed with; a live one already has its terminal.
+    /// A terminal while the run is pending or live; its terminal's exit
+    /// while it is stopping. A pending run's next terminal continues its
+    /// bound session, with the prompt it was resumed with; a live one
+    /// already has its terminal.
     fn want(&self, key: &RunKey) -> Option<PatchWant> {
         let (resume, prompt) = match &self.state {
             RunState::Pending { prompt } => {
@@ -1090,12 +1095,15 @@ impl Run {
             }
             RunState::Live { stopping: None, .. } => (None, None),
             RunState::Live {
-                stopping: Some(_), ..
+                terminal,
+                stopping: Some(_),
+            } => {
+                return Some(PatchWant::Stop {
+                    key: key.clone(),
+                    terminal: *terminal,
+                });
             }
-            | RunState::Stopped { .. }
-            | RunState::Done => {
-                return None;
-            }
+            RunState::Stopped { .. } | RunState::Done => return None,
         };
         Some(PatchWant::Run {
             key: key.clone(),
