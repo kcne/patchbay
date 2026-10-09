@@ -488,7 +488,11 @@ fn open_patch_wants_something_once_its_stopping_run_exits() {
     let mut commands = plan_live();
     commands.push(stop(1));
     let (stopping, _) = drive(&commands);
-    assert_eq!(Patch::wants(&stopping), [], "D43's one exemption: a stop in flight");
+    assert_eq!(
+        Patch::wants(&stopping),
+        [],
+        "D43's one exemption: a stop in flight"
+    );
 
     commands.push(exited(key("plan", 1), 1, None, 2));
     let (stopped, _) = drive(&commands);
