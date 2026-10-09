@@ -543,7 +543,14 @@ impl Decider for Patch {
             PatchCommand::TerminalLost { .. } => todo!("lost runs"),
             PatchCommand::Stop { .. } => todo!("stop"),
             PatchCommand::Resume { .. } => todo!("resume"),
-            PatchCommand::SessionStarted { .. } => todo!("sessions"),
+            PatchCommand::SessionStarted {
+                key,
+                session,
+                harness,
+                version,
+                cwd,
+                now,
+            } => state.bind_session(key, session, harness, version, cwd, *now),
         }
     }
 
@@ -624,6 +631,42 @@ impl PatchState {
             RunState::Stopped { .. } => Err(PatchError::RunIsStopped(key.clone())),
             RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
         }
+    }
+
+    /// Run `key`'s harness started `session`. The latest binding wins (a
+    /// harness may fork a new session on resume); the same one again changes
+    /// nothing.
+    fn bind_session(
+        &self,
+        key: &RunKey,
+        session: &SessionId,
+        harness: &HarnessId,
+        version: &str,
+        cwd: &Path,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        match run.state {
+            RunState::Live { .. } => {}
+            RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
+            RunState::Pending { .. } | RunState::Stopped { .. } => {
+                return Err(PatchError::RunNotLive(key.clone()));
+            }
+        }
+        if cwd.to_str().is_none() {
+            return Err(PatchError::SessionCwdNotUtf8(cwd.to_path_buf()));
+        }
+        if run.session.as_ref() == Some(session) {
+            return Ok(vec![]);
+        }
+        Ok(vec![PatchEvent::SessionBound {
+            key: key.clone(),
+            session: session.clone(),
+            harness: harness.clone(),
+            version: version.to_string(),
+            cwd: cwd.to_path_buf(),
+            at: now,
+        }])
     }
 
     /// Run `key`'s terminal exited with `outcome`: the run is done, and the
@@ -768,8 +811,12 @@ impl PatchState {
                 self.asks.push(*ask);
             }
             PatchEvent::EdgeTaken { .. } => {}
-            PatchEvent::SessionBound { .. }
-            | PatchEvent::StopRequested { .. }
+            PatchEvent::SessionBound { key, session, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.session = Some(session.clone());
+                }
+            }
+            PatchEvent::StopRequested { .. }
             | PatchEvent::RunStopped { .. }
             | PatchEvent::RunResumed { .. } => {}
         }
@@ -812,18 +859,38 @@ impl PatchState {
             wants.push(PatchWant::Workdir);
         }
         for (key, run) in &self.runs {
-            if run.state != RunState::Done {
-                wants.push(PatchWant::Run {
-                    key: key.clone(),
-                    resume: None,
-                    prompt: None,
-                });
-            }
+            wants.extend(run.want(key));
         }
         for ask in &self.asks {
             wants.push(PatchWant::Ask { ask: *ask });
         }
         wants
+    }
+}
+
+impl Run {
+    /// A terminal while the run is pending or live, unless it is stopping.
+    /// A pending run's next terminal continues its bound session, with the
+    /// prompt it was resumed with; a live one already has its terminal.
+    fn want(&self, key: &RunKey) -> Option<PatchWant> {
+        let (resume, prompt) = match &self.state {
+            RunState::Pending { prompt } => {
+                (self.session.clone().map(Resume::Session), prompt.clone())
+            }
+            RunState::Live { stopping: None, .. } => (None, None),
+            RunState::Live {
+                stopping: Some(_), ..
+            }
+            | RunState::Stopped { .. }
+            | RunState::Done => {
+                return None;
+            }
+        };
+        Some(PatchWant::Run {
+            key: key.clone(),
+            resume,
+            prompt,
+        })
     }
 }
 
