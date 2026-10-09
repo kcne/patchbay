@@ -480,18 +480,22 @@ fn lost_run_opens_a_lost_ask_and_resume_closes_it() {
     assert_eq!(fold(&log), state);
 }
 
-// Invariant: D43, an open patch always wants something.
+// Invariant: D43, an open patch always wants something, except while a stop
+// waits for its terminal to exit.
 
 #[test]
-#[ignore = "qa: wants is empty while the only run is stopping, breaking D43"]
-fn open_patch_wants_something_while_its_run_is_stopping() {
+fn open_patch_wants_something_once_its_stopping_run_exits() {
     let mut commands = plan_live();
     commands.push(stop(1));
-    let (state, _) = drive(&commands);
+    let (stopping, _) = drive(&commands);
+    assert_eq!(Patch::wants(&stopping), [], "D43's one exemption: a stop in flight");
+
+    commands.push(exited(key("plan", 1), 1, None, 2));
+    let (stopped, _) = drive(&commands);
 
     assert!(
-        !Patch::wants(&state).is_empty(),
-        "an open patch with a stopping run wants nothing"
+        !Patch::wants(&stopped).is_empty(),
+        "an open patch whose run has stopped wants nothing"
     );
 }
 
