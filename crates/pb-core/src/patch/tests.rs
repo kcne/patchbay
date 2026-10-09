@@ -1070,6 +1070,17 @@ fn stop_stops_pending_run_at_once() {
 }
 
 #[test]
+fn stop_by_patchbay_rejected_until_it_has_a_cause() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(PatchCommand::Stop {
+            by: By::Patchbay,
+            ask: ask_id(),
+            now: at(4),
+        })
+        .then_err(PatchError::PatchbayStopUnsupported);
+}
+
+#[test]
 fn stop_rejected_when_nothing_runs() {
     let mut ended = start_live(AGENT, "impl");
     ended.extend([

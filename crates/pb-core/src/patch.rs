@@ -209,6 +209,8 @@ pub enum PatchEvent {
         at: Timestamp,
     },
     /// `by` asked live run `key` to stop; it is stopped once its terminal exits.
+    /// Only a person stops today, so the cause is implied; a Patchbay stop for
+    /// another cause (stuck, refusal, deadlock: #149) needs it on the event.
     StopRequested { key: RunKey, by: By, at: Timestamp },
     /// Run `key` stopped with `cause`, its workdir at `restore_point`.
     RunStopped {
@@ -262,7 +264,9 @@ pub enum PatchEvent {
 pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
-    /// Run `key` has a live terminal.
+    /// Run `key` has a live terminal: its current one. A pending run wants a
+    /// new terminal, and a terminal it had before (left on a resteer) meets
+    /// nothing, so the daemon ends it.
     Run {
         key: RunKey,
         resume: Option<Resume>,
@@ -414,6 +418,10 @@ pub enum PatchError {
     /// The run is stopped, so no terminal starts for it until it is resumed.
     #[error("run `{0}` is stopped")]
     RunIsStopped(RunKey),
+    /// Patchbay doesn't stop runs on its own yet: a stored stop records its
+    /// cause, and only a person's stop has one today (#156).
+    #[error("Patchbay can't stop runs on its own yet")]
+    PatchbayStopUnsupported,
     /// No run is live or pending, so nothing can stop.
     #[error("no run is live or pending")]
     NothingToStop,
@@ -686,6 +694,9 @@ impl PatchState {
     /// agent starts after Stop. Runs already stopping change nothing.
     fn stop(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         self.sweep()?;
+        if by != By::Person {
+            return Err(PatchError::PatchbayStopUnsupported);
+        }
         let mut under_way = false;
         let mut events = Vec::new();
         let mut first_stopped = None;
