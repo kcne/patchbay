@@ -274,7 +274,8 @@ pub enum PatchWant {
     },
     /// Run `key`'s terminal `terminal` has exited, so its stop can complete:
     /// wanted from `StopRequested` until the exit records `RunStopped`. The
-    /// daemon ends the terminal; nothing to do if it has already exited.
+    /// daemon ends the terminal; if it has already exited, the daemon reports
+    /// that exit (`TerminalExited` or `TerminalLost`) so the stop completes.
     Stop { key: RunKey, terminal: TerminalId },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
@@ -423,7 +424,8 @@ pub enum PatchError {
     #[error("run `{0}` is stopped")]
     RunIsStopped(RunKey),
     /// Patchbay doesn't stop runs on its own yet: a stored stop records its
-    /// cause, and only a person's stop has one today (#156).
+    /// cause, and only a person's stop has one today (stuck, refusal,
+    /// deadlock: #149).
     #[error("Patchbay can't stop runs on its own yet")]
     PatchbayStopUnsupported,
     /// No run is live or pending, so nothing can stop.
@@ -997,7 +999,7 @@ impl PatchState {
                 if let Some(run) = self.runs.get_mut(key)
                     && let RunState::Live { stopping, .. } = &mut run.state
                 {
-                    // Stop is a person's for now; #156 stops for other causes.
+                    // Stop is a person's for now; #149 stops for other causes.
                     *stopping = Some(StopCause::Person);
                 }
             }
