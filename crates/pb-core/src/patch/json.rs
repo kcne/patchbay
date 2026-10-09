@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::{AnswerOption, Branch, Brief, Driver, Origin, PatchEvent, SpawnedBy, Why, WorkdirSpec};
+use super::{
+    AnswerOption, Branch, Brief, By, Driver, Origin, PatchEvent, SpawnedBy, StopCause, Why,
+    WorkdirSpec,
+};
 use crate::{
-    AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, Outcome, ParseError, PatchId, RunKey,
-    SweepNumber, TerminalId, ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
+    PatchId, RunKey, SessionId, SweepNumber, TerminalId, ValidWorkflow, Workflow, WorkflowError,
+    WorkflowFingerprint,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -21,12 +25,16 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 8] = [
+const TYPES: [&str; 12] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
     "RunSpawned",
     "TerminalStarted",
+    "SessionBound",
+    "StopRequested",
+    "RunStopped",
+    "RunResumed",
     "RunDone",
     "EdgeTaken",
     "AskOpened",
@@ -193,6 +201,33 @@ enum StoredEvent {
         restore_point: Option<String>,
         at: Timestamp,
     },
+    SessionBound {
+        key: StoredKey,
+        session: SessionId,
+        harness: HarnessId,
+        version: String,
+        cwd: PathBuf,
+        at: Timestamp,
+    },
+    StopRequested {
+        key: StoredKey,
+        by: StoredBy,
+        at: Timestamp,
+    },
+    RunStopped {
+        key: StoredKey,
+        cause: StoredStopCause,
+        #[serde(deserialize_with = "Option::deserialize")]
+        restore_point: Option<String>,
+        at: Timestamp,
+    },
+    RunResumed {
+        key: StoredKey,
+        #[serde(deserialize_with = "Option::deserialize")]
+        prompt: Option<String>,
+        by: StoredBy,
+        at: Timestamp,
+    },
     RunDone {
         key: StoredKey,
         #[serde(deserialize_with = "Option::deserialize")]
@@ -273,6 +308,72 @@ enum StoredSpawnedBy {
 enum StoredWhy {
     Ended { outcome: Outcome },
     Cap {},
+    Stopped { cause: StoredStopCause },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredBy {
+    Person {},
+    Patchbay {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredStopCause {
+    Person {},
+    Limit { resets_at: Timestamp },
+    Lost {},
+    HandoffInvalid {},
+    Stuck {},
+    Refusal {},
+    Deadlock {},
+}
+
+impl From<By> for StoredBy {
+    fn from(by: By) -> Self {
+        match by {
+            By::Person => Self::Person {},
+            By::Patchbay => Self::Patchbay {},
+        }
+    }
+}
+
+impl From<StoredBy> for By {
+    fn from(by: StoredBy) -> Self {
+        match by {
+            StoredBy::Person {} => Self::Person,
+            StoredBy::Patchbay {} => Self::Patchbay,
+        }
+    }
+}
+
+impl From<StopCause> for StoredStopCause {
+    fn from(cause: StopCause) -> Self {
+        match cause {
+            StopCause::Person => Self::Person {},
+            StopCause::Limit { resets_at } => Self::Limit { resets_at },
+            StopCause::Lost => Self::Lost {},
+            StopCause::HandoffInvalid => Self::HandoffInvalid {},
+            StopCause::Stuck => Self::Stuck {},
+            StopCause::Refusal => Self::Refusal {},
+            StopCause::Deadlock => Self::Deadlock {},
+        }
+    }
+}
+
+impl From<StoredStopCause> for StopCause {
+    fn from(cause: StoredStopCause) -> Self {
+        match cause {
+            StoredStopCause::Person {} => Self::Person,
+            StoredStopCause::Limit { resets_at } => Self::Limit { resets_at },
+            StoredStopCause::Lost {} => Self::Lost,
+            StoredStopCause::HandoffInvalid {} => Self::HandoffInvalid,
+            StoredStopCause::Stuck {} => Self::Stuck,
+            StoredStopCause::Refusal {} => Self::Refusal,
+            StoredStopCause::Deadlock {} => Self::Deadlock,
+        }
+    }
 }
 
 /// No answer option has a shape yet (#141), so only `[]` and `null` read.
@@ -415,17 +516,57 @@ impl From<&PatchEvent> for StoredEvent {
                         outcome: outcome.clone(),
                     },
                     Why::Cap => StoredWhy::Cap {},
-                    Why::Stopped(_) => todo!("stored stop cause"),
+                    Why::Stopped(cause) => StoredWhy::Stopped {
+                        cause: (*cause).into(),
+                    },
                 }),
                 options: options.iter().map(stored_option).collect(),
                 suggested: suggested.as_ref().map(stored_option),
                 text: text.clone(),
                 at: *at,
             },
-            PatchEvent::SessionBound { .. }
-            | PatchEvent::StopRequested { .. }
-            | PatchEvent::RunStopped { .. }
-            | PatchEvent::RunResumed { .. } => todo!("stored stop and resume events"),
+            PatchEvent::SessionBound {
+                key,
+                session,
+                harness,
+                version,
+                cwd,
+                at,
+            } => Self::SessionBound {
+                key: stored_key(key),
+                session: session.clone(),
+                harness: harness.clone(),
+                version: version.clone(),
+                cwd: cwd.clone(),
+                at: *at,
+            },
+            PatchEvent::StopRequested { key, by, at } => Self::StopRequested {
+                key: stored_key(key),
+                by: (*by).into(),
+                at: *at,
+            },
+            PatchEvent::RunStopped {
+                key,
+                cause,
+                restore_point,
+                at,
+            } => Self::RunStopped {
+                key: stored_key(key),
+                cause: (*cause).into(),
+                restore_point: stored_sha(restore_point),
+                at: *at,
+            },
+            PatchEvent::RunResumed {
+                key,
+                prompt,
+                by,
+                at,
+            } => Self::RunResumed {
+                key: stored_key(key),
+                prompt: prompt.clone(),
+                by: (*by).into(),
+                at: *at,
+            },
         }
     }
 }
@@ -507,6 +648,48 @@ impl StoredEvent {
                 restore_point: commit_sha(restore_point),
                 at,
             },
+            Self::SessionBound {
+                key,
+                session,
+                harness,
+                version,
+                cwd,
+                at,
+            } => PatchEvent::SessionBound {
+                key: key.0,
+                session,
+                harness,
+                version,
+                cwd,
+                at,
+            },
+            Self::StopRequested { key, by, at } => PatchEvent::StopRequested {
+                key: key.0,
+                by: by.into(),
+                at,
+            },
+            Self::RunStopped {
+                key,
+                cause,
+                restore_point,
+                at,
+            } => PatchEvent::RunStopped {
+                key: key.0,
+                cause: cause.into(),
+                restore_point: commit_sha(restore_point),
+                at,
+            },
+            Self::RunResumed {
+                key,
+                prompt,
+                by,
+                at,
+            } => PatchEvent::RunResumed {
+                key: key.0,
+                prompt,
+                by: by.into(),
+                at,
+            },
             Self::RunDone {
                 key,
                 outcome,
@@ -545,6 +728,7 @@ impl StoredEvent {
                 why: why.map(|why| match why {
                     StoredWhy::Ended { outcome } => Why::Ended(outcome),
                     StoredWhy::Cap {} => Why::Cap,
+                    StoredWhy::Stopped { cause } => Why::Stopped(cause.into()),
                 }),
                 options: options.into_iter().map(answer_option).collect(),
                 suggested: suggested.map(answer_option),
