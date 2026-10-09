@@ -173,11 +173,11 @@ A run that is finished for good, with an optional outcome and an optional handof
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Stop**
-A person stops a patch: its live runs become stopped, neither success nor fail, so nothing routes.
-Code: `patch.stop`, `StopCause::Person`. _Avoid:_ kill, abort, halt, pause.
+A person stops a patch: its live and pending runs become stopped, neither success nor fail, so nothing routes. A live run is stopped once its terminal exits.
+Code: `patch.stop`, `StopRequested`, `StopCause::Person`, `By`. _Avoid:_ kill, abort, halt, pause.
 
 **Resteer**
-Resume with a prompt while the run is live: a new direction in the same run, in place where the harness can steer a live turn.
+Resume with a prompt while the run is live: a new direction in the same run. The harness steers the live turn in place where it can, else restarts on the run's session.
 Code: `patch.resume {prompt}`. _Avoid:_ redirect, nudge.
 
 **Stop and hand off**
@@ -198,7 +198,7 @@ Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agen
 
 **Session**
 A harness's own conversation, which Resume continues. Bound to a run with its harness, version and directory.
-Code: `SessionBound`. _Avoid:_ session for a terminal.
+Code: `SessionBound`, `SessionId`, `SessionStarted`. _Avoid:_ session for a terminal.
 
 **Handoff**
 The markdown a run leaves for the next step. Agents write their own; Patchbay writes the rest. Steps share handoffs, never a conversation.

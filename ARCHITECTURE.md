@@ -164,7 +164,7 @@ pub trait Decider {
 - **Aggregates:** `Patch` (all routing, across its sweeps) and `Account` (an account's limit windows and readings). Settings are a config file (§ Code style and testing), not an aggregate.
 - **The loop:** fold the log, compute the wants, make each one true unless it already is (a terminal for run `key` either exists or gets started), record what happened as events. Startup, a daemon restart and a laptop waking all run this same loop.
 - **Stored:** events (inputs and decisions), never effects. Routing decisions (`EdgeTaken`) are stored so a log replays the same way under a newer engine.
-- **Runs (D37):** pending → live ⇄ stopped{cause} → done{outcome?, handoff?}. Done is final. Run keys are paths (`s1/impl#2`, `s1/research#1/reader.2#1`), so runs form a tree (D44).
+- **Runs (D37):** pending → live ⇄ stopped{cause} → done{outcome?, handoff?}. Done is final. A live run asked to stop is stopping until its terminal exits, and has no `Run` want meanwhile; a terminal that ends while its run is neither done nor stopping makes the run stopped with `lost`. Run keys are paths (`s1/impl#2`, `s1/research#1/reader.2#1`), so runs form a tree (D44).
 - **Decision points (D38):** the `next` ask, with a `why`: `ended(outcome)`, `cap`, `changes`, `handed off`, `person`, `limit`, `lost`, `handoff invalid`, `stuck`, `refusal`, `deadlock` or `failed(effect)`. Its options come from the run's state, and `decide` rejects anything else; the suggestion comes from a rule table that one insta snapshot renders. The answers: Resume{prompt?}, Retry{note?, from_start?}, Set outcome{outcome} (they stay in the sweep), Follow up{workflow, input} and Close{resolution, cleanup} (they leave it).
 - **Who answers (D35):** the answer policy, with the budget and repeat detection.
 - **Drivers (D44):** `graph` (TOML) or `script` (M2). Both use the same primitives: spawn, await, send, ask, wait.
@@ -177,7 +177,7 @@ pub trait Decider {
 | --- | --- |
 | Patch | `PatchOpened{brief, workdir, branch?, autonomy, policy, budget}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
-| Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `RunStopped{key, cause, restore_point}`, `RunResumed{key, prompt?, by}`, `HandOffRequested{key, by}`, `RunDone{key, outcome?, handoff?, restore_point}` |
+| Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `StopRequested{key, by}`, `RunStopped{key, cause, restore_point}`, `RunResumed{key, prompt?, by}`, `HandOffRequested{key, by}`, `RunDone{key, outcome?, handoff?, restore_point}` |
 | Handoffs | `HandoffWritten{key, path, sha}` |
 | Routing | `EdgeTaken{from, edge, outcome}` |
 | Asks | `AskOpened{ask, kind, key?, why?, options, suggested, prefill?}`, `Answered{ask, option?, text?, by, via, confirmed_by?}`, `Escalated{ask, why}` |
@@ -190,7 +190,7 @@ pub trait Decider {
 
 **Wants** (computed, never stored): `Workdir`, `Run{key, resume?, prompt?}`, `Restore{to}`, `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}`, `Cleanup{what}`.
 
-**Commands:** `Open`, `Answer{ask, option?, text?, by}`, `Stop`, `Resume{prompt?}`, `HandOff`, `Report{outcome}`, `Spawn{spec}`, `Send{to, body}`, `TerminalStarted`, `TerminalExited`, `TerminalLost`, `Hook`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs.
+**Commands:** `Open`, `Answer{ask, option?, text?, by}`, `Stop{by}`, `Resume{key?, prompt?, by}`, `HandOff`, `Report{outcome}`, `Spawn{spec}`, `Send{to, body}`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TerminalExited{outcome?}`, `TerminalLost`, `Hook`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs.
 
 ## Workflows
 
