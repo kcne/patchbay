@@ -600,7 +600,7 @@ proptest! {
                     PatchCommand::TerminalExited {
                         key,
                         terminal: terminal(1),
-                        outcome: outcome_for(kind, *pick),
+                        outcome: Some(outcome_for(kind, *pick)),
                         restore_point: None,
                         ask: ask(n),
                         now: at(3),

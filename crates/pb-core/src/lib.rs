@@ -16,12 +16,13 @@ pub use domain::{
 };
 pub use error::ParseError;
 pub use ids::{
-    AskId, CommitSha, EdgeId, LaneId, PatchId, RepoId, RunKey, RunNumber, RunSegment, StepId,
-    SweepNumber, TerminalId, WorkflowId,
+    AskId, CommitSha, EdgeId, LaneId, PatchId, RepoId, RunKey, RunNumber, RunSegment, SessionId,
+    StepId, SweepNumber, TerminalId, WorkflowId,
 };
 pub use patch::{
-    AnswerOption, Branch, Brief, Driver, EventReadError, Origin, Patch, PatchCommand, PatchError,
-    PatchEvent, PatchName, PatchState, PatchWant, Resume, SpawnedBy, Why, WorkdirSpec,
+    AnswerOption, Branch, Brief, By, Driver, EventReadError, Origin, Patch, PatchCommand,
+    PatchError, PatchEvent, PatchName, PatchState, PatchWant, Resume, SpawnedBy, StopCause, Why,
+    WorkdirSpec,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,

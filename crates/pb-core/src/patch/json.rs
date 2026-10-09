@@ -415,12 +415,17 @@ impl From<&PatchEvent> for StoredEvent {
                         outcome: outcome.clone(),
                     },
                     Why::Cap => StoredWhy::Cap {},
+                    Why::Stopped(_) => todo!("stored stop cause"),
                 }),
                 options: options.iter().map(stored_option).collect(),
                 suggested: suggested.as_ref().map(stored_option),
                 text: text.clone(),
                 at: *at,
             },
+            PatchEvent::SessionBound { .. }
+            | PatchEvent::StopRequested { .. }
+            | PatchEvent::RunStopped { .. }
+            | PatchEvent::RunResumed { .. } => todo!("stored stop and resume events"),
         }
     }
 }
