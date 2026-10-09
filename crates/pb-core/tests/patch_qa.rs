@@ -82,7 +82,7 @@ fn exited(key: RunKey, t: u128, outcome: Outcome, a: u128) -> PatchCommand {
     PatchCommand::TerminalExited {
         key,
         terminal: terminal(t),
-        outcome,
+        outcome: Some(outcome),
         restore_point: None,
         ask: ask(a),
         now: at(3),

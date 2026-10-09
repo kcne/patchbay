@@ -8,10 +8,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, CommitSha, Decider, Driver, EdgeId, EventReadError,
-    LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId, RunKey, RunNumber,
-    RunSegment, SpawnedBy, StepId, SweepNumber, TerminalId, ValidWorkflow, Why, WorkdirSpec,
-    Workflow, WorkflowId,
+    AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
+    EventReadError, HarnessId, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
+    RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, StopCause, SweepNumber,
+    TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -118,8 +118,99 @@ fn run_spawned() -> PatchEvent {
     }
 }
 
+fn session() -> SessionId {
+    match SessionId::new("5f1c2a9e-session") {
+        Ok(session) => session,
+        Err(error) => panic!("bad session id: {error}"),
+    }
+}
+
+/// Every stop cause, the ones #50 doesn't produce too: their stored shape is
+/// set now (D25).
+fn every_stop_cause() -> Vec<StopCause> {
+    vec![
+        StopCause::Person,
+        StopCause::Limit {
+            resets_at: at(3600),
+        },
+        StopCause::Lost,
+        StopCause::HandoffInvalid,
+        StopCause::Stuck,
+        StopCause::Refusal,
+        StopCause::Deadlock,
+    ]
+}
+
+/// The stop and resume events (#50), with and without their optional fields.
+fn stop_and_resume_events() -> Vec<PatchEvent> {
+    let mut events = vec![
+        PatchEvent::SessionBound {
+            key: graph_key("impl", 2),
+            session: session(),
+            harness: HarnessId::ClaudeCode,
+            version: "2.1.0".to_string(),
+            cwd: PathBuf::from("/worktrees/rate-limit"),
+            at: at(9),
+        },
+        PatchEvent::StopRequested {
+            key: graph_key("impl", 2),
+            by: By::Person,
+            at: at(10),
+        },
+        PatchEvent::StopRequested {
+            key: graph_key("impl", 2),
+            by: By::Patchbay,
+            at: at(10),
+        },
+        PatchEvent::RunStopped {
+            key: graph_key("impl", 2),
+            cause: StopCause::Person,
+            restore_point: None,
+            at: at(11),
+        },
+        PatchEvent::RunResumed {
+            key: graph_key("impl", 2),
+            prompt: Some("Use the cache".to_string()),
+            by: By::Person,
+            at: at(12),
+        },
+        PatchEvent::RunResumed {
+            key: graph_key("impl", 2),
+            prompt: None,
+            by: By::Patchbay,
+            at: at(12),
+        },
+    ];
+    for cause in every_stop_cause() {
+        events.push(PatchEvent::RunStopped {
+            key: graph_key("impl", 2),
+            cause,
+            restore_point: Some(sha('d')),
+            at: at(11),
+        });
+        events.push(PatchEvent::AskOpened {
+            ask: ask_id(4),
+            kind: AskKind::Next,
+            key: Some(graph_key("impl", 2)),
+            why: Some(Why::Stopped(cause)),
+            options: vec![],
+            suggested: None,
+            text: format!("run `s1/impl#2` stopped ({cause})"),
+            at: at(11),
+        });
+    }
+    events
+}
+
 /// One of each event, with and without its optional fields.
 fn every_event() -> Vec<PatchEvent> {
+    let mut events = first_events();
+    events.extend(stop_and_resume_events());
+    events
+}
+
+/// The events of #140 and #153.
+fn first_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::PatchOpened {
             patch: patch_id(),
@@ -224,6 +315,10 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::RunDone { .. } => "RunDone",
         PatchEvent::EdgeTaken { .. } => "EdgeTaken",
         PatchEvent::AskOpened { .. } => "AskOpened",
+        PatchEvent::SessionBound { .. } => "SessionBound",
+        PatchEvent::StopRequested { .. } => "StopRequested",
+        PatchEvent::RunStopped { .. } => "RunStopped",
+        PatchEvent::RunResumed { .. } => "RunResumed",
         other => panic!("no type name for {other:?}"),
     }
 }
@@ -275,7 +370,17 @@ fn events_round_trip_json_with_type_and_v() {
 
 #[test]
 fn patch_event_json_snapshot() {
-    let log: Vec<Value> = every_event().iter().map(PatchEvent::to_json).collect();
+    let log: Vec<Value> = first_events().iter().map(PatchEvent::to_json).collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn stop_and_resume_events_snapshot() {
+    let log: Vec<Value> = stop_and_resume_events()
+        .iter()
+        .map(PatchEvent::to_json)
+        .collect();
 
     insta::assert_json_snapshot!(log);
 }
@@ -434,7 +539,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
         PatchCommand::TerminalExited {
             key: plan,
             terminal: terminal_id(1),
-            outcome: Outcome::Success,
+            outcome: Some(Outcome::Success),
             restore_point: Some(sha('b')),
             ask: ask_id(1),
             now: at(3),
@@ -448,7 +553,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
         PatchCommand::TerminalExited {
             key: implement,
             terminal: terminal_id(2),
-            outcome: Outcome::Fail,
+            outcome: Some(Outcome::Fail),
             restore_point: None,
             ask: ask_id(2),
             now: at(5),

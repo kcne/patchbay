@@ -125,6 +125,14 @@ text_id!(
     { "type": "string", "pattern": "^[a-z0-9_-]+$" }
 );
 text_id!(
+    /// A harness's own conversation id (Claude Code's session id), which
+    /// Resume continues (D37).
+    SessionId,
+    "session",
+    Ok,
+    { "type": "string", "minLength": 1 }
+);
+text_id!(
     /// A workflow's file stem (`feature.toml` → `feature`).
     WorkflowId,
     "workflow",
