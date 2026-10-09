@@ -534,14 +534,16 @@ impl Decider for Patch {
                 restore_point,
                 ask,
                 now,
-            } => match outcome {
-                Some(outcome) => {
-                    state.exit_terminal(key, *terminal, outcome, restore_point, *ask, *now)
-                }
-                None => todo!("lost runs"),
-            },
-            PatchCommand::TerminalLost { .. } => todo!("lost runs"),
-            PatchCommand::Stop { .. } => todo!("stop"),
+            } => state.exit_terminal(key, *terminal, outcome, restore_point, *ask, *now),
+            // Gone without an exit is an exit without an outcome.
+            PatchCommand::TerminalLost {
+                key,
+                terminal,
+                restore_point,
+                ask,
+                now,
+            } => state.exit_terminal(key, *terminal, &None, restore_point, *ask, *now),
+            PatchCommand::Stop { by, ask, now } => state.stop(*by, *ask, *now),
             PatchCommand::Resume { .. } => todo!("resume"),
             PatchCommand::SessionStarted {
                 key,
@@ -669,19 +671,66 @@ impl PatchState {
         }])
     }
 
-    /// Run `key`'s terminal exited with `outcome`: the run is done, and the
-    /// sweep routes on the outcome.
+    /// Stops every live and pending run (D37). A live run is asked to stop
+    /// and stops when its terminal exits; a pending one stops at once, so no
+    /// agent starts after Stop. Runs already stopping change nothing.
+    fn stop(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        self.sweep()?;
+        let mut under_way = false;
+        let mut events = Vec::new();
+        let mut first_stopped = None;
+        for (key, run) in &self.runs {
+            match run.state {
+                RunState::Live { stopping: None, .. } => {
+                    events.push(PatchEvent::StopRequested {
+                        key: key.clone(),
+                        by,
+                        at: now,
+                    });
+                }
+                RunState::Pending { .. } => {
+                    first_stopped.get_or_insert(key);
+                    events.push(PatchEvent::RunStopped {
+                        key: key.clone(),
+                        cause: StopCause::Person,
+                        restore_point: None,
+                        at: now,
+                    });
+                }
+                RunState::Live {
+                    stopping: Some(_), ..
+                } => {}
+                RunState::Stopped { .. } | RunState::Done => continue,
+            }
+            under_way = true;
+        }
+        if !under_way {
+            return Err(PatchError::NothingToStop);
+        }
+        if let Some(key) = first_stopped {
+            events.extend(self.stop_ask(ask, key, StopCause::Person, now));
+        }
+        Ok(events)
+    }
+
+    /// Run `key`'s terminal exited. One it had before changes nothing. A run
+    /// that was stopping is stopped, even with an outcome: Stop wins, and
+    /// nothing routes. Else with `outcome` it is done and the sweep routes
+    /// on it; without one it is lost.
     fn exit_terminal(
         &self,
         key: &RunKey,
         terminal: TerminalId,
-        outcome: &Outcome,
+        outcome: &Option<Outcome>,
         restore_point: &Option<CommitSha>,
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let run = self.run(key)?;
-        match run.state {
+        if run.left.contains(&terminal) {
+            return Ok(vec![]);
+        }
+        let stopping = match run.state {
             RunState::Pending { .. } | RunState::Stopped { .. } => {
                 return Err(PatchError::RunNotLive(key.clone()));
             }
@@ -689,8 +738,51 @@ impl PatchState {
             RunState::Live { terminal: live, .. } if live != terminal => {
                 return Err(PatchError::WrongTerminal(terminal));
             }
-            RunState::Live { .. } => {}
+            RunState::Live { stopping, .. } => stopping,
+        };
+        let cause = match (stopping, outcome) {
+            (Some(cause), _) => cause,
+            (None, None) => StopCause::Lost,
+            (None, Some(outcome)) => {
+                return self.finish(key, run, outcome, restore_point, ask, now);
+            }
+        };
+        let mut events = vec![PatchEvent::RunStopped {
+            key: key.clone(),
+            cause,
+            restore_point: restore_point.clone(),
+            at: now,
+        }];
+        events.extend(self.stop_ask(ask, key, cause, now));
+        Ok(events)
+    }
+
+    /// The `next` ask for a run that stopped with `cause`, unless one is open
+    /// already: later stops join it (D38).
+    fn stop_ask(
+        &self,
+        ask: AskId,
+        key: &RunKey,
+        cause: StopCause,
+        now: Timestamp,
+    ) -> Option<PatchEvent> {
+        if self.stop_ask.is_some() {
+            return None;
         }
+        let text = format!("run `{key}` stopped ({cause})");
+        Some(next_ask(ask, key, Why::Stopped(cause), text, now))
+    }
+
+    /// Run `key` ended with `outcome`: it is done, and the sweep routes on it.
+    fn finish(
+        &self,
+        key: &RunKey,
+        run: &Run,
+        outcome: &Outcome,
+        restore_point: &Option<CommitSha>,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
         let sweep = self.sweep()?;
         let step = step_in(&sweep.workflow, &run.step)?;
         if !step.can_end_with(outcome) {
@@ -807,7 +899,10 @@ impl PatchState {
                 );
             }
             PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
-            PatchEvent::AskOpened { ask, .. } => {
+            PatchEvent::AskOpened { ask, why, .. } => {
+                if let Some(Why::Stopped(_)) = why {
+                    self.stop_ask = Some(*ask);
+                }
                 self.asks.push(*ask);
             }
             PatchEvent::EdgeTaken { .. } => {}
@@ -816,9 +911,21 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
-            PatchEvent::StopRequested { .. }
-            | PatchEvent::RunStopped { .. }
-            | PatchEvent::RunResumed { .. } => {}
+            PatchEvent::StopRequested { key, .. } => {
+                if let Some(run) = self.runs.get_mut(key)
+                    && let RunState::Live { stopping, .. } = &mut run.state
+                {
+                    // Stop is a person's for now; #156 stops for other causes.
+                    *stopping = Some(StopCause::Person);
+                }
+            }
+            PatchEvent::RunStopped { key, cause, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.leave_terminal();
+                    run.state = RunState::Stopped { cause: *cause };
+                }
+            }
+            PatchEvent::RunResumed { .. } => {}
         }
     }
 
@@ -869,6 +976,13 @@ impl PatchState {
 }
 
 impl Run {
+    /// Remembers its live terminal as one it had, whose exit changes nothing.
+    fn leave_terminal(&mut self) {
+        if let RunState::Live { terminal, .. } = self.state {
+            self.left.push(terminal);
+        }
+    }
+
     /// A terminal while the run is pending or live, unless it is stopping.
     /// A pending run's next terminal continues its bound session, with the
     /// prompt it was resumed with; a live one already has its terminal.
