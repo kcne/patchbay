@@ -174,7 +174,7 @@ Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Stop**
 A person stops a patch: its live and pending runs become stopped, neither success nor fail, so nothing routes. A live run is stopped once its terminal exits.
-Code: `patch.stop`, `StopRequested`, `StopCause::Person`, `By`. _Avoid:_ kill, abort, halt, pause.
+Code: `patch.stop`, `StopRequested`, `PatchWant::Stop`, `StopCause::Person`, `By`. _Avoid:_ kill, abort, halt, pause.
 
 **Resteer**
 Resume with a prompt while the run is live: a new direction in the same run. The harness steers the live turn in place where it can, else restarts on the run's session.
