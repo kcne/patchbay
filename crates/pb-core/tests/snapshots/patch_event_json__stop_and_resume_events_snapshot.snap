@@ -1,0 +1,255 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:09Z",
+    "cwd": "/worktrees/rate-limit",
+    "harness": "claude-code",
+    "key": "s1/impl#2",
+    "session": "5f1c2a9e-session",
+    "type": "SessionBound",
+    "v": 1,
+    "version": "2.1.0"
+  },
+  {
+    "at": "2027-01-15T08:00:10Z",
+    "by": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "type": "StopRequested",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:10Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "key": "s1/impl#2",
+    "type": "StopRequested",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "restore_point": null,
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:12Z",
+    "by": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "prompt": "Use the cache",
+    "type": "RunResumed",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:12Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "key": "s1/impl#2",
+    "prompt": null,
+    "type": "RunResumed",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (person)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "person"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "limit",
+      "resets_at": "2027-01-15T09:00:00Z"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (limit)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "limit",
+        "resets_at": "2027-01-15T09:00:00Z"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "lost"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (lost)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "lost"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "handoff-invalid"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (handoff invalid)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "handoff-invalid"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "stuck"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (stuck)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "stuck"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "refusal"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (refusal)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "refusal"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "cause": {
+      "kind": "deadlock"
+    },
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunStopped",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "suggested": null,
+    "text": "run `s1/impl#2` stopped (deadlock)",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "deadlock"
+      },
+      "kind": "stopped"
+    }
+  }
+]
