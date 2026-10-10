@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    AnswerOption, Branch, Brief, By, Driver, Origin, PatchEvent, Prefill, SpawnedBy, StopCause,
-    Why, WorkdirSpec,
+    AnswerOption, Branch, Brief, By, Cleanup, Driver, NoteSource, Origin, PatchEvent, Prefill,
+    Resolution, SpawnedBy, StopCause, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
@@ -311,6 +311,9 @@ enum StoredWhy {
     Ended { outcome: Outcome },
     Cap {},
     Stopped { cause: StoredStopCause },
+    Changes {},
+    HandedOff {},
+    Failed { want: StoredWantKind },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -379,10 +382,66 @@ impl From<StoredStopCause> for StopCause {
 }
 
 #[derive(Serialize, Deserialize)]
-enum StoredAnswerOption {}
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredAnswerOption {
+    Resume {},
+    Retry {},
+    SetOutcome {},
+    FollowUp {},
+    Close {},
+}
 
 #[derive(Serialize, Deserialize)]
-enum StoredPrefill {}
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredPrefill {
+    Prompt {
+        text: String,
+    },
+    Note {
+        from: StoredNoteSource,
+        key: StoredKey,
+    },
+    Instruct {
+        #[serde(deserialize_with = "Option::deserialize")]
+        input: Option<String>,
+    },
+    Close {
+        resolution: StoredResolution,
+        cleanup: StoredCleanup,
+    },
+}
+
+// Closed sets of names, never to carry fields: plain strings.
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredWantKind {
+    Workdir,
+    Run,
+    Stop,
+    Ask,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredNoteSource {
+    KnownGaps,
+    ReviewComments,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredResolution {
+    Done,
+    Dropped,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredCleanup {
+    Keep,
+    Delete,
+}
 
 fn stored_key(key: &RunKey) -> StoredKey {
     StoredKey(key.clone())
@@ -397,21 +456,117 @@ fn commit_sha(sha: Option<String>) -> Option<CommitSha> {
 }
 
 fn stored_option(option: &AnswerOption) -> StoredAnswerOption {
-    let _ = option;
-    todo!()
+    match option {
+        AnswerOption::Resume => StoredAnswerOption::Resume {},
+        AnswerOption::Retry => StoredAnswerOption::Retry {},
+        AnswerOption::SetOutcome => StoredAnswerOption::SetOutcome {},
+        AnswerOption::FollowUp => StoredAnswerOption::FollowUp {},
+        AnswerOption::Close => StoredAnswerOption::Close {},
+    }
 }
 
 fn answer_option(option: StoredAnswerOption) -> AnswerOption {
-    match option {}
+    match option {
+        StoredAnswerOption::Resume {} => AnswerOption::Resume,
+        StoredAnswerOption::Retry {} => AnswerOption::Retry,
+        StoredAnswerOption::SetOutcome {} => AnswerOption::SetOutcome,
+        StoredAnswerOption::FollowUp {} => AnswerOption::FollowUp,
+        StoredAnswerOption::Close {} => AnswerOption::Close,
+    }
+}
+
+fn stored_why(why: &Why) -> StoredWhy {
+    match why {
+        Why::Ended(outcome) => StoredWhy::Ended {
+            outcome: outcome.clone(),
+        },
+        Why::Cap => StoredWhy::Cap {},
+        Why::Stopped(cause) => StoredWhy::Stopped {
+            cause: (*cause).into(),
+        },
+        Why::Changes => StoredWhy::Changes {},
+        Why::HandedOff => StoredWhy::HandedOff {},
+        Why::Failed(want) => StoredWhy::Failed {
+            want: match want {
+                WantKind::Workdir => StoredWantKind::Workdir,
+                WantKind::Run => StoredWantKind::Run,
+                WantKind::Stop => StoredWantKind::Stop,
+                WantKind::Ask => StoredWantKind::Ask,
+            },
+        },
+    }
+}
+
+fn why(why: StoredWhy) -> Why {
+    match why {
+        StoredWhy::Ended { outcome } => Why::Ended(outcome),
+        StoredWhy::Cap {} => Why::Cap,
+        StoredWhy::Stopped { cause } => Why::Stopped(cause.into()),
+        StoredWhy::Changes {} => Why::Changes,
+        StoredWhy::HandedOff {} => Why::HandedOff,
+        StoredWhy::Failed { want } => Why::Failed(match want {
+            StoredWantKind::Workdir => WantKind::Workdir,
+            StoredWantKind::Run => WantKind::Run,
+            StoredWantKind::Stop => WantKind::Stop,
+            StoredWantKind::Ask => WantKind::Ask,
+        }),
+    }
 }
 
 fn stored_prefill(prefill: &Prefill) -> StoredPrefill {
-    let _ = prefill;
-    todo!()
+    match prefill {
+        Prefill::Prompt(text) => StoredPrefill::Prompt { text: text.clone() },
+        Prefill::Note { from, key } => StoredPrefill::Note {
+            from: match from {
+                NoteSource::KnownGaps => StoredNoteSource::KnownGaps,
+                NoteSource::ReviewComments => StoredNoteSource::ReviewComments,
+            },
+            key: stored_key(key),
+        },
+        Prefill::Instruct { input } => StoredPrefill::Instruct {
+            input: input.clone(),
+        },
+        Prefill::Close {
+            resolution,
+            cleanup,
+        } => StoredPrefill::Close {
+            resolution: match resolution {
+                Resolution::Done => StoredResolution::Done,
+                Resolution::Dropped => StoredResolution::Dropped,
+            },
+            cleanup: match cleanup {
+                Cleanup::Keep => StoredCleanup::Keep,
+                Cleanup::Delete => StoredCleanup::Delete,
+            },
+        },
+    }
 }
 
 fn prefill(prefill: StoredPrefill) -> Prefill {
-    match prefill {}
+    match prefill {
+        StoredPrefill::Prompt { text } => Prefill::Prompt(text),
+        StoredPrefill::Note { from, key } => Prefill::Note {
+            from: match from {
+                StoredNoteSource::KnownGaps => NoteSource::KnownGaps,
+                StoredNoteSource::ReviewComments => NoteSource::ReviewComments,
+            },
+            key: key.0,
+        },
+        StoredPrefill::Instruct { input } => Prefill::Instruct { input },
+        StoredPrefill::Close {
+            resolution,
+            cleanup,
+        } => Prefill::Close {
+            resolution: match resolution {
+                StoredResolution::Done => Resolution::Done,
+                StoredResolution::Dropped => Resolution::Dropped,
+            },
+            cleanup: match cleanup {
+                StoredCleanup::Keep => Cleanup::Keep,
+                StoredCleanup::Delete => Cleanup::Delete,
+            },
+        },
+    }
 }
 
 impl From<&PatchEvent> for StoredEvent {
@@ -526,16 +681,7 @@ impl From<&PatchEvent> for StoredEvent {
                 ask: *ask,
                 kind: *kind,
                 key: key.as_ref().map(stored_key),
-                why: why.as_ref().map(|why| match why {
-                    Why::Ended(outcome) => StoredWhy::Ended {
-                        outcome: outcome.clone(),
-                    },
-                    Why::Cap => StoredWhy::Cap {},
-                    Why::Stopped(cause) => StoredWhy::Stopped {
-                        cause: (*cause).into(),
-                    },
-                    Why::Changes | Why::HandedOff | Why::Failed(_) => todo!(),
-                }),
+                why: why.as_ref().map(stored_why),
                 options: options.iter().map(stored_option).collect(),
                 suggested: suggested.as_ref().map(stored_option),
                 prefill: prefill.as_ref().map(stored_prefill),
@@ -743,11 +889,7 @@ impl StoredEvent {
                 ask,
                 kind,
                 key: key.map(|key| key.0),
-                why: why.map(|why| match why {
-                    StoredWhy::Ended { outcome } => Why::Ended(outcome),
-                    StoredWhy::Cap {} => Why::Cap,
-                    StoredWhy::Stopped { cause } => Why::Stopped(cause.into()),
-                }),
+                why: why.map(self::why),
                 options: options.into_iter().map(answer_option).collect(),
                 suggested: suggested.map(answer_option),
                 prefill: stored.map(prefill),
