@@ -1,0 +1,11 @@
+{
+  "session_id": "22222222-2222-4222-8222-222222222222",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/22222222-2222-4222-8222-222222222222.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "SessionStart",
+  "source": "fork",
+  "seconds_since_last_response": 2,
+  "context_tokens": 24699,
+  "prompt_cache_likely_expired": false,
+  "estimated_cache_write_usd": 0.0049
+}

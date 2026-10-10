@@ -1,0 +1,32 @@
+{
+  "session_id": "44444444-4444-4444-8444-444444444444",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/44444444-4444-4444-8444-444444444444.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "00000000-0000-4000-8000-000000000003",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "mcp__plugin_patchbay_patchbay__report",
+  "tool_input": {
+    "outcome": "success",
+    "summary": "Created step-output.txt containing \"hello from spike2\" in the spike2 repo."
+  },
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "rules": [
+        {
+          "toolName": "mcp__plugin_patchbay_patchbay__report"
+        }
+      ],
+      "behavior": "allow",
+      "destination": "localSettings"
+    }
+  ],
+  "mcp_server": {
+    "name": "plugin:patchbay:patchbay",
+    "source": "plugin"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "session_id": "77777777-7777-4777-8777-777777777777",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/77777777-7777-4777-8777-777777777777.jsonl",
+  "cwd": "/work/repo",
+  "scratchpad_dir": "/tmp/claude/-work-repo/77777777-7777-4777-8777-777777777777/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000008",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Which color do you prefer?",
+        "header": "Color",
+        "options": [
+          {
+            "label": "Red",
+            "description": "Save Red as your answer in color.txt"
+          },
+          {
+            "label": "Blue",
+            "description": "Save Blue as your answer in color.txt"
+          }
+        ],
+        "multiSelect": false
+      }
+    ]
+  },
+  "tool_use_id": "toolu_01FixtureToolUse00000002"
+}
