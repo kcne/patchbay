@@ -137,6 +137,7 @@ pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
         }
         // 6, 7
         Why::Stopped(_) => plain(Retry),
+        Why::Exited => todo!("#166"),
         // 8
         Why::Cap => retry_noting(NoteSource::KnownGaps, context),
         // 9

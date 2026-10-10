@@ -296,7 +296,7 @@ fn lost_shell_step_reruns_without_a_session_and_routes() {
         [PatchWant::Run {
             key: key("tc", 1),
             resume: None,
-            prompt: None,
+            message: None,
         }]
     );
 
@@ -346,7 +346,7 @@ fn old_terminal_exit_after_resteer_on_stopping_run_routes_nothing() {
         [PatchWant::Run {
             key: key("plan", 1),
             resume: Some(Resume::Session(session(1))),
-            prompt: Some("turn left".to_string()),
+            message: Some("turn left".to_string()),
         }]
     );
     assert_eq!(state.status(), Some(PatchStatus::Running));
@@ -474,7 +474,7 @@ fn lost_run_opens_a_lost_ask_and_resume_closes_it() {
         [PatchWant::Run {
             key: key("plan", 1),
             resume: Some(Resume::Session(session(1))),
-            prompt: None,
+            message: None,
         }]
     );
     assert_eq!(fold(&log), state);

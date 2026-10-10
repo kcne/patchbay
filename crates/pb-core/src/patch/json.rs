@@ -484,6 +484,7 @@ fn stored_why(why: &Why) -> StoredWhy {
         Why::Stopped(cause) => StoredWhy::Stopped {
             cause: (*cause).into(),
         },
+        Why::Exited => todo!("#166"),
         Why::Changes => StoredWhy::Changes {},
         Why::HandedOff => StoredWhy::HandedOff {},
         Why::Failed(want) => StoredWhy::Failed {
@@ -730,6 +731,9 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
+            PatchEvent::Interrupted { .. }
+            | PatchEvent::RunExited { .. }
+            | PatchEvent::RunContinued { .. } => todo!("#166"),
         }
     }
 }
@@ -952,5 +956,54 @@ mod tests {
             .collect();
 
         assert_eq!(variants, TYPES);
+    }
+
+    #[test]
+    fn stored_types_list_the_v4_run_events() {
+        let key = RunKey::graph(
+            SweepNumber::FIRST,
+            crate::StepId::new("impl").unwrap(),
+            crate::RunNumber::FIRST,
+        );
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let events = [
+            (
+                "Interrupted",
+                PatchEvent::Interrupted {
+                    key: key.clone(),
+                    by: By::Person,
+                    at,
+                },
+            ),
+            (
+                "RunExited",
+                PatchEvent::RunExited {
+                    key: key.clone(),
+                    restore_point: Some(CommitSha::new("a".repeat(40))),
+                    at,
+                },
+            ),
+            (
+                "RunContinued",
+                PatchEvent::RunContinued {
+                    key,
+                    text: Some("Use the cache".to_string()),
+                    by: By::Patchbay,
+                    at,
+                },
+            ),
+        ];
+
+        for (event_type, event) in events {
+            let json = event.to_json();
+
+            assert!(TYPES.contains(&event_type), "{event_type} not in TYPES");
+            assert_eq!(json["type"], event_type);
+            assert_eq!(json["v"], 1);
+            assert_eq!(PatchEvent::from_json(json), Ok(event));
+        }
+        for retired in ["StopRequested", "RunStopped", "RunResumed"] {
+            assert!(!TYPES.contains(&retired), "{retired} still in TYPES");
+        }
     }
 }
