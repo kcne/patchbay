@@ -367,7 +367,7 @@ checks: { typecheck: fail(3) }
 
 ## Claude Code adapter
 
-Patchbay drives Claude Code with per-run settings and its plugin; `~/.claude` is never edited (D20). Claude Code keeps what it does best (D49): its session, interrupt, `/rewind`, limit waits and permission rules. Every contract here is checked against the pinned Claude Code version in the e2e tier.
+Patchbay drives Claude Code with per-run settings and its plugin; `~/.claude` is never edited (D20). Claude Code keeps what it does best (D49): its session, interrupt, `/rewind`, limit waits and permission rules. Every contract here is checked against the pinned Claude Code version, **2.1.296**, in the e2e tier; its recorded payloads are the fixtures in `crates/pb-harness/tests/fixtures/claude-code/2.1.296/`.
 
 ```rust
 pub trait Harness {
@@ -380,7 +380,7 @@ pub trait Harness {
 }
 ```
 
-**Launch:** `claude --settings <run_dir>/settings.json --plugin-dir <patchbay plugin> --session-id <uuid> [--model …] "<first message>"`. The first message is `/<skill> …` or the step prompt, with the previous handoff and the note. **Continue** (D37): `claude --resume <session> --settings …` from the run's own workdir, never another; on a done run, with `--fork-session`. Env: `PATCHBAY_SOCKET`, `PATCHBAY_PATCH`, `PATCHBAY_STEP`, `PATCHBAY_RUN`, `PATCHBAY_TOKEN` (the worker scope, D47), `PATCHBAY_HANDOFF`. The plugin carries Patchbay's hooks, its MCP server in worker scope (`report`, `handoffs`; `spawn` and `message` when the step has them) and its skills; the settings carry the step's `permissions` and allow `Workflow(<name>)` when a step runs a Claude Code workflow (M1). **Interrupt:** Esc into the run's PTY.
+**Launch:** `claude --settings <run_dir>/settings.json --plugin-dir <patchbay plugin> --session-id <uuid> --permission-mode <step mode> [--model …] "<first message>"`. `--permission-mode` is always passed: without it the user's own `permissions.defaultMode` applies, and a user default of `auto` never asks. The first message is `/<skill> …` or the step prompt, with the previous handoff and the note. **Continue** (D37): `claude --resume <session> --settings …` from the run's own workdir, never another (Claude Code itself resumes from any folder; this is Patchbay's rule). On a done run: `claude --resume <session> --fork-session --session-id <new uuid> --settings …`, so Patchbay picks the fork's id as it does a fresh session's; the fork starts with `SessionStart{source: "fork"}` and leaves the old session's transcript untouched. Env: `PATCHBAY_SOCKET`, `PATCHBAY_PATCH`, `PATCHBAY_STEP`, `PATCHBAY_RUN`, `PATCHBAY_TOKEN` (the worker scope, D47), `PATCHBAY_HANDOFF`. The plugin carries Patchbay's hooks, its MCP server in worker scope (`report`, `handoffs`; `spawn` and `message` when the step has them) and its skills; the settings carry the step's `permissions` and allow `Workflow(<name>)` when a step runs a Claude Code workflow (M1). **Interrupt:** Esc into the run's PTY; the conversation survives. No hook fires on an interrupt and no `idle_prompt` follows it. The adapter learns of a person's Esc from the user line Claude Code appends to `transcript_path` (`[Request interrupted by user]`, or `[Request interrupted by user for tool use]` at a permission), or from SIGTERM to an open `PermissionRequest` hook.
 
 **Generated settings** — `<pb>` is the absolute path to the bundled `patchbay` binary (D7):
 
@@ -397,28 +397,50 @@ pub trait Harness {
     "SessionStart":      [{ "hooks": [{ "type": "command", "command": "<pb> hook session-start" }] }],
     "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "<pb> hook session-end" }] }]
   },
+  "permissions": { "allow": ["mcp__plugin_patchbay_patchbay__report"] },
   "statusLine": { "type": "command", "command": "<pb> statusline --then-user" }
 }
 ```
 
+`permissions.allow` also holds the step's own rules. The plugin's `report` tool is `mcp__plugin_patchbay_patchbay__report` (plugin `patchbay`, server `patchbay`); without the allow rule it raises a `PermissionRequest` in `default` mode.
+
 | Event | What Patchbay does | If the daemon is unreachable |
 | --- | --- | --- |
-| `PermissionRequest` | Opens a `permission` ask, waits for the queue, then replies `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"\|"deny"}}}`. Claude's own dialog shows meanwhile; whichever answers first wins. Exit code 2 is ignored for this event. | Print nothing, exit 0: Claude asks in the terminal |
+| `PermissionRequest` | Opens a `permission` ask, waits for the queue, then replies `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"\|"deny"}}}`. Claude's own dialog shows meanwhile; whichever answers first wins. Each request runs a fresh hook process, and the ask closes one of three ways: the queue answers (the hook replies); a person answers Yes in the terminal, Claude runs the tool and leaves the hook running, and the `PostToolUse` for the same `prompt_id` + `tool_name` + `tool_input` closes the ask `via: terminal` (the payload has no `tool_use_id`) and releases the hook, which exits printing nothing; or a person answers No or presses Esc, Claude sends the hook SIGTERM and interrupts the turn, which closes the ask `via: terminal`. A reply printed after a terminal Yes is ignored. Exit code 2 is ignored for this event. | Print nothing, exit 0: Claude asks in the terminal |
 | `PreToolUse` (`AskUserQuestion`) | Opens a `question` ask with the agent's questions and choices, waits, then replies with `permissionDecision: "allow"` and `updatedInput` holding the questions and their `answers` | Print nothing, exit 0: Claude asks in the terminal |
-| `Stop` | `TurnEnded`. Blocks with `{"decision":"block","reason":…}` until the handoff is valid (and a route step has reported), at most 2 times per run (D23) | Allow the stop; queue it to disk |
+| `Stop` | `TurnEnded`. Blocks with `{"decision":"block","reason":…}` until the handoff is valid (and a route step has reported), at most 2 times per run (D23). The block re-prompts with the reason; the next stop carries `stop_hook_active: true`. Claude Code caps blocks at 8 in a row. | Allow the stop; queue it to disk |
 | `StopFailure` (`rate_limit`) | `LimitReached`. If Claude Code won't wait out the reset, the run exits and a `next` ask opens (`limit`); continue after the reset answers it (D37). Output is ignored by Claude. | Queue to disk |
 | `Notification` `quota_auto_resume_*` | Shows "waiting for the limit" on the run while Claude Code waits; `_stale` and `_disabled` mean it won't | Queue to disk |
-| `Notification` `idle_prompt`, `agent_needs_input` | The run is waiting: a status, not an ask (D15) | Queue to disk |
+| `Notification` `idle_prompt`, `agent_needs_input` | The run is waiting: a status, not an ask (D15). `idle_prompt` fires 60 s after a finished turn (after `Stop`), never after an interrupted one | Queue to disk |
 | `Notification` `permission_prompt` | Marks the open `permission` ask "also in the terminal" | Queue to disk |
 | `UserPromptSubmit` | `TurnStarted`: a person typed in the terminal, which answers the run's open ask (`via: terminal`) | Queue to disk |
 | `SessionStart` | Binds the session id to the run (`SessionBound`) | Queue to disk |
-| `SessionEnd` | Tells a clean exit from a crash: a terminal that ends without it exited abnormally | Queue to disk |
+| `SessionEnd` | Tells a clean exit from a crash: a terminal that ends without it exited abnormally. `reason` is `prompt_input_exit` for `/exit`, `other` for SIGTERM, a closed window or the end of a `-p` run; `kill -9` sends none | Queue to disk |
 | `PostToolUse`, `SubagentStop` | Liveness, activity, and a Claude Code workflow's agents as child spans | Queue to disk |
 
 - **The user's own hooks still run.** Claude Code adds `--settings` hooks to those from `~/.claude` and the project. `detect()` lists them, first-run and the step view show them, and a user `PermissionRequest` hook that answers first is flagged as bypassing the queue.
 - **Statusline:** `--settings` replaces the user's statusLine, so `patchbay statusline --then-user` reads the user's command from their settings files itself (user, then project and local, in Claude's precedence order). It forwards `rate_limits.five_hour` / `seven_day` (`used_percentage`, `resets_at` in Unix seconds) as `LimitReading{source: "statusline", as_of}`, then runs the user's command and prints its output. Windows appear for Pro/Max after the first response and may be missing.
-- "Allow for this session" needs a permission-rule field in the `PermissionRequest` reply; its exact name is an open question.
+- **Allow for this session:** the `PermissionRequest` reply carries `decision.updatedPermissions: [{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch:*"}],"behavior":"allow","destination":"session"}]`; later matching calls skip the hook and the permission mode stays. Patchbay builds the rule itself: Claude Code's own `permission_suggestions` can be broader (for a Bash `touch`, `addDirectories` and `setMode: acceptEdits`), and echoing them back switches the session to accept edits.
 - The undocumented OAuth usage endpoint is off by default and labelled unofficial.
+
+**Checked on 2.1.296 (spike #129).**
+
+| Question | Answer |
+| --- | --- |
+| How long can a blocking hook hold Claude? | As long as the queue takes: held 64 s; the hook timeout goes up to 86400 s |
+| A late queue answer after a terminal answer? | Yes in the terminal: the tool runs, `PostToolUse` fires, the hook keeps running and its later reply is ignored. No or Esc: SIGTERM to the hook, the turn is interrupted |
+| Does a hook report an interrupt? | No, and no `idle_prompt` follows; the transcript gets a `[Request interrupted by user…]` line |
+| Allow for this session? | `updatedPermissions` with an `addRules` rule, `destination: "session"` |
+| Does the user's `defaultMode` apply? | Yes, unless `--permission-mode` is passed |
+| Fork with a chosen id? | `--resume A --fork-session --session-id N`; `SessionStart.source` is `"fork"`; A is untouched |
+| Resume from another folder? | Works; "only from the run's own workdir" is Patchbay's rule |
+| The `report` tool's name and permission? | `mcp__plugin_patchbay_patchbay__report`; asks in `default` mode unless allowed in `--settings`, didn't ask in `acceptEdits` |
+| Headless (`-p`)? | Every hook fires and `PermissionRequest` blocks and answers; `AskUserQuestion` isn't available. stream-json `system/init` carries `session_id`, `permissionMode`, `claude_code_version`, `mcp_servers`; `rate_limit_event` carries `resetsAt` and `utilization` per window |
+| Settings merge? | The user's hooks run alongside ours, our `statusLine` replaces theirs, the user's MCP servers and plugins load too; a plugin's `SessionStart` hook fires next to the settings one |
+| Plugin per run? | `--plugin-dir` loads its hook, its skill (as `/patchbay:<skill>`) and its MCP server |
+| `claude --bg`? | Works with our hooks but moves into `.claude/worktrees/` before writing, so it doesn't fit Patchbay's workdirs |
+| WCP levels (Weft/WCP v0.1 §8.1) | L0 observe: every hook. L1 inject: `PostToolUse` `additionalContext` reaches the agent. L2 block: `PreToolUse` `permissionDecision: "deny"` + reason reaches it as the tool's error. L3 refuse stop: `Stop` `decision: "block"` |
+| Not tested | The `Workflow(<name>)` allow rule (M1, with Claude Code workflow steps); `StopFailure` (`rate_limit`) and `Notification` `quota_auto_resume_*`, which need a real limit (#27) |
 
 ## Codex and ACP adapters
 
@@ -452,7 +474,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 **Terminals (`pb-pty`)**
 
 - `TerminalHost`: `spawn`, `write`, `resize`, `kill`, `subscribe`, `reattach`. M0 runs in-process with portable-pty; M2 swaps in the shim.
-- The person can attach to a run's terminal and type at any time; typing answers the run's open ask (D38). `patch.interrupt` sends the harness's own interrupt (Esc for Claude Code) and records `Interrupted`. No hook reports an interrupt the person types themselves, so the run's waiting status then comes from `idle_prompt`. On Continue, the diff since the last restore point goes into the message ("You changed: …") when the person edited files meanwhile.
+- The person can attach to a run's terminal and type at any time; typing answers the run's open ask (D38). `patch.interrupt` sends the harness's own interrupt (Esc for Claude Code) and records `Interrupted`. No hook reports an interrupt the person types themselves and no `idle_prompt` follows it, so the adapter reads it from the session's transcript (§ Claude Code adapter). On Continue, the diff since the last restore point goes into the message ("You changed: …") when the person edited files meanwhile.
 
 **Recordings (D9)**
 
@@ -640,8 +662,7 @@ Each has the issue that settles it.
 | Question | Settled in |
 | --- | --- |
 | `rusqlite` vs `sqlx` for `pb-store`. Leaning `rusqlite` + `refinery`, synchronous on a dedicated thread. JSON lines until then (D34). | M0 store epic |
-| Exact field for "allow for this session" in the `PermissionRequest` reply | M0 e2e epic |
-| Interrupt per harness (Claude Code: Esc into the PTY?) | Spike #129, then M1 for Codex |
+| Interrupt for Codex | M1 spike |
 | Can a TUI Codex session's approvals go through `codex app-server`? If not, drive Codex through app-server only. | M1 spike |
 | Can Codex be pointed at a mock backend through a custom provider `base_url`? | M1 spike |
 | Commit `.patchbay/handoffs/` per workflow? Default no (D8). | After dogfooding |
@@ -656,6 +677,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-11 | Spike #129 on Claude Code 2.1.296: the pinned version, with its payloads as fixtures in `pb-harness`. Launch always passes `--permission-mode`; a fork takes `--session-id`; the settings allow the `report` tool; a `permission` ask closes three ways; "allow for this session" is an `addRules` session rule Patchbay builds; an interrupt fires no hook and no `idle_prompt`, and is read from the transcript; `SessionEnd` reasons and the 8-block Stop cap recorded; WCP L0–L3 reached. |
 | 2026-10-10 | Patchbay v4, a thin core on harness primitives ([design](https://claude.ai/code/artifact/6d04dd08-930e-4c87-81ef-acf5f9a853ee), [user research](https://claude.ai/code/artifact/3c63c96d-0777-4e56-8fb8-f1b86bd22f4e)). New: harness primitives first, steps as skills, one plugin per harness (D49). Rewritten: a run is pending, live, exited or done, interrupt is the harness's own, and Continue on a done run is a new run on a fork of its session (D37); the `next` ask has six reasons and five actions, Continue, Rerun, Go to step, Follow up and Close, with no options table, suggestions or prefill (D38); only route steps must report an outcome (D36); only a person goes past a run cap (D22, D43); restore points are private refs in the workdir's repo, not a shadow repo (D40); `[workdir]` setup, teardown and `$PORT` move forward (D42); a step's permission lists compile into the harness's rules, and idle is a status (D15); the answer policy and budget leave the core for clients (D35). New in workflows: `skill`, `permissions`, edge `session`, `[workdir]`. Gone: stop causes, stopping, `StopRequested`, resteer, Stop and hand off, take-over and hand back, Set outcome, the suggestion table, `Prefill`, steering, the budget, the `idle` and `timeout` asks. A device someone else wrote is a device package; plugin is the harness's word. Settled by hand-run spike #129 on Claude Code 2.1.295. |
 | 2026-10-09 | Remote hosts: the daemon runs where the agents run, clients reach it over any byte stream starting with `ssh <host> patchbay proxy`, the app never reads the daemon's filesystem, and the daemon and CLI stay Linux-clean (D48, D2; epic #160). After Orca, Zed, Claude Code Remote Control, Superset and Happy. |
 | 2026-10-08 | A read-only observer scope next to worker and operator (D47), after WCP's observer role in [Weft](https://github.com/celador/weft). |
