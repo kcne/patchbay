@@ -1076,7 +1076,7 @@ proptest! {
                         now: at(2),
                     }
                 }
-                // Only asks are left: nothing answers them yet (#141).
+                // Only asks are left: nothing answers them yet (#162).
                 _ => break,
             };
         }
