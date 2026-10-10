@@ -153,6 +153,21 @@ pub enum PatchCommand {
         by: By,
         now: Timestamp,
     },
+    /// `by` interrupted live run `key`'s turn through the harness; the run
+    /// stays live (D37).
+    Interrupted {
+        key: RunKey,
+        by: By,
+        now: Timestamp,
+    },
+    /// `by` continued exited run `key` on its session, with `text` as its
+    /// next message.
+    Continue {
+        key: RunKey,
+        text: Option<String>,
+        by: By,
+        now: Timestamp,
+    },
     /// Run `key`'s harness started or forked `session`.
     SessionStarted {
         key: RunKey,
@@ -240,6 +255,21 @@ pub enum PatchEvent {
         by: By,
         at: Timestamp,
     },
+    /// `by` interrupted live run `key`'s turn; it stays live.
+    Interrupted { key: RunKey, by: By, at: Timestamp },
+    /// Run `key`'s terminal ended before it was done; its workdir at `restore_point`.
+    RunExited {
+        key: RunKey,
+        restore_point: Option<CommitSha>,
+        at: Timestamp,
+    },
+    /// `by` continued exited run `key`, with `text` as its next message.
+    RunContinued {
+        key: RunKey,
+        text: Option<String>,
+        by: By,
+        at: Timestamp,
+    },
     /// Run `key` is done. Its handoff comes with the handoff gate (#49).
     RunDone {
         key: RunKey,
@@ -283,7 +313,7 @@ pub enum PatchWant {
     Run {
         key: RunKey,
         resume: Option<Resume>,
-        prompt: Option<String>,
+        message: Option<String>,
     },
     /// Run `key`'s terminal `terminal` has exited, so its stop can complete:
     /// wanted from `StopRequested` until the exit records `RunStopped`. The
@@ -389,6 +419,8 @@ pub enum Why {
     Cap,
     /// A run stopped with this cause.
     Stopped(StopCause),
+    /// The run's terminal ended before it was done.
+    Exited,
     /// A review asked for changes once more than its rounds allow (#142).
     Changes,
     /// A person stopped the run and had it hand off (#157).
@@ -465,6 +497,19 @@ pub enum PatchError {
     /// A shell step has nowhere for a prompt to go.
     #[error("run `{0}` is a shell step, which takes no prompt")]
     PromptOnShellStep(RunKey),
+    /// The run is exited, so no terminal starts for it until it is continued.
+    #[error("run `{0}` is exited")]
+    RunIsExited(RunKey),
+    /// Only an exited run continues.
+    #[error("run `{0}` isn't exited")]
+    RunNotExited(RunKey),
+    /// A shell step has nowhere for text to go.
+    #[error("run `{0}` is a shell step, which takes no text")]
+    TextOnShellStep(RunKey),
+    /// The agent run's terminal ended before a session was bound, so there
+    /// is nothing to continue; Rerun it (#167).
+    #[error("run `{0}` has no session to continue")]
+    NoSessionToContinue(RunKey),
     /// The session's directory isn't UTF-8, so its event couldn't be stored.
     #[error("session directory `{}` isn't UTF-8", .0.display())]
     SessionCwdNotUtf8(PathBuf),
@@ -597,6 +642,8 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
+            PatchCommand::Interrupted { .. } => todo!("#166"),
+            PatchCommand::Continue { .. } => todo!("#166"),
         }
     }
 
@@ -1146,6 +1193,9 @@ impl PatchState {
                 }
             }
             PatchEvent::RunResumed { key, prompt, .. } => self.resumed(key, prompt),
+            PatchEvent::Interrupted { .. }
+            | PatchEvent::RunExited { .. }
+            | PatchEvent::RunContinued { .. } => todo!("#166"),
         }
     }
 
@@ -1246,7 +1296,7 @@ impl Run {
         Some(PatchWant::Run {
             key: key.clone(),
             resume,
-            prompt,
+            message: prompt,
         })
     }
 }

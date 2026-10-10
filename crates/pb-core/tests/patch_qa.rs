@@ -315,7 +315,7 @@ to = "b"
         [PatchWant::Run {
             key: key("b", 1),
             resume: None,
-            prompt: None,
+            message: None,
         }]
     );
 }
