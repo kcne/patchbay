@@ -1,0 +1,370 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "kind": "prompt",
+      "text": "Report your outcome"
+    },
+    "suggested": {
+      "kind": "resume"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "cause": {
+        "kind": "handoff-invalid"
+      },
+      "kind": "stopped"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "from": "review-comments",
+      "key": "s1/impl#2",
+      "kind": "note"
+    },
+    "suggested": {
+      "kind": "retry"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "changes"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "from": "known-gaps",
+      "key": "s1/impl#1",
+      "kind": "note"
+    },
+    "suggested": {
+      "kind": "retry"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "cap"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "input": null,
+      "kind": "instruct"
+    },
+    "suggested": {
+      "kind": "follow-up"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "handed-off"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "input": "Make `cargo test` pass",
+      "kind": "instruct"
+    },
+    "suggested": {
+      "kind": "follow-up"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "ended",
+      "outcome": "fail"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "cleanup": "keep",
+      "kind": "close",
+      "resolution": "done"
+    },
+    "suggested": {
+      "kind": "close"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "ended",
+      "outcome": "success"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": {
+      "cleanup": "delete",
+      "kind": "close",
+      "resolution": "dropped"
+    },
+    "suggested": {
+      "kind": "set-outcome"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "failed",
+      "want": "workdir"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": null,
+    "suggested": {
+      "kind": "retry"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "failed",
+      "want": "run"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": null,
+    "suggested": {
+      "kind": "retry"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "failed",
+      "want": "stop"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [
+      {
+        "kind": "resume"
+      },
+      {
+        "kind": "retry"
+      },
+      {
+        "kind": "set-outcome"
+      },
+      {
+        "kind": "follow-up"
+      },
+      {
+        "kind": "close"
+      }
+    ],
+    "prefill": null,
+    "suggested": {
+      "kind": "retry"
+    },
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "failed",
+      "want": "ask"
+    }
+  }
+]

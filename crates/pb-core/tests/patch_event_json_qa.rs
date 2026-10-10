@@ -305,18 +305,19 @@ fn sweep_zero_is_malformed() {
 }
 
 #[test]
-fn answer_options_must_be_empty_until_they_have_a_shape() {
+fn unknown_answer_option_is_malformed() {
+    // Answer options have a shape since #141; one no build knows is rejected.
     let mut options = ask_opened(None).to_json();
-    object(&mut options).insert("options".to_string(), json!([{"kind": "resume"}]));
+    object(&mut options).insert("options".to_string(), json!([{"kind": "rerun"}]));
     let mut suggested = ask_opened(None).to_json();
-    object(&mut suggested).insert("suggested".to_string(), json!({"kind": "resume"}));
+    object(&mut suggested).insert("suggested".to_string(), json!({"kind": "rerun"}));
 
     let options_message = malformed_message(read_error(options));
     let suggested_message = malformed_message(read_error(suggested));
 
     assert!(options_message.starts_with("`options"), "{options_message}");
     assert!(
-        suggested_message.starts_with("`suggested`"),
+        suggested_message.starts_with("`suggested"),
         "{suggested_message}"
     );
 }
