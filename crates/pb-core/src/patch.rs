@@ -44,9 +44,6 @@ pub struct PatchState {
     asks: Vec<OpenAsk>,
     /// The `seq` of the latest `RunSpawned`; 0 before any.
     seq: u32,
-    /// The `next` ask opened by the first run that stopped; it closes once no
-    /// run is stopped.
-    stop_ask: Option<AskId>,
 }
 
 /// The sweep under way: its pinned workflow and the runs each step has had.
@@ -63,6 +60,7 @@ struct OpenSweep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenAsk {
     ask: AskId,
+    kind: AskKind,
     key: Option<RunKey>,
 }
 
@@ -77,19 +75,15 @@ struct Run {
     left: Vec<TerminalId>,
 }
 
-/// Where a run is (D37): pending → live ⇄ stopped → done.
+/// Where a run is (D37): pending → live ⇄ exited → done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunState {
-    /// Waiting for a terminal: spawned, or resumed with an optional prompt.
-    Pending { prompt: Option<String> },
-    /// Its terminal is running; `stopping` once a stop was requested, with
-    /// the cause the run stops with when the terminal exits.
-    Live {
-        terminal: TerminalId,
-        stopping: Option<StopCause>,
-    },
-    /// Didn't finish; can be resumed.
-    Stopped { cause: StopCause },
+    /// Waiting for a terminal: spawned, or continued with an optional message.
+    Pending { message: Option<String> },
+    /// Its terminal is running.
+    Live { terminal: TerminalId },
+    /// Its terminal ended before it was done; Continue brings it back (D37).
+    Exited,
     /// Finished for good.
     Done,
 }
@@ -122,9 +116,10 @@ pub enum PatchCommand {
         restore_point: Option<CommitSha>,
         now: Timestamp,
     },
-    /// Run `key`'s terminal exited, with `outcome` when its run reported one
-    /// (a shell step's exit code); `None` makes a run that isn't stopping
-    /// lost. `ask` is used if a `next` ask opens.
+    /// Run `key`'s terminal exited or is gone (a closed window, a daemon
+    /// restart), with `outcome` when its run reported one (a shell step's
+    /// exit code); `None` makes the run exited. `ask` is used if a `next`
+    /// ask opens.
     TerminalExited {
         key: RunKey,
         terminal: TerminalId,
@@ -133,33 +128,9 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
-    /// Run `key`'s terminal is gone without an exit (a closed window, a
-    /// daemon restart); the run is lost unless it was stopping.
-    TerminalLost {
-        key: RunKey,
-        terminal: TerminalId,
-        restore_point: Option<CommitSha>,
-        ask: AskId,
-        now: Timestamp,
-    },
-    /// Stop every live and pending run of the patch. `ask` is used if a
-    /// pending run stops at once and opens the `next` ask.
-    Stop { by: By, ask: AskId, now: Timestamp },
-    /// Resume stopped run `key`, or every stopped run without one; with a
-    /// `prompt`, also a live run (resteer).
-    Resume {
-        key: Option<RunKey>,
-        prompt: Option<String>,
-        by: By,
-        now: Timestamp,
-    },
     /// `by` interrupted live run `key`'s turn through the harness; the run
     /// stays live (D37).
-    Interrupted {
-        key: RunKey,
-        by: By,
-        now: Timestamp,
-    },
+    Interrupted { key: RunKey, by: By, now: Timestamp },
     /// `by` continued exited run `key` on its session, with `text` as its
     /// next message.
     Continue {
@@ -234,27 +205,6 @@ pub enum PatchEvent {
         cwd: PathBuf,
         at: Timestamp,
     },
-    /// `by` asked live run `key` to stop; it is stopped once its terminal exits.
-    /// Only a person stops today, so the cause is implied; a Patchbay stop for
-    /// another cause (stuck, refusal, deadlock: #149) needs it on the event.
-    StopRequested { key: RunKey, by: By, at: Timestamp },
-    /// Run `key` stopped with `cause`, its workdir at `restore_point`.
-    RunStopped {
-        key: RunKey,
-        cause: StopCause,
-        restore_point: Option<CommitSha>,
-        at: Timestamp,
-    },
-    /// `by` resumed run `key`, with `prompt` as its next message; it waits
-    /// for its next terminal. On a live run this is a resteer: the harness
-    /// restarts on the session. Steering in place needs a way to tell the
-    /// decider the prompt went into the same terminal (a harness issue).
-    RunResumed {
-        key: RunKey,
-        prompt: Option<String>,
-        by: By,
-        at: Timestamp,
-    },
     /// `by` interrupted live run `key`'s turn; it stays live.
     Interrupted { key: RunKey, by: By, at: Timestamp },
     /// Run `key`'s terminal ended before it was done; its workdir at `restore_point`.
@@ -308,18 +258,12 @@ pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
     /// Run `key` has a live terminal: its current one. A pending run wants a
-    /// new terminal, and a terminal it had before (left on a resteer) meets
-    /// nothing, so the daemon ends it.
+    /// new terminal, continuing its bound session with `message`.
     Run {
         key: RunKey,
         resume: Option<Resume>,
         message: Option<String>,
     },
-    /// Run `key`'s terminal `terminal` has exited, so its stop can complete:
-    /// wanted from `StopRequested` until the exit records `RunStopped`. The
-    /// daemon ends the terminal; if it has already exited, the daemon reports
-    /// that exit (`TerminalExited` or `TerminalLost`) so the stop completes.
-    Stop { key: RunKey, terminal: TerminalId },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
 }
@@ -339,42 +283,6 @@ pub enum Resume {
 pub enum By {
     Person,
     Patchbay,
-}
-
-/// Why a run stopped (D37).
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopCause {
-    /// A person stopped it.
-    Person,
-    /// Its account hit a limit, which resets at `resets_at`.
-    Limit { resets_at: Timestamp },
-    /// Its terminal ended without the run being done: a crash, a closed
-    /// window, a daemon restart.
-    Lost,
-    /// Its handoff didn't pass the handoff gate.
-    HandoffInvalid,
-    /// It made no progress.
-    Stuck,
-    /// Its model refused.
-    Refusal,
-    /// Its sweep's runs wait on each other.
-    Deadlock,
-}
-
-impl fmt::Display for StopCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            Self::Person => "person",
-            Self::Limit { .. } => "limit",
-            Self::Lost => "lost",
-            Self::HandoffInvalid => "handoff invalid",
-            Self::Stuck => "stuck",
-            Self::Refusal => "refusal",
-            Self::Deadlock => "deadlock",
-        };
-        f.write_str(name)
-    }
 }
 
 /// Which workdir provider a patch uses. `copy` and `dir` come with their providers.
@@ -417,8 +325,6 @@ pub enum Why {
     Ended(Outcome),
     /// An edge led into a step that has had all its runs.
     Cap,
-    /// A run stopped with this cause.
-    Stopped(StopCause),
     /// The run's terminal ended before it was done.
     Exited,
     /// A review asked for changes once more than its rounds allow (#142).
@@ -436,7 +342,6 @@ pub enum Why {
 pub enum WantKind {
     Workdir,
     Run,
-    Stop,
     Ask,
 }
 
@@ -477,26 +382,6 @@ pub enum PatchError {
     /// The command names another terminal than the run's.
     #[error("terminal `{0}` isn't the run's")]
     WrongTerminal(TerminalId),
-    /// The run is stopped, so no terminal starts for it until it is resumed.
-    #[error("run `{0}` is stopped")]
-    RunIsStopped(RunKey),
-    /// Patchbay doesn't stop runs on its own yet: a stored stop records its
-    /// cause, and only a person's stop has one today (stuck, refusal,
-    /// deadlock: #149).
-    #[error("Patchbay can't stop runs on its own yet")]
-    PatchbayStopUnsupported,
-    /// No run is live or pending, so nothing can stop.
-    #[error("no run is live or pending")]
-    NothingToStop,
-    /// No run is stopped, so nothing can resume.
-    #[error("no run is stopped")]
-    NothingToResume,
-    /// Only a stopped run resumes, or a live one with a prompt.
-    #[error("run `{0}` isn't stopped")]
-    RunNotStopped(RunKey),
-    /// A shell step has nowhere for a prompt to go.
-    #[error("run `{0}` is a shell step, which takes no prompt")]
-    PromptOnShellStep(RunKey),
     /// The run is exited, so no terminal starts for it until it is continued.
     #[error("run `{0}` is exited")]
     RunIsExited(RunKey),
@@ -619,21 +504,6 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.exit_terminal(key, *terminal, outcome, restore_point, *ask, *now),
-            // Gone without an exit is an exit without an outcome.
-            PatchCommand::TerminalLost {
-                key,
-                terminal,
-                restore_point,
-                ask,
-                now,
-            } => state.exit_terminal(key, *terminal, &None, restore_point, *ask, *now),
-            PatchCommand::Stop { by, ask, now } => state.stop(*by, *ask, *now),
-            PatchCommand::Resume {
-                key,
-                prompt,
-                by,
-                now,
-            } => state.resume(key.as_ref(), prompt, *by, *now),
             PatchCommand::SessionStarted {
                 key,
                 session,
@@ -642,8 +512,10 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
-            PatchCommand::Interrupted { .. } => todo!("#166"),
-            PatchCommand::Continue { .. } => todo!("#166"),
+            PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
+            PatchCommand::Continue { key, text, by, now } => {
+                state.continue_run(key, text, *by, *now)
+            }
         }
     }
 
@@ -694,23 +566,21 @@ impl PatchState {
         }
     }
 
-    /// Run `key` is stopped and can go on as the same run: on its bound
-    /// session, as a shell step run again, or, never having had a terminal,
-    /// started for the first time. An agent whose terminal started but bound
-    /// no session has nothing to go on from.
+    /// Run `key` is exited and can go on as the same run: on its bound
+    /// session, or as a shell step run again. An agent whose terminal ended
+    /// before it bound a session has nothing to go on from.
     fn resumable(&self, key: &RunKey) -> bool {
-        let Some(run) = self.runs.get(key) else {
-            return false;
-        };
-        if !matches!(run.state, RunState::Stopped { .. }) {
-            return false;
-        }
-        let shell = self
-            .sweep
+        self.runs.get(key).is_some_and(|run| {
+            matches!(run.state, RunState::Exited) && (run.session.is_some() || self.is_shell(run))
+        })
+    }
+
+    /// The run carries out a shell step.
+    fn is_shell(&self, run: &Run) -> bool {
+        self.sweep
             .as_ref()
             .and_then(|sweep| sweep.workflow.workflow().step(&run.step))
-            .is_some_and(|step| step.kind() == StepKind::Shell);
-        run.session.is_some() || shell || run.left.is_empty()
+            .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 
     /// The workdir exists: the sweep spawns its start step's first run.
@@ -742,8 +612,8 @@ impl PatchState {
 
     /// The daemon started `terminal` for run `key`. The same terminal again,
     /// or one the run had before, changes nothing (D11); another one is
-    /// rejected while the run is live, and a stopped run starts none until
-    /// it is resumed.
+    /// rejected while the run is live, and an exited run starts none until
+    /// it is continued.
     fn start_terminal(
         &self,
         key: &RunKey,
@@ -762,9 +632,9 @@ impl PatchState {
                 restore_point: restore_point.clone(),
                 at: now,
             }]),
-            RunState::Live { terminal: live, .. } if live == terminal => Ok(vec![]),
+            RunState::Live { terminal: live } if live == terminal => Ok(vec![]),
             RunState::Live { .. } => Err(PatchError::RunAlreadyLive(key.clone())),
-            RunState::Stopped { .. } => Err(PatchError::RunIsStopped(key.clone())),
+            RunState::Exited => Err(PatchError::RunIsExited(key.clone())),
             RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
         }
     }
@@ -785,7 +655,7 @@ impl PatchState {
         match run.state {
             RunState::Live { .. } => {}
             RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
-            RunState::Pending { .. } | RunState::Stopped { .. } => {
+            RunState::Pending { .. } | RunState::Exited => {
                 return Err(PatchError::RunNotLive(key.clone()));
             }
         }
@@ -805,112 +675,64 @@ impl PatchState {
         }])
     }
 
-    /// Stops every live and pending run (D37). A live run is asked to stop
-    /// and stops when its terminal exits; a pending one stops at once, so no
-    /// agent starts after Stop. Runs already stopping change nothing.
-    fn stop(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
-        self.sweep()?;
-        if by != By::Person {
-            return Err(PatchError::PatchbayStopUnsupported);
-        }
-        let mut under_way = false;
-        let mut events = Vec::new();
-        let mut first_stopped = None;
-        for (key, run) in &self.runs {
-            match run.state {
-                RunState::Live { stopping: None, .. } => {
-                    events.push(PatchEvent::StopRequested {
-                        key: key.clone(),
-                        by,
-                        at: now,
-                    });
-                }
-                RunState::Pending { .. } => {
-                    first_stopped.get_or_insert(key);
-                    events.push(PatchEvent::RunStopped {
-                        key: key.clone(),
-                        cause: StopCause::Person,
-                        restore_point: None,
-                        at: now,
-                    });
-                }
-                RunState::Live {
-                    stopping: Some(_), ..
-                } => {}
-                RunState::Stopped { .. } | RunState::Done => continue,
-            }
-            under_way = true;
-        }
-        if !under_way {
-            return Err(PatchError::NothingToStop);
-        }
-        if let Some(key) = first_stopped {
-            events.extend(self.stop_ask(&events, ask, key, StopCause::Person, now));
-        }
-        Ok(events)
-    }
-
-    /// Resumes stopped run `key`, or every stopped run in key order without
-    /// one. With a prompt a live run resumes too: a resteer.
-    fn resume(
+    /// `by` interrupted live run `key`'s turn (D37): recorded, and nothing
+    /// else changes; the run stays live in the same terminal. A run that
+    /// isn't live rejects it, so the daemon reports an interrupt it reads
+    /// from a transcript before the terminal's exit.
+    fn interrupt(
         &self,
-        key: Option<&RunKey>,
-        prompt: &Option<String>,
+        key: &RunKey,
         by: By,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let keys = match key {
-            Some(key) => vec![key],
-            None => {
-                self.sweep()?;
-                let stopped: Vec<&RunKey> = self
-                    .runs
-                    .iter()
-                    .filter(|(_, run)| matches!(run.state, RunState::Stopped { .. }))
-                    .map(|(key, _)| key)
-                    .collect();
-                if stopped.is_empty() {
-                    return Err(PatchError::NothingToResume);
-                }
-                stopped
-            }
-        };
-        let mut events = Vec::new();
-        for key in keys {
-            self.check_resumable(key, prompt)?;
-            events.push(PatchEvent::RunResumed {
+        match self.run(key)?.state {
+            RunState::Live { .. } => Ok(vec![PatchEvent::Interrupted {
                 key: key.clone(),
-                prompt: prompt.clone(),
                 by,
                 at: now,
-            });
+            }]),
+            RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
+            RunState::Pending { .. } | RunState::Exited => Err(PatchError::RunNotLive(key.clone())),
         }
-        Ok(events)
     }
 
-    /// Run `key` can resume: it is stopped, or live with a prompt, and a
-    /// prompt has somewhere to go.
-    fn check_resumable(&self, key: &RunKey, prompt: &Option<String>) -> Result<(), PatchError> {
+    /// `by` continued exited run `key` (D37): it waits for its next terminal,
+    /// on its bound session with `text` as its next message, or as its shell
+    /// command run again. Its `next` ask stays open; only an answer closes
+    /// it (#167).
+    fn continue_run(
+        &self,
+        key: &RunKey,
+        text: &Option<String>,
+        by: By,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
         let run = self.run(key)?;
         match run.state {
+            RunState::Exited => {}
             RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
-            RunState::Pending { .. } => return Err(PatchError::RunNotStopped(key.clone())),
-            RunState::Live { .. } if prompt.is_none() => {
-                return Err(PatchError::RunNotStopped(key.clone()));
+            RunState::Pending { .. } | RunState::Live { .. } => {
+                return Err(PatchError::RunNotExited(key.clone()));
             }
-            RunState::Live { .. } | RunState::Stopped { .. } => {}
         }
-        let kind = step_in(&self.sweep()?.workflow, &run.step)?.kind();
-        if prompt.is_some() && kind == StepKind::Shell {
-            return Err(PatchError::PromptOnShellStep(key.clone()));
+        if self.is_shell(run) {
+            if text.is_some() {
+                return Err(PatchError::TextOnShellStep(key.clone()));
+            }
+        } else if run.session.is_none() {
+            return Err(PatchError::NoSessionToContinue(key.clone()));
         }
-        Ok(())
+        Ok(vec![PatchEvent::RunContinued {
+            key: key.clone(),
+            text: text.clone(),
+            by,
+            at: now,
+        }])
     }
 
-    /// Run `key`'s terminal exited. One it had before changes nothing. A run
-    /// that was stopping is stopped, even with an outcome: Stop wins, and
-    /// nothing routes. Else with `outcome` it is done and the sweep routes
-    /// on it; without one it is lost.
+    /// Run `key`'s terminal exited. One it had before changes nothing. With
+    /// `outcome` the run is done and the sweep routes on it; without one it
+    /// is exited.
     fn exit_terminal(
         &self,
         key: &RunKey,
@@ -924,55 +746,54 @@ impl PatchState {
         if run.left.contains(&terminal) {
             return Ok(vec![]);
         }
-        let stopping = match run.state {
-            RunState::Pending { .. } | RunState::Stopped { .. } => {
+        match run.state {
+            RunState::Pending { .. } | RunState::Exited => {
                 return Err(PatchError::RunNotLive(key.clone()));
             }
             RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
-            RunState::Live { terminal: live, .. } if live != terminal => {
+            RunState::Live { terminal: live } if live != terminal => {
                 return Err(PatchError::WrongTerminal(terminal));
             }
-            RunState::Live { stopping, .. } => stopping,
-        };
-        let cause = match (stopping, outcome) {
-            (Some(cause), _) => cause,
-            (None, None) => StopCause::Lost,
-            (None, Some(outcome)) => {
-                return self.finish(key, run, outcome, restore_point, ask, now);
-            }
-        };
-        let mut events = vec![PatchEvent::RunStopped {
+            RunState::Live { .. } => {}
+        }
+        if let Some(outcome) = outcome {
+            return self.finish(key, run, outcome, restore_point, ask, now);
+        }
+        let mut events = vec![PatchEvent::RunExited {
             key: key.clone(),
-            cause,
             restore_point: restore_point.clone(),
             at: now,
         }];
-        events.extend(self.stop_ask(&events, ask, key, cause, now));
+        events.extend(self.exited_ask(&events, ask, key, now));
         Ok(events)
     }
 
-    /// The `next` ask for a run that stopped with `cause`, unless one is open
-    /// already: later stops join it (D38). `decided` are this command's
-    /// events so far.
-    fn stop_ask(
+    /// The `next` ask for a run that exited, unless a `next` ask is open
+    /// already: at most one is (D38), and the open one covers this exit too.
+    /// `decided` are this command's events so far.
+    fn exited_ask(
         &self,
         decided: &[PatchEvent],
         ask: AskId,
         key: &RunKey,
-        cause: StopCause,
         now: Timestamp,
     ) -> Option<PatchEvent> {
-        if self.stop_ask.is_some() {
+        if self.next_ask_open() {
             return None;
         }
         let next = NextAsk {
             ask,
             key: key.clone(),
-            why: Why::Stopped(cause),
-            text: format!("run `{key}` stopped ({cause})"),
+            why: Why::Exited,
+            text: format!("run `{key}` exited before it was done"),
             note_from: key.clone(),
         };
         Some(self.next_ask(decided, next, now))
+    }
+
+    /// A `next` ask is open. Only an answer closes one (#167).
+    fn next_ask_open(&self) -> bool {
+        self.asks.iter().any(|open| open.kind == AskKind::Next)
     }
 
     /// The `next` ask `next` opens once `decided`, this command's events so
@@ -1158,17 +979,14 @@ impl PatchState {
                     key,
                     RunState::Live {
                         terminal: *terminal,
-                        stopping: None,
                     },
                 );
             }
             PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
-            PatchEvent::AskOpened { ask, key, why, .. } => {
-                if let Some(Why::Stopped(_)) = why {
-                    self.stop_ask = Some(*ask);
-                }
+            PatchEvent::AskOpened { ask, kind, key, .. } => {
                 self.asks.push(OpenAsk {
                     ask: *ask,
+                    kind: *kind,
                     key: key.clone(),
                 });
             }
@@ -1178,24 +996,22 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
-            PatchEvent::StopRequested { key, .. } => {
-                if let Some(run) = self.runs.get_mut(key)
-                    && let RunState::Live { stopping, .. } = &mut run.state
-                {
-                    // Stop is a person's for now; #149 stops for other causes.
-                    *stopping = Some(StopCause::Person);
-                }
-            }
-            PatchEvent::RunStopped { key, cause, .. } => {
+            // The run stays live; an interrupt is a record, not a transition.
+            PatchEvent::Interrupted { .. } => {}
+            PatchEvent::RunExited { key, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
-                    run.state = RunState::Stopped { cause: *cause };
+                    run.state = RunState::Exited;
                 }
             }
-            PatchEvent::RunResumed { key, prompt, .. } => self.resumed(key, prompt),
-            PatchEvent::Interrupted { .. }
-            | PatchEvent::RunExited { .. }
-            | PatchEvent::RunContinued { .. } => todo!("#166"),
+            PatchEvent::RunContinued { key, text, .. } => {
+                self.set_run_state(
+                    key,
+                    RunState::Pending {
+                        message: text.clone(),
+                    },
+                );
+            }
         }
     }
 
@@ -1209,32 +1025,13 @@ impl PatchState {
             key.clone(),
             Run {
                 step: segment.step.clone(),
-                state: RunState::Pending { prompt: None },
+                state: RunState::Pending { message: None },
                 session: None,
                 left: Vec::new(),
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
             sweep.runs_per_step.insert(segment.step.clone(), segment.n);
-        }
-    }
-
-    /// Run `key` waits for its next terminal, and the stop's `next` ask
-    /// closes once no run is stopped. Closing is derived, so a replay closes
-    /// the same ask; #162 records it as an answer.
-    fn resumed(&mut self, key: &RunKey, prompt: &Option<String>) {
-        if let Some(run) = self.runs.get_mut(key) {
-            run.leave_terminal();
-            run.state = RunState::Pending {
-                prompt: prompt.clone(),
-            };
-        }
-        let any_stopped = self
-            .runs
-            .values()
-            .any(|run| matches!(run.state, RunState::Stopped { .. }));
-        if !any_stopped && let Some(ask) = self.stop_ask.take() {
-            self.asks.retain(|open| open.ask != ask);
         }
     }
 
@@ -1245,7 +1042,7 @@ impl PatchState {
     }
 
     /// The workdir until it is ready, then a terminal for every pending or
-    /// live run (or its exit, for one stopping), then every open ask.
+    /// live run, then every open ask.
     fn wants(&self) -> Vec<PatchWant> {
         if !self.opened {
             return vec![];
@@ -1272,31 +1069,21 @@ impl Run {
         }
     }
 
-    /// A terminal while the run is pending or live; its terminal's exit
-    /// while it is stopping. A pending run's next terminal continues its
-    /// bound session, with the prompt it was resumed with; a live one
-    /// already has its terminal.
+    /// A terminal while the run is pending or live. A pending run's next
+    /// terminal continues its bound session, with the message it was
+    /// continued with; a live one already has its terminal.
     fn want(&self, key: &RunKey) -> Option<PatchWant> {
-        let (resume, prompt) = match &self.state {
-            RunState::Pending { prompt } => {
-                (self.session.clone().map(Resume::Session), prompt.clone())
+        let (resume, message) = match &self.state {
+            RunState::Pending { message } => {
+                (self.session.clone().map(Resume::Session), message.clone())
             }
-            RunState::Live { stopping: None, .. } => (None, None),
-            RunState::Live {
-                terminal,
-                stopping: Some(_),
-            } => {
-                return Some(PatchWant::Stop {
-                    key: key.clone(),
-                    terminal: *terminal,
-                });
-            }
-            RunState::Stopped { .. } | RunState::Done => return None,
+            RunState::Live { .. } => (None, None),
+            RunState::Exited | RunState::Done => return None,
         };
         Some(PatchWant::Run {
             key: key.clone(),
             resume,
-            message: prompt,
+            message,
         })
     }
 }

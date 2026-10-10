@@ -3,7 +3,7 @@
 
 use crate::{Outcome, RunKey, StepKind};
 
-use super::{StopCause, Why};
+use super::Why;
 
 #[cfg(test)]
 mod tests;
@@ -13,8 +13,8 @@ mod tests;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerOption {
-    /// The same run continues: on its session, or a shell step runs again,
-    /// or a run that never had a terminal starts.
+    /// The same exited run continues: on its session, or a shell step runs
+    /// again.
     Resume,
     /// The step gets its next run, with an optional note.
     Retry,
@@ -111,40 +111,27 @@ pub(crate) fn options(resumable: bool) -> Vec<AnswerOption> {
     options
 }
 
-/// What a resumed agent is told when its handoff didn't pass the gate.
-const REPORT_PROMPT: &str = "Report your outcome with `patchbay report --outcome`, \
-    and give your handoff its required sections.";
-
 /// The suggested answer for `why`: the first rule that matches wins.
 /// Resume is suggested only for a resumable run, so every suggestion is
 /// among the options; the rest fall through to Retry.
 pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
     use AnswerOption::{Close, FollowUp, Resume, Retry};
     match why {
-        // 1, 2, 4: the run lost nothing; go on where it was.
-        Why::Stopped(StopCause::Limit { .. } | StopCause::Person | StopCause::Deadlock)
-            if context.resumable =>
-        {
-            plain(Resume)
-        }
-        // 3
-        Why::Stopped(StopCause::HandoffInvalid) if context.resumable => {
-            with(Resume, Prefill::Prompt(REPORT_PROMPT.to_string()))
-        }
-        // 5: an unrouted `changes` is the same case.
+        // 1: go on where it was, on its session.
+        Why::Exited if context.resumable => plain(Resume),
+        // 2: an unrouted `changes` is the same case.
         Why::Changes | Why::Ended(Outcome::Changes) => {
             retry_noting(NoteSource::ReviewComments, context)
         }
-        // 6, 7
-        Why::Stopped(_) => plain(Retry),
-        Why::Exited => todo!("#166"),
-        // 8
+        // 3: nothing to go on from.
+        Why::Exited => plain(Retry),
+        // 4
         Why::Cap => retry_noting(NoteSource::KnownGaps, context),
-        // 9
+        // 5
         Why::Failed(_) => plain(Retry),
-        // 10
+        // 6
         Why::HandedOff => with(FollowUp, Prefill::Instruct { input: None }),
-        // 11
+        // 7
         Why::Ended(Outcome::Success) => with(
             Close,
             Prefill::Close {
@@ -152,7 +139,7 @@ pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
                 cleanup: Cleanup::Keep,
             },
         ),
-        // 12
+        // 8
         Why::Ended(Outcome::Fail) if context.kind == StepKind::Shell => {
             let input = context
                 .command
@@ -160,9 +147,9 @@ pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
                 .map(|command| format!("Make `{command}` pass"));
             with(FollowUp, Prefill::Instruct { input })
         }
-        // 13
+        // 9
         Why::Ended(Outcome::Fail) => retry_noting(NoteSource::KnownGaps, context),
-        // 14: the person picks the workflow.
+        // 10: the person picks the workflow.
         Why::Ended(Outcome::Custom(_)) => plain(FollowUp),
     }
 }

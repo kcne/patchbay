@@ -1,6 +1,6 @@
 //! Acceptance tests for the Patch decider as decide / evolve / wants (#140):
-//! opening a patch, spawning and routing runs, and `next` asks; stopping,
-//! losing and resuming runs (#50); a `next` ask's options and suggestion (#141).
+//! opening a patch, spawning and routing runs, and `next` asks; a `next`
+//! ask's options and suggestion (#141); the v4 run lifecycle (#166).
 
 use std::path::PathBuf;
 
@@ -252,33 +252,6 @@ fn exited_without_outcome(id: &str, n: u32, terminal: TerminalId) -> PatchComman
     }
 }
 
-fn terminal_lost(id: &str, n: u32, terminal: TerminalId) -> PatchCommand {
-    PatchCommand::TerminalLost {
-        key: key(id, n),
-        terminal,
-        restore_point: Some(restore_point()),
-        ask: ask_id(),
-        now: at(5),
-    }
-}
-
-fn stop() -> PatchCommand {
-    PatchCommand::Stop {
-        by: By::Person,
-        ask: ask_id(),
-        now: at(4),
-    }
-}
-
-fn resume(target: Option<RunKey>, prompt: Option<&str>) -> PatchCommand {
-    PatchCommand::Resume {
-        key: target,
-        prompt: prompt.map(str::to_string),
-        by: By::Person,
-        now: at(6),
-    }
-}
-
 fn session_started(id: &str, n: u32, session: SessionId) -> PatchCommand {
     PatchCommand::SessionStarted {
         key: key(id, n),
@@ -453,66 +426,6 @@ fn session_bound(id: &str, n: u32, session: SessionId) -> PatchEvent {
     }
 }
 
-fn stop_requested(id: &str, n: u32) -> PatchEvent {
-    PatchEvent::StopRequested {
-        key: key(id, n),
-        by: By::Person,
-        at: at(4),
-    }
-}
-
-/// Stopped at `second`: a pending run at the Stop (4, no restore point), a
-/// live one when its terminal exits (5).
-fn run_stopped(id: &str, n: u32, cause: StopCause, second: i64) -> PatchEvent {
-    PatchEvent::RunStopped {
-        key: key(id, n),
-        cause,
-        restore_point: (second == 5).then(restore_point),
-        at: at(second),
-    }
-}
-
-/// The `next` ask after run `id#n` of an agent step stopped at `second`: a
-/// pending run stopped at 4 never had a terminal, so it can resume; a live
-/// one stopped at 5 had one, and no bound session.
-fn stopped_ask(id: &str, n: u32, cause: StopCause, second: i64) -> PatchEvent {
-    stopped_ask_on(id, n, cause, second, second == 4)
-}
-
-/// The `next` ask after run `id#n` stopped, `resumable` or not. A person's
-/// stop suggests Resume when it can; the other causes here (lost) Retry.
-fn stopped_ask_on(id: &str, n: u32, cause: StopCause, second: i64, resumable: bool) -> PatchEvent {
-    let (options, option) = if resumable {
-        (EVERY_ANSWER.to_vec(), AnswerOption::Resume)
-    } else {
-        (NO_RESUME.to_vec(), AnswerOption::Retry)
-    };
-    let option = if cause == StopCause::Person {
-        option
-    } else {
-        AnswerOption::Retry
-    };
-    let text = format!("run `{}` stopped ({cause})", key(id, n));
-    ask_about(
-        id,
-        n,
-        Why::Stopped(cause),
-        &text,
-        &options,
-        suggested(option),
-        second,
-    )
-}
-
-fn resumed(id: &str, n: u32, prompt: Option<&str>) -> PatchEvent {
-    PatchEvent::RunResumed {
-        key: key(id, n),
-        prompt: prompt.map(str::to_string),
-        by: By::Person,
-        at: at(6),
-    }
-}
-
 fn resume_want(id: &str, n: u32, session: Option<SessionId>, message: Option<&str>) -> PatchWant {
     PatchWant::Run {
         key: key(id, n),
@@ -564,27 +477,6 @@ fn tc_2_live() -> Vec<PatchEvent> {
         spawned("tc", 2, 5, 3),
         live("tc", 2),
     ]);
-    history
-}
-
-/// AGENT's impl run 1 was live in `terminal_id()` and a person stopped it.
-fn impl_stopped(bound: Option<SessionId>) -> Vec<PatchEvent> {
-    let mut history = start_live(AGENT, "impl");
-    let resumable = bound.is_some();
-    history.extend(bound.map(|bound| session_bound("impl", 1, bound)));
-    history.extend([
-        stop_requested("impl", 1),
-        run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask_on("impl", 1, StopCause::Person, 5, resumable),
-    ]);
-    history
-}
-
-/// FEATURE with plan 1 and impl 1 both pending: the graph keeps one run
-/// under way per sweep today, but the state holds any number.
-fn two_pending() -> Vec<PatchEvent> {
-    let mut history = with_workdir(FEATURE);
-    history.extend([spawned("plan", 1, 1, 1), spawned("impl", 1, 2, 1)]);
     history
 }
 
@@ -1359,197 +1251,95 @@ fn continue_on_a_run_that_isnt_exited_is_rejected() {
         .then_err(PatchError::UnknownRun(key("impl", 2)));
 }
 
-// Stop, resume and resteer (#50).
-
 #[test]
-fn stop_stops_every_live_run() {
-    let mut stopping = start_live(AGENT, "impl");
-    stopping.push(stop_requested("impl", 1));
+fn continued_run_that_finishes_routes_as_usual() {
+    let mut exited = start_live(FEATURE, "plan");
+    exited.extend([
+        session_bound("plan", 1, session(1)),
+        run_exited("plan", 1),
+        exited_ask("plan", 1, true),
+        continued("plan", 1, Some("Go on")),
+        live_in("plan", 1, other_terminal_id()),
+    ]);
 
-    given::<Patch>(start_live(AGENT, "impl"))
-        .when(stop())
-        .then([stop_requested("impl", 1)]);
-    let when = given::<Patch>(stopping).when(exited_without_outcome("impl", 1, terminal_id()));
+    let when = given::<Patch>(exited).when(PatchCommand::TerminalExited {
+        key: key("plan", 1),
+        terminal: other_terminal_id(),
+        outcome: Some(Outcome::Success),
+        restore_point: Some(restore_point()),
+        ask: ask_id(),
+        now: at(3),
+    });
 
+    // The same run: plan#1 is done and impl gets its first run.
     when.then([
-        run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask("impl", 1, StopCause::Person, 5),
-    ])
-    .then_wants([PatchWant::Ask { ask: ask_id() }]);
-}
-
-#[test]
-fn resume_wants_next_terminal_on_bound_session() {
-    let mut resumed_run = impl_stopped(Some(session(1)));
-    resumed_run.push(resumed("impl", 1, None));
-
-    let when =
-        given::<Patch>(impl_stopped(Some(session(1)))).when(resume(Some(key("impl", 1)), None));
-    let next = given::<Patch>(resumed_run).when(terminal_started("impl", 1, other_terminal_id()));
-
-    when.then([resumed("impl", 1, None)])
-        .then_wants([resume_want("impl", 1, Some(session(1)), None)]);
-    next.then([live_in("impl", 1, other_terminal_id())])
-        .then_wants([run_want("impl", 1)]);
-}
-
-#[test]
-fn resume_with_prompt_on_live_run_resteers() {
-    let mut live = start_live(AGENT, "impl");
-    live.push(session_bound("impl", 1, session(1)));
-    let mut resteered = live.clone();
-    resteered.push(resumed("impl", 1, Some("Use the cache")));
-
-    let when = given::<Patch>(live).when(resume(Some(key("impl", 1)), Some("Use the cache")));
-    let old_exit = given::<Patch>(resteered).when(terminal_exited("impl", 1, Outcome::Success));
-
-    when.then([resumed("impl", 1, Some("Use the cache"))])
-        .then_wants([resume_want(
-            "impl",
-            1,
-            Some(session(1)),
-            Some("Use the cache"),
-        )]);
-    old_exit.then([]);
-}
-
-#[test]
-fn resume_rejected_on_done_run() {
-    let mut history = start_live(FEATURE, "plan");
-    history.extend([
         done("plan", 1, Outcome::Success),
         taken("plan", 1, 0, Outcome::Success),
         spawned("impl", 1, 2, 3),
     ]);
-
-    let when = given::<Patch>(history).when(resume(Some(key("plan", 1)), None));
-
-    when.then_err(PatchError::RunAlreadyDone(key("plan", 1)));
 }
 
 #[test]
-fn exited_terminal_without_done_run_is_lost() {
-    let when = given::<Patch>(start_live(AGENT, "impl")).when(exited_without_outcome(
-        "impl",
-        1,
-        terminal_id(),
-    ));
-
-    when.then([
-        run_stopped("impl", 1, StopCause::Lost, 5),
-        stopped_ask("impl", 1, StopCause::Lost, 5),
-    ])
-    .then_wants([PatchWant::Ask { ask: ask_id() }]);
-}
-
-#[test]
-fn stop_stops_pending_run_at_once() {
-    let mut pending = with_workdir(AGENT);
-    pending.push(spawned("impl", 1, 1, 1));
-
-    let when = given::<Patch>(pending).when(stop());
-
-    when.then([
-        run_stopped("impl", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ])
-    .then_wants([PatchWant::Ask { ask: ask_id() }]);
-}
-
-#[test]
-fn stop_by_patchbay_rejected_until_it_has_a_cause() {
-    given::<Patch>(start_live(AGENT, "impl"))
-        .when(PatchCommand::Stop {
-            by: By::Patchbay,
-            ask: ask_id(),
-            now: at(4),
-        })
-        .then_err(PatchError::PatchbayStopUnsupported);
-}
-
-#[test]
-fn stop_rejected_when_nothing_runs() {
-    let mut ended = start_live(AGENT, "impl");
-    ended.extend([
+fn continuing_an_exited_shell_step_runs_it_again_in_the_same_run() {
+    let mut continued_run = start_live(FEATURE, "plan");
+    continued_run.extend([
+        done("plan", 1, Outcome::Success),
+        taken("plan", 1, 0, Outcome::Success),
+        spawned("impl", 1, 2, 3),
+        live("impl", 1),
         done("impl", 1, Outcome::Success),
-        next_ask(
-            "impl",
-            1,
-            Why::Ended(Outcome::Success),
-            "ended",
-            close_done_keep(),
-        ),
+        taken("impl", 1, 1, Outcome::Success),
+        spawned("tc", 1, 3, 3),
+        live("tc", 1),
+        run_exited("tc", 1),
+        exited_ask("tc", 1, true),
+        continued("tc", 1, None),
+        live_in("tc", 1, other_terminal_id()),
     ]);
 
-    given::<Patch>(ended)
-        .when(stop())
-        .then_err(PatchError::NothingToStop);
-    given::<Patch>(impl_stopped(None))
-        .when(stop())
-        .then_err(PatchError::NothingToStop);
-}
-
-#[test]
-fn stop_twice_changes_nothing() {
-    let mut stopping = start_live(AGENT, "impl");
-    stopping.push(stop_requested("impl", 1));
-
-    let when = given::<Patch>(stopping).when(stop());
-
-    when.then([]);
-}
-
-#[test]
-fn stop_wins_over_outcome_at_exit() {
-    let mut stopping = start_live(FEATURE, "plan");
-    stopping.push(stop_requested("plan", 1));
-
-    let when = given::<Patch>(stopping).when(PatchCommand::TerminalExited {
-        key: key("plan", 1),
-        terminal: terminal_id(),
-        outcome: Some(Outcome::Success),
+    let when = given::<Patch>(continued_run).when(PatchCommand::TerminalExited {
+        key: key("tc", 1),
+        terminal: other_terminal_id(),
+        outcome: Some(Outcome::Fail),
         restore_point: Some(restore_point()),
-        ask: ask_id(),
-        now: at(5),
+        ask: AskId::from_uuid(Uuid::from_u128(9)),
+        now: at(3),
     });
 
-    // No RunDone, no EdgeTaken, no spawn of impl.
+    // tc#1 routes as itself, and impl still has its second run: Continue
+    // charged no cap.
     when.then([
-        run_stopped("plan", 1, StopCause::Person, 5),
-        stopped_ask("plan", 1, StopCause::Person, 5),
+        done("tc", 1, Outcome::Fail),
+        taken("tc", 1, 3, Outcome::Fail),
+        spawned("impl", 2, 4, 3),
     ]);
 }
 
 #[test]
-fn stopping_run_has_no_run_want() {
-    let mut stopping = start_live(AGENT, "impl");
-    stopping.push(stop_requested("impl", 1));
-
-    given::<Patch>(stopping).then_wants([PatchWant::Stop {
-        key: key("impl", 1),
-        terminal: terminal_id(),
-    }]);
-}
-
-#[test]
-fn stop_want_goes_once_the_run_stops() {
-    let mut stopping = start_live(AGENT, "impl");
-    stopping.push(stop_requested("impl", 1));
-
-    let when = given::<Patch>(stopping).when(exited_without_outcome("impl", 1, terminal_id()));
-
-    when.then([
-        run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask("impl", 1, StopCause::Person, 5),
-    ])
-    .then_wants([PatchWant::Ask { ask: ask_id() }]);
+fn exit_reported_again_after_the_run_exited_changes_nothing() {
+    for again in [
+        exited_without_outcome("impl", 1, terminal_id()),
+        PatchCommand::TerminalExited {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: Some(Outcome::Success),
+            restore_point: None,
+            ask: ask_id(),
+            now: at(7),
+        },
+        terminal_started("impl", 1, terminal_id()),
+    ] {
+        given::<Patch>(impl_exited(Some(session(1))))
+            .when(again)
+            .then([]);
+    }
 }
 
 #[test]
 fn exit_from_left_terminal_changes_nothing() {
-    let mut history = start_live(AGENT, "impl");
+    let mut history = impl_exited(Some(session(1)));
     history.extend([
-        resumed("impl", 1, Some("Use the cache")),
+        continued("impl", 1, Some("Use the cache")),
         live_in("impl", 1, other_terminal_id()),
     ]);
     let left_exit = |outcome: Option<Outcome>| PatchCommand::TerminalExited {
@@ -1567,9 +1357,6 @@ fn exit_from_left_terminal_changes_nothing() {
     given::<Patch>(history.clone())
         .when(left_exit(None))
         .then([]);
-    given::<Patch>(history.clone())
-        .when(terminal_lost("impl", 1, terminal_id()))
-        .then([]);
     given::<Patch>(history)
         .when(exited_without_outcome("impl", 1, third_terminal_id()))
         .then_err(PatchError::WrongTerminal(third_terminal_id()));
@@ -1577,174 +1364,37 @@ fn exit_from_left_terminal_changes_nothing() {
 
 #[test]
 fn start_from_left_terminal_changes_nothing() {
-    let mut resteered = start_live(AGENT, "impl");
-    resteered.push(resumed("impl", 1, Some("Use the cache")));
+    let mut continued_run = impl_exited(Some(session(1)));
+    continued_run.push(continued("impl", 1, Some("Use the cache")));
 
-    let when = given::<Patch>(resteered).when(terminal_started("impl", 1, terminal_id()));
+    let when = given::<Patch>(continued_run).when(terminal_started("impl", 1, terminal_id()));
 
-    when.then([])
-        .then_wants([resume_want("impl", 1, None, Some("Use the cache"))]);
-}
-
-#[test]
-fn terminal_started_for_stopped_run_is_rejected() {
-    // A terminal the daemon started just before a Stop stopped its pending run.
-    let mut stopped = with_workdir(AGENT);
-    stopped.extend([
-        spawned("impl", 1, 1, 1),
-        run_stopped("impl", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ]);
-
-    let when = given::<Patch>(stopped).when(terminal_started("impl", 1, terminal_id()));
-
-    when.then_err(PatchError::RunIsStopped(key("impl", 1)));
-}
-
-#[test]
-fn lost_terminal_is_lost() {
-    let when =
-        given::<Patch>(start_live(AGENT, "impl")).when(terminal_lost("impl", 1, terminal_id()));
-
-    when.then([
-        run_stopped("impl", 1, StopCause::Lost, 5),
-        stopped_ask("impl", 1, StopCause::Lost, 5),
+    when.then([]).then_wants([
+        resume_want("impl", 1, Some(session(1)), Some("Use the cache")),
+        PatchWant::Ask { ask: ask_id() },
     ]);
 }
 
 #[test]
-fn lost_terminal_of_stopping_run_stops_it_for_the_person() {
-    let mut stopping = start_live(AGENT, "impl");
-    stopping.push(stop_requested("impl", 1));
+fn continued_run_goes_live_in_its_next_terminal() {
+    let mut continued_run = impl_exited(Some(session(1)));
+    continued_run.push(continued("impl", 1, None));
 
-    let when = given::<Patch>(stopping).when(terminal_lost("impl", 1, terminal_id()));
+    let when = given::<Patch>(continued_run).when(terminal_started("impl", 1, other_terminal_id()));
 
-    when.then([
-        run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask("impl", 1, StopCause::Person, 5),
-    ]);
+    when.then([live_in("impl", 1, other_terminal_id())])
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
 }
 
 #[test]
-fn resume_without_session_wants_fresh_terminal() {
-    let when = given::<Patch>(impl_stopped(None))
-        .when(resume(Some(key("impl", 1)), Some("Start with the tests")));
+fn terminal_started_for_exited_run_is_rejected() {
+    let when = given::<Patch>(impl_exited(Some(session(1)))).when(terminal_started(
+        "impl",
+        1,
+        other_terminal_id(),
+    ));
 
-    when.then([resumed("impl", 1, Some("Start with the tests"))])
-        .then_wants([resume_want("impl", 1, None, Some("Start with the tests"))]);
-}
-
-#[test]
-fn prompt_on_shell_step_rejected() {
-    let mut small_live = start_live(ROUTE, "triage");
-    small_live.extend([
-        done("triage", 1, small()),
-        taken("triage", 1, 0, small()),
-        spawned("small", 1, 2, 3),
-        live("small", 1),
-    ]);
-    let mut small_stopped = small_live.clone();
-    small_stopped.extend([
-        run_stopped("small", 1, StopCause::Lost, 5),
-        stopped_ask("small", 1, StopCause::Lost, 5),
-    ]);
-
-    given::<Patch>(small_live)
-        .when(resume(Some(key("small", 1)), Some("Faster")))
-        .then_err(PatchError::PromptOnShellStep(key("small", 1)));
-    given::<Patch>(small_stopped.clone())
-        .when(resume(Some(key("small", 1)), Some("Faster")))
-        .then_err(PatchError::PromptOnShellStep(key("small", 1)));
-    given::<Patch>(small_stopped)
-        .when(resume(None, Some("Faster")))
-        .then_err(PatchError::PromptOnShellStep(key("small", 1)));
-}
-
-#[test]
-fn resume_rejected_on_pending_run() {
-    let mut pending = with_workdir(AGENT);
-    pending.push(spawned("impl", 1, 1, 1));
-
-    let when = given::<Patch>(pending).when(resume(Some(key("impl", 1)), None));
-
-    when.then_err(PatchError::RunNotStopped(key("impl", 1)));
-}
-
-#[test]
-fn resume_without_prompt_rejected_on_live_run() {
-    let when = given::<Patch>(start_live(AGENT, "impl")).when(resume(Some(key("impl", 1)), None));
-
-    when.then_err(PatchError::RunNotStopped(key("impl", 1)));
-}
-
-#[test]
-fn resume_of_unknown_run_is_rejected() {
-    let when = given::<Patch>(impl_stopped(None)).when(resume(Some(key("impl", 2)), None));
-
-    when.then_err(PatchError::UnknownRun(key("impl", 2)));
-}
-
-#[test]
-fn resume_without_key_resumes_every_stopped_run() {
-    let mut stopped = two_pending();
-    stopped.extend([
-        run_stopped("impl", 1, StopCause::Person, 4),
-        run_stopped("plan", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ]);
-
-    let when = given::<Patch>(stopped).when(resume(None, Some("Go on")));
-
-    when.then([
-        resumed("impl", 1, Some("Go on")),
-        resumed("plan", 1, Some("Go on")),
-    ])
-    .then_wants([
-        resume_want("impl", 1, None, Some("Go on")),
-        resume_want("plan", 1, None, Some("Go on")),
-    ]);
-}
-
-#[test]
-fn resume_without_key_rejected_when_none_stopped() {
-    let when = given::<Patch>(start_live(AGENT, "impl")).when(resume(None, None));
-
-    when.then_err(PatchError::NothingToResume);
-}
-
-#[test]
-fn one_next_ask_while_any_run_is_stopped() {
-    let mut both_stopped = two_pending();
-    let stops = [
-        run_stopped("impl", 1, StopCause::Person, 4),
-        run_stopped("plan", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ];
-    both_stopped.extend(stops.clone());
-    let mut one_resumed = both_stopped.clone();
-    one_resumed.push(resumed("impl", 1, None));
-    let mut both_resumed = one_resumed.clone();
-    both_resumed.push(resumed("plan", 1, None));
-
-    given::<Patch>(two_pending()).when(stop()).then(stops);
-    assert_eq!(fold(&one_resumed).status(), Some(PatchStatus::NeedsYou));
-    given::<Patch>(one_resumed).then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
-    assert_eq!(fold(&both_resumed).status(), Some(PatchStatus::Running));
-    given::<Patch>(both_resumed).then_wants([run_want("impl", 1), run_want("plan", 1)]);
-}
-
-#[test]
-fn second_stopped_run_joins_the_open_next_ask() {
-    let mut history = two_pending();
-    history.extend([
-        live("plan", 1),
-        run_stopped("impl", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ]);
-
-    let when = given::<Patch>(history).when(exited_without_outcome("plan", 1, terminal_id()));
-
-    when.then([run_stopped("plan", 1, StopCause::Lost, 5)]);
+    when.then_err(PatchError::RunIsExited(key("impl", 1)));
 }
 
 #[test]
@@ -1762,13 +1412,10 @@ fn session_started_binds_the_session_once() {
 
 #[test]
 fn session_started_for_a_run_that_isnt_live_is_rejected() {
-    let mut pending = with_workdir(AGENT);
-    pending.push(spawned("impl", 1, 1, 1));
-
-    given::<Patch>(pending)
+    given::<Patch>(impl_pending())
         .when(session_started("impl", 1, session(1)))
         .then_err(PatchError::RunNotLive(key("impl", 1)));
-    given::<Patch>(impl_stopped(None))
+    given::<Patch>(impl_exited(None))
         .when(session_started("impl", 1, session(1)))
         .then_err(PatchError::RunNotLive(key("impl", 1)));
 }
@@ -1777,21 +1424,23 @@ fn session_started_for_a_run_that_isnt_live_is_rejected() {
 fn latest_session_binding_wins() {
     let mut bound = start_live(AGENT, "impl");
     bound.push(session_bound("impl", 1, session(1)));
-    let mut stopped = bound.clone();
-    stopped.extend([
+    let mut exited = bound.clone();
+    exited.extend([
         session_bound("impl", 1, session(2)),
-        stop_requested("impl", 1),
-        run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask("impl", 1, StopCause::Person, 5),
+        run_exited("impl", 1),
+        exited_ask("impl", 1, true),
     ]);
 
     given::<Patch>(bound)
         .when(session_started("impl", 1, session(2)))
         .then([session_bound("impl", 1, session(2))]);
-    given::<Patch>(stopped)
-        .when(resume(Some(key("impl", 1)), None))
-        .then([resumed("impl", 1, None)])
-        .then_wants([resume_want("impl", 1, Some(session(2)), None)]);
+    given::<Patch>(exited)
+        .when(continue_run("impl", 1, None))
+        .then([continued("impl", 1, None)])
+        .then_wants([
+            resume_want("impl", 1, Some(session(2)), None),
+            PatchWant::Ask { ask: ask_id() },
+        ]);
 }
 
 #[cfg(unix)]
@@ -1814,25 +1463,25 @@ fn session_cwd_not_utf8_rejected() {
 }
 
 #[test]
-fn stop_and_resume_commands_before_open_are_rejected() {
+fn interrupt_and_continue_before_open_are_rejected() {
     given::<Patch>([])
-        .when(stop())
+        .when(interrupt("impl", 1, By::Person))
         .then_err(PatchError::NotOpened);
     given::<Patch>([])
-        .when(resume(None, None))
+        .when(continue_run("impl", 1, None))
         .then_err(PatchError::NotOpened);
 }
 
 #[test]
-fn replay_of_stop_and_resume_equals_live_state() {
+fn replay_of_interrupt_exit_and_continue_equals_live_state() {
     let commands = [
         open(AGENT),
         workdir_ready(),
         terminal_started("impl", 1, terminal_id()),
         session_started("impl", 1, session(1)),
-        stop(),
+        interrupt("impl", 1, By::Person),
         exited_without_outcome("impl", 1, terminal_id()),
-        resume(Some(key("impl", 1)), Some("Go on")),
+        continue_run("impl", 1, Some("Go on")),
         terminal_started("impl", 1, other_terminal_id()),
         exited_without_outcome("impl", 1, other_terminal_id()),
     ];
@@ -1857,21 +1506,8 @@ fn replay_of_stop_and_resume_equals_live_state() {
 
 #[test]
 fn options_follow_run_state() {
-    let mut never_had_a_terminal = with_workdir(AGENT);
-    never_had_a_terminal.extend([
-        spawned("impl", 1, 1, 1),
-        run_stopped("impl", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-    ]);
-    let mut shell_stopped = start_live(ROUTE, "triage");
-    shell_stopped.extend([
-        done("triage", 1, small()),
-        taken("triage", 1, 0, small()),
-        spawned("small", 1, 2, 3),
-        live("small", 1),
-        run_stopped("small", 1, StopCause::Lost, 5),
-        stopped_ask_on("small", 1, StopCause::Lost, 5, true),
-    ]);
+    let mut continued_run = impl_exited(Some(session(1)));
+    continued_run.push(continued("impl", 1, None));
     let mut ended = start_live(AGENT, "impl");
     ended.extend([
         done("impl", 1, Outcome::Success),
@@ -1896,18 +1532,18 @@ fn options_follow_run_state() {
         ),
     ]);
 
-    let bound = fold(&impl_stopped(Some(session(1)))).offered(ask_id());
-    let pending = fold(&never_had_a_terminal).offered(ask_id());
-    let unbound = fold(&impl_stopped(None)).offered(ask_id());
-    let shell = fold(&shell_stopped).offered(ask_id());
+    let bound = fold(&impl_exited(Some(session(1)))).offered(ask_id());
+    let unbound = fold(&impl_exited(None)).offered(ask_id());
+    let shell = fold(&tc_exited()).offered(ask_id());
+    let pending_again = fold(&continued_run).offered(ask_id());
     let done_run = fold(&ended).offered(ask_id());
     let cap = fold(&capped).offered(ask_id());
     let not_open = fold(&ended).offered(AskId::from_uuid(Uuid::from_u128(99)));
 
-    assert_eq!(bound, EVERY_ANSWER, "stopped agent with a bound session");
-    assert_eq!(pending, EVERY_ANSWER, "stopped before its first terminal");
-    assert_eq!(unbound, NO_RESUME, "stopped after a terminal, no session");
-    assert_eq!(shell, EVERY_ANSWER, "stopped shell step");
+    assert_eq!(bound, EVERY_ANSWER, "exited agent with a bound session");
+    assert_eq!(unbound, NO_RESUME, "exited agent, no session");
+    assert_eq!(shell, EVERY_ANSWER, "exited shell step");
+    assert_eq!(pending_again, NO_RESUME, "continued, so not exited");
     assert_eq!(done_run, NO_RESUME, "done after ended(outcome)");
     assert_eq!(cap, NO_RESUME, "done, then cap");
     assert_eq!(not_open, []);
@@ -1922,24 +1558,26 @@ fn offered_is_options_of_the_run() {
 
 #[test]
 fn next_ask_records_options_and_suggestion() {
-    let mut pending = with_workdir(AGENT);
-    pending.push(spawned("impl", 1, 1, 1));
     let shell_fails =
         given::<Patch>(start_live(SHELL, "tc")).when(terminal_exited("tc", 1, Outcome::Fail));
     let capped = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
 
-    let stopped = given::<Patch>(pending).when(stop());
+    let exited = given::<Patch>(start_live(AGENT, "impl")).when(exited_without_outcome(
+        "impl",
+        1,
+        terminal_id(),
+    ));
 
-    stopped.then([
-        run_stopped("impl", 1, StopCause::Person, 4),
+    exited.then([
+        run_exited("impl", 1),
         ask_about(
             "impl",
             1,
-            Why::Stopped(StopCause::Person),
-            "run `s1/impl#1` stopped (person)",
-            &EVERY_ANSWER,
-            suggested(AnswerOption::Resume),
-            4,
+            Why::Exited,
+            "run `s1/impl#1` exited before it was done",
+            &NO_RESUME,
+            suggested(AnswerOption::Retry),
+            5,
         ),
     ]);
     shell_fails.then([
@@ -2008,11 +1646,24 @@ fn decide_ask(
 }
 
 #[test]
-fn qa_person_stops_a_live_agent_with_a_session_suggests_resume() {
+fn qa_exited_agent_with_a_session_suggests_resume() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+
+    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
+
+    assert_eq!(
+        ask,
+        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
+    );
+}
+
+#[test]
+fn qa_interrupted_then_exited_agent_with_a_session_suggests_resume() {
     let mut history = start_live(AGENT, "impl");
     history.extend([
         session_bound("impl", 1, session(1)),
-        stop_requested("impl", 1),
+        interrupted("impl", 1, By::Person),
     ]);
 
     let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
@@ -2024,20 +1675,7 @@ fn qa_person_stops_a_live_agent_with_a_session_suggests_resume() {
 }
 
 #[test]
-fn qa_lost_agent_with_a_session_offers_resume_and_suggests_retry() {
-    let mut history = start_live(AGENT, "impl");
-    history.push(session_bound("impl", 1, session(1)));
-
-    let ask = decide_ask(&history, terminal_lost("impl", 1, terminal_id()));
-
-    assert_eq!(
-        ask,
-        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Retry), None)
-    );
-}
-
-#[test]
-fn qa_lost_agent_without_a_session_offers_no_resume() {
+fn qa_exited_agent_without_a_session_offers_no_resume() {
     let history = start_live(AGENT, "impl");
 
     let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
@@ -2046,9 +1684,8 @@ fn qa_lost_agent_without_a_session_offers_no_resume() {
 }
 
 #[test]
-fn qa_person_stops_a_live_shell_step_suggests_resume() {
-    let mut history = start_live(SHELL, "tc");
-    history.push(stop_requested("tc", 1));
+fn qa_exited_shell_step_suggests_resume() {
+    let history = start_live(SHELL, "tc");
 
     let ask = decide_ask(&history, exited_without_outcome("tc", 1, terminal_id()));
 
@@ -2056,38 +1693,6 @@ fn qa_person_stops_a_live_shell_step_suggests_resume() {
         ask,
         (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
     );
-}
-
-#[test]
-fn qa_resumed_before_any_terminal_then_stopped_again_still_resumes() {
-    // Stopped while pending, resumed, stopped while pending again: the run
-    // still never had a terminal, so it lost nothing.
-    let mut history = with_workdir(AGENT);
-    history.extend([
-        spawned("impl", 1, 1, 1),
-        run_stopped("impl", 1, StopCause::Person, 4),
-        stopped_ask("impl", 1, StopCause::Person, 4),
-        resumed("impl", 1, None),
-    ]);
-
-    let ask = decide_ask(&history, stop());
-
-    assert_eq!(
-        ask,
-        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
-    );
-}
-
-#[test]
-fn qa_resumed_after_a_terminal_without_session_then_stopped_pending_offers_no_resume() {
-    // It had a terminal and bound no session: going pending again doesn't
-    // make it a run that never started.
-    let mut history = impl_stopped(None);
-    history.push(resumed("impl", 1, None));
-
-    let ask = decide_ask(&history, stop());
-
-    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
 }
 
 #[test]
@@ -2169,7 +1774,11 @@ fn qa_replay_of_a_decided_ask_offers_what_it_stored() {
     // exactly the stored options.
     let mut history = start_live(AGENT, "impl");
     history.push(session_bound("impl", 1, session(1)));
-    let events = Patch::decide(&fold(&history), &terminal_lost("impl", 1, terminal_id())).unwrap();
+    let events = Patch::decide(
+        &fold(&history),
+        &exited_without_outcome("impl", 1, terminal_id()),
+    )
+    .unwrap();
     history.extend(events.clone());
 
     let replayed = fold(&history);
@@ -2178,7 +1787,7 @@ fn qa_replay_of_a_decided_ask_offers_what_it_stored() {
 }
 
 proptest! {
-    /// Any walk of starts, exits, losses, stops and resumes: every `next`
+    /// Any walk of starts, exits, interrupts and continues: every `next`
     /// ask decided offers, once folded, exactly what it stored, and
     /// suggests one of them.
     #[test]
@@ -2201,6 +1810,7 @@ proptest! {
             now: at(0),
         };
         let mut live: BTreeMap<RunKey, TerminalId> = BTreeMap::new();
+        let mut exited = std::collections::BTreeSet::new();
         for (i, pick) in picks.iter().enumerate() {
             let Ok(events) = Patch::decide(&state, &command) else { break };
             for event in &events {
@@ -2212,8 +1822,15 @@ proptest! {
                         prop_assert_eq!(&state.offered(*ask), options, "{:?}", events);
                         prop_assert!(options.contains(&suggested.unwrap()), "{:?}", events);
                     }
-                    PatchEvent::RunStopped { key, .. } | PatchEvent::RunDone { key, .. } => {
+                    PatchEvent::RunExited { key, .. } => {
                         live.remove(key);
+                        exited.insert(key.clone());
+                    }
+                    PatchEvent::RunDone { key, .. } => {
+                        live.remove(key);
+                    }
+                    PatchEvent::RunContinued { key, .. } => {
+                        exited.remove(key);
                     }
                     _ => {}
                 }
@@ -2225,26 +1842,16 @@ proptest! {
                 PatchWant::Run { key, .. } => Some(key.clone()),
                 _ => None,
             });
-            let stopping = wants.iter().find_map(|want| match want {
-                PatchWant::Stop { key, terminal } => Some((key.clone(), *terminal)),
-                _ => None,
-            });
-            command = match (wants.first(), run, stopping) {
-                (Some(PatchWant::Workdir), _, _) => workdir_ready(),
-                (_, _, Some((key, terminal))) => PatchCommand::TerminalExited {
-                    outcome: None,
-                    key,
-                    terminal,
-                    restore_point: None,
-                    ask,
-                    now: at(5),
-                },
-                (_, Some(key), _) if pick % 6 == 5 => {
-                    let _ = key;
-                    PatchCommand::Stop { by: By::Person, ask, now: at(4) }
-                }
-                (_, Some(key), _) => match live.get(&key) {
-                    Some(terminal) if pick % 6 == 4 => PatchCommand::TerminalLost {
+            command = match (wants.first(), run) {
+                (Some(PatchWant::Workdir), _) => workdir_ready(),
+                (_, Some(key)) => match live.get(&key) {
+                    Some(_) if pick % 6 == 5 => PatchCommand::Interrupted {
+                        key,
+                        by: By::Person,
+                        now: at(4),
+                    },
+                    Some(terminal) if pick % 6 == 4 => PatchCommand::TerminalExited {
+                        outcome: None,
                         key,
                         terminal: *terminal,
                         restore_point: None,
@@ -2280,8 +1887,17 @@ proptest! {
                         }
                     }
                 },
-                // Only asks are left: resume a stopped run, if any.
-                _ => resume(None, None),
+                // Only asks are left: continue an exited run, if any; an
+                // agent without a session rejects it and the walk ends.
+                _ => match exited.iter().next() {
+                    Some(key) => PatchCommand::Continue {
+                        key: key.clone(),
+                        text: None,
+                        by: By::Person,
+                        now: at(6),
+                    },
+                    None => break,
+                },
             };
         }
     }

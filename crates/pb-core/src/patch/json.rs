@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use super::{
     AnswerOption, Branch, Brief, By, Cleanup, Driver, NoteSource, Origin, PatchEvent, Prefill,
-    Resolution, SpawnedBy, StopCause, WantKind, Why, WorkdirSpec,
+    Resolution, SpawnedBy, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
@@ -32,9 +32,9 @@ const TYPES: [&str; 12] = [
     "RunSpawned",
     "TerminalStarted",
     "SessionBound",
-    "StopRequested",
-    "RunStopped",
-    "RunResumed",
+    "Interrupted",
+    "RunExited",
+    "RunContinued",
     "RunDone",
     "EdgeTaken",
     "AskOpened",
@@ -209,22 +209,21 @@ enum StoredEvent {
         cwd: PathBuf,
         at: Timestamp,
     },
-    StopRequested {
+    Interrupted {
         key: StoredKey,
         by: StoredBy,
         at: Timestamp,
     },
-    RunStopped {
+    RunExited {
         key: StoredKey,
-        cause: StoredStopCause,
         #[serde(deserialize_with = "Option::deserialize")]
         restore_point: Option<String>,
         at: Timestamp,
     },
-    RunResumed {
+    RunContinued {
         key: StoredKey,
         #[serde(deserialize_with = "Option::deserialize")]
-        prompt: Option<String>,
+        text: Option<String>,
         by: StoredBy,
         at: Timestamp,
     },
@@ -310,7 +309,7 @@ enum StoredSpawnedBy {
 enum StoredWhy {
     Ended { outcome: Outcome },
     Cap {},
-    Stopped { cause: StoredStopCause },
+    Exited {},
     Changes {},
     HandedOff {},
     Failed { want: StoredWantKind },
@@ -321,18 +320,6 @@ enum StoredWhy {
 enum StoredBy {
     Person {},
     Patchbay {},
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum StoredStopCause {
-    Person {},
-    Limit { resets_at: Timestamp },
-    Lost {},
-    HandoffInvalid {},
-    Stuck {},
-    Refusal {},
-    Deadlock {},
 }
 
 impl From<By> for StoredBy {
@@ -349,34 +336,6 @@ impl From<StoredBy> for By {
         match by {
             StoredBy::Person {} => Self::Person,
             StoredBy::Patchbay {} => Self::Patchbay,
-        }
-    }
-}
-
-impl From<StopCause> for StoredStopCause {
-    fn from(cause: StopCause) -> Self {
-        match cause {
-            StopCause::Person => Self::Person {},
-            StopCause::Limit { resets_at } => Self::Limit { resets_at },
-            StopCause::Lost => Self::Lost {},
-            StopCause::HandoffInvalid => Self::HandoffInvalid {},
-            StopCause::Stuck => Self::Stuck {},
-            StopCause::Refusal => Self::Refusal {},
-            StopCause::Deadlock => Self::Deadlock {},
-        }
-    }
-}
-
-impl From<StoredStopCause> for StopCause {
-    fn from(cause: StoredStopCause) -> Self {
-        match cause {
-            StoredStopCause::Person {} => Self::Person,
-            StoredStopCause::Limit { resets_at } => Self::Limit { resets_at },
-            StoredStopCause::Lost {} => Self::Lost,
-            StoredStopCause::HandoffInvalid {} => Self::HandoffInvalid,
-            StoredStopCause::Stuck {} => Self::Stuck,
-            StoredStopCause::Refusal {} => Self::Refusal,
-            StoredStopCause::Deadlock {} => Self::Deadlock,
         }
     }
 }
@@ -418,7 +377,6 @@ enum StoredPrefill {
 enum StoredWantKind {
     Workdir,
     Run,
-    Stop,
     Ask,
 }
 
@@ -481,17 +439,13 @@ fn stored_why(why: &Why) -> StoredWhy {
             outcome: outcome.clone(),
         },
         Why::Cap => StoredWhy::Cap {},
-        Why::Stopped(cause) => StoredWhy::Stopped {
-            cause: (*cause).into(),
-        },
-        Why::Exited => todo!("#166"),
+        Why::Exited => StoredWhy::Exited {},
         Why::Changes => StoredWhy::Changes {},
         Why::HandedOff => StoredWhy::HandedOff {},
         Why::Failed(want) => StoredWhy::Failed {
             want: match want {
                 WantKind::Workdir => StoredWantKind::Workdir,
                 WantKind::Run => StoredWantKind::Run,
-                WantKind::Stop => StoredWantKind::Stop,
                 WantKind::Ask => StoredWantKind::Ask,
             },
         },
@@ -502,13 +456,12 @@ fn why(why: StoredWhy) -> Why {
     match why {
         StoredWhy::Ended { outcome } => Why::Ended(outcome),
         StoredWhy::Cap {} => Why::Cap,
-        StoredWhy::Stopped { cause } => Why::Stopped(cause.into()),
+        StoredWhy::Exited {} => Why::Exited,
         StoredWhy::Changes {} => Why::Changes,
         StoredWhy::HandedOff {} => Why::HandedOff,
         StoredWhy::Failed { want } => Why::Failed(match want {
             StoredWantKind::Workdir => WantKind::Workdir,
             StoredWantKind::Run => WantKind::Run,
-            StoredWantKind::Stop => WantKind::Stop,
             StoredWantKind::Ask => WantKind::Ask,
         }),
     }
@@ -704,36 +657,26 @@ impl From<&PatchEvent> for StoredEvent {
                 cwd: cwd.clone(),
                 at: *at,
             },
-            PatchEvent::StopRequested { key, by, at } => Self::StopRequested {
+            PatchEvent::Interrupted { key, by, at } => Self::Interrupted {
                 key: stored_key(key),
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::RunStopped {
+            PatchEvent::RunExited {
                 key,
-                cause,
                 restore_point,
                 at,
-            } => Self::RunStopped {
+            } => Self::RunExited {
                 key: stored_key(key),
-                cause: (*cause).into(),
                 restore_point: stored_sha(restore_point),
                 at: *at,
             },
-            PatchEvent::RunResumed {
-                key,
-                prompt,
-                by,
-                at,
-            } => Self::RunResumed {
+            PatchEvent::RunContinued { key, text, by, at } => Self::RunContinued {
                 key: stored_key(key),
-                prompt: prompt.clone(),
+                text: text.clone(),
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::Interrupted { .. }
-            | PatchEvent::RunExited { .. }
-            | PatchEvent::RunContinued { .. } => todo!("#166"),
         }
     }
 }
@@ -830,30 +773,23 @@ impl StoredEvent {
                 cwd,
                 at,
             },
-            Self::StopRequested { key, by, at } => PatchEvent::StopRequested {
+            Self::Interrupted { key, by, at } => PatchEvent::Interrupted {
                 key: key.0,
                 by: by.into(),
                 at,
             },
-            Self::RunStopped {
+            Self::RunExited {
                 key,
-                cause,
                 restore_point,
                 at,
-            } => PatchEvent::RunStopped {
+            } => PatchEvent::RunExited {
                 key: key.0,
-                cause: cause.into(),
                 restore_point: commit_sha(restore_point),
                 at,
             },
-            Self::RunResumed {
-                key,
-                prompt,
-                by,
-                at,
-            } => PatchEvent::RunResumed {
+            Self::RunContinued { key, text, by, at } => PatchEvent::RunContinued {
                 key: key.0,
-                prompt,
+                text,
                 by: by.into(),
                 at,
             },

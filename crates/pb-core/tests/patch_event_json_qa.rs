@@ -710,8 +710,8 @@ fn qa_new_whys_read_back_and_reject_unknown_parts() {
         json!({"kind": "handed-off"}),
         json!({"kind": "failed", "want": "workdir"}),
         json!({"kind": "failed", "want": "run"}),
-        json!({"kind": "failed", "want": "stop"}),
         json!({"kind": "failed", "want": "ask"}),
+        json!({"kind": "exited"}),
     ] {
         let mut json = ask_opened(None).to_json();
         object(&mut json).insert("why".to_string(), why.clone());
@@ -722,6 +722,9 @@ fn qa_new_whys_read_back_and_reject_unknown_parts() {
     }
     for why in [
         json!({"kind": "failed", "want": "deliver"}),
+        json!({"kind": "failed", "want": "stop"}),
+        json!({"kind": "stopped", "cause": {"kind": "person"}}),
+        json!({"kind": "exited", "cause": {"kind": "lost"}}),
         json!({"kind": "failed"}),
         json!({"kind": "failed", "want": "run", "error": "boom"}),
         json!({"kind": "changes", "rounds": 3}),

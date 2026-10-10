@@ -2,17 +2,13 @@
 source: crates/pb-core/src/patch/answer/tests.rs
 expression: "table.join(\"\\n\")"
 ---
- 1 | stopped · limit, resumable → Resume
- 2 | stopped · person, resumable → Resume
- 3 | stopped · handoff invalid, resumable → Resume with prompt "Report your outcome with `patchbay report --outcome`, and give your handoff its required sections."
- 4 | stopped · deadlock, resumable → Resume
- 5 | changes → Retry with note from `s1/impl#2`'s ReviewComments
- 6 | stopped · stuck, resumable → Retry
- 7 | stopped · person, not resumable → Retry
- 8 | cap → Retry with note from `s1/impl#2`'s KnownGaps
- 9 | failed · run → Retry
-10 | handed off → FollowUp with instruct
-11 | ended · success → Close Done, Keep
-12 | ended · fail, shell step → FollowUp with instruct "Make `cargo test` pass"
-13 | ended · fail, agent step → Retry with note from `s1/impl#2`'s KnownGaps
-14 | ended · custom outcome → FollowUp
+ 1 | exited, resumable → Resume
+ 2 | changes → Retry with note from `s1/impl#2`'s ReviewComments
+ 3 | exited, not resumable → Retry
+ 4 | cap → Retry with note from `s1/impl#2`'s KnownGaps
+ 5 | failed · run → Retry
+ 6 | handed off → FollowUp with instruct
+ 7 | ended · success → Close Done, Keep
+ 8 | ended · fail, shell step → FollowUp with instruct "Make `cargo test` pass"
+ 9 | ended · fail, agent step → Retry with note from `s1/impl#2`'s KnownGaps
+10 | ended · custom outcome → FollowUp

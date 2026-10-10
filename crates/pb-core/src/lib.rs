@@ -22,7 +22,7 @@ pub use ids::{
 pub use patch::{
     AnswerOption, Branch, Brief, By, Cleanup, Driver, EventReadError, NoteSource, Origin, Patch,
     PatchCommand, PatchError, PatchEvent, PatchName, PatchState, PatchWant, Prefill, Resolution,
-    Resume, SpawnedBy, StopCause, WantKind, Why, WorkdirSpec,
+    Resume, SpawnedBy, WantKind, Why, WorkdirSpec,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
