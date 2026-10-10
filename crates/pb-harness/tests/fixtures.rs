@@ -414,7 +414,7 @@ fn a_notification_fixture_is_named_for_its_type() {
 }
 
 #[test]
-fn a_stop_reply_without_a_case_is_accepted() {
+fn a_stop_reply_without_a_variant_is_accepted() {
     let value = serde_json::json!({ "decision": "block", "reason": "write the handoff" });
     assert_eq!(check_name("2.1.296", "reply-stop.json", &value), Ok(()));
 }
