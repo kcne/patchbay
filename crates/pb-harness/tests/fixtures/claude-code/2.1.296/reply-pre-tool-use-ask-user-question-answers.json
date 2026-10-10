@@ -1,0 +1,28 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "allow",
+    "updatedInput": {
+      "questions": [
+        {
+          "question": "Which color do you prefer?",
+          "header": "Color",
+          "options": [
+            {
+              "label": "Red",
+              "description": "Save Red as your answer in color.txt"
+            },
+            {
+              "label": "Blue",
+              "description": "Save Blue as your answer in color.txt"
+            }
+          ],
+          "multiSelect": false
+        }
+      ],
+      "answers": {
+        "Which color do you prefer?": "Blue"
+      }
+    }
+  }
+}

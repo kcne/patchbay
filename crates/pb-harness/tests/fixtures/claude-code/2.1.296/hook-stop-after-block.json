@@ -1,0 +1,15 @@
+{
+  "session_id": "55555555-5555-4555-8555-555555555555",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/55555555-5555-4555-8555-555555555555.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": true,
+  "last_assistant_message": "I wrote `HANDOFF.md` at the repo root with a `## What I did` section, as the Stop hook asked. The file is new and untracked, and nothing is committed.\n\nThe section is short because this session has done little so far: I replied \"hello\" and checked that `master` is clean with one commit. Nothing is pending on your side. The Railway tools that just appeared are not relevant to this session.",
+  "background_tasks": [],
+  "session_crons": []
+}

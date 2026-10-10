@@ -1,0 +1,42 @@
+{
+  "session_id": "88888888-8888-4888-8888-888888888888",
+  "transcript_path": "/home/user/.claude/projects/-work-repo-workdirs-patch-1/88888888-8888-4888-8888-888888888888.jsonl",
+  "cwd": "/work/repo/workdirs/patch-1",
+  "scratchpad_dir": "/tmp/claude/-work-repo-workdirs-patch-1/88888888-8888-4888-8888-888888888888/scratchpad",
+  "effort": {
+    "level": "medium"
+  },
+  "model": {
+    "id": "claude-haiku-5-5",
+    "display_name": "Haiku 5.5"
+  },
+  "workspace": {
+    "current_dir": "/work/repo/workdirs/patch-1",
+    "project_dir": "/work/repo/workdirs/patch-1",
+    "added_dirs": []
+  },
+  "version": "2.1.296",
+  "output_style": {
+    "name": "default"
+  },
+  "cost": {
+    "total_cost_usd": 0,
+    "total_duration_ms": 1069,
+    "total_api_duration_ms": 0,
+    "total_lines_added": 0,
+    "total_lines_removed": 0
+  },
+  "context_window": {
+    "total_input_tokens": 0,
+    "total_output_tokens": 0,
+    "context_window_size": 1000000,
+    "current_usage": null,
+    "used_percentage": null,
+    "remaining_percentage": null
+  },
+  "exceeds_200k_tokens": false,
+  "fast_mode": false,
+  "thinking": {
+    "enabled": true
+  }
+}

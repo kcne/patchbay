@@ -1,0 +1,6 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PostToolUse",
+    "additionalContext": "Patchbay note: the secret word is PERIWINKLE."
+  }
+}

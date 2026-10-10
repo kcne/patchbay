@@ -1,0 +1,10 @@
+{
+  "session_id": "66666666-6666-4666-8666-666666666666",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/66666666-6666-4666-8666-666666666666.jsonl",
+  "cwd": "/work/repo",
+  "scratchpad_dir": "/tmp/claude/-work-repo/66666666-6666-4666-8666-666666666666/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000006",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting for your input",
+  "notification_type": "idle_prompt"
+}

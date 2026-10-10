@@ -1,0 +1,95 @@
+{
+  "type": "system",
+  "subtype": "init",
+  "cwd": "/work/repo",
+  "session_id": "44444444-4444-4444-8444-444444444444",
+  "tools": [
+    "Task",
+    "Bash",
+    "Edit",
+    "Read",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "Write",
+    "mcp__plugin_patchbay_patchbay__report"
+  ],
+  "mcp_servers": [
+    {
+      "name": "plugin:patchbay:patchbay",
+      "status": "connected",
+      "source": "plugin"
+    }
+  ],
+  "model": "claude-haiku-5-5",
+  "permissionMode": "default",
+  "slash_commands": [
+    "patchbay:build",
+    "clear",
+    "compact",
+    "model"
+  ],
+  "terminal_slash_commands": [
+    "doctor",
+    "color",
+    "focus",
+    "reload-plugins"
+  ],
+  "apiKeySource": "none",
+  "claude_code_version": "2.1.296",
+  "output_style": "default",
+  "agents": [
+    "Explore",
+    "general-purpose",
+    "Plan"
+  ],
+  "skills": [
+    "patchbay:build"
+  ],
+  "plugins": [
+    {
+      "name": "patchbay",
+      "path": "/work/plugin/patchbay",
+      "source": "patchbay@inline",
+      "version": "0.0.1"
+    },
+    {
+      "name": "cc-plugin-agents-md",
+      "path": "builtin",
+      "source": "cc-plugin-agents-md@builtin"
+    },
+    {
+      "name": "cc-plugin-telemetry",
+      "path": "builtin",
+      "source": "cc-plugin-telemetry@builtin"
+    },
+    {
+      "name": "cc-plugin-plugin-authoring",
+      "path": "builtin",
+      "source": "cc-plugin-plugin-authoring@builtin"
+    }
+  ],
+  "capabilities": [
+    "interrupt_receipt_v1",
+    "interrupt_cancel_queued_v1",
+    "interrupt_send_now_v1",
+    "msg_lifecycle_v1",
+    "request_marker_lists_v1",
+    "sdk_mcp_tools_list_changed",
+    "sdk_mcp_manifests",
+    "mcp_read_resource_v1",
+    "mcp_tool_ui_meta_v1",
+    "ui_surface_v1"
+  ],
+  "analytics_disabled": false,
+  "product_feedback_disabled": false,
+  "uuid": "00000000-0000-4000-8000-000000000009",
+  "memory_paths": {
+    "auto": "/home/user/.claude/projects/-work-repo/memory/"
+  },
+  "messaging_socket_path": "/tmp/cc-socks/58081.sock",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "per_turn_effort_active": true,
+  "view_mode": "default"
+}
