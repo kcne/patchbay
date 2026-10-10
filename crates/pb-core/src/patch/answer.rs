@@ -1,9 +1,9 @@
 //! What a `next` ask offers (D38): the answers legal in its run's state, and
 //! the one a rule table suggests, often prefilled.
 
-use crate::{RunKey, StepKind};
+use crate::{Outcome, RunKey, StepKind};
 
-use super::Why;
+use super::{StopCause, Why};
 
 #[cfg(test)]
 mod tests;
@@ -107,8 +107,82 @@ pub(crate) fn options(resumable: bool) -> Vec<AnswerOption> {
     options
 }
 
+/// What a resumed agent is told when its handoff didn't pass the gate.
+const REPORT_PROMPT: &str = "Report your outcome with `patchbay report --outcome`, \
+    and give your handoff its required sections.";
+
 /// The suggested answer for `why`: the first rule that matches wins.
+/// Resume is suggested only for a resumable run, so every suggestion is
+/// among the options; the rest fall through to Retry.
 pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
-    let _ = (why, context);
-    todo!()
+    use AnswerOption::{Close, FollowUp, Resume, Retry};
+    match why {
+        // 1, 2, 4: the run lost nothing; go on where it was.
+        Why::Stopped(StopCause::Limit { .. } | StopCause::Person | StopCause::Deadlock)
+            if context.resumable =>
+        {
+            plain(Resume)
+        }
+        // 3
+        Why::Stopped(StopCause::HandoffInvalid) if context.resumable => {
+            with(Resume, Prefill::Prompt(REPORT_PROMPT.to_string()))
+        }
+        // 5: an unrouted `changes` is the same case.
+        Why::Changes | Why::Ended(Outcome::Changes) => {
+            retry_noting(NoteSource::ReviewComments, context)
+        }
+        // 6, 7
+        Why::Stopped(_) => plain(Retry),
+        // 8
+        Why::Cap => retry_noting(NoteSource::KnownGaps, context),
+        // 9
+        Why::Failed(_) => plain(Retry),
+        // 10
+        Why::HandedOff => with(FollowUp, Prefill::Instruct { input: None }),
+        // 11
+        Why::Ended(Outcome::Success) => with(
+            Close,
+            Prefill::Close {
+                resolution: Resolution::Done,
+                cleanup: Cleanup::Keep,
+            },
+        ),
+        // 12
+        Why::Ended(Outcome::Fail) if context.kind == StepKind::Shell => {
+            let input = context
+                .command
+                .as_ref()
+                .map(|command| format!("Make `{command}` pass"));
+            with(FollowUp, Prefill::Instruct { input })
+        }
+        // 13
+        Why::Ended(Outcome::Fail) => retry_noting(NoteSource::KnownGaps, context),
+        // 14: the person picks the workflow.
+        Why::Ended(Outcome::Custom(_)) => plain(FollowUp),
+    }
+}
+
+fn plain(option: AnswerOption) -> Suggestion {
+    Suggestion {
+        option,
+        prefill: None,
+    }
+}
+
+fn with(option: AnswerOption, prefill: Prefill) -> Suggestion {
+    Suggestion {
+        option,
+        prefill: Some(prefill),
+    }
+}
+
+/// Retry, its note from `from` in the handoff of the context's `note_from`.
+fn retry_noting(from: NoteSource, context: &SuggestContext) -> Suggestion {
+    with(
+        AnswerOption::Retry,
+        Prefill::Note {
+            from,
+            key: context.note_from.clone(),
+        },
+    )
 }
