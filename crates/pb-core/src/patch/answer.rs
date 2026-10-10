@@ -11,7 +11,7 @@ mod tests;
 /// One kind of answer to a `next` ask (D38); its parameters are filled in
 /// when answering.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerOption {
     /// The same run continues: on its session, or a shell step runs again,
     /// or a run that never had a terminal starts.

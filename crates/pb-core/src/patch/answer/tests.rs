@@ -71,7 +71,11 @@ fn shown(suggestion: &Suggestion) -> String {
 fn rules_table_snapshot() {
     let custom = Outcome::Custom(CustomOutcome::new("small").unwrap());
     let rules = [
-        ("stopped · limit, resumable", Why::Stopped(limit()), agent(true)),
+        (
+            "stopped · limit, resumable",
+            Why::Stopped(limit()),
+            agent(true),
+        ),
         (
             "stopped · person, resumable",
             Why::Stopped(StopCause::Person),
@@ -99,18 +103,18 @@ fn rules_table_snapshot() {
             agent(false),
         ),
         ("cap", Why::Cap, agent(false)),
-        (
-            "failed · run",
-            Why::Failed(WantKind::Run),
-            agent(false),
-        ),
+        ("failed · run", Why::Failed(WantKind::Run), agent(false)),
         ("handed off", Why::HandedOff, agent(false)),
         (
             "ended · success",
             Why::Ended(Outcome::Success),
             agent(false),
         ),
-        ("ended · fail, shell step", Why::Ended(Outcome::Fail), shell()),
+        (
+            "ended · fail, shell step",
+            Why::Ended(Outcome::Fail),
+            shell(),
+        ),
         (
             "ended · fail, agent step",
             Why::Ended(Outcome::Fail),

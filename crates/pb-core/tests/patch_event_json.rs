@@ -8,11 +8,11 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    AnswerOption, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider,
-    Driver, EdgeId, EventReadError, HarnessId, LaneId, NoteSource, Origin, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, Prefill, Resolution, RunKey, RunNumber, RunSegment,
-    SessionId, SpawnedBy, StepId, StopCause, SweepNumber, TerminalId, ValidWorkflow, WantKind,
-    Why, WorkdirSpec, Workflow, WorkflowId,
+    AnswerOption, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
+    EdgeId, EventReadError, HarnessId, LaneId, NoteSource, Origin, Outcome, Patch, PatchCommand,
+    PatchEvent, PatchId, Prefill, Resolution, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy,
+    StepId, StopCause, SweepNumber, TerminalId, ValidWorkflow, WantKind, Why, WorkdirSpec,
+    Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -214,8 +214,8 @@ fn next_ask_events() -> Vec<PatchEvent> {
         AnswerOption::FollowUp,
         AnswerOption::Close,
     ];
-    let asked = |why: Why, suggested: AnswerOption, prefill: Option<Prefill>| {
-        PatchEvent::AskOpened {
+    let asked =
+        |why: Why, suggested: AnswerOption, prefill: Option<Prefill>| PatchEvent::AskOpened {
             ask: ask_id(5),
             kind: AskKind::Next,
             key: Some(graph_key("impl", 2)),
@@ -225,8 +225,7 @@ fn next_ask_events() -> Vec<PatchEvent> {
             prefill,
             text: "what next?".to_string(),
             at: at(13),
-        }
-    };
+        };
     vec![
         asked(
             Why::Stopped(StopCause::HandoffInvalid),
