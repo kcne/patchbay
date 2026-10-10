@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    AnswerOption, Branch, Brief, By, Driver, Origin, PatchEvent, SpawnedBy, StopCause, Why,
-    WorkdirSpec,
+    AnswerOption, Branch, Brief, By, Driver, Origin, PatchEvent, Prefill, SpawnedBy, StopCause,
+    Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
@@ -252,6 +252,8 @@ enum StoredEvent {
         options: Vec<StoredAnswerOption>,
         #[serde(deserialize_with = "Option::deserialize")]
         suggested: Option<StoredAnswerOption>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        prefill: Option<StoredPrefill>,
         text: String,
         at: Timestamp,
     },
@@ -376,9 +378,11 @@ impl From<StoredStopCause> for StopCause {
     }
 }
 
-/// No answer option has a shape yet (#141), so only `[]` and `null` read.
 #[derive(Serialize, Deserialize)]
 enum StoredAnswerOption {}
+
+#[derive(Serialize, Deserialize)]
+enum StoredPrefill {}
 
 fn stored_key(key: &RunKey) -> StoredKey {
     StoredKey(key.clone())
@@ -393,11 +397,21 @@ fn commit_sha(sha: Option<String>) -> Option<CommitSha> {
 }
 
 fn stored_option(option: &AnswerOption) -> StoredAnswerOption {
-    match *option {}
+    let _ = option;
+    todo!()
 }
 
 fn answer_option(option: StoredAnswerOption) -> AnswerOption {
     match option {}
+}
+
+fn stored_prefill(prefill: &Prefill) -> StoredPrefill {
+    let _ = prefill;
+    todo!()
+}
+
+fn prefill(prefill: StoredPrefill) -> Prefill {
+    match prefill {}
 }
 
 impl From<&PatchEvent> for StoredEvent {
@@ -505,6 +519,7 @@ impl From<&PatchEvent> for StoredEvent {
                 why,
                 options,
                 suggested,
+                prefill,
                 text,
                 at,
             } => Self::AskOpened {
@@ -519,9 +534,11 @@ impl From<&PatchEvent> for StoredEvent {
                     Why::Stopped(cause) => StoredWhy::Stopped {
                         cause: (*cause).into(),
                     },
+                    Why::Changes | Why::HandedOff | Why::Failed(_) => todo!(),
                 }),
                 options: options.iter().map(stored_option).collect(),
                 suggested: suggested.as_ref().map(stored_option),
+                prefill: prefill.as_ref().map(stored_prefill),
                 text: text.clone(),
                 at: *at,
             },
@@ -719,6 +736,7 @@ impl StoredEvent {
                 why,
                 options,
                 suggested,
+                prefill: stored,
                 text,
                 at,
             } => PatchEvent::AskOpened {
@@ -732,6 +750,7 @@ impl StoredEvent {
                 }),
                 options: options.into_iter().map(answer_option).collect(),
                 suggested: suggested.map(answer_option),
+                prefill: stored.map(prefill),
                 text,
                 at,
             },

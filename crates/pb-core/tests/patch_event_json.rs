@@ -8,10 +8,11 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
-    EventReadError, HarnessId, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
-    RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, StopCause, SweepNumber,
-    TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
+    AnswerOption, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider,
+    Driver, EdgeId, EventReadError, HarnessId, LaneId, NoteSource, Origin, Outcome, Patch,
+    PatchCommand, PatchEvent, PatchId, Prefill, Resolution, RunKey, RunNumber, RunSegment,
+    SessionId, SpawnedBy, StepId, StopCause, SweepNumber, TerminalId, ValidWorkflow, WantKind,
+    Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -195,6 +196,7 @@ fn stop_and_resume_events() -> Vec<PatchEvent> {
             why: Some(Why::Stopped(cause)),
             options: vec![],
             suggested: None,
+            prefill: None,
             text: format!("run `s1/impl#2` stopped ({cause})"),
             at: at(11),
         });
@@ -202,10 +204,90 @@ fn stop_and_resume_events() -> Vec<PatchEvent> {
     events
 }
 
+/// `next` asks with options, a suggestion and each prefill, and the whys
+/// later issues emit (#141): their stored shape is set now (D25).
+fn next_ask_events() -> Vec<PatchEvent> {
+    let every_answer = vec![
+        AnswerOption::Resume,
+        AnswerOption::Retry,
+        AnswerOption::SetOutcome,
+        AnswerOption::FollowUp,
+        AnswerOption::Close,
+    ];
+    let asked = |why: Why, suggested: AnswerOption, prefill: Option<Prefill>| {
+        PatchEvent::AskOpened {
+            ask: ask_id(5),
+            kind: AskKind::Next,
+            key: Some(graph_key("impl", 2)),
+            why: Some(why),
+            options: every_answer.clone(),
+            suggested: Some(suggested),
+            prefill,
+            text: "what next?".to_string(),
+            at: at(13),
+        }
+    };
+    vec![
+        asked(
+            Why::Stopped(StopCause::HandoffInvalid),
+            AnswerOption::Resume,
+            Some(Prefill::Prompt("Report your outcome".to_string())),
+        ),
+        asked(
+            Why::Changes,
+            AnswerOption::Retry,
+            Some(Prefill::Note {
+                from: NoteSource::ReviewComments,
+                key: graph_key("impl", 2),
+            }),
+        ),
+        asked(
+            Why::Cap,
+            AnswerOption::Retry,
+            Some(Prefill::Note {
+                from: NoteSource::KnownGaps,
+                key: graph_key("impl", 1),
+            }),
+        ),
+        asked(
+            Why::HandedOff,
+            AnswerOption::FollowUp,
+            Some(Prefill::Instruct { input: None }),
+        ),
+        asked(
+            Why::Ended(Outcome::Fail),
+            AnswerOption::FollowUp,
+            Some(Prefill::Instruct {
+                input: Some("Make `cargo test` pass".to_string()),
+            }),
+        ),
+        asked(
+            Why::Ended(Outcome::Success),
+            AnswerOption::Close,
+            Some(Prefill::Close {
+                resolution: Resolution::Done,
+                cleanup: Cleanup::Keep,
+            }),
+        ),
+        asked(
+            Why::Failed(WantKind::Workdir),
+            AnswerOption::SetOutcome,
+            Some(Prefill::Close {
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+            }),
+        ),
+        asked(Why::Failed(WantKind::Run), AnswerOption::Retry, None),
+        asked(Why::Failed(WantKind::Stop), AnswerOption::Retry, None),
+        asked(Why::Failed(WantKind::Ask), AnswerOption::Retry, None),
+    ]
+}
+
 /// One of each event, with and without its optional fields.
 fn every_event() -> Vec<PatchEvent> {
     let mut events = first_events();
     events.extend(stop_and_resume_events());
+    events.extend(next_ask_events());
     events
 }
 
@@ -278,6 +360,7 @@ fn first_events() -> Vec<PatchEvent> {
             why: Some(Why::Ended(Outcome::Fail)),
             options: vec![],
             suggested: None,
+            prefill: None,
             text: "run `s1/impl#2` ended with `fail`".to_string(),
             at: at(6),
         },
@@ -288,6 +371,7 @@ fn first_events() -> Vec<PatchEvent> {
             why: Some(Why::Cap),
             options: vec![],
             suggested: None,
+            prefill: None,
             text: "`impl` has had all 4 of its runs".to_string(),
             at: at(7),
         },
@@ -298,6 +382,7 @@ fn first_events() -> Vec<PatchEvent> {
             why: None,
             options: vec![],
             suggested: None,
+            prefill: None,
             text: "Review the diff".to_string(),
             at: at(8),
         },
@@ -381,6 +466,13 @@ fn stop_and_resume_events_snapshot() {
         .iter()
         .map(PatchEvent::to_json)
         .collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn next_ask_events_snapshot() {
+    let log: Vec<Value> = next_ask_events().iter().map(PatchEvent::to_json).collect();
 
     insta::assert_json_snapshot!(log);
 }

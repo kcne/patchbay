@@ -16,11 +16,15 @@ use crate::{
     ValidWorkflow, WorkflowFingerprint,
 };
 
+mod answer;
 mod json;
 #[cfg(test)]
 mod tests;
 
+pub use answer::{AnswerOption, Cleanup, NoteSource, Prefill, Resolution};
 pub use json::EventReadError;
+
+use answer::{SuggestContext, Suggestion};
 
 /// The Patch aggregate (D11): carries one brief through its sweeps.
 pub struct Patch;
@@ -37,7 +41,7 @@ pub struct PatchState {
     /// Every run spawned, by key.
     runs: BTreeMap<RunKey, Run>,
     /// The asks no one has answered yet, in the order they opened.
-    asks: Vec<AskId>,
+    asks: Vec<OpenAsk>,
     /// The `seq` of the latest `RunSpawned`; 0 before any.
     seq: u32,
     /// The `next` ask opened by the first run that stopped; it closes once no
@@ -53,6 +57,13 @@ struct OpenSweep {
     workflow: Box<ValidWorkflow>,
     /// The latest run of each step entered in this sweep; run caps count these (D22).
     runs_per_step: BTreeMap<StepId, RunNumber>,
+}
+
+/// An ask no one has answered yet, and the run it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenAsk {
+    ask: AskId,
+    key: Option<RunKey>,
 }
 
 /// One run: the step it carries out and where it is (D37).
@@ -252,6 +263,8 @@ pub enum PatchEvent {
         why: Option<Why>,
         options: Vec<AnswerOption>,
         suggested: Option<AnswerOption>,
+        /// What the suggested answer comes filled in with.
+        prefill: Option<Prefill>,
         /// What the person is asked.
         text: String,
         at: Timestamp,
@@ -376,12 +389,24 @@ pub enum Why {
     Cap,
     /// A run stopped with this cause.
     Stopped(StopCause),
+    /// A review asked for changes once more than its rounds allow (#142).
+    Changes,
+    /// A person stopped the run and had it hand off (#157).
+    HandedOff,
+    /// The daemon couldn't make a want of this kind true. Named by its kind,
+    /// never by the error's text.
+    Failed(WantKind),
 }
 
-/// One legal answer to an ask. The five answers come with #141.
+/// The kind of a [`PatchWant`], without its data.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnswerOption {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WantKind {
+    Workdir,
+    Run,
+    Stop,
+    Ask,
+}
 
 /// Why the Patch decider rejected a command.
 #[non_exhaustive]
@@ -601,6 +626,13 @@ impl PatchState {
         } else {
             Some(PatchStatus::NeedsYou)
         }
+    }
+
+    /// The answers open ask `ask` offers, from its run's state (D38); none
+    /// for an ask that isn't open.
+    pub(crate) fn offered(&self, ask: AskId) -> Vec<AnswerOption> {
+        let _ = ask;
+        todo!()
     }
 
     /// The workdir exists: the sweep spawns its start step's first run.
@@ -983,11 +1015,14 @@ impl PatchState {
                 );
             }
             PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
-            PatchEvent::AskOpened { ask, why, .. } => {
+            PatchEvent::AskOpened { ask, key, why, .. } => {
                 if let Some(Why::Stopped(_)) = why {
                     self.stop_ask = Some(*ask);
                 }
-                self.asks.push(*ask);
+                self.asks.push(OpenAsk {
+                    ask: *ask,
+                    key: key.clone(),
+                });
             }
             PatchEvent::EdgeTaken { .. } => {}
             PatchEvent::SessionBound { key, session, .. } => {
@@ -1048,7 +1083,7 @@ impl PatchState {
             .values()
             .any(|run| matches!(run.state, RunState::Stopped { .. }));
         if !any_stopped && let Some(ask) = self.stop_ask.take() {
-            self.asks.retain(|open| *open != ask);
+            self.asks.retain(|open| open.ask != ask);
         }
     }
 
@@ -1071,8 +1106,8 @@ impl PatchState {
         for (key, run) in &self.runs {
             wants.extend(run.want(key));
         }
-        for ask in &self.asks {
-            wants.push(PatchWant::Ask { ask: *ask });
+        for open in &self.asks {
+            wants.push(PatchWant::Ask { ask: open.ask });
         }
         wants
     }
@@ -1169,6 +1204,7 @@ fn next_ask(ask: AskId, key: &RunKey, why: Why, text: String, now: Timestamp) ->
         why: Some(why),
         options: vec![],
         suggested: None,
+        prefill: None,
         text,
         at: now,
     }

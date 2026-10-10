@@ -524,7 +524,7 @@ fn stored_stop_events_reject_missing_and_unknown_fields() {
         json!({ "type": "SessionBound", "v": 1, "key": key, "session": "",
                 "harness": "claude-code", "version": "2.1.0", "cwd": "/w", "at": at }),
         json!({ "type": "AskOpened", "v": 1, "ask": ask, "kind": "next", "key": key,
-                "why": { "kind": "stopped" }, "options": [], "suggested": null,
+                "why": { "kind": "stopped" }, "options": [], "suggested": null, "prefill": null,
                 "text": "t", "at": at }),
         json!({ "type": "RunResumed", "v": 2, "key": key, "prompt": null,
                 "by": { "kind": "person" }, "at": at }),
@@ -554,7 +554,7 @@ fn stored_stop_events_read_back_as_written() {
                 "harness": "claude-code", "version": "2.1.0", "cwd": "/w", "at": at }),
         json!({ "type": "AskOpened", "v": 1, "ask": ask, "kind": "next", "key": key,
                 "why": { "kind": "stopped", "cause": { "kind": "handoff-invalid" } },
-                "options": [], "suggested": null, "text": "t", "at": at }),
+                "options": [], "suggested": null, "prefill": null, "text": "t", "at": at }),
     ];
     for case in cases {
         let event = match PatchEvent::from_json(case.clone()) {
