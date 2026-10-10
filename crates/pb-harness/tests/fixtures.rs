@@ -4,6 +4,7 @@
 //! content, and free of the machine it was recorded on.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -21,29 +22,40 @@ fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code")
 }
 
-/// Every version folder with the fixtures in it, by file name; fails if there are none.
-fn fixtures() -> Vec<(String, Vec<(String, String)>)> {
-    let root = fixture_root();
+/// One version folder: its name and its fixtures as (file name, text).
+type VersionFixtures = (String, Vec<(String, String)>);
+
+/// Every version folder with its fixtures, sorted by file name. The tests check it isn't empty.
+fn fixtures() -> io::Result<Vec<VersionFixtures>> {
     let mut versions = Vec::new();
-    for entry in
-        fs::read_dir(&root).unwrap_or_else(|e| panic!("no fixtures found in {root:?}: {e}"))
-    {
-        let dir = entry.unwrap().path();
+    for entry in fs::read_dir(fixture_root())? {
+        let dir = entry?.path();
         if !dir.is_dir() {
             continue;
         }
-        let version = dir.file_name().unwrap().to_string_lossy().into_owned();
         let mut files = Vec::new();
-        for file in fs::read_dir(&dir).unwrap() {
-            let path = file.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            files.push((name, fs::read_to_string(&path).unwrap()));
+        for file in fs::read_dir(&dir)? {
+            let path = file?.path();
+            files.push((file_name(&path), fs::read_to_string(&path)?));
         }
         files.sort();
-        versions.push((version, files));
+        versions.push((file_name(&dir), files));
     }
+    Ok(versions)
+}
+
+/// Fails the test when the fixture folder is missing or holds no version.
+fn all_fixtures() -> Vec<VersionFixtures> {
+    let root = fixture_root();
+    let versions = fixtures().unwrap_or_else(|e| panic!("no fixtures found in {root:?}: {e}"));
     assert!(!versions.is_empty(), "no fixtures found in {root:?}");
     versions
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `pre-tool-use` → `PreToolUse`.
@@ -151,7 +163,7 @@ fn has_email(text: &str) -> bool {
 
 #[test]
 fn every_fixture_is_valid_json_and_named_for_its_event() {
-    let versions = fixtures();
+    let versions = all_fixtures();
 
     let mut problems = Vec::new();
     for (version, files) in &versions {
@@ -177,7 +189,7 @@ fn every_fixture_is_valid_json_and_named_for_its_event() {
 
 #[test]
 fn no_fixture_leaks_a_local_path() {
-    let versions = fixtures();
+    let versions = all_fixtures();
 
     let mut problems = Vec::new();
     for (version, files) in &versions {
