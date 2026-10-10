@@ -12,10 +12,11 @@ One brief becomes one patch: a workdir, one or more **sweeps** (a workflow carri
 
 1. Pick a brief: an issue or a note.
 2. Patchbay creates a **workdir** (a git worktree by default) and starts a **patch** on a **workflow**: a graph of **steps**, each with its own agent, effort and devices.
-3. Each step starts fresh and passes a **handoff** file forward.
-4. The human answers **asks** (permission, question, review, pick, next, overlap, idle, timeout) from one queue, in the app, the terminal or Claude Code (D47).
-5. When a sweep can't go on, the patch opens a `next` ask, a **decision point**: resume, retry, set an outcome, follow up with another workflow, or close (D38). A person, a rule or the orchestrator answers, within a budget (D35).
-6. The patch ends when someone closes it. Shipping it, as a PR, a commit or files, is a follow-up workflow (D39).
+3. Each step runs a skill or a prompt in its harness, in a fresh session by default, and passes a **handoff** file forward.
+4. The human answers **asks** (permission, question, review, next; pick and overlap come with fan-out) from one queue, in the app, the terminal or Claude Code (D47). Questions and permissions come from the harness itself and go back to it (D49).
+5. When a sweep can't go on, the patch opens a `next` ask, a **decision point**: continue, rerun, go to a step, follow up with another workflow, or close (D38). Only a person goes past a run cap (D22).
+6. What reaches a person has already passed the workflow's checks, and is reviewed on one page: the handoffs, a diff per run, the checks' results (D46).
+7. The patch ends when someone closes it. Shipping it, as a PR, a commit or files, is a follow-up workflow (D39).
 
 **Views:** Plan (inbox of briefs, workflow editor) · Patches (every patch as a row with its step bar; terminals, step view, review) · History (runs on a clock-time timeline, with time spent waiting on you) · Settings and first run. The ask queue is a layer over every view (⌘K).
 
@@ -23,7 +24,7 @@ One brief becomes one patch: a workdir, one or more **sweeps** (a workflow carri
 
 ## Decisions
 
-D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct.
+D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct; D49 and the v4 rewrites (D15, D22, D23, D35–D38, D40, D42, D43) from the thin-core review on 10 Oct.
 
 | # | Decision | Why |
 | --- | --- | --- |
@@ -40,16 +41,16 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D11 | Engine = **decider plus wants**: `decide(state, cmd) -> Result<Vec<Event>>`, `evolve(state, event) -> state`, `wants(state) -> Vec<Want>`. Pure, in `pb-core`. The log stores events (inputs and decisions), never effects. The daemon makes each want true, harmlessly if it already is, and reports back as commands. Startup and recovery are the same: fold the log, then make the wants true. | Given/when/then tests; replay; determinism; crash-only recovery with one code path |
 | D12 | Run completion rules: see Runs and handoffs | — |
 | D13 | Harnesses: **Claude Code (M0)**, Codex (M1, after a spike), ACP (M2). The adapter trait is designed against all three. | Claude Code has the richest hooks |
-| D14 | Interactive **PTY + hooks** by default; per-step `mode` allows headless later | Take-over is a core promise |
-| D15 | Permission hook timeout 24h; `idle` and `timeout` asks after N minutes; permission rules auto-answer safe cases under `auto` autonomy | The queue is the one place you answer |
-| D16 | Plugins v1: **TOML manifest + script** (JSON in/out). v2: **WASM** (WIT, wasmtime). | Easy for agents to write; v2 sandboxes |
+| D14 | Interactive **PTY + hooks** by default; per-step `mode` allows headless later. Patchbay answers the harness's questions and permissions through blocking hooks, so a person can answer in the queue or by typing in the terminal. | The terminal is always the person's; answers stay calls, not keystrokes |
+| D15 | Permission hook timeout 24h. A step's `permissions` (allow and deny lists) compile into the harness's own rules in the per-run settings, so only what they leave reaches the queue. Idle is a status, not an ask. | The queue is the one place you answer; the harness already filters |
+| D16 | Device packages v1: **TOML manifest + script** (JSON in/out). v2: **WASM** (WIT, wasmtime). | Easy for agents to write; v2 sandboxes |
 | D17 | Dual **Apache-2.0 / MIT**. Repo `kcne/patchbay` is private until stable. | — |
 | D18 | **TDD and CUPID** from day one | — |
 | D19 | Built locally in Claude Code through stage skills: `plan` → `build` → `qa` → `inspect` → `resolve`. `/ship <issue>` plans with the human, then `just ship-stages` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree; `resolve` opens the PR. One PR per issue, one open at a time. Actions run CI and the PR review agent only. | Human in the loop; nothing reviews its own work; low cost |
-| D20 | Claude Code gets Patchbay's hooks and statusline per run via `--settings <file>`. `~/.claude` is never edited. The user's own hooks still run, so Patchbay detects and shows them. | Nothing to undo; no surprises |
+| D20 | Claude Code gets Patchbay's hooks and statusline per run via `--settings <file>`, and Patchbay's **plugin** (its hooks, MCP server and skills) via `--plugin-dir`. `~/.claude` is never edited. The user's own hooks still run, so Patchbay detects and shows them. | Nothing to undo; no surprises |
 | D21 | **Ports live with their adapters.** Each adapter crate defines its trait and ships an in-memory fake behind a `fake` feature. `pb-core` has no ports. | The decider emits effects; it never calls I/O |
-| D22 | **Edges route on outcomes** (`on`). Every step has `max_runs` per sweep (default 3); entering it once more opens a `next` ask (`cap`). An outcome with no edge is an end (D36). | Route steps have more than two exits; every graph is finite, with no search for loop edges |
-| D23 | **Handoff gate cap:** at most 2 blocks per run, counted across its terminals; then the agent may stop and the run stops with `handoff invalid`. | Claude Code has no Stop-loop protection |
+| D22 | **Edges route on outcomes** (`on`). Every step has `max_runs` per sweep (default 3); entering it once more opens a `next` ask (`cap`). Only a person goes past a cap: an automatic answer that would is refused. An outcome with no edge is an end (D36). | Route steps have more than two exits; every graph is finite, with no search for loop edges; automatic work stays bounded without a budget |
+| D23 | **Handoff gate cap:** at most 2 blocks per run, counted across its terminals, for missing handoff sections or a route step's missing outcome; then the agent may stop and a `next` ask opens (`no report`). | Claude Code caps Stop blocks only at 8 in a row |
 | D24 | **Workdirs.** A patch works in one workdir from a provider: `worktree` (the default in a repo; branch `pb/<patch-name>`; under App Support in `workdirs/<repo-dir>-<hash6>/<patch-name>`), `copy` (an APFS clone) or `dir` (a new folder, or an existing one in place: chosen explicitly at start, locked to one patch, with a restore point first). The path is fixed when the patch opens. Handoffs live in `.patchbay/handoffs/`, excluded in `$GIT_COMMON_DIR/info/exclude` for worktrees. | Projects without git or from scratch; no changes to the user's committed files; Claude Code finds sessions by directory |
 | D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. | Schema can evolve without rewriting history |
 | D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/skills/*/SKILL.md`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
@@ -61,20 +62,21 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D32 | **One vocabulary.** `VOCABULARY.md` names every Patchbay concept: one concept, one word, in code, UI, protocol, docs and issues. When anything else names a concept differently, `VOCABULARY.md` wins and the other place is fixed. A new term goes into it in the PR that introduces the term. | Agents and humans read the same words; crates, UI and issues don't drift apart |
 | D33 | **Plan two epics ahead.** Detailed sub-issues exist only for the current and the next epic. Epics further out stay mid-level: goal, shape, key decisions, done when. When an epic becomes next, its sub-issues are written against the code as it is then. | Issues written weeks ahead drifted from the code and the vocabulary within days, and agents read stale detail as spec |
 | D34 | **Walking skeleton first.** Before RPC, the store and the UI, `patchbayd start <workflow> "<brief>"` carries a patch in the foreground: a worktree workdir, shell steps, reviews answered in the terminal, and headless Claude Code (`claude -p`) steps, with events as JSON lines in `<data>/patches/<patch>/log.jsonl`. The loop lives in `pb-daemon`; the patch actor later wraps it behind a channel. SQLite comes with the daemon's store when it needs queries and subscriptions. The Claude Code hook contracts are proven by a spike before the adapter is built. | Something usable early, so Patchbay's own development runs on it; every later layer is built against something that runs; the riskiest assumptions are tested first |
-| D35 | **One answer policy and a budget.** Every ask is answered under one policy: rules, then the **orchestrator** (a long-lived agent that gets the ask, the handoffs and the log), then a person; a spawned run's ask goes to its parent run first. Every answer is an event with `by`. Permission rules and `steering` are two settings of the same mechanism. An answer is automatic only if its effects stay in the workdir and it overrides no judgment. A patch's **budget** (automatic answers since a person's last answer, spawns, messages, sweeps, cost, hours) and repeat detection escalate to a person; a point a person caused goes to a person. | Patches run alone without losing replay; automatic work stays bounded |
-| D36 | **Outcomes are reported; a missing edge is an end.** An agent reports its outcome with `patchbay report --outcome` (or the MCP `report` tool); the handoff gate (D23) requires a valid one and the required sections. A route step's agent reports one of the step's custom outcomes. Shell exit codes give theirs; a review (D46) adds `changes`. An outcome with no edge ends the sweep at a `next` ask; validation notes it (info `UnroutedOutcome`) and never rejects it. | A structured status is more reliable than parsing markdown; authors don't wire every `fail` |
-| D37 | **A run continues across terminals.** A run is pending, live, stopped or done. Stopped is resumable; its causes: person, limit, lost (a crash or a daemon restart), handoff invalid, stuck, refusal, deadlock. Resume starts the next terminal on the run's harness session (`SessionBound{session, harness, version, cwd}`), with an optional prompt (**resteer**; in place where the harness can steer a live turn). **Stop and hand off** makes the run done with a handoff and no outcome. A done run is never resumed. Lost runs resume up to N times (default 2, with backoff) and limits at the window reset, before anyone is asked. | One resume path for every harness and every cause |
-| D38 | **A patch is sweeps; everything that waits is an ask.** A sweep is one workflow or script, stored in full and pinned to its fingerprint (D10), started from the brief or the last handoff. Run caps count per sweep. When a sweep can't go on, the patch opens a `next` ask, a **decision point**, with a `why`, its legal options (from the run's state; `decide` checks the same function) and a suggested one (a rule table, snapshot-tested); both are stored. Resume, Retry and Set outcome stay in the sweep; **Follow up** (another workflow: `instruct` with a prompt, the repo's `ship`, or any) and **Close** leave it and write `SweepEnded`. At most one `next` ask is open. An answer is a choice, text or both (`Answered{option?, text?, by, via, confirmed_by?}`), with a fixed rule per ask kind for text alone. | Follow-ups without new patches; one shape of waiting for the engine, every surface and the orchestrator |
+| D35 | **Automatic answers come from clients.** The core has no answer policy and no budget. Rules and the **orchestrator** (a long-lived agent that gets the ask, the handoffs and the log) are RPC clients (D47) that answer asks with their own `by`, bringing their own limits. The core bounds them with one rule: only a person goes past a run cap (D22). | A person who answers needs neither; automation stays bounded and replayable without a policy engine in the core |
+| D36 | **Outcomes are reported where they matter; a missing edge is an end.** An agent step's run is done when its turn ends with a valid handoff, with outcome `success` unless the agent reports `fail`. A route step's agent must report one of the step's custom outcomes, through the MCP `report` tool (or `patchbay report`). Shell exit codes give theirs; a review (D46) adds `changes`. An outcome with no edge ends the sweep at a `next` ask; validation notes it (info `UnroutedOutcome`) and never rejects it. | Checks after a step decide pass or fail better than the agent's own word; only routing needs a structured choice |
+| D37 | **A run continues across terminals.** A run is pending, live, exited or done. **Interrupt** is the harness's own (Esc, `turn/interrupt`, `session/cancel`): the turn ends and the run stays live, waiting in its session. A run whose process ends before it is done is **exited**: Continue starts its next terminal on the run's harness session (`SessionBound{session, harness, version, cwd}`), from the run's own workdir. A done run never runs again: Continue on a done run, or an edge with `session = "continue"`, spawns a new run of the step on a fork of the old session. Limits are the harness's first (Claude Code waits out a reset in its TUI); the patch setting **continue after the reset** covers what the harness won't, at most twice in a row. | One resume path for every harness; the harness keeps what it does best; runs stay immutable and run counts honest |
+| D38 | **A patch is sweeps; everything that waits is an ask.** A sweep is one workflow or script, stored in full and pinned to its fingerprint (D10), started from the brief or the last handoff. Run caps count per sweep. When a sweep can't go on, the patch opens a `next` ask, a **decision point**, with a `why`: `ended(outcome)`, `cap`, `exited`, `limit`, `no report` or `failed(effect)` (the daemon couldn't make a want true, such as a workdir whose setup failed). Every action is legal on every `next` ask, with no options table and no suggestions: **Continue** (text to the step's last session), **Rerun** (a new run in a fresh session, the text as its note, optionally from the restore point where the step last started) and **Go to step** (route by hand) stay in the sweep; **Follow up** (another workflow: `instruct` with a prompt, the repo's `ship`, or any) and **Close** leave it and write `SweepEnded`. At most one `next` ask is open. An answer is a choice, text or both, with an action on a `next` ask (`Answered{choice?, text?, action?, by, via}`). | Follow-ups without new patches; one shape of waiting; the person judges in words, and the agent writes its own suggestions in its handoff |
 | D39 | **Close ends a patch; endings are workflows.** Close records `done \| dropped` and `keep \| delete`; deleting waits 7 days, and a closed patch whose workdir was kept can be reopened. PRs, commits, reports and published outputs are workflows; the repo config names the `ship` follow up. `discard` is no outcome. | The core stays free of git and GitHub; every ending composes the same way |
-| D40 | **Restore points in a shadow repo.** The daemon snapshots the workdir when a run's first terminal starts and when the run stops or is done, as a commit in `<data>/patches/<id>/shadow.git` (with alternates to the user's repo objects when there is one). It never touches the user's repo, and leaves out handoffs, ignored files and large untracked files. Restore points ride on the result commands. Retry can restore to where its step last started. | Any workdir, no repo needed, a diff per run, safe automation |
-| D41 | **Fan-out is a nested block.** A `fanout` step holds its lanes and its join (`pick` or `merge`). Runs are keyed `(lane, step, n)`. Lanes never open `next` asks; a lane that can't continue fails under `on_lane_fail`. Stop stops every live run. | Sound by construction, with no bracket matching; fan-out without reshaping facts |
-| D42 | **Services and outputs.** `[[service]]` runs a process with a readiness check for the length of a sweep, on a `$PORT` per patch, recorded like a terminal. A step's `outputs` name the files it produces; the patch lists them. | Tests against a running server; endings that are files |
-| D43 | **Two properties.** Bounded automatic work: every automatic transition lowers the budget, the remaining run caps or the remaining resumes. Progress: `wants` is never empty for an open patch; a sweep of peers ends when it goes quiet, and a deadlock opens a `next` ask. Both are property tests; recovery is tested by deterministic simulation. | They justify every limit in the design |
-| D44 | **Topologies: five primitives, two drivers, two capabilities.** Every run is spawned (`RunSpawned{key, parent?, spec, by}`), and keys are paths, so runs form a tree. A sweep is driven by a **graph** (TOML) or a **script** (M2; replayed from the log; its API follows Claude Code's workflows, plus `ask`). An agent step can be given `spawn` (start and await child runs) and `message` (send to and receive from other runs) through Patchbay's MCP server. Every spawn, message and answer is an event. Spawns and messages count against the budget, with caps on depth, children and concurrency. A spawn chooses `workdir: shared \| isolated`. | Orchestrator-workers, hierarchies, teams and scripted fan-outs on one core, all replayable |
-| D45 | **A2A at the boundaries.** A remote A2A agent is a harness: its task states map onto run states and asks, its artifacts onto outputs, a follow-up message onto Resume. Patchbay can serve A2A: saved workflows as skills on an Agent Card; an incoming task opens a patch, and its asks become `INPUT_REQUIRED`. Runs inside Patchbay message through events, not A2A. | Composes into larger systems without making local agents speak a protocol they don't |
-| D46 | **Review is a setting on any step.** `review = { by = "human" \| "judge", rounds, scope = "run" \| "sweep" }` on a step, plus a per-patch switch at start. A reviewed run isn't done until it's approved; the review is an ask under the answer policy. `changes` resumes the same run with the comments as the prompt, up to `rounds`, then opens a `next` ask (`changes`). An `on = "changes"` edge overrides resuming. There is no `review` step kind. | One review mechanism for any step, turned on per step or per patch; the agent keeps its context |
+| D40 | **Restore points as private refs.** The daemon commits the workdir, untracked files included, when a run's first terminal starts and when the run exits or is done, under a private ref in the workdir's own repo (`refs/patchbay/<patch>/<run>/start` and `/end`), the way `git stash create` does: no branch moves and no history is added. Handoffs, ignored files and large untracked files are left out. Restore points ride on the result commands. They give the review page a diff per run, and Rerun can restore to where its step last started. A `dir` workdir outside git gets a private repo beside it, only in that case. | A diff per run for review; an undo that also covers bash changes, which the harness's rewind misses; no shadow repo to keep in sync |
+| D41 | **Fan-out is a nested block.** A `fanout` step holds its lanes and its join (`pick` or `merge`). Runs are keyed `(lane, step, n)`. Lanes never open `next` asks; a lane that can't continue fails under `on_lane_fail`. An interrupt reaches every live run. | Sound by construction, with no bracket matching; fan-out without reshaping facts |
+| D42 | **Workdir environment, services and outputs.** `[workdir]` `setup` and `teardown` scripts run when a workdir is made and removed (copy `.env`, install dependencies, create a database), and every workdir gets its own `$PORT` (M0 or M1). `[[service]]` runs a process with a readiness check for the length of a sweep, recorded like a terminal (later). A step's `outputs` name the files it produces; the patch lists them. | Parallel workdirs are unusable without their own environment; tests against a running server; endings that are files |
+| D43 | **Two properties.** Bounded automatic work: every automatic transition lowers the remaining run caps or the remaining continues after a reset, and only a person goes past a cap. Progress: `wants` is never empty for an open patch; a sweep of peers ends when it goes quiet, and a deadlock opens a `next` ask. Both are property tests; recovery is tested by deterministic simulation. | They justify every limit in the design |
+| D44 | **Topologies: five primitives, two drivers, two capabilities.** Every run is spawned (`RunSpawned{key, parent?, spec, by}`), and keys are paths, so runs form a tree. A sweep is driven by a **graph** (TOML) or a **script** (M2; replayed from the log; its API follows Claude Code's workflows, plus `ask`). An agent step can be given `spawn` (start and await child runs) and `message` (send to and receive from other runs) through Patchbay's MCP server. Every spawn, message and answer is an event. Spawns and messages have caps on depth, children and concurrency. A spawn chooses `workdir: shared \| isolated`. | Orchestrator-workers, hierarchies, teams and scripted fan-outs on one core, all replayable |
+| D45 | **A2A at the boundaries.** A remote A2A agent is a harness: its task states map onto run states and asks, its artifacts onto outputs, a follow-up message onto Continue. Patchbay can serve A2A: saved workflows as skills on an Agent Card; an incoming task opens a patch, and its asks become `INPUT_REQUIRED`. Runs inside Patchbay message through events, not A2A. | Composes into larger systems without making local agents speak a protocol they don't |
+| D46 | **Review is a setting on any step.** `review = { by = "human" \| "judge", rounds, scope = "run" \| "sweep" }` on a step, plus a per-patch switch at start. A reviewed run isn't done until it's approved; the review is a `review` ask on the review page (handoffs, a diff per run, the checks' results). `changes` continues the same run with the comments as its next message, up to `rounds`, then ends with outcome `changes`. An `on = "changes"` edge overrides continuing. There is no `review` step kind. | One review mechanism for any step, turned on per step or per patch; the agent keeps its context; review is the screen Patchbay is judged by |
 | D47 | **Every surface is a client.** The daemon's RPC is the only API. The app, the CLI, the MCP server (`patchbay mcp`, for Claude Code, Codex or any MCP host), a Claude Code plugin and the A2A server are clients of it, and no feature lives in only one. `initialize` carries a run token (a **worker**: `run.*` for its own run), the user's session (an **operator**), or a read-only token (an **observer**: patches, asks and History, no answers). Reading natural language is the client's job; answers that aren't auto-safe need a person's confirmation. CLI commands in M0; the operator MCP server and plugin as M1's first epic. | Usable from the terminal and from Claude Code before the app; a worker can never act as an operator |
 | D48 | **Remote is a daemon elsewhere.** The daemon runs where the agents run: on the Mac, or on a Linux machine in the cloud. Clients reach it over a byte stream: the Unix socket locally; remotely first `ssh <host> patchbay proxy` (stdio bridged to the remote socket; SSH login authenticates the operator), then pairing tokens over a private network, then an outbound relay for phones. RPC frames assume nothing about the transport. The app never reads the daemon's filesystem: paths, files, diffs and handoffs come through RPC. The daemon and the CLI stay Linux-clean, with macOS specifics behind ports (D21). | Many people run agents in the cloud; the client is a window, as in Orca and Zed; nothing to undo later |
+| D49 | **Harness primitives first.** Patchbay reuses each harness's sessions, interrupt, live steering, rewind, limit waits, permission rules and questions, and adds only what no harness does: the graph, handoffs, run caps, restore points, workdirs and their environment, the review page and one queue. A step runs a **skill** (a `SKILL.md`, portable between Claude Code and Codex when it keeps to the shared frontmatter) or a prompt. Patchbay reaches the agent through one plugin per harness, passed per run: hooks to observe and answer, the `patchbay` MCP server (`report`, earlier handoffs) and skills. | Parallel-agent tools users keep are thin wrappers over the harness; the harness's own primitives keep improving for free; Patchbay's value is less to review, not more agents |
 
 ## Process model
 
@@ -97,7 +99,7 @@ One daemon per user owns every agent on its machine, so agents keep running when
 - **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user.
 - **Shutdown:** the daemon stays up while any patch is active, and exits after 10 minutes idle with no clients (a setting).
 - **Logs:** `~/Library/Logs/Patchbay/patchbayd.log` (JSON, `tracing`).
-- **Data:** `~/Library/Application Support/Patchbay/` holds `patchbay.db`, `patches/` (each patch's log as JSON lines until the store lands, and its `shadow.git`), `recordings/`, `workdirs/`, `devices/`.
+- **Data:** `~/Library/Application Support/Patchbay/` holds `patchbay.db`, `patches/` (each patch's log as JSON lines until the store lands), `recordings/`, `workdirs/`, `devices/`.
 
 ## Crates
 
@@ -108,10 +110,10 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 | `pb-core` | Domain types, workflow model + validation, decider, autonomy rules. No I/O, async runtime, GPUI or SQLite. | nothing internal | — |
 | `pb-proto` | JSON-RPC types, generated JSON Schema, protocol version | `pb-core` | — |
 | `pb-store` | SQLite event log, projections, migrations, event upcasters | `pb-core` | `Store` |
-| `pb-git` | Workdirs (git worktree, APFS copy, plain dir), branches, diff/stat, merge, restore points in a shadow repo; shells out to `git` | `pb-core` | `Git` |
+| `pb-git` | Workdirs (git worktree, APFS copy, plain dir) and their setup and teardown, branches, diff/stat, merge, restore points under private refs; shells out to `git` | `pb-core` | `Git` |
 | `pb-pty` | Terminals in PTYs (portable-pty; shim in M2), recorder | `pb-core` | `TerminalHost` |
-| `pb-harness` | `claude/` (M0), `codex/` (M1), `acp/` (M2); settings and hook generation | `pb-core`, `pb-proto` | `Harness`, `LimitSource` |
-| `pb-devices` | Device manifests, parameter model, plugin script runner | `pb-core` | `DeviceRunner` |
+| `pb-harness` | `claude/` (M0), `codex/` (M1), `acp/` (M2); the per-run settings and plugin (hooks, MCP server, skills) | `pb-core`, `pb-proto` | `Harness`, `LimitSource` |
+| `pb-devices` | Device manifests, parameter model, device package script runner | `pb-core` | `DeviceRunner` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
 | `pb-cli` | `patchbay`: hook and statusline shims, recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `attach`, `report`; `mcp` from M1 | `pb-proto`, `pb-harness` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
@@ -131,12 +133,12 @@ JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket 
 | `repo.open {path}` | Register a repo; returns package manager and default branch |
 | `workflow.list / get / save / validate` | `save` writes TOML and returns the new fingerprint |
 | `inbox.list / route / snooze / draft_details` | Plan inbox (M1+) |
-| `patch.start {workflow, brief, workdir?, branch?, autonomy, steering?, budget?, account?}` | Creates the workdir, starts the first sweep, returns `PatchId` |
-| `patch.stop / resume {prompt?} / hand_off / close {resolution, cleanup} / reopen` | Patch lifecycle (D37, D39). Resume with a prompt on a live run resteers it. |
+| `patch.start {workflow, brief, workdir?, branch?, autonomy, account?}` | Creates the workdir, starts the first sweep, returns `PatchId` |
+| `patch.interrupt {run?} / close {resolution, cleanup} / reopen` | Patch lifecycle (D37, D39). Interrupt sends the harness's own interrupt to one live run, or to every one. |
 | `step.open {patch, run}` | Terminals, files, handoff and devices for the step view |
-| `terminal.attach`, `terminal.input {terminal, bytes}`, `terminal.take_over / hand_back` | Terminal access; take-over pauses the agent |
-| `ask.list`, `ask.answer {ask, option?, text?}` | The ask queue. Every ask carries its options and a suggested answer (D38). |
-| `review.diff {patch, run, scope}` | The diff a review ask shows: one run, or the sweep so far (D46) |
+| `terminal.attach`, `terminal.input {terminal, bytes}` | Terminal access. Typing into a run's terminal answers its open ask (D38). |
+| `ask.list`, `ask.answer {ask, choice?, text?, action?}` | The ask queue. A question carries the agent's choices; a `next` ask takes one of its five actions (D38). |
+| `review.diff {patch, run, scope}` | The diff the review page shows, from restore points: one run, or the sweep so far (D46) |
 | `run.report {outcome}`, `run.ask`, `run.spawn {spec}`, `run.send {to, body}` | Worker methods, for the caller's own run only (D36, D44, D47) |
 | `history.query {range, filters}` | Timeline rows |
 | `limits.get` | Account windows, reported or estimated, with their age |
@@ -165,9 +167,9 @@ pub trait Decider {
 - **Aggregates:** `Patch` (all routing, across its sweeps) and `Account` (an account's limit windows and readings). Settings are a config file (§ Code style and testing), not an aggregate.
 - **The loop:** fold the log, compute the wants, make each one true unless it already is (run `key`'s current terminal either exists or gets started; a pending run wants a new one, and a terminal it had before is ended), record what happened as events. Startup, a daemon restart and a laptop waking all run this same loop.
 - **Stored:** events (inputs and decisions), never effects. Routing decisions (`EdgeTaken`) are stored so a log replays the same way under a newer engine.
-- **Runs (D37):** pending → live ⇄ stopped{cause} → done{outcome?, handoff?}. Done is final. A live run asked to stop is stopping until its terminal exits, and wants `Stop{key, terminal}` meanwhile (the daemon ends that terminal); a terminal that ends while its run is neither done nor stopping makes the run stopped with `lost`. Run keys are paths (`s1/impl#2`, `s1/research#1/reader.2#1`), so runs form a tree (D44).
-- **Decision points (D38):** the `next` ask, with a `why`: `ended(outcome)`, `cap`, `changes`, `handed off`, `person`, `limit`, `lost`, `handoff invalid`, `stuck`, `refusal`, `deadlock` or `failed(effect)`. Its options come from the run's state, and `decide` rejects anything else; the suggestion comes from a rule table that one insta snapshot renders. The answers: Resume{prompt?}, Retry{note?, from_start?}, Set outcome{outcome} (they stay in the sweep), Follow up{workflow, input} and Close{resolution, cleanup} (they leave it).
-- **Who answers (D35):** the answer policy, with the budget and repeat detection.
+- **Runs (D37):** pending → live ⇄ exited → done{outcome, handoff}. Done is final. Working and waiting inside live are what the harness reports now; they decide nothing, so they aren't stored. An interrupt keeps the run live. A terminal that ends while its run isn't done makes the run exited. Run keys are paths (`s1/impl#2`, `s1/research#1/reader.2#1`), so runs form a tree (D44).
+- **Asks (D38):** four kinds. `permission` and `question` come from the harness and their answers go back to it; `review` comes from a reviewed step (D46); `next` is Patchbay's own, with a `why` of `ended(outcome)`, `cap`, `exited`, `limit`, `no report` or `failed(effect)`. Every action is legal on every `next` ask: Continue{text?}, Rerun{note?, from_start?} and Go to step{step} stay in the sweep; Follow up{workflow, input} and Close{resolution, cleanup} leave it. A person who types into a run's terminal answers its open ask (`via: terminal`).
+- **Who answers (D35):** a person, or a client that answers automatically. Only a person goes past a run cap.
 - **Drivers (D44):** `graph` (TOML) or `script` (M2). Both use the same primitives: spawn, await, send, ask, wait.
 - **Properties (D43):** automatic work is bounded, and `wants` is never empty for an open patch.
 - Time and IDs come in through commands. Every stored event carries `type` and `v`; old versions are upcast on read in `pb-store` (D25).
@@ -176,22 +178,22 @@ pub trait Decider {
 
 | Group | Events |
 | --- | --- |
-| Patch | `PatchOpened{brief, workdir, branch?, autonomy, policy, budget}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
+| Patch | `PatchOpened{brief, workdir, branch?, autonomy}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
-| Runs | `RunSpawned{key, parent?, spec, by, seq, note?}`, `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `StopRequested{key, by}`, `RunStopped{key, cause, restore_point}`, `RunResumed{key, prompt?, by}`, `HandOffRequested{key, by}`, `RunDone{key, outcome?, handoff?, restore_point}` |
+| Runs | `RunSpawned{key, parent?, spec, by, seq, note?, session?}` (`session` when it continues an earlier run's), `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `Interrupted{key, by}`, `RunExited{key, restore_point}`, `RunContinued{key, text?, by}`, `RunDone{key, outcome, handoff, restore_point}` |
 | Handoffs | `HandoffWritten{key, path, sha}` |
-| Routing | `EdgeTaken{from, edge, outcome}` |
-| Asks | `AskOpened{ask, kind, key?, why?, options, suggested, prefill?}`, `Answered{ask, option?, text?, by, via, confirmed_by?}`, `Escalated{ask, why}` |
+| Routing | `EdgeTaken{from, edge, outcome, by}` (`by` a person for Go to step) |
+| Asks | `AskOpened{ask, kind, run, text, choices?, why?}`, `Answered{ask, choice?, text?, action?, by, via}` |
 | Messages | `MessageSent{from, to, body}` |
 | Services | `ServiceReady{name, port}`, `ServiceStopped{name}` |
 | Effects | `EffectFailed{want, error}` |
-| Agent activity | `PermissionDecided{rule?}`, `TookOver`, `HandedBack{commands}` |
+| Agent activity | `PermissionDecided{rule?}` |
 | Fan-out | `TakePicked`, `PartsMerged`, `MergeConflict` |
 | Limits | `LimitReading{account, window, used, resets_at, source, as_of}`, `LimitReached` |
 
-**Wants** (computed, never stored): `Workdir`, `Run{key, resume?, prompt?}`, `Stop{key, terminal}`, `Restore{to}`, `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}`, `Cleanup{what}`.
+**Wants** (computed, never stored): `Workdir` (runs its setup), `Run{key, resume?, message?}`, `Restore{to}` (Rerun from start), `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}` (continue after a reset), `Cleanup{what}` (runs teardown).
 
-**Commands:** `Open`, `Answer{ask, option?, text?, by}`, `Stop{by}`, `Resume{key?, prompt?, by}`, `HandOff`, `Report{outcome}`, `Spawn{spec}`, `Send{to, body}`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TerminalExited{outcome?}`, `TerminalLost`, `Hook`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs.
+**Commands:** `Open`, `WorkdirReady`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TurnEnded{handoff?}`, `TurnStarted` (closes an ask answered in the terminal), `Report{outcome}`, `HarnessAsked{kind, text, choices?}`, `Interrupted{by}`, `TerminalExited{outcome?}`, `Answer{ask, choice?, text?, action?, by, via}`, `Spawn{spec}`, `Send{to, body}`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs. Interrupt itself goes from the client to the harness adapter, not through the decider; the daemon records it afterwards.
 
 ## Workflows
 
@@ -205,15 +207,18 @@ A workflow is a TOML file in `.patchbay/workflows/`. Edges route on the outcome 
 
 A reviewed step (D46) can also end with `changes`.
 
-- `max_runs` (default 3 for every step, set per workflow or per step) is how many runs a step may have in one sweep (D22). Entering it once more opens a `next` ask (`cap`).
+- `max_runs` (default 3 for every step, set per workflow or per step) is how many runs a step may have in one sweep (D22). Entering it once more opens a `next` ask (`cap`); only a person goes past it.
+- An agent step names a `skill` (loaded by the harness from `.claude/skills/` or the harness's own folder) or a `prompt`, never both (D49). Patchbay sends the skill or prompt as the session's first message, with the previous handoff and the note.
 - A route step's agent gets the step's custom outcomes in its prompt and reports one (D36). An outcome outside them makes the handoff invalid.
+- `permissions = { allow = [...], deny = [...] }` on an agent step, in the harness's own rule syntax, compiled into the per-run settings (D15).
+- `session = "fresh" | "continue"` on an edge (default `fresh`): `continue` spawns the next run on a fork of the session of that step's latest run, so `tc` failing back into `impl` keeps what `impl` just tried (D37).
 - An **end** is any outcome with no edge (D36): the sweep ends there with that outcome, at a `next` ask. A step with no edges out is an end on every outcome.
-- `review = { by = "human" | "judge", rounds = 3, scope = "run" | "sweep" }` on any step (D46). `changes` resumes the same run with the comments, unless an `on = "changes"` edge leaves the step.
-- `[[service]]` (D42) starts before the start step and stops when the sweep ends; `outputs` on a step names the files it produces.
+- `review = { by = "human" | "judge", rounds = 3, scope = "run" | "sweep" }` on any step (D46). `changes` continues the same run with the comments, unless an `on = "changes"` edge leaves the step.
+- `[workdir]` `setup` and `teardown` run when a workdir is made and removed, with a `$PORT` per workdir (D42). `[[service]]` (later) starts before the start step and stops when the sweep ends; `outputs` on a step names the files it produces.
 - `can = ["spawn"]` or `["spawn", "message"]` on an agent step, with `limits = { children, depth, concurrent }` (D44, M2 and later).
-- The repo config `.patchbay/config.toml` names the `ship` workflow suggested after success (D39), and the `instruct` workflow Follow up uses with a prompt. `patchbay init` writes defaults for both.
+- The repo config `.patchbay/config.toml` names the `ship` workflow a `next` ask offers as a Follow up (D39), and the `instruct` workflow Follow up uses with a prompt. `patchbay init` writes defaults for both.
 - Validation is pure (`Workflow::validate(self) -> Result<ValidWorkflow, Vec<Diagnostic>>`) and returns the same diagnostics the editor shows. Err comes only with an error and holds every diagnostic; `ValidWorkflow` carries the warnings and infos and the edge each step takes on each outcome. Each `DiagnosticId`:
-  - Errors on the shape, which stop the other rules: `MissingStart` (start names no step) · `DuplicateStep` · `UnknownStep` (an edge into or out of nothing) · `OutcomeNotForKind` (an `on` the step can never end with, per the table above).
+  - Errors on the shape, which stop the other rules: `MissingStart` (start names no step) · `DuplicateStep` · `UnknownStep` (an edge into or out of nothing) · `OutcomeNotForKind` (an `on` the step can never end with, per the table above) · `SkillAndPrompt` (an agent step names both) · `ContinueIntoShell` (`session = "continue"` on an edge into a shell step, which has no session).
   - Errors on the graph: `Unreachable` (no path from start) · `RouteNeedsTwoOuts` · `RouteEdgeWithoutOutcome` (every edge leaving a route step names a custom outcome) · `JoinNotForMode` (a takes fan-out joins with `pick`, a parts fan-out with `merge`) · `NoEnd` (no reachable step without an edge out, so every path loops and can only stop at a cap).
   - Info `UnroutedOutcome`: a reachable step that has edges out can end with an outcome that has none, so the sweep ends there on it (D36). The editor shows it on the step.
   - Warning `ShipWithoutReview`: a shell step running `gh pr create`, `gh pr merge` or `git push` is reachable from start without passing a reviewed step.
@@ -224,6 +229,10 @@ name = "Feature"
 start = "plan"
 max_runs = 3
 
+[workdir]
+setup = "scripts/workdir-setup.sh"        # copy .env, install deps, create a database
+teardown = "scripts/workdir-teardown.sh"  # every workdir gets its own $PORT
+
 [[step]]
 id = "plan"
 kind = "agent"
@@ -231,7 +240,7 @@ label = "Plan"
 harness = "claude-code"
 model = "opus"
 effort = "high"
-prompt = "prompts/plan.md"
+skill = "plan"                            # .claude/skills/plan/SKILL.md
 handoff.required = ["What I did", "Decisions and why", "Known gaps", "For the next step"]
 
 [[step]]
@@ -241,8 +250,9 @@ label = "Implement"
 harness = "claude-code"
 model = "sonnet"
 effort = "high"
+skill = "build"
 max_runs = 4
-devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+permissions = { allow = ["Edit", "Bash(pnpm *)"], deny = ["Bash(git push *)"] }
 
 [[step]]
 id = "tc"
@@ -263,6 +273,7 @@ to = "tc"
 from = "tc"
 to = "impl"
 on = "fail"
+session = "continue"   # back into impl's latest session, with the typecheck output
 
 [layout]            # editor only; not part of the fingerprint
 plan = [30, 190]
@@ -270,7 +281,7 @@ impl = [220, 190]
 tc = [410, 190]
 ```
 
-`tc` has no edge on `success`, so the sweep ends there and the `next` ask suggests the repo's `ship` workflow, for example:
+`tc` has no edge on `success`, so the sweep ends there at a `next` ask, where Follow up offers the repo's `ship` workflow, for example:
 
 ```toml
 # .patchbay/workflows/pr.toml
@@ -310,7 +321,7 @@ join = { pick = "human" }   # or { pick = "judge", judge = { harness = "claude-c
                             # parts mode: { merge = "git" | "handoffs", on_conflict = "ask" | "agent" }
 ```
 
-**Services (D42).**
+**Services (D42, later).**
 
 ```toml
 [[service]]
@@ -325,24 +336,23 @@ Every run that's done with an outcome leaves a handoff, so the next step always 
 
 | Step kind | Done when | Outcome | Handoff written by |
 | --- | --- | --- | --- |
-| agent / Claude Code | `Stop` fires, an outcome was reported (`patchbay report`), and a valid handoff exists. Otherwise the hook blocks with "Report your outcome with patchbay report and write your handoff to $PATCHBAY\_HANDOFF with sections: …", at most 2 times per run across its terminals (D23); then the run stops with `handoff invalid` and a `next` ask opens. | The reported outcome (D36) | The agent |
-| agent / Codex (M1) | The turn completes. A missing outcome or handoff gets up to 2 follow-up turns. | same | The agent |
+| agent / Claude Code | `Stop` fires and a valid handoff exists; for a route step, an outcome was also reported. Otherwise the hook blocks with "Write your handoff to $PATCHBAY\_HANDOFF with sections: …" (and, on a route step, "report one of: …"), at most 2 times per run across its terminals (D23); then a `next` ask opens (`no report`). | `success` unless the agent reports `fail`; a route step's reported outcome (D36) | The agent |
+| agent / Codex (M1) | The turn completes. A missing handoff, or a route step's missing outcome, gets up to 2 follow-up turns. | same | The agent |
 | agent / ACP (M2) | `session/prompt` returns; same follow-up rule | same | The agent |
 | shell | Process exits | exit 0 = `success`, else `fail` | Patchbay: command, exit code, last 200 lines of output |
 | fanout | Every lane is done and the join decides | `success` / `fail` | Patchbay: one section per lane, then what was picked or merged |
-| any reviewed step (D46) | As above, and then approved | Its own; `changes` resumes the run | As above, plus the review comments |
+| any reviewed step (D46) | As above, and then approved | Its own; `changes` continues the run | As above, plus the review comments |
 
-- Optional wall-clock timeout per step (default off) raises a `timeout` ask.
 - **Path:** `$PATCHBAY_HANDOFF` = `<workdir>/.patchbay/handoffs/<seq>-<step>-r<n>.md`, with lanes as `<seq>-<step>.l<lane>-r<n>.md`. `seq` is the two-digit order of `RunSpawned` in the patch, across its sweeps (`03-impl-r2.md`). The folder is git-excluded (D24), and every handoff is copied into the log.
-- Patchbay writes the frontmatter, including the reported outcome; the agent writes the sections. Valid = an outcome the step can end with was reported, and every required section exists and isn't empty.
-- The next step's prompt gets the previous handoff prepended. Steps never share a conversation; a run's own terminals do (D37).
+- Patchbay writes the frontmatter, including the outcome; the agent writes the sections. Valid = every required section exists and isn't empty, and a route step reported one of its outcomes.
+- A fresh session's first message is the step's skill or prompt, with the previous handoff and the note. An edge with `session = "continue"` spawns the next run on a fork of the previous run's session instead, with the new handoff as its message; a run's own terminals always share its session (D37).
 
 ```markdown
 ---
 patch: rate-limit
 step: impl
 run: 2
-outcome: success          # reported with patchbay report
+outcome: success          # success unless the agent reported fail
 from: { harness: claude-code, model: sonnet-4.6 }
 started: 2026-10-05T14:10:00Z
 finished: 2026-10-05T15:20:00Z
@@ -357,7 +367,7 @@ checks: { typecheck: fail(3) }
 
 ## Claude Code adapter
 
-Patchbay drives Claude Code with per-run settings and command hooks; `~/.claude` is never edited (D20). Every contract here is checked against the pinned Claude Code version in the e2e tier.
+Patchbay drives Claude Code with per-run settings and its plugin; `~/.claude` is never edited (D20). Claude Code keeps what it does best (D49): its session, interrupt, `/rewind`, limit waits and permission rules. Every contract here is checked against the pinned Claude Code version in the e2e tier.
 
 ```rust
 pub trait Harness {
@@ -370,7 +380,7 @@ pub trait Harness {
 }
 ```
 
-**Launch:** `claude --settings <run_dir>/settings.json [--model …] "<prompt>"`. The prompt is the step prompt with the previous handoff and the rules prepended. **Resume** (D37): `claude --resume <session> --settings …` in the same workdir, with the resteer prompt if there is one. Env: `PATCHBAY_SOCKET`, `PATCHBAY_PATCH`, `PATCHBAY_STEP`, `PATCHBAY_RUN`, `PATCHBAY_TOKEN` (the worker scope, D47), `PATCHBAY_HANDOFF`. The per-run settings also add Patchbay's MCP server in worker scope (`report`, `ask`; `spawn` and `message` when the step has them), and allow `Workflow(<name>)` when a step runs a Claude Code workflow (M1).
+**Launch:** `claude --settings <run_dir>/settings.json --plugin-dir <patchbay plugin> --session-id <uuid> [--model …] "<first message>"`. The first message is `/<skill> …` or the step prompt, with the previous handoff and the note. **Continue** (D37): `claude --resume <session> --settings …` from the run's own workdir, never another; on a done run, with `--fork-session`. Env: `PATCHBAY_SOCKET`, `PATCHBAY_PATCH`, `PATCHBAY_STEP`, `PATCHBAY_RUN`, `PATCHBAY_TOKEN` (the worker scope, D47), `PATCHBAY_HANDOFF`. The plugin carries Patchbay's hooks, its MCP server in worker scope (`report`, `handoffs`; `spawn` and `message` when the step has them) and its skills; the settings carry the step's `permissions` and allow `Workflow(<name>)` when a step runs a Claude Code workflow (M1). **Interrupt:** Esc into the run's PTY.
 
 **Generated settings** — `<pb>` is the absolute path to the bundled `patchbay` binary (D7):
 
@@ -378,11 +388,14 @@ pub trait Harness {
 {
   "hooks": {
     "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "<pb> hook permission-request", "timeout": 86400 }] }],
+    "PreToolUse":        [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "<pb> hook question", "timeout": 86400 }] }],
     "Stop":              [{ "hooks": [{ "type": "command", "command": "<pb> hook stop" }] }],
     "StopFailure":       [{ "matcher": "rate_limit", "hooks": [{ "type": "command", "command": "<pb> hook stop-failure" }] }],
-    "Notification":      [{ "matcher": "idle_prompt|permission_prompt", "hooks": [{ "type": "command", "command": "<pb> hook notification" }] }],
+    "Notification":      [{ "matcher": "idle_prompt|permission_prompt|agent_needs_input|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled", "hooks": [{ "type": "command", "command": "<pb> hook notification" }] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "<pb> hook user-prompt-submit", "async": true }] }],
     "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "<pb> hook post-tool-use", "async": true }] }],
-    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "<pb> hook session-start" }] }]
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "<pb> hook session-start" }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "<pb> hook session-end" }] }]
   },
   "statusLine": { "type": "command", "command": "<pb> statusline --then-user" }
 }
@@ -390,12 +403,16 @@ pub trait Harness {
 
 | Event | What Patchbay does | If the daemon is unreachable |
 | --- | --- | --- |
-| `PermissionRequest` | Waits for the queue, then replies `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"\|"deny"}}}`. Exit code 2 is ignored for this event. On timeout or error Claude asks in its own terminal. | Print nothing, exit 0: Claude asks in the terminal |
-| `Stop` | Blocks with `{"decision":"block","reason":…}` until an outcome is reported and the handoff is valid, at most 2 times per run (D23) | Allow the stop; queue it to disk |
-| `StopFailure` (`rate_limit`) | `LimitReached`; the run stops with `limit` and resumes at the reset (D37). Output is ignored by Claude. | Queue to disk |
-| `Notification` `idle_prompt` | → `idle` ask | Queue to disk |
-| `Notification` `permission_prompt` | Marks the ask "answer in the terminal" | Queue to disk |
+| `PermissionRequest` | Opens a `permission` ask, waits for the queue, then replies `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"\|"deny"}}}`. Claude's own dialog shows meanwhile; whichever answers first wins. Exit code 2 is ignored for this event. | Print nothing, exit 0: Claude asks in the terminal |
+| `PreToolUse` (`AskUserQuestion`) | Opens a `question` ask with the agent's questions and choices, waits, then replies with `permissionDecision: "allow"` and `updatedInput` holding the questions and their `answers` | Print nothing, exit 0: Claude asks in the terminal |
+| `Stop` | `TurnEnded`. Blocks with `{"decision":"block","reason":…}` until the handoff is valid (and a route step has reported), at most 2 times per run (D23) | Allow the stop; queue it to disk |
+| `StopFailure` (`rate_limit`) | `LimitReached`. If Claude Code won't wait out the reset, the run exits and a `next` ask opens (`limit`); continue after the reset answers it (D37). Output is ignored by Claude. | Queue to disk |
+| `Notification` `quota_auto_resume_*` | Shows "waiting for the limit" on the run while Claude Code waits; `_stale` and `_disabled` mean it won't | Queue to disk |
+| `Notification` `idle_prompt`, `agent_needs_input` | The run is waiting: a status, not an ask (D15) | Queue to disk |
+| `Notification` `permission_prompt` | Marks the open `permission` ask "also in the terminal" | Queue to disk |
+| `UserPromptSubmit` | `TurnStarted`: a person typed in the terminal, which answers the run's open ask (`via: terminal`) | Queue to disk |
 | `SessionStart` | Binds the session id to the run (`SessionBound`) | Queue to disk |
+| `SessionEnd` | Tells a clean exit from a crash: a terminal that ends without it exited abnormally | Queue to disk |
 | `PostToolUse`, `SubagentStop` | Liveness, activity, and a Claude Code workflow's agents as child spans | Queue to disk |
 
 - **The user's own hooks still run.** Claude Code adds `--settings` hooks to those from `~/.claude` and the project. `detect()` lists them, first-run and the step view show them, and a user `PermissionRequest` hook that answers first is flagged as bypassing the queue.
@@ -419,22 +436,23 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 - `worktree` (the default in a repo): `~/Library/Application Support/Patchbay/workdirs/<repo-dir>-<hash6>/<patch-name>/`, overridable per repo for new patches. `<repo-dir>` is the repo's folder name, readable in Finder; `<hash6>` is the first 6 hex characters of the sha256 of the repo's path, so two repos with the same folder name don't share a folder. Branch `pb/<patch-name>` unless `patch.start` names one. Creating one first adds `.patchbay/handoffs/` to `$GIT_COMMON_DIR/info/exclude` (once), which covers every worktree without touching committed files. Created with `git worktree add -b <branch> <path> <HEAD sha>`; an existing branch or path is an error, never reused. At start Patchbay asks whether to carry uncommitted changes from the main checkout over.
 - `copy`: an APFS clone (`cp -c -R`) of a folder without git.
 - `dir`: a new empty folder, or an existing folder in place, chosen explicitly at start and locked to one patch.
-- The path never changes while the patch is open: Claude Code finds sessions by directory. Fan-out lanes get their own workdir each, from the patch's.
+- The path never changes while the patch is open, and a run always continues from it: Claude Code resumes a session from any directory and then works there. Fan-out lanes get their own workdir each, from the patch's.
+- **Environment (D42):** the workflow's `[workdir]` `setup` runs once the workdir exists and before the first run (copy `.env` and other untracked files, install dependencies, create a database); `teardown` runs before the workdir is removed. Each workdir gets its own `$PORT` from a per-host range. A failing setup opens a `next` ask (`failed(effect)`).
 
 **Restore points (D40)**
 
-- Each patch has a shadow repo, `<data>/patches/<id>/shadow.git`, whose work tree is the workdir. Its `objects/info/alternates` points at the user's repo when there is one, so objects aren't stored twice.
-- A restore point is `add -A`, `write-tree`, `commit-tree` in the shadow repo, leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit. A tree identical to the latest restore point's reuses that point; nested repos are recorded as gitlinks, or left out while they have no commit. The user's branch, index and refs are never touched.
-- Taken when a run's first terminal starts and when the run stops or is done; the daemon sends it with the result command. Retry with `from_start` restores the workdir to where its step last started. Close with `delete` moves the shadow repo to the trash for 7 days.
+- A restore point is a commit of the workdir made with a temporary index (`add -A`, `write-tree`, `commit-tree`), leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit, and stored under a private ref in the workdir's own repo: `refs/patchbay/<patch>/<run>/start` and `/end`. The user's branches, index and `HEAD` are never touched, and no history is added. A tree identical to the latest restore point's reuses that point; nested repos are recorded as gitlinks.
+- Taken when a run's first terminal starts and when the run exits or is done; the daemon sends it with the result command. The review page diffs a run's `start` and `end`; Rerun with `from_start` restores the workdir to where its step last started. Close with `delete` removes the patch's refs after 7 days.
+- A `dir` workdir outside git gets a private repo beside it, `<data>/patches/<id>/restore.git`, used the same way.
 
-**Services (D42)**
+**Services (D42, later)**
 
-- A service runs in a terminal like a step, recorded, with `$PORT` from a per-patch range. It's ready when its `ready` check passes, and it stops when the sweep ends.
+- A service runs in a terminal like a step, recorded, with the workdir's `$PORT`. It's ready when its `ready` check passes, and it stops when the sweep ends.
 
 **Terminals (`pb-pty`)**
 
 - `TerminalHost`: `spawn`, `write`, `resize`, `kill`, `subscribe`, `reattach`. M0 runs in-process with portable-pty; M2 swaps in the shim.
-- Take-over: `terminal.take_over` interrupts the agent (harness-specific) and hands input to the user. `hand_back` resumes, and the commands the user ran are appended to the next handoff ("You ran: …"). The UI always shows who's driving. Resteer (D37) stops the run and resumes it with the new prompt, unless the harness can steer a live turn. On Resume, the diff since the last restore point goes into the prompt ("You changed: …") when the person edited files meanwhile.
+- The person can attach to a run's terminal and type at any time; typing answers the run's open ask (D38). `patch.interrupt` sends the harness's own interrupt (Esc for Claude Code) and records `Interrupted`. No hook reports an interrupt the person types themselves, so the run's waiting status then comes from `idle_prompt`. On Continue, the diff since the last restore point goes into the message ("You changed: …") when the person edited files meanwhile.
 
 **Recordings (D9)**
 
@@ -469,7 +487,7 @@ Tests come first in every PR, and CUPID is the review checklist.
 
 | Tier | Tooling | Covers | Runs |
 | --- | --- | --- | --- |
-| Unit | `cargo nextest`; given/when/then helpers for the decider; `proptest` for validation and the two properties (D43); `insta` for protocol JSON, TOML round-trips and the decision rules table | `pb-core`, `pb-proto`, codecs | Every save and PR |
+| Unit | `cargo nextest`; given/when/then helpers for the decider; `proptest` for validation and the two properties (D43); `insta` for protocol JSON and TOML round-trips | `pb-core`, `pb-proto`, codecs | Every save and PR |
 | Integration | `tools/fake-agent` in a real PTY through `patchbayd`; temp git repos; deterministic simulation: the daemon on fake ports and a fake clock, killed at every event boundary, must recover to the same state (D43) | Daemon, RPC, PTY, store, recording, git, recovery | Every PR |
 | End-to-end | Pinned `claude` CLI + `tools/mock-anthropic` with env isolation | Hook, permission, Stop and statusline contracts; drift between Claude versions | Every PR (pinned); nightly (`latest`) |
 | UI | `TestAppContext`; `insta` snapshots of view models; screenshots later | Views, keyboard paths | Every PR |
@@ -520,9 +538,9 @@ The UI is built on gpui-component and styled only through `pb-theme`, which is g
 
 **Keyboard:** ⌘K queue · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings.
 
-## Plugins v1
+## Device packages v1
 
-A plugin is a device: a TOML manifest plus a script that reads JSON on stdin and writes JSON on stdout. Patchbay draws it with its own controls.
+A device package is a device someone else wrote: a TOML manifest plus a script that reads JSON on stdin and writes JSON on stdout. Patchbay draws it with its own controls. (A **plugin** is the harness's word, for the bundle Patchbay passes to each run, D20.)
 
 ```
 ~/.patchbay/devices/bundle-size/
@@ -581,18 +599,18 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 
 1. Scaffold: workspace, CI (D29), justfile, `CLAUDE.md`, agents, issue form.
 2. `pb-core` workflow model: IDs, outcome-routed edges, TOML parse/serialize, fingerprint, validation diagnostics + proptest.
-3. `pb-core` Patch decider: decide, evolve and wants; runs and their states, outcome routing, run caps, the `next` ask and its five answers; then the handoff gate and the lifecycle commands (D11, D22, D36–D38).
-3a. Walking skeleton (D34): facts as JSON lines, `pb-git` worktree workdirs and restore points, `patchbayd start` in the foreground running the daemon loop (stop with Ctrl-C, `patchbayd resume`), agent steps through `claude -p` with their session captured. Alongside it, the Claude Code hook spike.
-4. `pb-core` ask model and the answer policy: autonomy (manual / auto / bypass), permission rules (allow / ask / deny), steering, the budget and escalation (D35).
+3. `pb-core` Patch decider: decide, evolve and wants; runs and their states, outcome routing, run caps, the `next` ask and its five actions; then the handoff gate, the asks from the harness, and the lifecycle commands (D11, D22, D36–D38).
+3a. Walking skeleton (D34): events as JSON lines, `pb-git` worktree workdirs with their setup, teardown and `$PORT`, and restore points, `patchbayd start` in the foreground running the daemon loop (stop with Ctrl-C, `patchbayd resume`), agent steps through `claude -p` with their session captured. Before it, the Claude Code hook spike.
+4. `pb-core` asks: the four kinds, questions and permissions from the harness, a step's permission lists compiled into the harness's rules, autonomy (manual / auto / bypass) (D15, D38).
 5. `pb-proto`: `initialize` with worker and operator scopes, `workflow.*`, `patch.*`, `ask.*`, `run.*`, `terminal.*`, `subscribe`; schema snapshot (D47).
 6. `pb-store`: picks rusqlite or sqlx; event log with versioned events and upcasters, projections, replay from cursor. Until then a patch's log is a JSON-lines file (D34).
-7. `pb-git`: workdir providers (worktree, copy, dir), branch naming, `info/exclude`, restore points in a shadow repo, diff stat + unified diff (D24, D40).
+7. `pb-git`: workdir providers (worktree, copy, dir), branch naming, `info/exclude`, setup and teardown, restore points under private refs, diff stat + unified diff (D24, D40, D42).
 8. `pb-pty`: in-process `TerminalHost`, resize, input, raw-byte recorder with keyframes.
 9. `tools/fake-agent` + integration harness (temp repo, daemon on a temp socket) + deterministic simulation (D43).
 10. `pb-daemon`: RPC server, patch actors, wiring.
 11. `pb-cli`: `hook` with the daemon-down policy, `statusline --then-user`, `init`, `start`, `status`, `watch`, `asks`, `answer`, `report`, `attach`, `export`.
-12. `pb-harness/claude`: settings with absolute paths, launch and resume specs, session capture, hook mapping, handoff gate, statusline limits, user-hook detection.
-13. `tools/mock-anthropic` + e2e: permission → allow → report and handoff → handoff gate → shell step → loop once → stop and resume. Settles the permission-rule field and the take-over interrupt.
+12. `pb-harness/claude`: the per-run settings and plugin (hooks, MCP server, skills) with absolute paths, launch and continue specs, session capture, hook mapping, questions and permissions answered through hooks, handoff gate, statusline limits, user-hook detection.
+13. `tools/mock-anthropic` + e2e: permission → allow → question → answer → handoff → handoff gate → shell step → loop once → interrupt and continue.
 
 *UI workstream* (starts after `pb-proto`)
 
@@ -601,19 +619,19 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 16. Component kit, M0 set, + gallery.
 17. `pb-term`: `alacritty_terminal` → GPUI element.
 18. `pb-ui` shell: title bar, rail, RunMatrix, status bar, daemon connection.
-19. `pb-ui` Terminal panel: live terminal, take-over / hand-back.
+19. `pb-ui` Terminal panel: live terminal, attach and type, interrupt.
 20. `pb-ui` ask queue: permission, next, review, question; answers as a choice, text or both; keyboard.
-21. `pb-ui` review view: the review ask of any reviewed step, for one run or the whole sweep (D46).
+21. `pb-ui` review page: the handoffs, a diff per run from restore points, the checks' results, comments sent back as Continue; for a reviewed step or a sweep's end (D46).
 
 *Both workstreams:* 22. M0 demo script + manual checklist, on the real daemon.
 
 | Milestone | Scope |
 | --- | --- |
 | M1 — daily driver | `patchbay mcp` (operator and worker tools) and a Claude Code plugin, first (D47) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · Plan inbox (GitHub via `gh`, routing, batch start) · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
-| M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · plugins v1 + Device Studio |
+| M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · device packages v1 + Device Studio |
 | M3 — release candidate | Performance budgets (60 fps with 20 live terminals; idle CPU < 1%) · signing and notarization · auto-update · public repo |
 
-Later epics, kept mid-level until they are next (D33): `message` and teams; the A2A harness and the A2A server (D45); the orchestrator (D35).
+Later epics, kept mid-level until they are next (D33): `message` and teams; the A2A harness and the A2A server (D45); the orchestrator, an RPC client that answers asks (D35, D47).
 
 ## Open questions
 
@@ -623,7 +641,7 @@ Each has the issue that settles it.
 | --- | --- |
 | `rusqlite` vs `sqlx` for `pb-store`. Leaning `rusqlite` + `refinery`, synchronous on a dedicated thread. JSON lines until then (D34). | M0 store epic |
 | Exact field for "allow for this session" in the `PermissionRequest` reply | M0 e2e epic |
-| Take-over interrupt per harness (Claude Code: Esc? a hook?) | M0 e2e epic, then M1 for Codex |
+| Interrupt per harness (Claude Code: Esc into the PTY?) | Spike #129, then M1 for Codex |
 | Can a TUI Codex session's approvals go through `codex app-server`? If not, drive Codex through app-server only. | M1 spike |
 | Can Codex be pointed at a mock backend through a custom provider `base_url`? | M1 spike |
 | Commit `.patchbay/handoffs/` per workflow? Default no (D8). | After dogfooding |
@@ -638,6 +656,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-10 | Patchbay v4, a thin core on harness primitives ([design](https://claude.ai/code/artifact/6d04dd08-930e-4c87-81ef-acf5f9a853ee), [user research](https://claude.ai/code/artifact/3c63c96d-0777-4e56-8fb8-f1b86bd22f4e)). New: harness primitives first, steps as skills, one plugin per harness (D49). Rewritten: a run is pending, live, exited or done, interrupt is the harness's own, and Continue on a done run is a new run on a fork of its session (D37); the `next` ask has six reasons and five actions, Continue, Rerun, Go to step, Follow up and Close, with no options table, suggestions or prefill (D38); only route steps must report an outcome (D36); only a person goes past a run cap (D22, D43); restore points are private refs in the workdir's repo, not a shadow repo (D40); `[workdir]` setup, teardown and `$PORT` move forward (D42); a step's permission lists compile into the harness's rules, and idle is a status (D15); the answer policy and budget leave the core for clients (D35). New in workflows: `skill`, `permissions`, edge `session`, `[workdir]`. Gone: stop causes, stopping, `StopRequested`, resteer, Stop and hand off, take-over and hand back, Set outcome, the suggestion table, `Prefill`, steering, the budget, the `idle` and `timeout` asks. A device someone else wrote is a device package; plugin is the harness's word. Settled by hand-run spike #129 on Claude Code 2.1.295. |
 | 2026-10-09 | Remote hosts: the daemon runs where the agents run, clients reach it over any byte stream starting with `ssh <host> patchbay proxy`, the app never reads the daemon's filesystem, and the daemon and CLI stay Linux-clean (D48, D2; epic #160). After Orca, Zed, Claude Code Remote Control, Superset and Happy. |
 | 2026-10-08 | A read-only observer scope next to worker and operator (D47), after WCP's observer role in [Weft](https://github.com/celador/weft). |
 | 2026-10-08 | Patch lifecycle v3 ([RFC](https://claude.ai/artifact/LxZSw5CEFrxAbB29r7yajJ)). The engine is decide, evolve and wants; effects are computed, never stored, and recovery is the normal loop (D11). A run cap per step replaces edge loop caps and loop-edge detection (D22). Workdirs from providers replace worktrees as the general case (D24). New: one answer policy and a budget (D35); outcomes reported by command (D36); runs continue across terminals, with auto-resume (D37); everything that waits is an ask, and a decision point is the `next` ask with five answers (D38); close ends a patch and endings are workflows (D39); restore points in a shadow repo (D40), fan-out as a nested block (D41), services and outputs (D42), two properties (D43), topologies (D44), A2A at the boundaries (D45), review as a step setting (D46), every surface is a client (D47). Gone: the `review`, `pick` and `merge` step kinds, `loop_cap`, `LoopWithoutCap`, `FanoutNotClosed`, `discard`, `pause`, every effect event. |
@@ -663,6 +682,8 @@ Each has the issue that settles it.
 - [CUPID — Dan North](https://dannorth.net/cupid-for-joyful-coding/)
 - Decider pattern: Jérémie Chassaing, "Functional Event Sourcing Decider" · [fmodel's process manager](https://jsr.io/@fraktalio/fmodel-decider/doc)
 - [Patch Lifecycle v3 RFC](https://claude.ai/artifact/LxZSw5CEFrxAbB29r7yajJ): the reasoning, prior art and walkthroughs behind D35–D47
+- [Patchbay v4 design](https://claude.ai/code/artifact/6d04dd08-930e-4c87-81ef-acf5f9a853ee) and [what users say about parallel-agent tools](https://claude.ai/code/artifact/3c63c96d-0777-4e56-8fb8-f1b86bd22f4e): the reasoning behind D49 and the v4 rewrites
+- [Claude Code skills](https://code.claude.com/docs/en/skills) · [Claude Code checkpointing](https://code.claude.com/docs/en/checkpointing) · [Agent Skills](https://agentskills.io)
 - [Claude Code dynamic workflows](https://code.claude.com/docs/en/workflows) · [Claude Code agent teams](https://code.claude.com/docs/en/agent-teams) · [Claude Code sessions](https://code.claude.com/docs/en/sessions)
 - [Anthropic: Effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents) · [Anthropic: multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
 - [Codex app-server](https://developers.openai.com/codex/app-server.md) · [ACP prompt turn](https://agentclientprotocol.com/protocol/prompt-turn) · [A2A v1.0](https://aaif.io/blog/a2a-v1-0-a-builder-s-guide-part-1-discovery-tasks-and-clients)

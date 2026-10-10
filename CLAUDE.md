@@ -16,7 +16,7 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-git` | Workdirs (worktree, copy, dir), branches, diffs, restore points; shells out to `git` | `pb-core` |
 | `pb-pty` | Terminals in PTYs (`TerminalHost`), recorder | `pb-core` |
 | `pb-harness` | Claude Code / Codex / ACP adapters | `pb-core`, `pb-proto` |
-| `pb-devices` | Device manifests, plugin script runner | `pb-core` |
+| `pb-devices` | Device manifests, device package script runner | `pb-core` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
 | `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, report, attach, export; `mcp` from M1 | `pb-proto`, `pb-harness` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
