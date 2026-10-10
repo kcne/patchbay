@@ -9,7 +9,7 @@
   },
   "hook_event_name": "Stop",
   "stop_hook_active": true,
-  "last_assistant_message": "I wrote `HANDOFF.md` at the repo root with a `## What I did` section, as the Stop hook asked. The file is new and untracked, and nothing is committed.\n\nThe section is short because this session has done little so far: I replied \"hello\" and checked that `master` is clean with one commit. Nothing is pending on your side. The Railway tools that just appeared are not relevant to this session.",
+  "last_assistant_message": "I wrote `HANDOFF.md` at the repo root with a `## What I did` section, as the Stop hook asked. The file is new and untracked, and nothing is committed.\n\nThe section is short because this session has done little so far: I replied \"hello\" and checked that `master` is clean with one commit. Nothing is pending on your side.",
   "background_tasks": [],
   "session_crons": []
 }
