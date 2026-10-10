@@ -94,8 +94,17 @@ pub(crate) struct SuggestContext {
 /// The answers a `next` ask on a run offers: Resume only while the run is
 /// resumable; Retry, Set outcome, Follow up and Close always.
 pub(crate) fn options(resumable: bool) -> Vec<AnswerOption> {
-    let _ = resumable;
-    todo!()
+    let mut options = Vec::new();
+    if resumable {
+        options.push(AnswerOption::Resume);
+    }
+    options.extend([
+        AnswerOption::Retry,
+        AnswerOption::SetOutcome,
+        AnswerOption::FollowUp,
+        AnswerOption::Close,
+    ]);
+    options
 }
 
 /// The suggested answer for `why`: the first rule that matches wins.
