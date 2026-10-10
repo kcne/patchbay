@@ -32,8 +32,9 @@ pub enum AnswerOption {
 pub enum Prefill {
     /// Resume's prompt.
     Prompt(String),
-    /// Retry's note, taken from run `key`'s handoff. Only the reference is
-    /// stored: clients read the text from the handoff in the log (D8).
+    /// Retry's note, taken from run `key`'s handoff (Known gaps) or its
+    /// review (comments). Only the reference is stored: clients read the
+    /// text from the log (D8).
     Note { from: NoteSource, key: RunKey },
     /// Follow up with `instruct`, with its input when the rule has one.
     Instruct { input: Option<String> },
@@ -44,13 +45,15 @@ pub enum Prefill {
     },
 }
 
-/// Which part of a handoff a Retry note is taken from.
+/// Where a Retry note is taken from: a part of a run's handoff, or its
+/// review.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteSource {
     /// Its Known gaps section.
     KnownGaps,
-    /// Its review's comments, all of them.
+    /// The comments of its review's `changes` answer, all of them (D46);
+    /// not part of the handoff.
     ReviewComments,
 }
 
@@ -86,9 +89,10 @@ pub(crate) struct SuggestContext {
     pub(crate) resumable: bool,
     /// The shell step's command, for a shell step.
     pub(crate) command: Option<String>,
-    /// The run whose handoff a Retry note is taken from: the ask's run, or
-    /// for `cap` the capped step's latest run, whose work Retry carries on.
-    pub(crate) note_from: RunKey,
+    /// The run a Retry note is taken from: the ask's run, or for `cap` the
+    /// capped step's latest run, whose work Retry carries on. `None` when
+    /// that run is a shell step's: it writes no handoff and takes no note.
+    pub(crate) note_from: Option<RunKey>,
 }
 
 /// The answers a `next` ask on a run offers: Resume only while the run is
@@ -176,13 +180,17 @@ fn with(option: AnswerOption, prefill: Prefill) -> Suggestion {
     }
 }
 
-/// Retry, its note from `from` in the handoff of the context's `note_from`.
+/// Retry, its note from `from` of the context's `note_from`; a plain Retry
+/// when there is no run to take a note from.
 fn retry_noting(from: NoteSource, context: &SuggestContext) -> Suggestion {
-    with(
-        AnswerOption::Retry,
-        Prefill::Note {
-            from,
-            key: context.note_from.clone(),
-        },
-    )
+    match &context.note_from {
+        Some(key) => with(
+            AnswerOption::Retry,
+            Prefill::Note {
+                from,
+                key: key.clone(),
+            },
+        ),
+        None => plain(AnswerOption::Retry),
+    }
 }

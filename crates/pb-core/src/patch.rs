@@ -937,10 +937,18 @@ impl PatchState {
             after.apply(event);
         }
         let resumable = after.resumable(&next.key);
-        let step = after
-            .runs
-            .get(&next.key)
-            .and_then(|run| after.sweep.as_ref()?.workflow.workflow().step(&run.step));
+        let step_of = |key: &RunKey| {
+            after
+                .runs
+                .get(key)
+                .and_then(|run| after.sweep.as_ref()?.workflow.workflow().step(&run.step))
+        };
+        let step = step_of(&next.key);
+        // A shell run writes no handoff, so a Retry of it takes no note.
+        let note_from = match step_of(&next.note_from) {
+            Some(Step::Shell(_)) => None,
+            _ => Some(next.note_from),
+        };
         let context = SuggestContext {
             kind: step.map_or(StepKind::Agent, Step::kind),
             resumable,
@@ -948,7 +956,7 @@ impl PatchState {
                 Some(Step::Shell(shell)) => Some(shell.command.clone()),
                 _ => None,
             },
-            note_from: next.note_from,
+            note_from,
         };
         let Suggestion { option, prefill } = answer::suggest(&next.why, &context);
         PatchEvent::AskOpened {
