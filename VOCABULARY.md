@@ -130,15 +130,19 @@ Code: `PatchEvent`, with `type` and `v` on every stored event. _Avoid:_ fact, ef
 
 **Want**
 Something the core says must be true now: a workdir, a live terminal for a run, an open ask, a message delivered, a wake-up. The daemon makes it true. Computed from the state, never stored. A code word.
-Code: `wants(state)`, `PatchWant`. _Avoid:_ effect event, intent, need.
+Code: `wants(state)`, `PatchWant`; `WantKind` names one without its data, as in the `failed(effect)` why. _Avoid:_ effect event, intent, need.
 
 **Decision point**
 Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `changes`, `handed off`, `person`, `limit`, `lost`, `handoff invalid`, `stuck`, `refusal`, `deadlock`, `failed(effect)`), the answers that are legal in that state, and a suggested one. Its answers are Resume, Retry, Set outcome, Follow up and Close.
-Code: `AskKind::Next`, `Why`, `AnswerOption`. _Avoid:_ checkpoint, gate, halt.
+Code: `AskKind::Next`, `Why`, `AnswerOption` (an answer's kind, as the options and the suggestion store it). _Avoid:_ checkpoint, gate, halt.
 
 **Resume / Retry / Set outcome / Follow up / Close**
 The five answers to a decision point. **Resume** continues the same run in a new terminal, with an optional prompt. **Retry** spawns a new run of the step, with an optional note, optionally restoring the workdir first. **Set outcome** routes as if the run had ended that way. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
 Code: `Answer::{Resume, Retry, SetOutcome, FollowUp, Close}`; `Resume` is also how a run's next terminal continues it, the `resume` field of a run want. _Avoid:_ instruct and sweep as answers, continue, cancel, remove.
+
+**Prefill**
+What a decision point's suggested answer comes filled in with: Resume's prompt, Retry's note, Follow up's `instruct` input, or Close's resolution and cleanup. A Retry note is a reference to a run's handoff (its Known gaps, or its review's comments), never a copy of its text.
+Code: `Prefill`, `NoteSource`, the `prefill` of `AskOpened`. _Avoid:_ default, template, draft.
 
 **Instruct**
 The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
@@ -186,7 +190,7 @@ Code: `patch.hand_off`. _Avoid:_ checkpoint.
 
 **Close**
 End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch whose workdir was kept can be reopened.
-Code: `PatchClosed{resolution, cleanup}`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
+Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
 **Restore point**
 A snapshot of a workdir at a run boundary, a commit in the patch's private shadow repo. Retry can go back to one.

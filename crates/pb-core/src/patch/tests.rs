@@ -1648,8 +1648,8 @@ fn offered_is_options_of_the_run() {
 fn next_ask_records_options_and_suggestion() {
     let mut pending = with_workdir(AGENT);
     pending.push(spawned("impl", 1, 1, 1));
-    let shell_fails = given::<Patch>(start_live(SHELL, "tc"))
-        .when(terminal_exited("tc", 1, Outcome::Fail));
+    let shell_fails =
+        given::<Patch>(start_live(SHELL, "tc")).when(terminal_exited("tc", 1, Outcome::Fail));
     let capped = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
 
     let stopped = given::<Patch>(pending).when(stop());
