@@ -1,0 +1,83 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:09Z",
+    "cwd": "/worktrees/rate-limit",
+    "harness": "claude-code",
+    "key": "s1/impl#2",
+    "session": "5f1c2a9e-session",
+    "type": "SessionBound",
+    "v": 1,
+    "version": "2.1.0"
+  },
+  {
+    "at": "2027-01-15T08:00:10Z",
+    "by": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "type": "Interrupted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:10Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "key": "s1/impl#2",
+    "type": "Interrupted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "type": "RunExited",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "restore_point": null,
+    "type": "RunExited",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000104",
+    "at": "2027-01-15T08:00:11Z",
+    "key": "s1/impl#2",
+    "kind": "next",
+    "options": [],
+    "prefill": null,
+    "suggested": null,
+    "text": "run `s1/impl#2` exited before it was done",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "exited"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:12Z",
+    "by": {
+      "kind": "person"
+    },
+    "key": "s1/impl#2",
+    "text": "Use the cache",
+    "type": "RunContinued",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:12Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "key": "s1/impl#2",
+    "text": null,
+    "type": "RunContinued",
+    "v": 1
+  }
+]

@@ -1,11 +1,10 @@
 //! Acceptance tests for the suggestion rule table and the options it picks
 //! from (#141).
 
-use jiff::Timestamp;
 use proptest::prelude::*;
 
 use super::*;
-use crate::patch::{StopCause, WantKind};
+use crate::patch::WantKind;
 use crate::{CustomOutcome, Outcome, RunNumber, StepId, SweepNumber};
 
 fn key(id: &str, n: u32) -> RunKey {
@@ -43,12 +42,6 @@ fn route() -> SuggestContext {
     }
 }
 
-fn limit() -> StopCause {
-    StopCause::Limit {
-        resets_at: Timestamp::from_second(1_800_003_600).unwrap(),
-    }
-}
-
 /// The suggestion as one line: the option, then its prefill if any.
 fn shown(suggestion: &Suggestion) -> String {
     let prefill = match &suggestion.prefill {
@@ -71,37 +64,9 @@ fn shown(suggestion: &Suggestion) -> String {
 fn rules_table_snapshot() {
     let custom = Outcome::Custom(CustomOutcome::new("small").unwrap());
     let rules = [
-        (
-            "stopped · limit, resumable",
-            Why::Stopped(limit()),
-            agent(true),
-        ),
-        (
-            "stopped · person, resumable",
-            Why::Stopped(StopCause::Person),
-            agent(true),
-        ),
-        (
-            "stopped · handoff invalid, resumable",
-            Why::Stopped(StopCause::HandoffInvalid),
-            agent(true),
-        ),
-        (
-            "stopped · deadlock, resumable",
-            Why::Stopped(StopCause::Deadlock),
-            agent(true),
-        ),
+        ("exited, resumable", Why::Exited, agent(true)),
         ("changes", Why::Changes, agent(false)),
-        (
-            "stopped · stuck, resumable",
-            Why::Stopped(StopCause::Stuck),
-            agent(true),
-        ),
-        (
-            "stopped · person, not resumable",
-            Why::Stopped(StopCause::Person),
-            agent(false),
-        ),
+        ("exited, not resumable", Why::Exited, agent(false)),
         ("cap", Why::Cap, agent(false)),
         ("failed · run", Why::Failed(WantKind::Run), agent(false)),
         ("handed off", Why::HandedOff, agent(false)),
@@ -144,19 +109,9 @@ fn cap_without_a_run_to_note_suggests_plain_retry() {
 /// A why and the context of a run that can carry it: an ended, capped,
 /// changed or handed-off run is done, so it can't be resumed.
 fn why_and_context() -> impl Strategy<Value = (Why, SuggestContext)> {
-    let cause = prop_oneof![
-        Just(StopCause::Person),
-        Just(limit()),
-        Just(StopCause::Lost),
-        Just(StopCause::HandoffInvalid),
-        Just(StopCause::Stuck),
-        Just(StopCause::Refusal),
-        Just(StopCause::Deadlock),
-    ];
     let want = prop_oneof![
         Just(WantKind::Workdir),
         Just(WantKind::Run),
-        Just(WantKind::Stop),
         Just(WantKind::Ask),
     ];
     let outcome = prop_oneof![
@@ -166,7 +121,7 @@ fn why_and_context() -> impl Strategy<Value = (Why, SuggestContext)> {
         Just(Outcome::Custom(CustomOutcome::new("small").unwrap())),
     ];
     let why = prop_oneof![
-        cause.prop_map(Why::Stopped),
+        Just(Why::Exited),
         want.prop_map(Why::Failed),
         outcome.prop_map(Why::Ended),
         Just(Why::Cap),

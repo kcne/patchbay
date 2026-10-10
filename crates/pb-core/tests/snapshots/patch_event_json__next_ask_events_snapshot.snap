@@ -36,10 +36,7 @@ expression: log
     "type": "AskOpened",
     "v": 1,
     "why": {
-      "cause": {
-        "kind": "handoff-invalid"
-      },
-      "kind": "stopped"
+      "kind": "exited"
     }
   },
   {
@@ -297,40 +294,6 @@ expression: log
     "why": {
       "kind": "failed",
       "want": "run"
-    }
-  },
-  {
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
-    "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": null,
-    "suggested": {
-      "kind": "retry"
-    },
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
-    "why": {
-      "kind": "failed",
-      "want": "stop"
     }
   },
   {
