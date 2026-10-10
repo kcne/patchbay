@@ -2010,3 +2010,52 @@ proptest! {
         }
     }
 }
+
+const LINT_LOOP: &str = r#"
+name = "lint-loop"
+start = "lint"
+
+[[step]]
+id = "lint"
+kind = "shell"
+command = "cargo clippy"
+max_runs = 1
+
+[[step]]
+id = "fix"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "lint"
+to = "fix"
+on = "fail"
+
+[[edge]]
+from = "lint"
+to = "done"
+
+[[edge]]
+from = "fix"
+to = "lint"
+"#;
+
+#[test]
+fn cap_on_a_shell_step_suggests_retry_without_a_note() {
+    let mut history = start_live(LINT_LOOP, "lint");
+    history.extend([
+        done("lint", 1, Outcome::Fail),
+        taken("lint", 1, 0, Outcome::Fail),
+        spawned("fix", 1, 2, 3),
+        live("fix", 1),
+    ]);
+
+    let ask = decide_ask(&history, terminal_exited("fix", 1, Outcome::Success));
+
+    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
+}

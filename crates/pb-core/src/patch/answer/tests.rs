@@ -21,7 +21,7 @@ fn agent(resumable: bool) -> SuggestContext {
         kind: StepKind::Agent,
         resumable,
         command: None,
-        note_from: key("impl", 2),
+        note_from: Some(key("impl", 2)),
     }
 }
 
@@ -30,7 +30,7 @@ fn shell() -> SuggestContext {
         kind: StepKind::Shell,
         resumable: false,
         command: Some("cargo test".to_string()),
-        note_from: key("tc", 1),
+        note_from: None,
     }
 }
 
@@ -39,7 +39,7 @@ fn route() -> SuggestContext {
         kind: StepKind::Route,
         resumable: false,
         command: None,
-        note_from: key("triage", 1),
+        note_from: Some(key("triage", 1)),
     }
 }
 
@@ -134,6 +134,13 @@ fn rules_table_snapshot() {
     insta::assert_snapshot!(table.join("\n"));
 }
 
+#[test]
+fn cap_without_a_run_to_note_suggests_plain_retry() {
+    let suggestion = suggest(&Why::Cap, &shell());
+
+    assert_eq!(suggestion, plain(AnswerOption::Retry));
+}
+
 /// A why and the context of a run that can carry it: an ended, capped,
 /// changed or handed-off run is done, so it can't be resumed.
 fn why_and_context() -> impl Strategy<Value = (Why, SuggestContext)> {
@@ -180,7 +187,7 @@ fn why_and_context() -> impl Strategy<Value = (Why, SuggestContext)> {
             kind,
             resumable: resumable && !done,
             command: (kind == StepKind::Shell).then(|| "cargo test".to_string()),
-            note_from: key("impl", 1),
+            note_from: (kind != StepKind::Shell).then(|| key("impl", 1)),
         };
         (why, context)
     })
