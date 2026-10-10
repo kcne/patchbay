@@ -18,6 +18,27 @@ const LEAKS: [&str; 4] = ["/Users/", "/private/", "kcne", ".claude/projects/-pri
 /// The home folder sanitized paths use instead of the owner's.
 const PLACEHOLDER_HOME: &str = "/home/user/";
 
+/// Claude Code's hook events. A fixture name names the longest one its words start with,
+/// so `hook-stop-failure-*` is a `StopFailure`, never a `Stop`.
+const HOOK_EVENTS: [&str; 16] = [
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Notification",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "PostCompact",
+    "SessionStart",
+    "SessionEnd",
+    "Elicitation",
+    "ElicitationResult",
+];
+
 fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code")
 }
@@ -72,11 +93,19 @@ fn pascal(kebab: &str) -> String {
         .collect()
 }
 
-/// Whether some leading words of a `hook-`/`reply-` name, in PascalCase, are `actual`;
-/// the words after them name the case.
-fn names_event(stem: &str, actual: &str) -> bool {
+/// The hook event a `hook-`/`reply-` name starts with: the longest run of leading words
+/// that, in PascalCase, is a known event. The words after it name the variant.
+fn named_event(stem: &str) -> Option<String> {
     let words: Vec<&str> = stem.split('-').collect();
-    (1..=words.len()).any(|n| pascal(&words[..n].join("-")) == actual)
+    (1..=words.len())
+        .rev()
+        .map(|n| pascal(&words[..n].join("-")))
+        .find(|event| HOOK_EVENTS.contains(&event.as_str()))
+}
+
+/// Whether a `hook-`/`reply-` name names the event `actual`.
+fn names_event(stem: &str, actual: &str) -> bool {
+    named_event(stem).is_some_and(|event| event == actual)
 }
 
 fn str_at<'a>(value: &'a Value, pointer: &str) -> &'a str {
@@ -96,7 +125,7 @@ fn check_name(version: &str, name: &str, value: &Value) -> Result<(), String> {
         return Err(format!("{name}: hook_event_name is {event:?}"));
     }
     if let Some(rest) = stem.strip_prefix("reply-") {
-        if rest.starts_with("stop-") {
+        if named_event(rest).as_deref() == Some("Stop") {
             if value.get("decision").is_some() {
                 return Ok(());
             }
@@ -220,7 +249,7 @@ fn pascal_joins_kebab_words() {
 }
 
 #[test]
-fn a_case_after_the_event_is_allowed() {
+fn a_variant_after_the_event_is_allowed() {
     assert!(names_event("pre-tool-use-bash", "PreToolUse"));
     assert!(!names_event("pre-tool-use-bash", "PostToolUse"));
 }
@@ -381,14 +410,12 @@ fn a_notification_fixture_is_named_for_its_type() {
 }
 
 #[test]
-#[ignore = "qa: a Stop reply named without a case (reply-stop.json) is rejected though the case is optional"]
 fn a_stop_reply_without_a_case_is_accepted() {
     let value = serde_json::json!({ "decision": "block", "reason": "write the handoff" });
     assert_eq!(check_name("2.1.296", "reply-stop.json", &value), Ok(()));
 }
 
 #[test]
-#[ignore = "qa: hook-stop-failure-*.json holding a Stop payload passes the name check"]
 fn a_hook_named_for_a_longer_event_rejects_a_shorter_one() {
     let stop = serde_json::json!({ "hook_event_name": "Stop" });
     assert!(check_name("2.1.296", "hook-stop-failure-rate-limit.json", &stop).is_err());
