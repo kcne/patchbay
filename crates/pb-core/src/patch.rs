@@ -629,10 +629,37 @@ impl PatchState {
     }
 
     /// The answers open ask `ask` offers, from its run's state (D38); none
-    /// for an ask that isn't open.
+    /// for an ask that isn't open, and no Set outcome without a run.
     pub(crate) fn offered(&self, ask: AskId) -> Vec<AnswerOption> {
-        let _ = ask;
-        todo!()
+        let Some(open) = self.asks.iter().find(|open| open.ask == ask) else {
+            return vec![];
+        };
+        match &open.key {
+            Some(key) => answer::options(self.resumable(key)),
+            None => answer::options(false)
+                .into_iter()
+                .filter(|option| *option != AnswerOption::SetOutcome)
+                .collect(),
+        }
+    }
+
+    /// Run `key` is stopped and can go on as the same run: on its bound
+    /// session, as a shell step run again, or, never having had a terminal,
+    /// started for the first time. An agent whose terminal started but bound
+    /// no session has nothing to go on from.
+    fn resumable(&self, key: &RunKey) -> bool {
+        let Some(run) = self.runs.get(key) else {
+            return false;
+        };
+        if !matches!(run.state, RunState::Stopped { .. }) {
+            return false;
+        }
+        let shell = self
+            .sweep
+            .as_ref()
+            .and_then(|sweep| sweep.workflow.workflow().step(&run.step))
+            .is_some_and(|step| step.kind() == StepKind::Shell);
+        run.session.is_some() || shell || run.left.is_empty()
     }
 
     /// The workdir exists: the sweep spawns its start step's first run.
