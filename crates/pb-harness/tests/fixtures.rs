@@ -231,3 +231,181 @@ fn email_is_found_but_a_scoped_package_is_not() {
     assert!(!has_email("@modelcontextprotocol/sdk"));
     assert!(!has_email("claude-opus@4"));
 }
+
+// qa: cross-file contracts the adapter will rely on, and name-rule edge cases.
+
+fn qa_fixture(name: &str) -> Value {
+    let path = fixture_root().join("2.1.296").join(name);
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
+#[test]
+fn a_permission_request_matches_its_tool_calls_by_prompt_tool_and_input() {
+    let pre = qa_fixture("hook-pre-tool-use-bash.json");
+    let ask = qa_fixture("hook-permission-request-bash.json");
+    let post = qa_fixture("hook-post-tool-use-bash.json");
+
+    for key in ["session_id", "prompt_id", "tool_name", "tool_input"] {
+        assert_eq!(ask[key], pre[key], "{key} differs from PreToolUse");
+        assert_eq!(ask[key], post[key], "{key} differs from PostToolUse");
+    }
+    assert!(ask.get("tool_use_id").is_none());
+    assert_eq!(pre["tool_use_id"], post["tool_use_id"]);
+}
+
+#[test]
+fn the_question_hooks_share_one_tool_use() {
+    let pre = qa_fixture("hook-pre-tool-use-ask-user-question.json");
+    let post = qa_fixture("hook-post-tool-use-ask-user-question.json");
+
+    assert_eq!(pre["tool_use_id"], post["tool_use_id"]);
+    assert_eq!(
+        pre["tool_input"]["questions"],
+        post["tool_input"]["questions"]
+    );
+    assert!(post["tool_input"]["answers"].is_object());
+}
+
+#[test]
+fn every_transcript_path_names_its_own_session() {
+    for (version, files) in all_fixtures() {
+        for (name, text) in files {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            let session = str_at(&value, "/session_id");
+            let transcript = str_at(&value, "/transcript_path");
+            if !session.is_empty() && !transcript.is_empty() {
+                assert!(
+                    transcript.ends_with(&format!("/{session}.jsonl")),
+                    "{version}/{name}: {transcript} is not {session}'s transcript"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fork_has_its_own_session_and_says_so() {
+    let first = qa_fixture("hook-session-start-startup.json");
+    let fork = qa_fixture("hook-session-start-fork.json");
+
+    assert_eq!(first["source"], "startup");
+    assert_eq!(fork["source"], "fork");
+    assert_ne!(first["session_id"], fork["session_id"]);
+}
+
+#[test]
+fn the_second_stop_after_a_block_is_marked_active() {
+    assert_eq!(qa_fixture("hook-stop.json")["stop_hook_active"], false);
+    assert_eq!(
+        qa_fixture("hook-stop-after-block.json")["stop_hook_active"],
+        true
+    );
+    let block = qa_fixture("reply-stop-block.json");
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].is_string());
+}
+
+#[test]
+fn session_end_reasons_are_the_documented_ones() {
+    assert_eq!(
+        qa_fixture("hook-session-end-prompt-input-exit.json")["reason"],
+        "prompt_input_exit"
+    );
+    assert_eq!(qa_fixture("hook-session-end-other.json")["reason"], "other");
+}
+
+#[test]
+fn the_session_rule_reply_is_an_add_rules_update_for_the_session() {
+    let reply = qa_fixture("reply-permission-request-allow-session-rule.json");
+    let decision = &reply["hookSpecificOutput"]["decision"];
+
+    assert_eq!(decision["behavior"], "allow");
+    let update = &decision["updatedPermissions"][0];
+    assert_eq!(update["type"], "addRules");
+    assert_eq!(update["destination"], "session");
+    assert_eq!(update["rules"][0]["toolName"], "Bash");
+}
+
+#[test]
+fn the_interrupt_lines_are_the_two_documented_texts() {
+    let text = |name| {
+        qa_fixture(name)["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        text("transcript-interrupted.json"),
+        "[Request interrupted by user]"
+    );
+    assert_eq!(
+        text("transcript-interrupted-for-tool-use.json"),
+        "[Request interrupted by user for tool use]"
+    );
+}
+
+#[test]
+fn the_stream_init_names_the_report_tool_and_the_pinned_version() {
+    let init = qa_fixture("stream-system-init.json");
+
+    assert_eq!(init["claude_code_version"], "2.1.296");
+    assert!(
+        init["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("mcp__plugin_patchbay_patchbay__report"))
+    );
+    assert_eq!(
+        qa_fixture("hook-permission-request-mcp-report.json")["tool_name"],
+        "mcp__plugin_patchbay_patchbay__report"
+    );
+}
+
+#[test]
+fn the_rate_limit_event_carries_both_windows_in_epoch_seconds() {
+    let info = &qa_fixture("stream-rate-limit-event.json")["rate_limit_info"];
+    for window in ["five_hour", "seven_day"] {
+        let w = &info["unifiedWindows"][window];
+        assert!(w["resetsAt"].as_u64().unwrap() > 1_700_000_000, "{window}");
+        assert!(w["utilization"].is_number(), "{window}");
+    }
+}
+
+#[test]
+fn a_notification_fixture_is_named_for_its_type() {
+    for kind in ["idle_prompt", "permission_prompt"] {
+        let name = format!("hook-notification-{}.json", kind.replace('_', "-"));
+        assert_eq!(qa_fixture(&name)["notification_type"], kind, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "qa: a Stop reply named without a case (reply-stop.json) is rejected though the case is optional"]
+fn a_stop_reply_without_a_case_is_accepted() {
+    let value = serde_json::json!({ "decision": "block", "reason": "write the handoff" });
+    assert_eq!(check_name("2.1.296", "reply-stop.json", &value), Ok(()));
+}
+
+#[test]
+#[ignore = "qa: hook-stop-failure-*.json holding a Stop payload passes the name check"]
+fn a_hook_named_for_a_longer_event_rejects_a_shorter_one() {
+    let stop = serde_json::json!({ "hook_event_name": "Stop" });
+    assert!(check_name("2.1.296", "hook-stop-failure-rate-limit.json", &stop).is_err());
+    let post = serde_json::json!({ "hook_event_name": "PostToolUse" });
+    assert!(check_name("2.1.296", "hook-post-tool-use-failure.json", &post).is_err());
+}
+
+#[test]
+fn a_fixture_with_an_unknown_prefix_is_rejected() {
+    let value = serde_json::json!({ "type": "x" });
+    assert!(check_name("2.1.296", "event-stop.json", &value).is_err());
+    assert!(check_name("2.1.296", "statusline-other.json", &value).is_err());
+    assert!(check_name("2.1.296", "hook-stop.txt", &value).is_err());
+}
+
+#[test]
+fn a_statusline_from_another_version_is_rejected() {
+    let value = serde_json::json!({ "version": "2.1.295" });
+    assert!(check_name("2.1.296", "statusline-input.json", &value).is_err());
+}
