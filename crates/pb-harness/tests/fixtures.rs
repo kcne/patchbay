@@ -57,6 +57,10 @@ fn fixtures() -> io::Result<Vec<VersionFixtures>> {
         let mut files = Vec::new();
         for file in fs::read_dir(&dir)? {
             let path = file?.path();
+            // A stray `.DS_Store` isn't a fixture, and isn't UTF-8 either.
+            if file_name(&path).starts_with('.') {
+                continue;
+            }
             files.push((file_name(&path), fs::read_to_string(&path)?));
         }
         files.sort();
