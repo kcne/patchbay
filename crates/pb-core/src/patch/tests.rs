@@ -1,6 +1,6 @@
 //! Acceptance tests for the Patch decider as decide / evolve / wants (#140):
 //! opening a patch, spawning and routing runs, and `next` asks; stopping,
-//! losing and resuming runs (#50).
+//! losing and resuming runs (#50); a `next` ask's options and suggestion (#141).
 
 use std::path::PathBuf;
 
@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use uuid::Uuid;
 
+use super::answer::{Suggestion, options};
 use super::*;
 use crate::decider::testing::given;
 use crate::{CustomOutcome, Workflow, WorkflowId};
@@ -95,6 +96,16 @@ to = "done"
 from = "tc"
 to = "impl"
 on = "fail"
+"#;
+
+const SHELL: &str = r#"
+name = "shell"
+start = "tc"
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
 "#;
 
 const FANOUT: &str = r#"
@@ -349,17 +360,77 @@ fn taken(id: &str, n: u32, edge: u32, outcome: Outcome) -> PatchEvent {
     }
 }
 
-fn next_ask(id: &str, n: u32, why: Why, text: &str) -> PatchEvent {
+/// Every answer, Resume first: a `next` ask on a resumable run.
+const EVERY_ANSWER: [AnswerOption; 5] = [
+    AnswerOption::Resume,
+    AnswerOption::Retry,
+    AnswerOption::SetOutcome,
+    AnswerOption::FollowUp,
+    AnswerOption::Close,
+];
+
+/// Every answer but Resume: a `next` ask on a run that can't be resumed.
+const NO_RESUME: [AnswerOption; 4] = [
+    AnswerOption::Retry,
+    AnswerOption::SetOutcome,
+    AnswerOption::FollowUp,
+    AnswerOption::Close,
+];
+
+fn suggested(option: AnswerOption) -> Suggestion {
+    Suggestion {
+        option,
+        prefill: None,
+    }
+}
+
+/// Retry, its note from run `id#n`'s Known gaps.
+fn retry_with_known_gaps(id: &str, n: u32) -> Suggestion {
+    Suggestion {
+        option: AnswerOption::Retry,
+        prefill: Some(Prefill::Note {
+            from: NoteSource::KnownGaps,
+            key: key(id, n),
+        }),
+    }
+}
+
+fn close_done_keep() -> Suggestion {
+    Suggestion {
+        option: AnswerOption::Close,
+        prefill: Some(Prefill::Close {
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Keep,
+        }),
+    }
+}
+
+/// A `next` ask about run `id#n`, offering `options` and suggesting `suggestion`.
+fn ask_about(
+    id: &str,
+    n: u32,
+    why: Why,
+    text: &str,
+    options: &[AnswerOption],
+    suggestion: Suggestion,
+    second: i64,
+) -> PatchEvent {
     PatchEvent::AskOpened {
         ask: ask_id(),
         kind: AskKind::Next,
         key: Some(key(id, n)),
         why: Some(why),
-        options: vec![],
-        suggested: None,
+        options: options.to_vec(),
+        suggested: Some(suggestion.option),
+        prefill: suggestion.prefill,
         text: text.to_string(),
-        at: at(3),
+        at: at(second),
     }
+}
+
+/// The `next` ask after done run `id#n`: a done run never resumes.
+fn next_ask(id: &str, n: u32, why: Why, text: &str, suggestion: Suggestion) -> PatchEvent {
+    ask_about(id, n, why, text, &NO_RESUME, suggestion, 3)
 }
 
 fn live_in(id: &str, n: u32, terminal: TerminalId) -> PatchEvent {
@@ -401,17 +472,36 @@ fn run_stopped(id: &str, n: u32, cause: StopCause, second: i64) -> PatchEvent {
     }
 }
 
+/// The `next` ask after run `id#n` of an agent step stopped at `second`: a
+/// pending run stopped at 4 never had a terminal, so it can resume; a live
+/// one stopped at 5 had one, and no bound session.
 fn stopped_ask(id: &str, n: u32, cause: StopCause, second: i64) -> PatchEvent {
-    PatchEvent::AskOpened {
-        ask: ask_id(),
-        kind: AskKind::Next,
-        key: Some(key(id, n)),
-        why: Some(Why::Stopped(cause)),
-        options: vec![],
-        suggested: None,
-        text: format!("run `{}` stopped ({cause})", key(id, n)),
-        at: at(second),
-    }
+    stopped_ask_on(id, n, cause, second, second == 4)
+}
+
+/// The `next` ask after run `id#n` stopped, `resumable` or not. A person's
+/// stop suggests Resume when it can; the other causes here (lost) Retry.
+fn stopped_ask_on(id: &str, n: u32, cause: StopCause, second: i64, resumable: bool) -> PatchEvent {
+    let (options, option) = if resumable {
+        (EVERY_ANSWER.to_vec(), AnswerOption::Resume)
+    } else {
+        (NO_RESUME.to_vec(), AnswerOption::Retry)
+    };
+    let option = if cause == StopCause::Person {
+        option
+    } else {
+        AnswerOption::Retry
+    };
+    let text = format!("run `{}` stopped ({cause})", key(id, n));
+    ask_about(
+        id,
+        n,
+        Why::Stopped(cause),
+        &text,
+        &options,
+        suggested(option),
+        second,
+    )
 }
 
 fn resumed(id: &str, n: u32, prompt: Option<&str>) -> PatchEvent {
@@ -480,11 +570,12 @@ fn tc_2_live() -> Vec<PatchEvent> {
 /// AGENT's impl run 1 was live in `terminal_id()` and a person stopped it.
 fn impl_stopped(bound: Option<SessionId>) -> Vec<PatchEvent> {
     let mut history = start_live(AGENT, "impl");
+    let resumable = bound.is_some();
     history.extend(bound.map(|bound| session_bound("impl", 1, bound)));
     history.extend([
         stop_requested("impl", 1),
         run_stopped("impl", 1, StopCause::Person, 5),
-        stopped_ask("impl", 1, StopCause::Person, 5),
+        stopped_ask_on("impl", 1, StopCause::Person, 5, resumable),
     ]);
     history
 }
@@ -597,6 +688,7 @@ fn outcome_without_edge_opens_next_ask() {
             1,
             Why::Ended(Outcome::Fail),
             "run `s1/plan#1` ended with `fail`, and no edge leaves `plan` on it",
+            retry_with_known_gaps("plan", 1),
         ),
     ]);
 
@@ -618,6 +710,7 @@ fn success_at_a_step_without_edges_opens_next_ask() {
             1,
             Why::Ended(Outcome::Success),
             "run `s1/impl#1` ended with `success`, and no edge leaves `impl` on it",
+            close_done_keep(),
         ),
     ])
     .then_wants([PatchWant::Ask { ask: ask_id() }]);
@@ -628,7 +721,13 @@ fn open_next_ask_makes_the_patch_need_you() {
     let mut history = start_live(AGENT, "impl");
     history.extend([
         done("impl", 1, Outcome::Success),
-        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
+        next_ask(
+            "impl",
+            1,
+            Why::Ended(Outcome::Success),
+            "ended",
+            close_done_keep(),
+        ),
     ]);
 
     let status = fold(&history).status();
@@ -644,7 +743,13 @@ fn entering_step_at_max_runs_opens_next_ask_cap() {
     when.then([
         done("tc", 2, Outcome::Fail),
         taken("tc", 2, 3, Outcome::Fail),
-        next_ask("tc", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+        next_ask(
+            "tc",
+            2,
+            Why::Cap,
+            "`impl` has had all 2 of its runs",
+            retry_with_known_gaps("impl", 2),
+        ),
     ])
     .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
@@ -656,7 +761,13 @@ fn cap_records_edge_then_opens_next_ask() {
     when.then([
         done("tc", 2, Outcome::Fail),
         taken("tc", 2, 3, Outcome::Fail),
-        next_ask("tc", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+        next_ask(
+            "tc",
+            2,
+            Why::Cap,
+            "`impl` has had all 2 of its runs",
+            retry_with_known_gaps("impl", 2),
+        ),
     ]);
 }
 
@@ -1085,7 +1196,13 @@ fn stop_rejected_when_nothing_runs() {
     let mut ended = start_live(AGENT, "impl");
     ended.extend([
         done("impl", 1, Outcome::Success),
-        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
+        next_ask(
+            "impl",
+            1,
+            Why::Ended(Outcome::Success),
+            "ended",
+            close_done_keep(),
+        ),
     ]);
 
     given::<Patch>(ended)
@@ -1458,4 +1575,121 @@ fn replay_of_stop_and_resume_equals_live_state() {
     assert_eq!(replayed, live);
     assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
     assert_eq!(Patch::wants(&live), [PatchWant::Ask { ask: ask_id() }]);
+}
+
+// A `next` ask's options and suggestion (#141).
+
+#[test]
+fn options_follow_run_state() {
+    let mut never_had_a_terminal = with_workdir(AGENT);
+    never_had_a_terminal.extend([
+        spawned("impl", 1, 1, 1),
+        run_stopped("impl", 1, StopCause::Person, 4),
+        stopped_ask("impl", 1, StopCause::Person, 4),
+    ]);
+    let mut shell_stopped = start_live(ROUTE, "triage");
+    shell_stopped.extend([
+        done("triage", 1, small()),
+        taken("triage", 1, 0, small()),
+        spawned("small", 1, 2, 3),
+        live("small", 1),
+        run_stopped("small", 1, StopCause::Lost, 5),
+        stopped_ask_on("small", 1, StopCause::Lost, 5, true),
+    ]);
+    let mut ended = start_live(AGENT, "impl");
+    ended.extend([
+        done("impl", 1, Outcome::Success),
+        next_ask(
+            "impl",
+            1,
+            Why::Ended(Outcome::Success),
+            "ended",
+            close_done_keep(),
+        ),
+    ]);
+    let mut capped = tc_2_live();
+    capped.extend([
+        done("tc", 2, Outcome::Fail),
+        taken("tc", 2, 3, Outcome::Fail),
+        next_ask(
+            "tc",
+            2,
+            Why::Cap,
+            "`impl` has had all 2 of its runs",
+            retry_with_known_gaps("impl", 2),
+        ),
+    ]);
+
+    let bound = fold(&impl_stopped(Some(session(1)))).offered(ask_id());
+    let pending = fold(&never_had_a_terminal).offered(ask_id());
+    let unbound = fold(&impl_stopped(None)).offered(ask_id());
+    let shell = fold(&shell_stopped).offered(ask_id());
+    let done_run = fold(&ended).offered(ask_id());
+    let cap = fold(&capped).offered(ask_id());
+    let not_open = fold(&ended).offered(AskId::from_uuid(Uuid::from_u128(99)));
+
+    assert_eq!(bound, EVERY_ANSWER, "stopped agent with a bound session");
+    assert_eq!(pending, EVERY_ANSWER, "stopped before its first terminal");
+    assert_eq!(unbound, NO_RESUME, "stopped after a terminal, no session");
+    assert_eq!(shell, EVERY_ANSWER, "stopped shell step");
+    assert_eq!(done_run, NO_RESUME, "done after ended(outcome)");
+    assert_eq!(cap, NO_RESUME, "done, then cap");
+    assert_eq!(not_open, []);
+}
+
+#[test]
+fn offered_is_options_of_the_run() {
+    // `decide` and `offered` agree: one function says what a run offers.
+    assert_eq!(options(true), EVERY_ANSWER);
+    assert_eq!(options(false), NO_RESUME);
+}
+
+#[test]
+fn next_ask_records_options_and_suggestion() {
+    let mut pending = with_workdir(AGENT);
+    pending.push(spawned("impl", 1, 1, 1));
+    let shell_fails = given::<Patch>(start_live(SHELL, "tc"))
+        .when(terminal_exited("tc", 1, Outcome::Fail));
+    let capped = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
+
+    let stopped = given::<Patch>(pending).when(stop());
+
+    stopped.then([
+        run_stopped("impl", 1, StopCause::Person, 4),
+        ask_about(
+            "impl",
+            1,
+            Why::Stopped(StopCause::Person),
+            "run `s1/impl#1` stopped (person)",
+            &EVERY_ANSWER,
+            suggested(AnswerOption::Resume),
+            4,
+        ),
+    ]);
+    shell_fails.then([
+        done("tc", 1, Outcome::Fail),
+        next_ask(
+            "tc",
+            1,
+            Why::Ended(Outcome::Fail),
+            "run `s1/tc#1` ended with `fail`, and no edge leaves `tc` on it",
+            Suggestion {
+                option: AnswerOption::FollowUp,
+                prefill: Some(Prefill::Instruct {
+                    input: Some("Make `cargo test` pass".to_string()),
+                }),
+            },
+        ),
+    ]);
+    capped.then([
+        done("tc", 2, Outcome::Fail),
+        taken("tc", 2, 3, Outcome::Fail),
+        next_ask(
+            "tc",
+            2,
+            Why::Cap,
+            "`impl` has had all 2 of its runs",
+            retry_with_known_gaps("impl", 2),
+        ),
+    ]);
 }

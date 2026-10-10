@@ -105,6 +105,7 @@ fn ask_opened(why: Option<Why>) -> PatchEvent {
         why,
         options: vec![],
         suggested: None,
+        prefill: None,
         text: "next?".to_string(),
         at: at(1),
     }
@@ -422,6 +423,7 @@ fn text_with_line_breaks_stays_on_one_log_line() {
         why: None,
         options: vec![],
         suggested: None,
+        prefill: None,
         text: "line one\nline two \"quoted\" \u{2028}".to_string(),
         at: at(1),
     };
