@@ -363,7 +363,7 @@ pub enum Driver {
     Graph,
 }
 
-/// What a sweep starts from. A Follow up's handoff comes with #141.
+/// What a sweep starts from. A Follow up's handoff comes with #163.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -630,6 +630,10 @@ impl PatchState {
 
     /// The answers open ask `ask` offers, from its run's state (D38); none
     /// for an ask that isn't open, and no Set outcome without a run.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Answer command checks against it (#162)")
+    )]
     pub(crate) fn offered(&self, ask: AskId) -> Vec<AnswerOption> {
         let Some(open) = self.asks.iter().find(|open| open.ask == ask) else {
             return vec![];
@@ -794,7 +798,7 @@ impl PatchState {
             return Err(PatchError::NothingToStop);
         }
         if let Some(key) = first_stopped {
-            events.extend(self.stop_ask(ask, key, StopCause::Person, now));
+            events.extend(self.stop_ask(&events, ask, key, StopCause::Person, now));
         }
         Ok(events)
     }
@@ -896,14 +900,16 @@ impl PatchState {
             restore_point: restore_point.clone(),
             at: now,
         }];
-        events.extend(self.stop_ask(ask, key, cause, now));
+        events.extend(self.stop_ask(&events, ask, key, cause, now));
         Ok(events)
     }
 
     /// The `next` ask for a run that stopped with `cause`, unless one is open
-    /// already: later stops join it (D38).
+    /// already: later stops join it (D38). `decided` are this command's
+    /// events so far.
     fn stop_ask(
         &self,
+        decided: &[PatchEvent],
         ask: AskId,
         key: &RunKey,
         cause: StopCause,
@@ -912,8 +918,50 @@ impl PatchState {
         if self.stop_ask.is_some() {
             return None;
         }
-        let text = format!("run `{key}` stopped ({cause})");
-        Some(next_ask(ask, key, Why::Stopped(cause), text, now))
+        let next = NextAsk {
+            ask,
+            key: key.clone(),
+            why: Why::Stopped(cause),
+            text: format!("run `{key}` stopped ({cause})"),
+            note_from: key.clone(),
+        };
+        Some(self.next_ask(decided, next, now))
+    }
+
+    /// The `next` ask `next` opens once `decided`, this command's events so
+    /// far, apply: it offers what its run's state then allows, the same
+    /// options `offered` reads, and suggests by the rule table (D38).
+    fn next_ask(&self, decided: &[PatchEvent], next: NextAsk, now: Timestamp) -> PatchEvent {
+        let mut after = self.clone();
+        for event in decided {
+            after.apply(event);
+        }
+        let resumable = after.resumable(&next.key);
+        let step = after
+            .runs
+            .get(&next.key)
+            .and_then(|run| after.sweep.as_ref()?.workflow.workflow().step(&run.step));
+        let context = SuggestContext {
+            kind: step.map_or(StepKind::Agent, Step::kind),
+            resumable,
+            command: match step {
+                Some(Step::Shell(shell)) => Some(shell.command.clone()),
+                _ => None,
+            },
+            note_from: next.note_from,
+        };
+        let Suggestion { option, prefill } = answer::suggest(&next.why, &context);
+        PatchEvent::AskOpened {
+            ask: next.ask,
+            kind: AskKind::Next,
+            key: Some(next.key),
+            why: Some(next.why),
+            options: answer::options(resumable),
+            suggested: Some(option),
+            prefill,
+            text: next.text,
+            at: now,
+        }
     }
 
     /// Run `key` ended with `outcome`: it is done, and the sweep routes on it.
@@ -940,27 +988,36 @@ impl PatchState {
             restore_point: restore_point.clone(),
             at: now,
         }];
-        events.extend(self.route(sweep, key, &run.step, outcome, ask, now)?);
+        let routed = self.route(&events, key, &run.step, outcome, ask, now)?;
+        events.extend(routed);
         Ok(events)
     }
 
     /// Routes run `key` of `step` on `outcome`: takes the edge it matches and
     /// spawns the edge's step, or opens a `next` ask when no edge matches or
-    /// the edge's step has had all its runs (D22, D36).
+    /// the edge's step has had all its runs (D22, D36). `decided` are this
+    /// command's events so far.
     fn route(
         &self,
-        sweep: &OpenSweep,
+        decided: &[PatchEvent],
         key: &RunKey,
         step: &StepId,
         outcome: &Outcome,
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        let sweep = self.sweep()?;
         let Some((edge, next)) = sweep.workflow.outgoing_edge(step, outcome) else {
-            let text =
-                format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
-            let why = Why::Ended(outcome.clone());
-            return Ok(vec![next_ask(ask, key, why, text, now)]);
+            let ended = NextAsk {
+                ask,
+                key: key.clone(),
+                why: Why::Ended(outcome.clone()),
+                text: format!(
+                    "run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it"
+                ),
+                note_from: key.clone(),
+            };
+            return Ok(vec![self.next_ask(decided, ended, now)]);
         };
         let taken = PatchEvent::EdgeTaken {
             from: key.clone(),
@@ -970,10 +1027,19 @@ impl PatchState {
         };
         // The edge is recorded even when the cap stops its step, so the
         // answer knows which step was blocked.
-        let then = if sweep.at_cap(&next.to) {
+        let then = if let Some(latest) = sweep.latest_at_cap(&next.to) {
             let cap = sweep.workflow.max_runs(&next.to);
-            let text = format!("`{}` has had all {cap} of its runs", next.to);
-            next_ask(ask, key, Why::Cap, text, now)
+            let capped = NextAsk {
+                ask,
+                key: key.clone(),
+                why: Why::Cap,
+                text: format!("`{}` has had all {cap} of its runs", next.to),
+                // Retry runs the capped step once more, carrying on its latest run.
+                note_from: RunKey::graph(sweep.number, next.to.clone(), latest),
+            };
+            let mut decided = decided.to_vec();
+            decided.push(taken.clone());
+            self.next_ask(&decided, capped, now)
         } else {
             self.spawn(sweep, &next.to, now)?
         };
@@ -1097,7 +1163,7 @@ impl PatchState {
 
     /// Run `key` waits for its next terminal, and the stop's `next` ask
     /// closes once no run is stopped. Closing is derived, so a replay closes
-    /// the same ask; #141 records it as an answer.
+    /// the same ask; #162 records it as an answer.
     fn resumed(&mut self, key: &RunKey, prompt: &Option<String>) {
         if let Some(run) = self.runs.get_mut(key) {
             run.leave_terminal();
@@ -1178,12 +1244,24 @@ impl Run {
 }
 
 impl OpenSweep {
-    /// True when `step` has had as many runs in this sweep as its cap allows.
-    fn at_cap(&self, step: &StepId) -> bool {
+    /// `step`'s latest run, when it has had as many runs in this sweep as
+    /// its cap allows.
+    fn latest_at_cap(&self, step: &StepId) -> Option<RunNumber> {
         self.runs_per_step
             .get(step)
-            .is_some_and(|latest| latest.get() >= self.workflow.max_runs(step))
+            .copied()
+            .filter(|latest| latest.get() >= self.workflow.max_runs(step))
     }
+}
+
+/// A `next` ask about to open: what it is about and what it says.
+struct NextAsk {
+    ask: AskId,
+    key: RunKey,
+    why: Why,
+    text: String,
+    /// The run whose handoff a suggested Retry's note is taken from.
+    note_from: RunKey,
 }
 
 /// Opens a patch and starts its first sweep, pinning the workflow.
@@ -1219,22 +1297,6 @@ fn open(
             at: now,
         },
     ])
-}
-
-/// A `next` ask about run `key` (D38). Its options and suggestion come with
-/// the answers (#141).
-fn next_ask(ask: AskId, key: &RunKey, why: Why, text: String, now: Timestamp) -> PatchEvent {
-    PatchEvent::AskOpened {
-        ask,
-        kind: AskKind::Next,
-        key: Some(key.clone()),
-        why: Some(why),
-        options: vec![],
-        suggested: None,
-        prefill: None,
-        text,
-        at: now,
-    }
 }
 
 /// `step` in `workflow`.
