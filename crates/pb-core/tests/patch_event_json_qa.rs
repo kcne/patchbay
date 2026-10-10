@@ -623,3 +623,115 @@ proptest! {
         }
     }
 }
+
+// qa (#141): a `next` ask's options, suggestion and prefill as stored JSON.
+
+fn ask_with_prefill(prefill: Value) -> Value {
+    let mut json = ask_opened(Some(Why::Cap)).to_json();
+    let fields = object(&mut json);
+    fields.insert(
+        "options".to_string(),
+        json!([{"kind": "retry"}, {"kind": "close"}]),
+    );
+    fields.insert("suggested".to_string(), json!({"kind": "retry"}));
+    fields.insert("prefill".to_string(), prefill);
+    json
+}
+
+#[test]
+fn qa_every_prefill_shape_reads_and_writes_back_the_same() {
+    for prefill in [
+        json!({"kind": "prompt", "text": "go on"}),
+        json!({"kind": "note", "from": "known-gaps", "key": "s1/impl#2"}),
+        json!({"kind": "note", "from": "review-comments", "key": "s1/impl#2"}),
+        json!({"kind": "instruct", "input": null}),
+        json!({"kind": "instruct", "input": "Make `cargo test` pass"}),
+        json!({"kind": "close", "resolution": "done", "cleanup": "keep"}),
+        json!({"kind": "close", "resolution": "dropped", "cleanup": "delete"}),
+    ] {
+        let json = ask_with_prefill(prefill.clone());
+
+        let event = ok(PatchEvent::from_json(json.clone()));
+
+        assert_eq!(event.to_json(), json, "{prefill}");
+        assert_eq!(through_a_line(&event), event);
+    }
+}
+
+#[test]
+fn qa_prefill_with_an_unknown_or_missing_part_is_malformed() {
+    for prefill in [
+        json!({"kind": "rerun"}),
+        json!({"kind": "prompt"}),
+        json!({"kind": "prompt", "text": "go on", "extra": 1}),
+        json!({"kind": "note", "from": "summary", "key": "s1/impl#2"}),
+        json!({"kind": "note", "from": "known-gaps"}),
+        json!({"kind": "note", "from": "known-gaps", "key": "s1/Impl#2"}),
+        json!({"kind": "instruct"}),
+        json!({"kind": "close", "resolution": "merged", "cleanup": "keep"}),
+        json!({"kind": "close", "resolution": "done", "cleanup": "archive"}),
+        json!({"kind": "close", "resolution": "done"}),
+        json!("close"),
+    ] {
+        let message = malformed_message(read_error(ask_with_prefill(prefill.clone())));
+
+        assert!(message.starts_with("`prefill"), "{prefill}: {message}");
+    }
+}
+
+#[test]
+fn qa_ask_without_a_prefill_field_is_malformed() {
+    // `prefill` is always written, `null` when there is none.
+    let mut json = ask_opened(None).to_json();
+    object(&mut json).remove("prefill");
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("prefill"), "{message}");
+}
+
+#[test]
+fn qa_answer_option_with_extra_fields_is_malformed() {
+    let mut json = ask_opened(None).to_json();
+    object(&mut json).insert(
+        "options".to_string(),
+        json!([{"kind": "resume", "prompt": "go"}]),
+    );
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.starts_with("`options"), "{message}");
+}
+
+#[test]
+fn qa_new_whys_read_back_and_reject_unknown_parts() {
+    for why in [
+        json!({"kind": "changes"}),
+        json!({"kind": "handed-off"}),
+        json!({"kind": "failed", "want": "workdir"}),
+        json!({"kind": "failed", "want": "run"}),
+        json!({"kind": "failed", "want": "stop"}),
+        json!({"kind": "failed", "want": "ask"}),
+    ] {
+        let mut json = ask_opened(None).to_json();
+        object(&mut json).insert("why".to_string(), why.clone());
+
+        let event = ok(PatchEvent::from_json(json.clone()));
+
+        assert_eq!(event.to_json(), json, "{why}");
+    }
+    for why in [
+        json!({"kind": "failed", "want": "deliver"}),
+        json!({"kind": "failed"}),
+        json!({"kind": "failed", "want": "run", "error": "boom"}),
+        json!({"kind": "changes", "rounds": 3}),
+        json!({"kind": "handed_off"}),
+    ] {
+        let mut json = ask_opened(None).to_json();
+        object(&mut json).insert("why".to_string(), why.clone());
+
+        let message = malformed_message(read_error(json));
+
+        assert!(message.starts_with("`why"), "{why}: {message}");
+    }
+}
