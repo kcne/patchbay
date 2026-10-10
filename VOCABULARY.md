@@ -141,7 +141,7 @@ The five answers to a decision point. **Resume** continues the same run in a new
 Code: `Answer::{Resume, Retry, SetOutcome, FollowUp, Close}`; `Resume` is also how a run's next terminal continues it, the `resume` field of a run want. _Avoid:_ instruct and sweep as answers, continue, cancel, remove.
 
 **Prefill**
-What a decision point's suggested answer comes filled in with: Resume's prompt, Retry's note, Follow up's `instruct` input, or Close's resolution and cleanup. A Retry note is a reference to a run's handoff (its Known gaps, or its review's comments), never a copy of its text.
+What a decision point's suggested answer comes filled in with: Resume's prompt, Retry's note, Follow up's `instruct` input, or Close's resolution and cleanup. A Retry note is a reference to a run's handoff (its Known gaps) or its review (the comments), never a copy of its text; a shell run has neither, so its Retry comes without one.
 Code: `Prefill`, `NoteSource`, the `prefill` of `AskOpened`. _Avoid:_ default, template, draft.
 
 **Instruct**
