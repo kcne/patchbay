@@ -329,7 +329,7 @@ pub enum Why {
     Exited,
     /// A review asked for changes once more than its rounds allow (#142).
     Changes,
-    /// A person stopped the run and had it hand off (#157).
+    /// The run handed off at a person's request (#157); #167 removes it.
     HandedOff,
     /// The daemon couldn't make a want of this kind true. Named by its kind,
     /// never by the error's text.
