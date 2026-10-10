@@ -1693,3 +1693,320 @@ fn next_ask_records_options_and_suggestion() {
         ),
     ]);
 }
+
+// qa (#141): a `next` ask's options and suggestion against real sequences.
+
+/// The `AskOpened` among `events`.
+fn opened_ask(events: &[PatchEvent]) -> (Vec<AnswerOption>, Option<AnswerOption>, Option<Prefill>) {
+    events
+        .iter()
+        .find_map(|event| match event {
+            PatchEvent::AskOpened {
+                options,
+                suggested,
+                prefill,
+                ..
+            } => Some((options.clone(), *suggested, prefill.clone())),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Decides `command` on `history`, checks the decided ask's options match
+/// what the folded state then offers, and returns the ask.
+fn decide_ask(
+    history: &[PatchEvent],
+    command: PatchCommand,
+) -> (Vec<AnswerOption>, Option<AnswerOption>, Option<Prefill>) {
+    let state = fold(history);
+    let events = Patch::decide(&state, &command).unwrap();
+    let after = events.iter().fold(state, Patch::evolve);
+    let ask = opened_ask(&events);
+    assert_eq!(
+        after.offered(ask_id()),
+        ask.0,
+        "stored vs offered: {events:?}"
+    );
+    assert!(ask.0.contains(&ask.1.unwrap()), "suggestion not offered");
+    ask
+}
+
+#[test]
+fn qa_person_stops_a_live_agent_with_a_session_suggests_resume() {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([
+        session_bound("impl", 1, session(1)),
+        stop_requested("impl", 1),
+    ]);
+
+    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
+
+    assert_eq!(
+        ask,
+        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
+    );
+}
+
+#[test]
+fn qa_lost_agent_with_a_session_offers_resume_and_suggests_retry() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+
+    let ask = decide_ask(&history, terminal_lost("impl", 1, terminal_id()));
+
+    assert_eq!(
+        ask,
+        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Retry), None)
+    );
+}
+
+#[test]
+fn qa_lost_agent_without_a_session_offers_no_resume() {
+    let history = start_live(AGENT, "impl");
+
+    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
+
+    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
+}
+
+#[test]
+fn qa_person_stops_a_live_shell_step_suggests_resume() {
+    let mut history = start_live(SHELL, "tc");
+    history.push(stop_requested("tc", 1));
+
+    let ask = decide_ask(&history, exited_without_outcome("tc", 1, terminal_id()));
+
+    assert_eq!(
+        ask,
+        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
+    );
+}
+
+#[test]
+fn qa_resumed_before_any_terminal_then_stopped_again_still_resumes() {
+    // Stopped while pending, resumed, stopped while pending again: the run
+    // still never had a terminal, so it lost nothing.
+    let mut history = with_workdir(AGENT);
+    history.extend([
+        spawned("impl", 1, 1, 1),
+        run_stopped("impl", 1, StopCause::Person, 4),
+        stopped_ask("impl", 1, StopCause::Person, 4),
+        resumed("impl", 1, None),
+    ]);
+
+    let ask = decide_ask(&history, stop());
+
+    assert_eq!(
+        ask,
+        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
+    );
+}
+
+#[test]
+fn qa_resumed_after_a_terminal_without_session_then_stopped_pending_offers_no_resume() {
+    // It had a terminal and bound no session: going pending again doesn't
+    // make it a run that never started.
+    let mut history = impl_stopped(None);
+    history.push(resumed("impl", 1, None));
+
+    let ask = decide_ask(&history, stop());
+
+    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
+}
+
+#[test]
+fn qa_unrouted_success_on_a_shell_step_suggests_close_done_keep() {
+    let history = start_live(SHELL, "tc");
+
+    let ask = decide_ask(&history, terminal_exited("tc", 1, Outcome::Success));
+
+    assert_eq!(
+        ask,
+        (
+            NO_RESUME.to_vec(),
+            Some(AnswerOption::Close),
+            close_done_keep().prefill
+        )
+    );
+}
+
+#[test]
+fn qa_unrouted_fail_on_an_agent_step_notes_its_own_known_gaps() {
+    let history = start_live(AGENT, "impl");
+
+    let ask = decide_ask(&history, terminal_exited("impl", 1, Outcome::Fail));
+
+    let expected = retry_with_known_gaps("impl", 1);
+    assert_eq!(
+        ask,
+        (NO_RESUME.to_vec(), Some(expected.option), expected.prefill)
+    );
+}
+
+const SELF_LOOP: &str = r#"
+name = "self-loop"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+max_runs = 2
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "impl"
+to = "impl"
+on = "fail"
+
+[[edge]]
+from = "impl"
+to = "done"
+"#;
+
+#[test]
+fn qa_self_loop_cap_notes_the_capped_runs_known_gaps() {
+    let mut history = start_live(SELF_LOOP, "impl");
+    history.extend([
+        done("impl", 1, Outcome::Fail),
+        taken("impl", 1, 0, Outcome::Fail),
+        spawned("impl", 2, 2, 3),
+        live("impl", 2),
+    ]);
+
+    let ask = decide_ask(&history, terminal_exited("impl", 2, Outcome::Fail));
+
+    let expected = retry_with_known_gaps("impl", 2);
+    assert_eq!(
+        ask,
+        (NO_RESUME.to_vec(), Some(expected.option), expected.prefill)
+    );
+}
+
+#[test]
+fn qa_replay_of_a_decided_ask_offers_what_it_stored() {
+    // Fold the full decided log from scratch; the replayed state offers
+    // exactly the stored options.
+    let mut history = start_live(AGENT, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+    let events = Patch::decide(&fold(&history), &terminal_lost("impl", 1, terminal_id())).unwrap();
+    history.extend(events.clone());
+
+    let replayed = fold(&history);
+
+    assert_eq!(replayed.offered(ask_id()), opened_ask(&events).0);
+}
+
+proptest! {
+    /// Any walk of starts, exits, losses, stops and resumes: every `next`
+    /// ask decided offers, once folded, exactly what it stored, and
+    /// suggests one of them.
+    #[test]
+    fn qa_every_decided_ask_offers_what_it_stored(
+        workflow in generated_workflow(),
+        picks in prop::collection::vec(any::<u8>(), 1..60),
+    ) {
+        let kind_of = |key: &RunKey| {
+            let step = &key.path[0].step;
+            workflow.workflow().step(step).unwrap().kind()
+        };
+        let mut state = Patch::initial();
+        let mut command = PatchCommand::Open {
+            patch: patch_id(),
+            workflow: workflow.clone(),
+            brief: Brief::new("brief"),
+            workdir: WorkdirSpec::Worktree,
+            branch: branch(),
+            autonomy: Autonomy::Auto,
+            now: at(0),
+        };
+        let mut live: BTreeMap<RunKey, TerminalId> = BTreeMap::new();
+        for (i, pick) in picks.iter().enumerate() {
+            let Ok(events) = Patch::decide(&state, &command) else { break };
+            for event in &events {
+                state = Patch::evolve(state, event);
+            }
+            for event in &events {
+                match event {
+                    PatchEvent::AskOpened { ask, options, suggested, .. } => {
+                        prop_assert_eq!(&state.offered(*ask), options, "{:?}", events);
+                        prop_assert!(options.contains(&suggested.unwrap()), "{:?}", events);
+                    }
+                    PatchEvent::RunStopped { key, .. } | PatchEvent::RunDone { key, .. } => {
+                        live.remove(key);
+                    }
+                    _ => {}
+                }
+            }
+            let id = u128::try_from(i).unwrap() + 100;
+            let ask = AskId::from_uuid(Uuid::from_u128(id));
+            let wants = Patch::wants(&state);
+            let run = wants.iter().find_map(|want| match want {
+                PatchWant::Run { key, .. } => Some(key.clone()),
+                _ => None,
+            });
+            let stopping = wants.iter().find_map(|want| match want {
+                PatchWant::Stop { key, terminal } => Some((key.clone(), *terminal)),
+                _ => None,
+            });
+            command = match (wants.first(), run, stopping) {
+                (Some(PatchWant::Workdir), _, _) => workdir_ready(),
+                (_, _, Some((key, terminal))) => PatchCommand::TerminalExited {
+                    outcome: None,
+                    key,
+                    terminal,
+                    restore_point: None,
+                    ask,
+                    now: at(5),
+                },
+                (_, Some(key), _) if pick % 6 == 5 => {
+                    let _ = key;
+                    PatchCommand::Stop { by: By::Person, ask, now: at(4) }
+                }
+                (_, Some(key), _) => match live.get(&key) {
+                    Some(terminal) if pick % 6 == 4 => PatchCommand::TerminalLost {
+                        key,
+                        terminal: *terminal,
+                        restore_point: None,
+                        ask,
+                        now: at(5),
+                    },
+                    Some(_) if pick % 6 == 3 && kind_of(&key) == StepKind::Agent => {
+                        PatchCommand::SessionStarted {
+                            key,
+                            session: session(u32::try_from(i).unwrap()),
+                            harness: HarnessId::ClaudeCode,
+                            version: "2.1.0".to_string(),
+                            cwd: path(),
+                            now: at(2),
+                        }
+                    }
+                    Some(terminal) => PatchCommand::TerminalExited {
+                        outcome: Some(outcome_for(kind_of(&key), *pick)),
+                        key,
+                        terminal: *terminal,
+                        restore_point: None,
+                        ask,
+                        now: at(3),
+                    },
+                    None => {
+                        let terminal = TerminalId::from_uuid(Uuid::from_u128(id + 10_000));
+                        live.insert(key.clone(), terminal);
+                        PatchCommand::TerminalStarted {
+                            key,
+                            terminal,
+                            restore_point: None,
+                            now: at(2),
+                        }
+                    }
+                },
+                // Only asks are left: resume a stopped run, if any.
+                _ => resume(None, None),
+            };
+        }
+    }
+}
