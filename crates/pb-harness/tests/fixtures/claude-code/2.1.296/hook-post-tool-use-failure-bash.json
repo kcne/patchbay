@@ -1,0 +1,21 @@
+{
+  "session_id": "99999999-9999-4999-8999-999999999999",
+  "transcript_path": "/home/user/.claude/projects/-work-repo/99999999-9999-4999-8999-999999999999.jsonl",
+  "cwd": "/work/repo",
+  "scratchpad_dir": "/tmp/claude/-work-repo/99999999-9999-4999-8999-999999999999/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000100",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "rm missing-file.txt",
+    "description": "Remove missing-file.txt (expected to fail)"
+  },
+  "tool_use_id": "toolu_01FixtureToolUse00000100",
+  "error": "Exit code 1\nrm: missing-file.txt: No such file or directory",
+  "is_interrupt": false,
+  "duration_ms": 705
+}
