@@ -839,10 +839,13 @@ impl PatchState {
         };
         // The edge is recorded even when the cap stops its step, so the
         // answer knows which step was blocked.
-        let then = if sweep.latest_at_cap(&next.to).is_some() {
+        let then = if let Some(latest) = sweep.latest_at_cap(&next.to) {
             let cap = sweep.workflow.max_runs(&next.to);
             let text = format!("`{}` has had all {cap} of its runs", next.to);
-            next_ask(ask, key.clone(), Why::Cap, text, now)
+            // The ask acts on the capped step: Continue or Rerun gives it one
+            // more run.
+            let capped = RunKey::graph(sweep.number, next.to.clone(), latest);
+            next_ask(ask, capped, Why::Cap, text, now)
         } else {
             self.spawn(sweep, &next.to, now)?
         };
