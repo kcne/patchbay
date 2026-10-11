@@ -1729,6 +1729,7 @@ proptest! {
 }
 
 /// impl ⇄ review: review sends impl back on `fail`; both may run twice.
+/// On success review goes on to `done`.
 const IMPL_REVIEW: &str = r#"
 name = "impl-review"
 start = "impl"
@@ -1749,10 +1750,19 @@ max_runs = 2
 from = "impl"
 to = "review"
 
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
 [[edge]]
 from = "review"
 to = "impl"
 on = "fail"
+
+[[edge]]
+from = "review"
+to = "done"
 "#;
 
 #[test]

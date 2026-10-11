@@ -57,16 +57,155 @@ impl PatchState {
     /// ask's action follows.
     pub(super) fn answer(
         &self,
-        _ask: AskId,
-        _reply: Reply,
-        _now: Timestamp,
+        ask: AskId,
+        reply: Reply,
+        now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!("answer an ask (#167)")
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        let open = self
+            .asks
+            .iter()
+            .find(|open| open.ask == ask)
+            .ok_or(PatchError::AskNotOpen(ask))?;
+        let said_nothing = reply.choice.is_none() && reply.text.is_none();
+        if open.kind != AskKind::Next {
+            if reply.action.is_some() || said_nothing {
+                return Err(PatchError::AnswerDoesntFit(ask));
+            }
+            return Ok(vec![answered(ask, reply, now)]);
+        }
+        // Text alone continues.
+        let action = match &reply.action {
+            Some(action) => action.clone(),
+            None if reply.text.is_some() => Action::Continue,
+            None => return Err(PatchError::AnswerDoesntFit(ask)),
+        };
+        let mut then = Vec::new();
+        match &action {
+            Action::Continue => {
+                let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
+                then.push(self.continue_run(key, ask, &reply, now)?);
+            }
+            Action::Rerun { from_start } => {
+                let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
+                let run = self.run(key)?;
+                if *from_start {
+                    self.restore_point(&run.step)?;
+                }
+                then.extend(left_behind(key, run, now)?);
+                then.push(self.spawn_answered(&run.step, ask, &reply, Fresh::noting(&reply), now)?);
+            }
+            Action::GoToStep { step } => {
+                if let Some(key) = &open.run {
+                    then.extend(left_behind(key, self.run(key)?, now)?);
+                }
+                then.push(self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?);
+            }
+            Action::FollowUp | Action::Close => {
+                return Err(PatchError::ActionNotSupported(action));
+            }
+        }
+        let mut events = vec![answered(ask, reply, now)];
+        events.extend(then);
+        Ok(events)
     }
 
-    /// Folds `Answered`.
-    pub(super) fn answered(&mut self, _ask: AskId, _text: &Option<String>, _action: &Option<Action>) {
-        todo!("fold an answer (#167)")
+    /// Continue (D37): an exited run waits for its next terminal, on its
+    /// bound session with the text as its next message, or as its shell
+    /// command run again. A done run never runs again, so its step gets a
+    /// new run: an agent's forks its session, a shell step's starts fresh.
+    fn continue_run(
+        &self,
+        key: &RunKey,
+        ask: AskId,
+        reply: &Reply,
+        now: Timestamp,
+    ) -> Result<PatchEvent, PatchError> {
+        let run = self.run(key)?;
+        let shell = self.is_shell(run);
+        if shell && reply.text.is_some() {
+            return Err(PatchError::TextOnShellStep(key.clone()));
+        }
+        let session = match (shell, &run.session) {
+            (true, _) => None,
+            (false, Some(session)) => Some(session.clone()),
+            (false, None) => return Err(PatchError::NoSessionToContinue(key.clone())),
+        };
+        match run.state {
+            RunState::Exited => Ok(PatchEvent::RunContinued {
+                key: key.clone(),
+                text: reply.text.clone(),
+                by: reply.by,
+                at: now,
+            }),
+            RunState::Done => {
+                let fresh = Fresh {
+                    note: None,
+                    session,
+                };
+                self.spawn_answered(&run.step, ask, reply, fresh, now)
+            }
+            RunState::Pending { .. } | RunState::Live { .. } => {
+                Err(PatchError::RunNotExited(key.clone()))
+            }
+        }
+    }
+
+    /// The next run of `step`, spawned by the answer to `ask`. Past the
+    /// step's cap only a person spawns it (D22).
+    fn spawn_answered(
+        &self,
+        step: &StepId,
+        ask: AskId,
+        reply: &Reply,
+        fresh: Fresh,
+        now: Timestamp,
+    ) -> Result<PatchEvent, PatchError> {
+        let sweep = self.sweep()?;
+        let past_cap = sweep.next_run(step).get() > sweep.workflow.max_runs(step);
+        if past_cap && reply.by != By::Person {
+            return Err(PatchError::CapNeedsPerson(step.clone()));
+        }
+        self.spawn_run(sweep, step, SpawnedBy::Answer { ask }, fresh, now)
+    }
+
+    /// Where `step`'s latest run started, for a Rerun from start.
+    fn restore_point(&self, step: &StepId) -> Result<CommitSha, PatchError> {
+        let sweep = self.sweep()?;
+        let latest = sweep
+            .runs_per_step
+            .get(step)
+            .copied()
+            .ok_or_else(|| PatchError::UnknownStep(step.clone()))?;
+        let key = RunKey::graph(sweep.number, step.clone(), latest);
+        self.runs
+            .get(&key)
+            .and_then(|run| run.started_at.clone())
+            .ok_or(PatchError::NoRestorePoint(key))
+    }
+
+    /// Folds `Answered`: the ask closes, and what the action spawns next
+    /// takes the text and, for a Rerun from start, the restore point.
+    pub(super) fn answered(&mut self, ask: AskId, text: &Option<String>, action: &Option<Action>) {
+        let run = self
+            .asks
+            .iter()
+            .find(|open| open.ask == ask)
+            .and_then(|open| open.run.clone());
+        let restore_to = match (action, run) {
+            (Some(Action::Rerun { from_start: true }), Some(key)) => self
+                .runs
+                .get(&key)
+                .and_then(|run| self.restore_point(&run.step).ok()),
+            _ => None,
+        };
+        self.asks.retain(|open| open.ask != ask);
+        self.answering = Some(Answering {
+            text: text.clone(),
+            restore_to,
+        });
     }
 }
 
