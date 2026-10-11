@@ -209,7 +209,9 @@ fn next_ask_events() -> Vec<PatchEvent> {
         asked(Why::Exited),
         asked(Why::Cap),
         asked(Why::Ended(Outcome::Fail)),
-        asked(Why::Limit { resets_at: at(3600) }),
+        asked(Why::Limit {
+            resets_at: at(3600),
+        }),
         asked(Why::NoReport),
         asked(Why::Failed(WantKind::Workdir)),
         asked(Why::Failed(WantKind::Run)),

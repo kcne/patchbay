@@ -95,7 +95,13 @@ impl PatchState {
                     self.restore_point(&run.step)?;
                 }
                 then.extend(left_behind(key, run, now)?);
-                then.push(self.spawn_answered(&run.step, ask, &reply, Fresh::noting(&reply), now)?);
+                then.push(self.spawn_answered(
+                    &run.step,
+                    ask,
+                    &reply,
+                    Fresh::noting(&reply),
+                    now,
+                )?);
             }
             Action::GoToStep { step } => {
                 if let Some(key) = &open.run {

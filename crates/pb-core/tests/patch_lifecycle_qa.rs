@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HarnessId, Outcome, Patch,
-    PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, Resume,
-    RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber, TerminalId, ValidWorkflow, Via,
-    Why, WorkdirSpec, Workflow, WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HarnessId,
+    Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus,
+    PatchWant, Resume, RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber, TerminalId,
+    ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -322,7 +322,10 @@ fn qa_a_shell_step_exits_and_continues_again_and_again_as_one_run() {
         .into_iter()
         .filter(|(_, why)| *why == Some(Why::Exited))
         .collect();
-    assert_eq!(exited_asks, vec![(Some(key("tc", 1)), Some(Why::Exited)); 4]);
+    assert_eq!(
+        exited_asks,
+        vec![(Some(key("tc", 1)), Some(Why::Exited)); 4]
+    );
 }
 
 #[test]

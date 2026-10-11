@@ -1066,7 +1066,10 @@ fn interrupt_on_a_run_that_isnt_live_is_rejected() {
 #[test]
 fn exited_run_wants_no_terminal_until_continued() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.extend([answered(None, Some(Action::Continue)), continued("impl", 1, None)]);
+    continued_run.extend([
+        answered(None, Some(Action::Continue)),
+        continued("impl", 1, None),
+    ]);
 
     given::<Patch>(impl_exited(Some(session(1)))).then_wants([PatchWant::Ask { ask: ask_id() }]);
     given::<Patch>(continued_run).then_wants([resume_want("impl", 1, Some(session(1)), None)]);
@@ -1074,7 +1077,8 @@ fn exited_run_wants_no_terminal_until_continued() {
 
 #[test]
 fn continue_on_an_agent_run_without_a_session_is_rejected() {
-    let when = given::<Patch>(impl_exited(None)).when(answer(Some("Go on"), Some(Action::Continue)));
+    let when =
+        given::<Patch>(impl_exited(None)).when(answer(Some("Go on"), Some(Action::Continue)));
 
     when.then_err(PatchError::NoSessionToContinue(key("impl", 1)));
 }
@@ -1121,7 +1125,10 @@ fn continue_with_text_on_a_shell_step_is_rejected() {
         .then_err(PatchError::TextOnShellStep(key("tc", 1)));
     given::<Patch>(tc_exited())
         .when(answer(None, Some(Action::Continue)))
-        .then([answered(None, Some(Action::Continue)), continued("tc", 1, None)])
+        .then([
+            answered(None, Some(Action::Continue)),
+            continued("tc", 1, None),
+        ])
         .then_wants([run_want("tc", 1)]);
 }
 
@@ -1266,7 +1273,10 @@ fn start_from_left_terminal_changes_nothing() {
 #[test]
 fn continued_run_goes_live_in_its_next_terminal() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.extend([answered(None, Some(Action::Continue)), continued("impl", 1, None)]);
+    continued_run.extend([
+        answered(None, Some(Action::Continue)),
+        continued("impl", 1, None),
+    ]);
 
     let when = given::<Patch>(continued_run).when(terminal_started("impl", 1, other_terminal_id()));
 
@@ -1324,7 +1334,10 @@ fn latest_session_binding_wins() {
         .then([session_bound("impl", 1, session(2))]);
     given::<Patch>(exited)
         .when(answer(None, Some(Action::Continue)))
-        .then([answered(None, Some(Action::Continue)), continued("impl", 1, None)])
+        .then([
+            answered(None, Some(Action::Continue)),
+            continued("impl", 1, None),
+        ])
         .then_wants([resume_want("impl", 1, Some(session(2)), None)]);
 }
 
