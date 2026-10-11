@@ -447,7 +447,7 @@ pub enum PatchError {
     #[error("run `{0}` started with no restore point")]
     NoRestorePoint(RunKey),
     /// Follow up and Close come with #163.
-    #[error("{0:?} isn't supported yet")]
+    #[error("{} isn't supported yet", .0.name())]
     ActionNotSupported(Action),
 }
 
@@ -613,9 +613,13 @@ impl PatchState {
 
     /// The run carries out a shell step.
     fn is_shell(&self, run: &Run) -> bool {
+        self.is_shell_step(&run.step)
+    }
+
+    fn is_shell_step(&self, step: &StepId) -> bool {
         self.sweep
             .as_ref()
-            .and_then(|sweep| sweep.workflow.workflow().step(&run.step))
+            .and_then(|sweep| sweep.workflow.workflow().step(step))
             .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 

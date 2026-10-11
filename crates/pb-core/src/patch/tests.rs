@@ -1866,6 +1866,59 @@ fn follow_up_and_close_are_rejected_until_163() {
 }
 
 #[test]
+fn follow_up_and_close_name_themselves_in_their_error() {
+    assert_eq!(
+        PatchError::ActionNotSupported(Action::FollowUp).to_string(),
+        "Follow up isn't supported yet"
+    );
+    assert_eq!(
+        PatchError::ActionNotSupported(Action::Close).to_string(),
+        "Close isn't supported yet"
+    );
+}
+
+#[test]
+fn continue_on_a_fork_that_exited_before_its_session_bound_forks_again() {
+    // impl#2 forked session 1 and its terminal ended before SessionStart.
+    let mut fork_exited = impl_ended();
+    fork_exited.extend([
+        answered(Some("Add tests"), Some(Action::Continue)),
+        answer_spawned("impl", 2, 2, None, Some(session(1))),
+        live("impl", 2),
+        run_exited("impl", 2),
+        exited_ask("impl", 2),
+    ]);
+
+    let when = given::<Patch>(fork_exited).when(answer(Some("Go on"), Some(Action::Continue)));
+
+    when.then([
+        answered(Some("Go on"), Some(Action::Continue)),
+        continued("impl", 2, Some("Go on")),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key("impl", 2),
+        resume: Some(Resume::Fork(session(1))),
+        message: Some("Go on".to_string()),
+    }]);
+}
+
+#[test]
+fn rerun_or_go_to_with_text_into_a_shell_step_is_rejected() {
+    for action in [rerun(), go_to("tc")] {
+        given::<Patch>(tc_exited())
+            .when(answer(Some("Faster"), action.clone()))
+            .then_err(PatchError::TextOnShellStep(key("tc", 2)));
+        given::<Patch>(tc_exited())
+            .when(answer(None, action.clone()))
+            .then([
+                answered(None, action),
+                left_done("tc", 1),
+                answer_spawned("tc", 2, 2, None, None),
+            ]);
+    }
+}
+
+#[test]
 fn an_answer_with_nothing_in_it_is_rejected() {
     let when = given::<Patch>(plan_failed()).when(answer(None, None));
 

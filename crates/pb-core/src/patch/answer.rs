@@ -24,6 +24,19 @@ pub enum Action {
     Close,
 }
 
+impl Action {
+    /// The action's name, as VOCABULARY spells it.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Continue => "Continue",
+            Self::Rerun { .. } => "Rerun",
+            Self::GoToStep { .. } => "Go to step",
+            Self::FollowUp => "Follow up",
+            Self::Close => "Close",
+        }
+    }
+}
+
 /// The client an answer came through.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +147,9 @@ impl PatchState {
         if shell && reply.text.is_some() {
             return Err(PatchError::TextOnShellStep(key.clone()));
         }
-        let session = match (shell, &run.session) {
+        // A fork that exited before its own session bound still has the
+        // session it forked.
+        let session = match (shell, run.session.as_ref().or(run.fork.as_ref())) {
             (true, _) => None,
             (false, Some(session)) => Some(session.clone()),
             (false, None) => return Err(PatchError::NoSessionToContinue(key.clone())),
@@ -160,7 +175,8 @@ impl PatchState {
     }
 
     /// The next run of `step`, spawned by the answer to `ask`. Past the
-    /// step's cap only a person spawns it (D22).
+    /// step's cap only a person spawns it (D22). A shell step has no use
+    /// for a note.
     fn spawn_answered(
         &self,
         step: &StepId,
@@ -170,6 +186,10 @@ impl PatchState {
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
         let sweep = self.sweep()?;
+        if fresh.note.is_some() && self.is_shell_step(step) {
+            let key = RunKey::graph(sweep.number, step.clone(), sweep.next_run(step));
+            return Err(PatchError::TextOnShellStep(key));
+        }
         let past_cap = sweep.next_run(step).get() > sweep.workflow.max_runs(step);
         if past_cap && reply.by != By::Person {
             return Err(PatchError::CapNeedsPerson(step.clone()));
