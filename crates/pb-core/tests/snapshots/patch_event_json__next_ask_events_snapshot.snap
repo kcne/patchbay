@@ -6,32 +6,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "kind": "prompt",
-      "text": "Report your outcome"
-    },
-    "suggested": {
-      "kind": "resume"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -42,70 +19,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "from": "review-comments",
-      "key": "s1/impl#2",
-      "kind": "note"
-    },
-    "suggested": {
-      "kind": "retry"
-    },
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
-    "why": {
-      "kind": "changes"
-    }
-  },
-  {
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
-    "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "from": "known-gaps",
-      "key": "s1/impl#1",
-      "kind": "note"
-    },
-    "suggested": {
-      "kind": "retry"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -116,68 +32,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "input": null,
-      "kind": "instruct"
-    },
-    "suggested": {
-      "kind": "follow-up"
-    },
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
-    "why": {
-      "kind": "handed-off"
-    }
-  },
-  {
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
-    "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "input": "Make `cargo test` pass",
-      "kind": "instruct"
-    },
-    "suggested": {
-      "kind": "follow-up"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -189,71 +46,36 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "cleanup": "keep",
-      "kind": "close",
-      "resolution": "done"
-    },
-    "suggested": {
-      "kind": "close"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
     "why": {
-      "kind": "ended",
-      "outcome": "success"
+      "kind": "limit",
+      "resets_at": "2027-01-15T09:00:00Z"
     }
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": {
-      "cleanup": "delete",
-      "kind": "close",
-      "resolution": "dropped"
-    },
-    "suggested": {
-      "kind": "set-outcome"
-    },
+    "run": "s1/impl#2",
+    "text": "what next?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "no-report"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:13Z",
+    "choices": [],
+    "kind": "next",
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -265,29 +87,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": null,
-    "suggested": {
-      "kind": "retry"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -299,29 +101,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:13Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [
-      {
-        "kind": "resume"
-      },
-      {
-        "kind": "retry"
-      },
-      {
-        "kind": "set-outcome"
-      },
-      {
-        "kind": "follow-up"
-      },
-      {
-        "kind": "close"
-      }
-    ],
-    "prefill": null,
-    "suggested": {
-      "kind": "retry"
-    },
+    "run": "s1/impl#2",
     "text": "what next?",
     "type": "AskOpened",
     "v": 1,
@@ -329,5 +111,166 @@ expression: log
       "kind": "failed",
       "want": "ask"
     }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000106",
+    "at": "2027-01-15T08:00:13Z",
+    "choices": [
+      "Postgres",
+      "SQLite"
+    ],
+    "kind": "question",
+    "run": "s1/impl#2",
+    "text": "Which database?",
+    "type": "AskOpened",
+    "v": 1,
+    "why": null
+  },
+  {
+    "action": null,
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "app"
+  },
+  {
+    "action": {
+      "kind": "continue"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "cli"
+  },
+  {
+    "action": {
+      "from_start": false,
+      "kind": "rerun"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "mcp"
+  },
+  {
+    "action": {
+      "from_start": true,
+      "kind": "rerun"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "terminal"
+  },
+  {
+    "action": {
+      "kind": "go-to-step",
+      "step": "plan"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "app"
+  },
+  {
+    "action": {
+      "kind": "follow-up"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "app"
+  },
+  {
+    "action": {
+      "kind": "close"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "app"
+  },
+  {
+    "action": null,
+    "ask": "00000000-0000-0000-0000-000000000106",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "choice": "SQLite",
+    "text": null,
+    "type": "Answered",
+    "v": 1,
+    "via": "mcp"
+  },
+  {
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "ask": "00000000-0000-0000-0000-000000000105",
+      "kind": "answer"
+    },
+    "key": "s1/impl#3",
+    "note": "Smaller steps",
+    "parent": null,
+    "seq": 4,
+    "session": null,
+    "type": "RunSpawned",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "ask": "00000000-0000-0000-0000-000000000105",
+      "kind": "answer"
+    },
+    "key": "s1/impl#3",
+    "note": null,
+    "parent": null,
+    "seq": 4,
+    "session": "5f1c2a9e-session",
+    "type": "RunSpawned",
+    "v": 1
   }
 ]

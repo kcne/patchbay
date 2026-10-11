@@ -150,8 +150,10 @@ expression: log
       "kind": "graph"
     },
     "key": "s1/impl#2",
+    "note": null,
     "parent": null,
     "seq": 1,
+    "session": null,
     "type": "RunSpawned",
     "v": 1
   },
@@ -161,8 +163,10 @@ expression: log
       "kind": "graph"
     },
     "key": "s1/research#1/reader.2#1",
+    "note": null,
     "parent": "s1/research#1",
     "seq": 2,
+    "session": null,
     "type": "RunSpawned",
     "v": 1
   },
@@ -209,11 +213,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000101",
     "at": "2027-01-15T08:00:06Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [],
-    "prefill": null,
-    "suggested": null,
+    "run": "s1/impl#2",
     "text": "run `s1/impl#2` ended with `fail`",
     "type": "AskOpened",
     "v": 1,
@@ -225,11 +227,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000102",
     "at": "2027-01-15T08:00:07Z",
-    "key": "s1/tc#3",
+    "choices": [],
     "kind": "next",
-    "options": [],
-    "prefill": null,
-    "suggested": null,
+    "run": "s1/impl#4",
     "text": "`impl` has had all 4 of its runs",
     "type": "AskOpened",
     "v": 1,
@@ -240,11 +240,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000103",
     "at": "2027-01-15T08:00:08Z",
-    "key": null,
+    "choices": [],
     "kind": "review",
-    "options": [],
-    "prefill": null,
-    "suggested": null,
+    "run": null,
     "text": "Review the diff",
     "type": "AskOpened",
     "v": 1,

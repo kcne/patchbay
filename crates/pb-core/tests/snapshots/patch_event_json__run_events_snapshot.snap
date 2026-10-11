@@ -48,11 +48,9 @@ expression: log
   {
     "ask": "00000000-0000-0000-0000-000000000104",
     "at": "2027-01-15T08:00:11Z",
-    "key": "s1/impl#2",
+    "choices": [],
     "kind": "next",
-    "options": [],
-    "prefill": null,
-    "suggested": null,
+    "run": "s1/impl#2",
     "text": "run `s1/impl#2` exited before it was done",
     "type": "AskOpened",
     "v": 1,
