@@ -827,7 +827,8 @@ impl PatchState {
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let sweep = self.sweep()?;
         let Some((edge, next)) = sweep.workflow.outgoing_edge(step, outcome) else {
-            let text = format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
+            let text =
+                format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
             let why = Why::Ended(outcome.clone());
             return Ok(vec![next_ask(ask, key.clone(), why, text, now)]);
         };
