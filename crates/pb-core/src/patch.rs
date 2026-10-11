@@ -21,10 +21,10 @@ mod json;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{AnswerOption, Cleanup, NoteSource, Prefill, Resolution};
+pub use answer::{Action, Via};
 pub use json::EventReadError;
 
-use answer::{SuggestContext, Suggestion};
+use answer::Answering;
 
 /// The Patch aggregate (D11): carries one brief through its sweeps.
 pub struct Patch;
@@ -44,6 +44,8 @@ pub struct PatchState {
     asks: Vec<OpenAsk>,
     /// The `seq` of the latest `RunSpawned`; 0 before any.
     seq: u32,
+    /// What the latest answer hands the run it spawns.
+    answering: Option<Answering>,
 }
 
 /// The sweep under way: its pinned workflow and the runs each step has had.
@@ -61,7 +63,7 @@ struct OpenSweep {
 struct OpenAsk {
     ask: AskId,
     kind: AskKind,
-    key: Option<RunKey>,
+    run: Option<RunKey>,
 }
 
 /// One run: the step it carries out and where it is (D37).
@@ -71,8 +73,14 @@ struct Run {
     state: RunState,
     /// The harness session its next terminal continues; the latest bound wins.
     session: Option<SessionId>,
+    /// The earlier run's session its first terminal forks (Continue on a done run).
+    fork: Option<SessionId>,
     /// The terminals it had before its current one; their exits change nothing.
     left: Vec<TerminalId>,
+    /// Where the workdir was when its first terminal started.
+    started_at: Option<CommitSha>,
+    /// Where the workdir goes back to before its first terminal (Rerun from start).
+    restore_to: Option<CommitSha>,
 }
 
 /// Where a run is (D37): pending → live ⇄ exited → done.
@@ -131,12 +139,15 @@ pub enum PatchCommand {
     /// `by` interrupted live run `key`'s turn through the harness; the run
     /// stays live (D37).
     Interrupted { key: RunKey, by: By, now: Timestamp },
-    /// `by` continued exited run `key` on its session, with `text` as its
-    /// next message.
-    Continue {
-        key: RunKey,
+    /// `by` answered open ask `ask` through `via`: a choice, text or both,
+    /// and on a `next` ask an action; text alone on a `next` ask continues.
+    Answer {
+        ask: AskId,
+        choice: Option<String>,
         text: Option<String>,
+        action: Option<Action>,
         by: By,
+        via: Via,
         now: Timestamp,
     },
     /// Run `key`'s harness started or forked `session`.
@@ -187,6 +198,10 @@ pub enum PatchEvent {
         parent: Option<RunKey>,
         by: SpawnedBy,
         seq: u32,
+        /// The note a Rerun or Go to step gave it.
+        note: Option<String>,
+        /// The session it forks (Continue on a done run).
+        session: Option<SessionId>,
         at: Timestamp,
     },
     /// Run `key` is live in `terminal`.
@@ -239,14 +254,23 @@ pub enum PatchEvent {
     AskOpened {
         ask: AskId,
         kind: AskKind,
-        key: Option<RunKey>,
+        /// The run the ask is about; a `cap` ask's is the capped step's latest run.
+        run: Option<RunKey>,
         why: Option<Why>,
-        options: Vec<AnswerOption>,
-        suggested: Option<AnswerOption>,
-        /// What the suggested answer comes filled in with.
-        prefill: Option<Prefill>,
         /// What the person is asked.
         text: String,
+        /// A harness question's choices; empty for every other kind.
+        choices: Vec<String>,
+        at: Timestamp,
+    },
+    /// `by` answered ask `ask` through `via`; the ask is closed.
+    Answered {
+        ask: AskId,
+        choice: Option<String>,
+        text: Option<String>,
+        action: Option<Action>,
+        by: By,
+        via: Via,
         at: Timestamp,
     },
 }
@@ -258,12 +282,16 @@ pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
     /// Run `key` has a live terminal: its current one. A pending run wants a
-    /// new terminal, continuing its bound session with `message`.
+    /// new terminal, on `resume` when it has one. `message` is a resumed or
+    /// forked run's next message, or a fresh run's note for its step's prompt.
     Run {
         key: RunKey,
         resume: Option<Resume>,
         message: Option<String>,
     },
+    /// The workdir is back at `to` before run `key`'s first terminal (Rerun
+    /// from start).
+    Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
 }
@@ -274,6 +302,8 @@ pub enum PatchWant {
 pub enum Resume {
     /// On the harness session bound to the run.
     Session(SessionId),
+    /// On a fork of an earlier run's session.
+    Fork(SessionId),
 }
 
 /// Who acted: a person, or Patchbay on its own (#156). Rules and the
@@ -315,6 +345,8 @@ pub enum Origin {
 pub enum SpawnedBy {
     /// The sweep's graph, entering a step.
     Graph,
+    /// An answer to ask `ask`.
+    Answer { ask: AskId },
 }
 
 /// Why a `next` ask opened (D38).
@@ -327,10 +359,10 @@ pub enum Why {
     Cap,
     /// The run's terminal ended before it was done.
     Exited,
-    /// A review asked for changes once more than its rounds allow (#142).
-    Changes,
-    /// The run handed off at a person's request (#157); #167 removes it.
-    HandedOff,
+    /// A usage limit the harness won't wait out (#156).
+    Limit { resets_at: Timestamp },
+    /// The run's turn ended without a valid handoff (#49).
+    NoReport,
     /// The daemon couldn't make a want of this kind true. Named by its kind,
     /// never by the error's text.
     Failed(WantKind),
@@ -392,7 +424,7 @@ pub enum PatchError {
     #[error("run `{0}` is a shell step, which takes no text")]
     TextOnShellStep(RunKey),
     /// The agent run's terminal ended before a session was bound, so there
-    /// is nothing to continue; Rerun it (#167).
+    /// is nothing to continue; Rerun it.
     #[error("run `{0}` has no session to continue")]
     NoSessionToContinue(RunKey),
     /// The session's directory isn't UTF-8, so its event couldn't be stored.
@@ -401,6 +433,22 @@ pub enum PatchError {
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
+    /// No ask with this id is open.
+    #[error("no ask `{0}` is open")]
+    AskNotOpen(AskId),
+    /// The answer doesn't fit its ask: an action on an ask that isn't
+    /// `next`, nothing at all, or Continue or Rerun on an ask about no run.
+    #[error("the answer doesn't fit ask `{0}`")]
+    AnswerDoesntFit(AskId),
+    /// Going past the step's run cap needs a person (D22).
+    #[error("only a person goes past `{0}`'s run cap")]
+    CapNeedsPerson(StepId),
+    /// The step's latest run started with no restore point to go back to.
+    #[error("run `{0}` started with no restore point")]
+    NoRestorePoint(RunKey),
+    /// Follow up and Close come with #163.
+    #[error("{0:?} isn't supported yet")]
+    ActionNotSupported(Action),
 }
 
 /// The issue or note a patch carries out.
@@ -513,9 +561,25 @@ impl Decider for Patch {
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
-            PatchCommand::Continue { key, text, by, now } => {
-                state.continue_run(key, text, *by, *now)
-            }
+            PatchCommand::Answer {
+                ask,
+                choice,
+                text,
+                action,
+                by,
+                via,
+                now,
+            } => state.answer(
+                *ask,
+                answer::Reply {
+                    choice: choice.clone(),
+                    text: text.clone(),
+                    action: action.clone(),
+                    by: *by,
+                    via: *via,
+                },
+                *now,
+            ),
         }
     }
 
@@ -545,34 +609,6 @@ impl PatchState {
         } else {
             Some(PatchStatus::NeedsYou)
         }
-    }
-
-    /// The answers open ask `ask` offers, from its run's state (D38); none
-    /// for an ask that isn't open, and no Set outcome without a run.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Answer command checks against it (#162)")
-    )]
-    pub(crate) fn offered(&self, ask: AskId) -> Vec<AnswerOption> {
-        let Some(open) = self.asks.iter().find(|open| open.ask == ask) else {
-            return vec![];
-        };
-        match &open.key {
-            Some(key) => answer::options(self.resumable(key)),
-            None => answer::options(false)
-                .into_iter()
-                .filter(|option| *option != AnswerOption::SetOutcome)
-                .collect(),
-        }
-    }
-
-    /// Run `key` is exited and can go on as the same run: on its bound
-    /// session, or as a shell step run again. An agent whose terminal ended
-    /// before it bound a session has nothing to go on from.
-    fn resumable(&self, key: &RunKey) -> bool {
-        self.runs.get(key).is_some_and(|run| {
-            matches!(run.state, RunState::Exited) && (run.session.is_some() || self.is_shell(run))
-        })
     }
 
     /// The run carries out a shell step.
@@ -696,40 +732,6 @@ impl PatchState {
         }
     }
 
-    /// `by` continued exited run `key` (D37): it waits for its next terminal,
-    /// on its bound session with `text` as its next message, or as its shell
-    /// command run again. Its `next` ask stays open; only an answer closes
-    /// it (#167).
-    fn continue_run(
-        &self,
-        key: &RunKey,
-        text: &Option<String>,
-        by: By,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
-        let run = self.run(key)?;
-        match run.state {
-            RunState::Exited => {}
-            RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
-            RunState::Pending { .. } | RunState::Live { .. } => {
-                return Err(PatchError::RunNotExited(key.clone()));
-            }
-        }
-        if self.is_shell(run) {
-            if text.is_some() {
-                return Err(PatchError::TextOnShellStep(key.clone()));
-            }
-        } else if run.session.is_none() {
-            return Err(PatchError::NoSessionToContinue(key.clone()));
-        }
-        Ok(vec![PatchEvent::RunContinued {
-            key: key.clone(),
-            text: text.clone(),
-            by,
-            at: now,
-        }])
-    }
-
     /// Run `key`'s terminal exited. One it had before changes nothing. With
     /// `outcome` the run is done and the sweep routes on it; without one it
     /// is exited.
@@ -764,80 +766,23 @@ impl PatchState {
             restore_point: restore_point.clone(),
             at: now,
         }];
-        events.extend(self.exited_ask(&events, ask, key, now));
+        events.extend(self.exited_ask(ask, key, now));
         Ok(events)
     }
 
     /// The `next` ask for a run that exited, unless a `next` ask is open
     /// already: at most one is (D38), and the open one covers this exit too.
-    /// `decided` are this command's events so far.
-    fn exited_ask(
-        &self,
-        decided: &[PatchEvent],
-        ask: AskId,
-        key: &RunKey,
-        now: Timestamp,
-    ) -> Option<PatchEvent> {
+    fn exited_ask(&self, ask: AskId, key: &RunKey, now: Timestamp) -> Option<PatchEvent> {
         if self.next_ask_open() {
             return None;
         }
-        let next = NextAsk {
-            ask,
-            key: key.clone(),
-            why: Why::Exited,
-            text: format!("run `{key}` exited before it was done"),
-            note_from: key.clone(),
-        };
-        Some(self.next_ask(decided, next, now))
+        let text = format!("run `{key}` exited before it was done");
+        Some(next_ask(ask, key.clone(), Why::Exited, text, now))
     }
 
-    /// A `next` ask is open. Only an answer closes one (#167).
+    /// A `next` ask is open. Only an answer closes one.
     fn next_ask_open(&self) -> bool {
         self.asks.iter().any(|open| open.kind == AskKind::Next)
-    }
-
-    /// The `next` ask `next` opens once `decided`, this command's events so
-    /// far, apply: it offers what its run's state then allows, the same
-    /// options `offered` reads, and suggests by the rule table (D38).
-    fn next_ask(&self, decided: &[PatchEvent], next: NextAsk, now: Timestamp) -> PatchEvent {
-        let mut after = self.clone();
-        for event in decided {
-            after.apply(event);
-        }
-        let resumable = after.resumable(&next.key);
-        let step_of = |key: &RunKey| {
-            after
-                .runs
-                .get(key)
-                .and_then(|run| after.sweep.as_ref()?.workflow.workflow().step(&run.step))
-        };
-        let step = step_of(&next.key);
-        // A shell run writes no handoff, so a Retry of it takes no note.
-        let note_from = match step_of(&next.note_from) {
-            Some(Step::Shell(_)) => None,
-            _ => Some(next.note_from),
-        };
-        let context = SuggestContext {
-            kind: step.map_or(StepKind::Agent, Step::kind),
-            resumable,
-            command: match step {
-                Some(Step::Shell(shell)) => Some(shell.command.clone()),
-                _ => None,
-            },
-            note_from,
-        };
-        let Suggestion { option, prefill } = answer::suggest(&next.why, &context);
-        PatchEvent::AskOpened {
-            ask: next.ask,
-            kind: AskKind::Next,
-            key: Some(next.key),
-            why: Some(next.why),
-            options: answer::options(resumable),
-            suggested: Some(option),
-            prefill,
-            text: next.text,
-            at: now,
-        }
     }
 
     /// Run `key` ended with `outcome`: it is done, and the sweep routes on it.
@@ -864,18 +809,16 @@ impl PatchState {
             restore_point: restore_point.clone(),
             at: now,
         }];
-        let routed = self.route(&events, key, &run.step, outcome, ask, now)?;
+        let routed = self.route(key, &run.step, outcome, ask, now)?;
         events.extend(routed);
         Ok(events)
     }
 
     /// Routes run `key` of `step` on `outcome`: takes the edge it matches and
     /// spawns the edge's step, or opens a `next` ask when no edge matches or
-    /// the edge's step has had all its runs (D22, D36). `decided` are this
-    /// command's events so far.
+    /// the edge's step has had all its runs (D22, D36).
     fn route(
         &self,
-        decided: &[PatchEvent],
         key: &RunKey,
         step: &StepId,
         outcome: &Outcome,
@@ -884,16 +827,9 @@ impl PatchState {
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let sweep = self.sweep()?;
         let Some((edge, next)) = sweep.workflow.outgoing_edge(step, outcome) else {
-            let ended = NextAsk {
-                ask,
-                key: key.clone(),
-                why: Why::Ended(outcome.clone()),
-                text: format!(
-                    "run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it"
-                ),
-                note_from: key.clone(),
-            };
-            return Ok(vec![self.next_ask(decided, ended, now)]);
+            let text = format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
+            let why = Why::Ended(outcome.clone());
+            return Ok(vec![next_ask(ask, key.clone(), why, text, now)]);
         };
         let taken = PatchEvent::EdgeTaken {
             from: key.clone(),
@@ -903,43 +839,44 @@ impl PatchState {
         };
         // The edge is recorded even when the cap stops its step, so the
         // answer knows which step was blocked.
-        let then = if let Some(latest) = sweep.latest_at_cap(&next.to) {
+        let then = if sweep.latest_at_cap(&next.to).is_some() {
             let cap = sweep.workflow.max_runs(&next.to);
-            let capped = NextAsk {
-                ask,
-                key: key.clone(),
-                why: Why::Cap,
-                text: format!("`{}` has had all {cap} of its runs", next.to),
-                // Retry runs the capped step once more, carrying on its latest run.
-                note_from: RunKey::graph(sweep.number, next.to.clone(), latest),
-            };
-            let mut decided = decided.to_vec();
-            decided.push(taken.clone());
-            self.next_ask(&decided, capped, now)
+            let text = format!("`{}` has had all {cap} of its runs", next.to);
+            next_ask(ask, key.clone(), Why::Cap, text, now)
         } else {
             self.spawn(sweep, &next.to, now)?
         };
         Ok(vec![taken, then])
     }
 
-    /// Spawns the next run of `step` in the sweep. One spawn per command, so
-    /// its `seq` is the latest one plus 1.
+    /// The graph spawns the next run of `step` in the sweep.
     fn spawn(
         &self,
         sweep: &OpenSweep,
         step: &StepId,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
+        self.spawn_run(sweep, step, SpawnedBy::Graph, Fresh::default(), now)
+    }
+
+    /// Spawns the next run of `step` in the sweep, `by` the graph or an
+    /// answer. One spawn per command, so its `seq` is the latest one plus 1.
+    fn spawn_run(
+        &self,
+        sweep: &OpenSweep,
+        step: &StepId,
+        by: SpawnedBy,
+        fresh: Fresh,
+        now: Timestamp,
+    ) -> Result<PatchEvent, PatchError> {
         enterable_step(&sweep.workflow, step)?;
-        let n = sweep
-            .runs_per_step
-            .get(step)
-            .map_or(RunNumber::FIRST, |latest| latest.next());
         Ok(PatchEvent::RunSpawned {
-            key: RunKey::graph(sweep.number, step.clone(), n),
+            key: RunKey::graph(sweep.number, step.clone(), sweep.next_run(step)),
             parent: None,
-            by: SpawnedBy::Graph,
+            by,
             seq: self.seq.saturating_add(1),
+            note: fresh.note,
+            session: fresh.session,
             at: now,
         })
     }
@@ -973,23 +910,35 @@ impl PatchState {
                 });
             }
             PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
-            PatchEvent::RunSpawned { key, seq, .. } => self.spawned(key, *seq),
-            PatchEvent::TerminalStarted { key, terminal, .. } => {
-                self.set_run_state(
-                    key,
-                    RunState::Live {
-                        terminal: *terminal,
-                    },
-                );
+            PatchEvent::RunSpawned {
+                key,
+                seq,
+                by,
+                note,
+                session,
+                ..
+            } => self.spawned(key, *seq, *by, note, session),
+            PatchEvent::TerminalStarted {
+                key,
+                terminal,
+                restore_point,
+                ..
+            } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.start(*terminal, restore_point);
+                }
             }
             PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
-            PatchEvent::AskOpened { ask, kind, key, .. } => {
+            PatchEvent::AskOpened { ask, kind, run, .. } => {
                 self.asks.push(OpenAsk {
                     ask: *ask,
                     kind: *kind,
-                    key: key.clone(),
+                    run: run.clone(),
                 });
             }
+            PatchEvent::Answered {
+                ask, text, action, ..
+            } => self.answered(*ask, text, action),
             PatchEvent::EdgeTaken { .. } => {}
             PatchEvent::SessionBound { key, session, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -1005,6 +954,7 @@ impl PatchState {
                 }
             }
             PatchEvent::RunContinued { key, text, .. } => {
+                self.answering = None;
                 self.set_run_state(
                     key,
                     RunState::Pending {
@@ -1015,19 +965,37 @@ impl PatchState {
         }
     }
 
-    /// Records run `key` as pending, and as its step's latest run in the sweep.
-    fn spawned(&mut self, key: &RunKey, seq: u32) {
+    /// Records run `key` as pending, and as its step's latest run in the
+    /// sweep. A run an answer spawned takes the answer's text as its first
+    /// message, and its restore point.
+    fn spawned(
+        &mut self,
+        key: &RunKey,
+        seq: u32,
+        by: SpawnedBy,
+        note: &Option<String>,
+        fork: &Option<SessionId>,
+    ) {
         self.seq = seq;
         let Some(segment) = key.path.last() else {
             return;
+        };
+        let answering = match by {
+            SpawnedBy::Answer { .. } => self.answering.take().unwrap_or_default(),
+            SpawnedBy::Graph => Answering::default(),
         };
         self.runs.insert(
             key.clone(),
             Run {
                 step: segment.step.clone(),
-                state: RunState::Pending { message: None },
+                state: RunState::Pending {
+                    message: note.clone().or(answering.text),
+                },
                 session: None,
+                fork: fork.clone(),
                 left: Vec::new(),
+                started_at: None,
+                restore_to: answering.restore_to,
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
@@ -1052,7 +1020,7 @@ impl PatchState {
             wants.push(PatchWant::Workdir);
         }
         for (key, run) in &self.runs {
-            wants.extend(run.want(key));
+            wants.extend(run.wants(key));
         }
         for open in &self.asks {
             wants.push(PatchWant::Ask { ask: open.ask });
@@ -1069,22 +1037,50 @@ impl Run {
         }
     }
 
-    /// A terminal while the run is pending or live. A pending run's next
-    /// terminal continues its bound session, with the message it was
-    /// continued with; a live one already has its terminal.
-    fn want(&self, key: &RunKey) -> Option<PatchWant> {
+    /// Its live terminal, or the record of where it began: the first one
+    /// starts with the workdir it found.
+    fn start(&mut self, terminal: TerminalId, restore_point: &Option<CommitSha>) {
+        if self.never_started() {
+            self.started_at = restore_point.clone();
+        }
+        self.state = RunState::Live { terminal };
+    }
+
+    /// Pending, and has never had a terminal.
+    fn never_started(&self) -> bool {
+        matches!(self.state, RunState::Pending { .. }) && self.left.is_empty()
+    }
+
+    /// A terminal while the run is pending or live, after a restore if it
+    /// is a Rerun from start that hasn't started. A pending run's next
+    /// terminal continues its bound session, else forks the session it was
+    /// spawned on; a live one already has its terminal.
+    fn wants(&self, key: &RunKey) -> Vec<PatchWant> {
         let (resume, message) = match &self.state {
             RunState::Pending { message } => {
-                (self.session.clone().map(Resume::Session), message.clone())
+                let resume = match (&self.session, &self.fork) {
+                    (Some(session), _) => Some(Resume::Session(session.clone())),
+                    (None, Some(fork)) => Some(Resume::Fork(fork.clone())),
+                    (None, None) => None,
+                };
+                (resume, message.clone())
             }
             RunState::Live { .. } => (None, None),
-            RunState::Exited | RunState::Done => return None,
+            RunState::Exited | RunState::Done => return vec![],
         };
-        Some(PatchWant::Run {
+        let mut wants = Vec::new();
+        if let Some(to) = self.restore_to.clone().filter(|_| self.never_started()) {
+            wants.push(PatchWant::Restore {
+                key: key.clone(),
+                to,
+            });
+        }
+        wants.push(PatchWant::Run {
             key: key.clone(),
             resume,
             message,
-        })
+        });
+        wants
     }
 }
 
@@ -1097,16 +1093,33 @@ impl OpenSweep {
             .copied()
             .filter(|latest| latest.get() >= self.workflow.max_runs(step))
     }
+
+    /// The number `step`'s next run in this sweep gets.
+    fn next_run(&self, step: &StepId) -> RunNumber {
+        self.runs_per_step
+            .get(step)
+            .map_or(RunNumber::FIRST, |latest| latest.next())
+    }
 }
 
-/// A `next` ask about to open: what it is about and what it says.
-struct NextAsk {
-    ask: AskId,
-    key: RunKey,
-    why: Why,
-    text: String,
-    /// The run whose handoff a suggested Retry's note is taken from.
-    note_from: RunKey,
+/// What a fresh run starts with beyond its step: a note, or a session to fork.
+#[derive(Default)]
+struct Fresh {
+    note: Option<String>,
+    session: Option<SessionId>,
+}
+
+/// A `next` ask about `run`.
+fn next_ask(ask: AskId, run: RunKey, why: Why, text: String, now: Timestamp) -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask,
+        kind: AskKind::Next,
+        run: Some(run),
+        why: Some(why),
+        text,
+        choices: Vec::new(),
+        at: now,
+    }
 }
 
 /// Opens a patch and starts its first sweep, pinning the workflow.

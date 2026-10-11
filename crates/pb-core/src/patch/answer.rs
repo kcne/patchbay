@@ -1,184 +1,110 @@
-//! What a `next` ask offers (D38): the answers legal in its run's state, and
-//! the one a rule table suggests, often prefilled.
+//! Answering an ask (D38): the answer closes it, and on a `next` ask its
+//! action carries the sweep on. Every action is legal on every `next` ask;
+//! only a person goes past a run cap (D22).
 
-use crate::{Outcome, RunKey, StepKind};
+use jiff::Timestamp;
 
-use super::Why;
+use super::{By, Fresh, PatchError, PatchEvent, PatchState, Run, RunState, SpawnedBy};
+use crate::{AskId, AskKind, CommitSha, RunKey, StepId};
 
-#[cfg(test)]
-mod tests;
-
-/// One kind of answer to a `next` ask (D38); its parameters are filled in
-/// when answering.
+/// What a `next` ask's answer does (D38). Every one is legal on every `next` ask.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnswerOption {
-    /// The same exited run continues: on its session, or a shell step runs
-    /// again.
-    Resume,
-    /// The step gets its next run, with an optional note.
-    Retry,
-    /// The person decides the run's outcome, and the sweep routes on it.
-    SetOutcome,
-    /// Another workflow starts from the last handoff, in a new sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// The text goes to the step's last session.
+    Continue,
+    /// A new run of the step in a fresh session, the text as its note;
+    /// `from_start` restores the workdir to where the step's latest run started.
+    Rerun { from_start: bool },
+    /// The next run of `step`, picked by hand, the text as its note.
+    GoToStep { step: StepId },
+    /// Another workflow in a new sweep (#163).
     FollowUp,
-    /// The patch ends.
+    /// The patch ends (#163).
     Close,
 }
 
-/// What a suggested answer comes filled in with.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Prefill {
-    /// Resume's prompt.
-    Prompt(String),
-    /// Retry's note, taken from run `key`'s handoff (Known gaps) or its
-    /// review (comments). Only the reference is stored: clients read the
-    /// text from the log (D8).
-    Note { from: NoteSource, key: RunKey },
-    /// Follow up with `instruct`, with its input when the rule has one.
-    Instruct { input: Option<String> },
-    /// Close's resolution and cleanup.
-    Close {
-        resolution: Resolution,
-        cleanup: Cleanup,
-    },
-}
-
-/// Where a Retry note is taken from: a part of a run's handoff, or its
-/// review.
+/// The client an answer came through.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoteSource {
-    /// Its Known gaps section.
-    KnownGaps,
-    /// The comments of its review's `changes` answer, all of them (D46);
-    /// not part of the handoff.
-    ReviewComments,
+pub enum Via {
+    App,
+    Cli,
+    Mcp,
+    /// A person typed into the run's terminal.
+    Terminal,
 }
 
-/// How a patch ended (D39).
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resolution {
-    Done,
-    Dropped,
+/// An answer as the client sent it.
+pub(super) struct Reply {
+    pub(super) choice: Option<String>,
+    pub(super) text: Option<String>,
+    pub(super) action: Option<Action>,
+    pub(super) by: By,
+    pub(super) via: Via,
 }
 
-/// What happens to a closed patch's workdir (D39).
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cleanup {
-    Keep,
-    Delete,
+/// What the latest answer hands the run it spawns: its first message, and
+/// where the workdir goes back to first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Answering {
+    pub(super) text: Option<String>,
+    pub(super) restore_to: Option<CommitSha>,
 }
 
-/// The suggested answer to a `next` ask, and what it comes filled in with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Suggestion {
-    pub(crate) option: AnswerOption,
-    pub(crate) prefill: Option<Prefill>,
-}
-
-/// What the rules need beyond the why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SuggestContext {
-    /// The kind of the ask's run's step.
-    pub(crate) kind: StepKind,
-    /// The ask's run can be resumed (see [`options`]).
-    pub(crate) resumable: bool,
-    /// The shell step's command, for a shell step.
-    pub(crate) command: Option<String>,
-    /// The run a Retry note is taken from: the ask's run, or for `cap` the
-    /// capped step's latest run, whose work Retry carries on. `None` when
-    /// that run is a shell step's: it writes no handoff and takes no note.
-    pub(crate) note_from: Option<RunKey>,
-}
-
-/// The answers a `next` ask on a run offers: Resume only while the run is
-/// resumable; Retry, Set outcome, Follow up and Close always.
-pub(crate) fn options(resumable: bool) -> Vec<AnswerOption> {
-    let mut options = Vec::new();
-    if resumable {
-        options.push(AnswerOption::Resume);
+impl PatchState {
+    /// `reply` answers open ask `ask`: `Answered` closes it, then a `next`
+    /// ask's action follows.
+    pub(super) fn answer(
+        &self,
+        _ask: AskId,
+        _reply: Reply,
+        _now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        todo!("answer an ask (#167)")
     }
-    options.extend([
-        AnswerOption::Retry,
-        AnswerOption::SetOutcome,
-        AnswerOption::FollowUp,
-        AnswerOption::Close,
-    ]);
-    options
+
+    /// Folds `Answered`.
+    pub(super) fn answered(&mut self, _ask: AskId, _text: &Option<String>, _action: &Option<Action>) {
+        todo!("fold an answer (#167)")
+    }
 }
 
-/// The suggested answer for `why`: the first rule that matches wins.
-/// Resume is suggested only for a resumable run, so every suggestion is
-/// among the options; the rest fall through to Retry.
-pub(crate) fn suggest(why: &Why, context: &SuggestContext) -> Suggestion {
-    use AnswerOption::{Close, FollowUp, Resume, Retry};
-    match why {
-        // 1: go on where it was, on its session.
-        Why::Exited if context.resumable => plain(Resume),
-        // 2: an unrouted `changes` is the same case.
-        Why::Changes | Why::Ended(Outcome::Changes) => {
-            retry_noting(NoteSource::ReviewComments, context)
+impl Fresh {
+    /// A fresh session, the answer's text as the run's note.
+    fn noting(reply: &Reply) -> Self {
+        Self {
+            note: reply.text.clone(),
+            session: None,
         }
-        // 3: nothing to go on from.
-        Why::Exited => plain(Retry),
-        // 4
-        Why::Cap => retry_noting(NoteSource::KnownGaps, context),
-        // 5
-        Why::Failed(_) => plain(Retry),
-        // 6
-        Why::HandedOff => with(FollowUp, Prefill::Instruct { input: None }),
-        // 7
-        Why::Ended(Outcome::Success) => with(
-            Close,
-            Prefill::Close {
-                resolution: Resolution::Done,
-                cleanup: Cleanup::Keep,
-            },
-        ),
-        // 8
-        Why::Ended(Outcome::Fail) if context.kind == StepKind::Shell => {
-            let input = context
-                .command
-                .as_ref()
-                .map(|command| format!("Make `{command}` pass"));
-            with(FollowUp, Prefill::Instruct { input })
+    }
+}
+
+fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
+    PatchEvent::Answered {
+        ask,
+        choice: reply.choice,
+        text: reply.text,
+        action: reply.action,
+        by: reply.by,
+        via: reply.via,
+        at: now,
+    }
+}
+
+/// Rerun or Go to step leaves the ask's run behind: an exited one is done
+/// with no outcome; a done one stays as it is.
+fn left_behind(key: &RunKey, run: &Run, now: Timestamp) -> Result<Option<PatchEvent>, PatchError> {
+    match run.state {
+        RunState::Exited => Ok(Some(PatchEvent::RunDone {
+            key: key.clone(),
+            outcome: None,
+            restore_point: None,
+            at: now,
+        })),
+        RunState::Done => Ok(None),
+        RunState::Pending { .. } | RunState::Live { .. } => {
+            Err(PatchError::RunNotExited(key.clone()))
         }
-        // 9
-        Why::Ended(Outcome::Fail) => retry_noting(NoteSource::KnownGaps, context),
-        // 10: the person picks the workflow.
-        Why::Ended(Outcome::Custom(_)) => plain(FollowUp),
-    }
-}
-
-fn plain(option: AnswerOption) -> Suggestion {
-    Suggestion {
-        option,
-        prefill: None,
-    }
-}
-
-fn with(option: AnswerOption, prefill: Prefill) -> Suggestion {
-    Suggestion {
-        option,
-        prefill: Some(prefill),
-    }
-}
-
-/// Retry, its note from `from` of the context's `note_from`; a plain Retry
-/// when there is no run to take a note from.
-fn retry_noting(from: NoteSource, context: &SuggestContext) -> Suggestion {
-    match &context.note_from {
-        Some(key) => with(
-            AnswerOption::Retry,
-            Prefill::Note {
-                from,
-                key: key.clone(),
-            },
-        ),
-        None => plain(AnswerOption::Retry),
     }
 }

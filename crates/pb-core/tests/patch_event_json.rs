@@ -8,11 +8,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    AnswerOption, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
-    EdgeId, EventReadError, HarnessId, LaneId, NoteSource, Origin, Outcome, Patch, PatchCommand,
-    PatchEvent, PatchId, Prefill, Resolution, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy,
-    StepId, SweepNumber, TerminalId, ValidWorkflow, WantKind, Why, WorkdirSpec, Workflow,
-    WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
+    EventReadError, HarnessId, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
+    RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, SweepNumber, TerminalId,
+    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -115,6 +114,8 @@ fn run_spawned() -> PatchEvent {
         parent: None,
         by: SpawnedBy::Graph,
         seq: 1,
+        note: None,
+        session: None,
         at: at(1),
     }
 }
@@ -161,12 +162,10 @@ fn run_events() -> Vec<PatchEvent> {
         PatchEvent::AskOpened {
             ask: ask_id(4),
             kind: AskKind::Next,
-            key: Some(graph_key("impl", 2)),
+            run: Some(graph_key("impl", 2)),
             why: Some(Why::Exited),
-            options: vec![],
-            suggested: None,
-            prefill: None,
             text: "run `s1/impl#2` exited before it was done".to_string(),
+            choices: vec![],
             at: at(11),
         },
         PatchEvent::RunContinued {
@@ -184,80 +183,80 @@ fn run_events() -> Vec<PatchEvent> {
     ]
 }
 
-/// `next` asks with options, a suggestion and each prefill, and the whys
-/// later issues emit (#141): their stored shape is set now (D25).
+/// A `next` ask with each why, a question with choices, answers with
+/// every action and through every client, and the runs answers spawn
+/// (#167): their stored shape is set now (D25).
 fn next_ask_events() -> Vec<PatchEvent> {
-    let every_answer = vec![
-        AnswerOption::Resume,
-        AnswerOption::Retry,
-        AnswerOption::SetOutcome,
-        AnswerOption::FollowUp,
-        AnswerOption::Close,
-    ];
-    let asked =
-        |why: Why, suggested: AnswerOption, prefill: Option<Prefill>| PatchEvent::AskOpened {
-            ask: ask_id(5),
-            kind: AskKind::Next,
-            key: Some(graph_key("impl", 2)),
-            why: Some(why),
-            options: every_answer.clone(),
-            suggested: Some(suggested),
-            prefill,
-            text: "what next?".to_string(),
-            at: at(13),
-        };
+    let asked = |why: Why| PatchEvent::AskOpened {
+        ask: ask_id(5),
+        kind: AskKind::Next,
+        run: Some(graph_key("impl", 2)),
+        why: Some(why),
+        text: "what next?".to_string(),
+        choices: vec![],
+        at: at(13),
+    };
+    let answered = |action: Option<Action>, via: Via| PatchEvent::Answered {
+        ask: ask_id(5),
+        choice: None,
+        text: Some("Use the cache".to_string()),
+        action,
+        by: By::Person,
+        via,
+        at: at(14),
+    };
     vec![
-        asked(
-            Why::Exited,
-            AnswerOption::Resume,
-            Some(Prefill::Prompt("Report your outcome".to_string())),
-        ),
-        asked(
-            Why::Changes,
-            AnswerOption::Retry,
-            Some(Prefill::Note {
-                from: NoteSource::ReviewComments,
-                key: graph_key("impl", 2),
-            }),
-        ),
-        asked(
-            Why::Cap,
-            AnswerOption::Retry,
-            Some(Prefill::Note {
-                from: NoteSource::KnownGaps,
-                key: graph_key("impl", 1),
-            }),
-        ),
-        asked(
-            Why::HandedOff,
-            AnswerOption::FollowUp,
-            Some(Prefill::Instruct { input: None }),
-        ),
-        asked(
-            Why::Ended(Outcome::Fail),
-            AnswerOption::FollowUp,
-            Some(Prefill::Instruct {
-                input: Some("Make `cargo test` pass".to_string()),
-            }),
-        ),
-        asked(
-            Why::Ended(Outcome::Success),
-            AnswerOption::Close,
-            Some(Prefill::Close {
-                resolution: Resolution::Done,
-                cleanup: Cleanup::Keep,
-            }),
-        ),
-        asked(
-            Why::Failed(WantKind::Workdir),
-            AnswerOption::SetOutcome,
-            Some(Prefill::Close {
-                resolution: Resolution::Dropped,
-                cleanup: Cleanup::Delete,
-            }),
-        ),
-        asked(Why::Failed(WantKind::Run), AnswerOption::Retry, None),
-        asked(Why::Failed(WantKind::Ask), AnswerOption::Retry, None),
+        asked(Why::Exited),
+        asked(Why::Cap),
+        asked(Why::Ended(Outcome::Fail)),
+        asked(Why::Limit { resets_at: at(3600) }),
+        asked(Why::NoReport),
+        asked(Why::Failed(WantKind::Workdir)),
+        asked(Why::Failed(WantKind::Run)),
+        asked(Why::Failed(WantKind::Ask)),
+        PatchEvent::AskOpened {
+            ask: ask_id(6),
+            kind: AskKind::Question,
+            run: Some(graph_key("impl", 2)),
+            why: None,
+            text: "Which database?".to_string(),
+            choices: vec!["Postgres".to_string(), "SQLite".to_string()],
+            at: at(13),
+        },
+        answered(None, Via::App),
+        answered(Some(Action::Continue), Via::Cli),
+        answered(Some(Action::Rerun { from_start: false }), Via::Mcp),
+        answered(Some(Action::Rerun { from_start: true }), Via::Terminal),
+        answered(Some(Action::GoToStep { step: step("plan") }), Via::App),
+        answered(Some(Action::FollowUp), Via::App),
+        answered(Some(Action::Close), Via::App),
+        PatchEvent::Answered {
+            ask: ask_id(6),
+            choice: Some("SQLite".to_string()),
+            text: None,
+            action: None,
+            by: By::Patchbay,
+            via: Via::Mcp,
+            at: at(14),
+        },
+        PatchEvent::RunSpawned {
+            key: graph_key("impl", 3),
+            parent: None,
+            by: SpawnedBy::Answer { ask: ask_id(5) },
+            seq: 4,
+            note: Some("Smaller steps".to_string()),
+            session: None,
+            at: at(14),
+        },
+        PatchEvent::RunSpawned {
+            key: graph_key("impl", 3),
+            parent: None,
+            by: SpawnedBy::Answer { ask: ask_id(5) },
+            seq: 4,
+            note: None,
+            session: Some(session()),
+            at: at(14),
+        },
     ]
 }
 
@@ -299,6 +298,8 @@ fn first_events() -> Vec<PatchEvent> {
             parent: Some(graph_key("research", 1)),
             by: SpawnedBy::Graph,
             seq: 2,
+            note: None,
+            session: None,
             at: at(2),
         },
         PatchEvent::TerminalStarted {
@@ -334,34 +335,28 @@ fn first_events() -> Vec<PatchEvent> {
         PatchEvent::AskOpened {
             ask: ask_id(1),
             kind: AskKind::Next,
-            key: Some(graph_key("impl", 2)),
+            run: Some(graph_key("impl", 2)),
             why: Some(Why::Ended(Outcome::Fail)),
-            options: vec![],
-            suggested: None,
-            prefill: None,
             text: "run `s1/impl#2` ended with `fail`".to_string(),
+            choices: vec![],
             at: at(6),
         },
         PatchEvent::AskOpened {
             ask: ask_id(2),
             kind: AskKind::Next,
-            key: Some(graph_key("tc", 3)),
+            run: Some(graph_key("impl", 4)),
             why: Some(Why::Cap),
-            options: vec![],
-            suggested: None,
-            prefill: None,
             text: "`impl` has had all 4 of its runs".to_string(),
+            choices: vec![],
             at: at(7),
         },
         PatchEvent::AskOpened {
             ask: ask_id(3),
             kind: AskKind::Review,
-            key: None,
+            run: None,
             why: None,
-            options: vec![],
-            suggested: None,
-            prefill: None,
             text: "Review the diff".to_string(),
+            choices: vec![],
             at: at(8),
         },
     ]
@@ -382,6 +377,7 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::Interrupted { .. } => "Interrupted",
         PatchEvent::RunExited { .. } => "RunExited",
         PatchEvent::RunContinued { .. } => "RunContinued",
+        PatchEvent::Answered { .. } => "Answered",
         other => panic!("no type name for {other:?}"),
     }
 }
@@ -453,12 +449,26 @@ fn next_ask_events_snapshot() {
 }
 
 #[test]
+fn answered_and_new_ask_fields_round_trip_as_stored_json() {
+    for event in next_ask_events() {
+        let json = event.to_json();
+
+        let read_back = read(json.clone());
+
+        assert_eq!(read_back, event, "in {json}");
+        assert_eq!(json["type"], type_name(&event), "in {json}");
+    }
+}
+
+#[test]
 fn run_key_round_trips_as_path_string() {
     let event = PatchEvent::RunSpawned {
         key: lane_key(),
         parent: Some(graph_key("impl", 2)),
         by: SpawnedBy::Graph,
         seq: 3,
+        note: None,
+        session: None,
         at: at(0),
     };
 
@@ -555,11 +565,11 @@ fn sweep_started_rechecks_workflow_and_fingerprint() {
 #[test]
 fn unknown_field_is_rejected() {
     let mut json = run_spawned().to_json();
-    object(&mut json).insert("note".to_string(), json!("from a newer build"));
+    object(&mut json).insert("label".to_string(), json!("from a newer build"));
 
     let message = malformed_message(read_error(json));
 
-    assert!(message.contains("note"), "{message}");
+    assert!(message.contains("label"), "{message}");
 }
 
 #[test]
