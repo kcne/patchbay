@@ -168,7 +168,7 @@ pub trait Decider {
 - **The loop:** fold the log, compute the wants, make each one true unless it already is (run `key`'s current terminal either exists or gets started; a pending run wants a new one, and a terminal it had before is ended), record what happened as events. Startup, a daemon restart and a laptop waking all run this same loop.
 - **Stored:** events (inputs and decisions), never effects. Routing decisions (`EdgeTaken`) are stored so a log replays the same way under a newer engine.
 - **Runs (D37):** pending → live ⇄ exited → done{outcome, handoff}. Done is final. Working and waiting inside live are what the harness reports now; they decide nothing, so they aren't stored. An interrupt keeps the run live. A terminal that ends while its run isn't done makes the run exited. Run keys are paths (`s1/impl#2`, `s1/research#1/reader.2#1`), so runs form a tree (D44).
-- **Asks (D38):** four kinds. `permission` and `question` come from the harness and their answers go back to it; `review` comes from a reviewed step (D46); `next` is Patchbay's own, with a `why` of `ended(outcome)`, `cap`, `exited`, `limit`, `no report` or `failed(effect)`. Every action is legal on every `next` ask: Continue{text?}, Rerun{note?, from_start?} and Go to step{step} stay in the sweep; Follow up{workflow, input} and Close{resolution, cleanup} leave it. A person who types into a run's terminal answers its open ask (`via: terminal`).
+- **Asks (D38):** four kinds. `permission` and `question` come from the harness and their answers go back to it; `review` comes from a reviewed step (D46); `next` is Patchbay's own, with a `why` of `ended(outcome)`, `cap`, `exited`, `limit`, `no report` or `failed(effect)`. Every action is legal on every `next` ask: Continue{text?}, Rerun{note?, from_start?} and Go to step{step} stay in the sweep; Follow up{workflow, input} and Close{resolution, cleanup} leave it. A `next` ask is about a run, and a `cap` ask about the capped step's latest run, so Continue and Rerun give that step one more go. A person who types into a run's terminal answers its open ask (`via: terminal`).
 - **Who answers (D35):** a person, or a client that answers automatically. Only a person goes past a run cap.
 - **Drivers (D44):** `graph` (TOML) or `script` (M2). Both use the same primitives: spawn, await, send, ask, wait.
 - **Properties (D43):** automatic work is bounded, and `wants` is never empty for an open patch.
@@ -180,9 +180,9 @@ pub trait Decider {
 | --- | --- |
 | Patch | `PatchOpened{brief, workdir, branch?, autonomy}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
-| Runs | `RunSpawned{key, parent?, spec, by, seq, note?, session?}` (`session` when it continues an earlier run's), `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `Interrupted{key, by}`, `RunExited{key, restore_point}`, `RunContinued{key, text?, by}`, `RunDone{key, outcome, handoff, restore_point}` |
+| Runs | `RunSpawned{key, parent?, spec, by, seq, note?, session?}` (`by` the graph or an answer; `session` when it forks an earlier run's), `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `Interrupted{key, by}`, `RunExited{key, restore_point}`, `RunContinued{key, text?, by}`, `RunDone{key, outcome, handoff, restore_point}` |
 | Handoffs | `HandoffWritten{key, path, sha}` |
-| Routing | `EdgeTaken{from, edge, outcome, by}` (`by` a person for Go to step) |
+| Routing | `EdgeTaken{from, edge, outcome}`: the graph followed a real edge. Go to step is recorded by its `Answered` and the `RunSpawned{by: answer}` that follows |
 | Asks | `AskOpened{ask, kind, run, text, choices?, why?}`, `Answered{ask, choice?, text?, action?, by, via}` |
 | Messages | `MessageSent{from, to, body}` |
 | Services | `ServiceReady{name, port}`, `ServiceStopped{name}` |
@@ -191,9 +191,9 @@ pub trait Decider {
 | Fan-out | `TakePicked`, `PartsMerged`, `MergeConflict` |
 | Limits | `LimitReading{account, window, used, resets_at, source, as_of}`, `LimitReached` |
 
-**Wants** (computed, never stored): `Workdir` (runs its setup), `Run{key, resume?, message?}`, `Restore{to}` (Rerun from start), `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}` (continue after a reset), `Cleanup{what}` (runs teardown).
+**Wants** (computed, never stored): `Workdir` (runs its setup), `Run{key, resume?, message?}`, `Restore{key, to}` (Rerun from start, until the run's first terminal), `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}` (continue after a reset), `Cleanup{what}` (runs teardown).
 
-**Commands:** `Open`, `WorkdirReady`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TurnEnded{handoff?}`, `TurnStarted` (closes an ask answered in the terminal), `Report{outcome}`, `HarnessAsked{kind, text, choices?}`, `Interrupted{by}`, `TerminalExited{outcome?}`, `Answer{ask, choice?, text?, action?, by, via}`, `Spawn{spec}`, `Send{to, body}`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs. Interrupt itself goes from the client to the harness adapter, not through the decider; the daemon records it afterwards.
+**Commands:** `Open`, `WorkdirReady`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TurnEnded{handoff?}`, `TurnStarted` (closes an ask answered in the terminal), `Report{outcome}`, `HarnessAsked{kind, text, choices?}`, `Interrupted{by}`, `TerminalExited{outcome?}`, `Answer{ask, choice?, text?, action?, by, via}` (the only way to continue a run; no `Continue` command), `Spawn{spec}`, `Send{to, body}`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs. Interrupt itself goes from the client to the harness adapter, not through the decider; the daemon records it afterwards.
 
 ## Workflows
 
