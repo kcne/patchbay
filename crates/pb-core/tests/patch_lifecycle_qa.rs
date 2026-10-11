@@ -1,16 +1,16 @@
 //! Edge cases for the v4 run lifecycle (#166, qa): interrupt, exit without
 //! an outcome, and Continue, across runs, steps and the stored log.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HarnessId, Outcome, Patch,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HarnessId, Outcome, Patch,
     PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, Resume,
-    RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber, TerminalId, ValidWorkflow, Why,
-    WorkdirSpec, Workflow, WorkflowId,
+    RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber, TerminalId, ValidWorkflow, Via,
+    Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -164,11 +164,15 @@ fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchComma
     }
 }
 
-fn continue_run(key: RunKey, text: Option<&str>) -> PatchCommand {
-    PatchCommand::Continue {
-        key,
+/// A person answers ask `a` with Continue.
+fn continue_run(a: u128, text: Option<&str>) -> PatchCommand {
+    PatchCommand::Answer {
+        ask: ask(a),
+        choice: None,
         text: text.map(str::to_string),
+        action: Some(Action::Continue),
         by: By::Person,
+        via: Via::App,
         now: at(4),
     }
 }
@@ -197,26 +201,26 @@ fn next_asks(events: &[PatchEvent]) -> Vec<(Option<RunKey>, Option<Why>)> {
         .filter_map(|event| match event {
             PatchEvent::AskOpened {
                 kind: AskKind::Next,
-                key,
+                run,
                 why,
                 ..
-            } => Some((key.clone(), why.clone())),
+            } => Some((run.clone(), why.clone())),
             _ => None,
         })
         .collect()
 }
 
 #[test]
-fn qa_a_later_run_that_exits_while_an_earlier_runs_ask_is_open_can_still_continue() {
-    // plan exits, is continued without an answer, finishes; then impl exits
-    // while plan's exited ask is still open.
+fn qa_a_later_run_that_exits_after_an_earlier_runs_ask_was_answered_gets_its_own() {
+    // plan exits and is continued, which closes its ask, and finishes; then
+    // impl exits.
     let (state, log) = drive(&[
         open(TWO),
         workdir_ready(),
         started(key("plan", 1), 1),
         bound(key("plan", 1), 1),
         exited(key("plan", 1), 1, None, 1),
-        continue_run(key("plan", 1), Some("Go on")),
+        continue_run(1, Some("Go on")),
         started(key("plan", 1), 2),
         exited(key("plan", 1), 2, Some(Outcome::Success), 2),
         started(key("impl", 1), 3),
@@ -224,24 +228,26 @@ fn qa_a_later_run_that_exits_while_an_earlier_runs_ask_is_open_can_still_continu
         exited(key("impl", 1), 3, None, 3),
     ]);
 
-    // One `next` ask (plan's) covers it, and the patch still needs you.
-    assert_eq!(next_asks(&log), [(Some(key("plan", 1)), Some(Why::Exited))]);
+    assert_eq!(
+        next_asks(&log),
+        [
+            (Some(key("plan", 1)), Some(Why::Exited)),
+            (Some(key("impl", 1)), Some(Why::Exited)),
+        ]
+    );
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(1) }]);
+    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(3) }]);
 
     // impl#1 goes on as itself on its own session.
-    let events = ok(Patch::decide(&state, &continue_run(key("impl", 1), None)));
+    let events = ok(Patch::decide(&state, &continue_run(3, None)));
     let state = events.iter().fold(state, Patch::evolve);
     assert_eq!(
         Patch::wants(&state),
-        [
-            PatchWant::Run {
-                key: key("impl", 1),
-                resume: Some(Resume::Session(session(2))),
-                message: None,
-            },
-            PatchWant::Ask { ask: ask(1) },
-        ]
+        [PatchWant::Run {
+            key: key("impl", 1),
+            resume: Some(Resume::Session(session(2))),
+            message: None,
+        }]
     );
 }
 
@@ -253,7 +259,7 @@ fn qa_an_exited_route_step_continues_on_its_session_with_text() {
         started(key("triage", 1), 1),
         bound(key("triage", 1), 1),
         exited(key("triage", 1), 1, None, 1),
-        continue_run(key("triage", 1), Some("Pick one")),
+        continue_run(1, Some("Pick one")),
     ]);
 
     assert_eq!(
@@ -262,14 +268,11 @@ fn qa_an_exited_route_step_continues_on_its_session_with_text() {
     );
     assert_eq!(
         Patch::wants(&state),
-        [
-            PatchWant::Run {
-                key: key("triage", 1),
-                resume: Some(Resume::Session(session(1))),
-                message: Some("Pick one".to_string()),
-            },
-            PatchWant::Ask { ask: ask(1) },
-        ]
+        [PatchWant::Run {
+            key: key("triage", 1),
+            resume: Some(Resume::Session(session(1))),
+            message: Some("Pick one".to_string()),
+        }]
     );
 }
 
@@ -283,7 +286,7 @@ fn qa_an_exited_route_step_without_a_session_cant_continue() {
     ]);
 
     assert_eq!(
-        Patch::decide(&state, &continue_run(key("triage", 1), None)),
+        Patch::decide(&state, &continue_run(1, None)),
         Err(PatchError::NoSessionToContinue(key("triage", 1)))
     );
 }
@@ -295,7 +298,7 @@ fn qa_a_shell_step_exits_and_continues_again_and_again_as_one_run() {
         commands.extend([
             started(key("tc", 1), t),
             exited(key("tc", 1), t, None, t),
-            continue_run(key("tc", 1), None),
+            continue_run(t, None),
         ]);
     }
     commands.extend([
@@ -314,12 +317,12 @@ fn qa_a_shell_step_exits_and_continues_again_and_again_as_one_run() {
         .filter(|event| matches!(event, PatchEvent::RunExited { .. }))
         .count();
     assert_eq!((spawns, exits), (1, 4));
-    // The first exit opened the only exited ask.
+    // Each exit opened an ask, as Continue closed the one before.
     let exited_asks: Vec<_> = next_asks(&log)
         .into_iter()
         .filter(|(_, why)| *why == Some(Why::Exited))
         .collect();
-    assert_eq!(exited_asks, [(Some(key("tc", 1)), Some(Why::Exited))]);
+    assert_eq!(exited_asks, vec![(Some(key("tc", 1)), Some(Why::Exited)); 4]);
 }
 
 #[test]
@@ -356,7 +359,7 @@ fn qa_interrupt_on_a_continued_run_waiting_for_its_terminal_is_rejected() {
         started(key("plan", 1), 1),
         bound(key("plan", 1), 1),
         exited(key("plan", 1), 1, None, 1),
-        continue_run(key("plan", 1), None),
+        continue_run(1, None),
     ]);
 
     let command = PatchCommand::Interrupted {
@@ -378,12 +381,12 @@ fn qa_continue_twice_is_rejected_the_second_time() {
         started(key("plan", 1), 1),
         bound(key("plan", 1), 1),
         exited(key("plan", 1), 1, None, 1),
-        continue_run(key("plan", 1), Some("Go on")),
+        continue_run(1, Some("Go on")),
     ]);
 
     assert_eq!(
-        Patch::decide(&state, &continue_run(key("plan", 1), Some("Again"))),
-        Err(PatchError::RunNotExited(key("plan", 1)))
+        Patch::decide(&state, &continue_run(1, Some("Again"))),
+        Err(PatchError::AskNotOpen(ask(1)))
     );
 }
 
@@ -467,9 +470,8 @@ proptest! {
         let mut log: Vec<PatchEvent> = Vec::new();
         let mut command = open(&text);
         let mut live: BTreeMap<RunKey, TerminalId> = BTreeMap::new();
-        let mut exited_runs: BTreeSet<RunKey> = BTreeSet::new();
         for (i, pick) in picks.iter().enumerate() {
-            let next_open_before = !next_asks(&log).is_empty();
+            let next_open_before = state.status() == Some(PatchStatus::NeedsYou);
             let events = ok(Patch::decide(&state, &command));
             for event in &events {
                 state = Patch::evolve(state, event);
@@ -489,18 +491,8 @@ proptest! {
                 }
             }
             for event in &events {
-                match event {
-                    PatchEvent::RunExited { key, .. } => {
-                        live.remove(key);
-                        exited_runs.insert(key.clone());
-                    }
-                    PatchEvent::RunDone { key, .. } => {
-                        live.remove(key);
-                    }
-                    PatchEvent::RunContinued { key, .. } => {
-                        exited_runs.remove(key);
-                    }
-                    _ => {}
+                if let PatchEvent::RunExited { key, .. } | PatchEvent::RunDone { key, .. } = event {
+                    live.remove(key);
                 }
             }
             log.extend(events);
@@ -559,17 +551,40 @@ proptest! {
                         }
                     }
                 },
-                // Only asks are left: Continue an exited run when it can;
-                // a run that can't must say why.
+                // Only the `next` ask is left: Continue its run when it can;
+                // a run that can't must say why, and is rerun.
                 _ => {
-                    let Some(key) = exited_runs.iter().next().cloned() else { break };
+                    let Some((Some(key), _)) = next_asks(&log).last().cloned() else { break };
+                    let Some(PatchEvent::AskOpened { ask: open, .. }) = log
+                        .iter()
+                        .rev()
+                        .find(|event| matches!(event, PatchEvent::AskOpened { .. }))
+                    else {
+                        break;
+                    };
                     let shell = kind_of(&key) == StepKind::Shell;
-                    let command = continue_run(key.clone(), (!shell).then_some("Go on"));
+                    let command = PatchCommand::Answer {
+                        ask: *open,
+                        choice: None,
+                        text: (!shell).then(|| "Go on".to_string()),
+                        action: Some(Action::Continue),
+                        by: By::Person,
+                        via: Via::App,
+                        now: at(4),
+                    };
                     match Patch::decide(&state, &command) {
                         Ok(_) => command,
                         Err(error) => {
                             prop_assert_eq!(error, PatchError::NoSessionToContinue(key));
-                            break;
+                            PatchCommand::Answer {
+                                ask: *open,
+                                choice: None,
+                                text: None,
+                                action: Some(Action::Rerun { from_start: false }),
+                                by: By::Person,
+                                via: Via::App,
+                                now: at(4),
+                            }
                         }
                     }
                 }

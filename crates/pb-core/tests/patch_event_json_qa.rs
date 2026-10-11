@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, CustomOutcome, Decider, Driver, EdgeId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, Driver, EdgeId,
     EventReadError, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchState,
-    PatchWant, RunKey, RunNumber, RunSegment, SpawnedBy, StepId, StepKind, SweepNumber, TerminalId,
-    ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
+    PatchWant, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, StepKind, SweepNumber,
+    TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -101,13 +101,23 @@ fn ask_opened(why: Option<Why>) -> PatchEvent {
     PatchEvent::AskOpened {
         ask: ask(1),
         kind: AskKind::Next,
-        key: Some(key("impl", 1)),
+        run: Some(key("impl", 1)),
         why,
-        options: vec![],
-        suggested: None,
-        prefill: None,
         text: "next?".to_string(),
+        choices: vec![],
         at: at(1),
+    }
+}
+
+fn answered(action: Option<Action>) -> PatchEvent {
+    PatchEvent::Answered {
+        ask: ask(1),
+        choice: Some("yes".to_string()),
+        text: Some("Go on".to_string()),
+        action,
+        by: By::Person,
+        via: Via::App,
+        at: at(2),
     }
 }
 
@@ -130,10 +140,12 @@ fn one_of_each() -> Vec<PatchEvent> {
             at: at(1),
         },
         PatchEvent::RunSpawned {
-            key: key("impl", 1),
+            key: key("impl", 2),
             parent: None,
-            by: SpawnedBy::Graph,
+            by: SpawnedBy::Answer { ask: ask(1) },
             seq: 1,
+            note: Some("Smaller steps".to_string()),
+            session: Some(ok(SessionId::new("session-1"))),
             at: at(1),
         },
         PatchEvent::TerminalStarted {
@@ -155,6 +167,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             at: at(1),
         },
         ask_opened(Some(Why::Cap)),
+        answered(Some(Action::Rerun { from_start: true })),
     ]
 }
 
@@ -216,8 +229,13 @@ fn missing_optional_field_is_malformed_not_none() {
         "restore_point",
         "outcome",
         "key",
+        "run",
         "why",
-        "suggested",
+        "note",
+        "session",
+        "choice",
+        "text",
+        "action",
     ];
     let mut removed = 0;
     for event in one_of_each() {
@@ -305,21 +323,18 @@ fn sweep_zero_is_malformed() {
 }
 
 #[test]
-fn unknown_answer_option_is_malformed() {
-    // Answer options have a shape since #141; one no build knows is rejected.
-    let mut options = ask_opened(None).to_json();
-    object(&mut options).insert("options".to_string(), json!([{"kind": "rerun"}]));
-    let mut suggested = ask_opened(None).to_json();
-    object(&mut suggested).insert("suggested".to_string(), json!({"kind": "rerun"}));
+fn unknown_action_or_via_is_malformed() {
+    // Actions and clients have a shape since #167; one no build knows is rejected.
+    let mut action = answered(None).to_json();
+    object(&mut action).insert("action".to_string(), json!({"kind": "retry"}));
+    let mut via = answered(None).to_json();
+    object(&mut via).insert("via".to_string(), json!("a2a"));
 
-    let options_message = malformed_message(read_error(options));
-    let suggested_message = malformed_message(read_error(suggested));
+    let action_message = malformed_message(read_error(action));
+    let via_message = malformed_message(read_error(via));
 
-    assert!(options_message.starts_with("`options"), "{options_message}");
-    assert!(
-        suggested_message.starts_with("`suggested"),
-        "{suggested_message}"
-    );
+    assert!(action_message.starts_with("`action"), "{action_message}");
+    assert!(via_message.starts_with("`via"), "{via_message}");
 }
 
 #[test]
@@ -332,11 +347,11 @@ fn non_slug_step_in_a_stored_key_is_malformed() {
         " s1/impl#1",
     ] {
         let mut json = ask_opened(None).to_json();
-        object(&mut json).insert("key".to_string(), json!(bad));
+        object(&mut json).insert("run".to_string(), json!(bad));
 
         let message = malformed_message(read_error(json));
 
-        assert!(message.starts_with("`key`"), "`{bad}`: {message}");
+        assert!(message.starts_with("`run`"), "`{bad}`: {message}");
     }
 }
 
@@ -420,12 +435,10 @@ fn text_with_line_breaks_stays_on_one_log_line() {
     let event = PatchEvent::AskOpened {
         ask: ask(1),
         kind: AskKind::Review,
-        key: None,
+        run: None,
         why: None,
-        options: vec![],
-        suggested: None,
-        prefill: None,
         text: "line one\nline two \"quoted\" \u{2028}".to_string(),
+        choices: vec!["one\ntwo".to_string()],
         at: at(1),
     };
 
@@ -624,90 +637,32 @@ proptest! {
     }
 }
 
-// qa (#141): a `next` ask's options, suggestion and prefill as stored JSON.
-
-fn ask_with_prefill(prefill: Value) -> Value {
-    let mut json = ask_opened(Some(Why::Cap)).to_json();
-    let fields = object(&mut json);
-    fields.insert(
-        "options".to_string(),
-        json!([{"kind": "retry"}, {"kind": "close"}]),
-    );
-    fields.insert("suggested".to_string(), json!({"kind": "retry"}));
-    fields.insert("prefill".to_string(), prefill);
-    json
-}
+// qa (#141, #167): actions and whys as stored JSON.
 
 #[test]
-fn qa_every_prefill_shape_reads_and_writes_back_the_same() {
-    for prefill in [
-        json!({"kind": "prompt", "text": "go on"}),
-        json!({"kind": "note", "from": "known-gaps", "key": "s1/impl#2"}),
-        json!({"kind": "note", "from": "review-comments", "key": "s1/impl#2"}),
-        json!({"kind": "instruct", "input": null}),
-        json!({"kind": "instruct", "input": "Make `cargo test` pass"}),
-        json!({"kind": "close", "resolution": "done", "cleanup": "keep"}),
-        json!({"kind": "close", "resolution": "dropped", "cleanup": "delete"}),
-    ] {
-        let json = ask_with_prefill(prefill.clone());
-
-        let event = ok(PatchEvent::from_json(json.clone()));
-
-        assert_eq!(event.to_json(), json, "{prefill}");
-        assert_eq!(through_a_line(&event), event);
-    }
-}
-
-#[test]
-fn qa_prefill_with_an_unknown_or_missing_part_is_malformed() {
-    for prefill in [
+fn qa_action_with_extra_fields_is_malformed() {
+    for action in [
+        json!({"kind": "continue", "text": "go"}),
         json!({"kind": "rerun"}),
-        json!({"kind": "prompt"}),
-        json!({"kind": "prompt", "text": "go on", "extra": 1}),
-        json!({"kind": "note", "from": "summary", "key": "s1/impl#2"}),
-        json!({"kind": "note", "from": "known-gaps"}),
-        json!({"kind": "note", "from": "known-gaps", "key": "s1/Impl#2"}),
-        json!({"kind": "instruct"}),
-        json!({"kind": "close", "resolution": "merged", "cleanup": "keep"}),
-        json!({"kind": "close", "resolution": "done", "cleanup": "archive"}),
-        json!({"kind": "close", "resolution": "done"}),
+        json!({"kind": "rerun", "from_start": "yes"}),
+        json!({"kind": "go-to-step"}),
+        json!({"kind": "go-to-step", "step": "Plan"}),
         json!("close"),
     ] {
-        let message = malformed_message(read_error(ask_with_prefill(prefill.clone())));
+        let mut json = answered(None).to_json();
+        object(&mut json).insert("action".to_string(), action.clone());
 
-        assert!(message.starts_with("`prefill"), "{prefill}: {message}");
+        let message = malformed_message(read_error(json));
+
+        assert!(message.starts_with("`action"), "{action}: {message}");
     }
-}
-
-#[test]
-fn qa_ask_without_a_prefill_field_is_malformed() {
-    // `prefill` is always written, `null` when there is none.
-    let mut json = ask_opened(None).to_json();
-    object(&mut json).remove("prefill");
-
-    let message = malformed_message(read_error(json));
-
-    assert!(message.contains("prefill"), "{message}");
-}
-
-#[test]
-fn qa_answer_option_with_extra_fields_is_malformed() {
-    let mut json = ask_opened(None).to_json();
-    object(&mut json).insert(
-        "options".to_string(),
-        json!([{"kind": "resume", "prompt": "go"}]),
-    );
-
-    let message = malformed_message(read_error(json));
-
-    assert!(message.starts_with("`options"), "{message}");
 }
 
 #[test]
 fn qa_new_whys_read_back_and_reject_unknown_parts() {
     for why in [
-        json!({"kind": "changes"}),
-        json!({"kind": "handed-off"}),
+        json!({"kind": "limit", "resets_at": "2027-01-15T08:00:00Z"}),
+        json!({"kind": "no-report"}),
         json!({"kind": "failed", "want": "workdir"}),
         json!({"kind": "failed", "want": "run"}),
         json!({"kind": "failed", "want": "ask"}),
@@ -727,8 +682,10 @@ fn qa_new_whys_read_back_and_reject_unknown_parts() {
         json!({"kind": "exited", "cause": {"kind": "lost"}}),
         json!({"kind": "failed"}),
         json!({"kind": "failed", "want": "run", "error": "boom"}),
-        json!({"kind": "changes", "rounds": 3}),
-        json!({"kind": "handed_off"}),
+        json!({"kind": "changes"}),
+        json!({"kind": "handed-off"}),
+        json!({"kind": "limit"}),
+        json!({"kind": "no_report"}),
     ] {
         let mut json = ask_opened(None).to_json();
         object(&mut json).insert("why".to_string(), why.clone());

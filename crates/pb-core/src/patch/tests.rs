@@ -1,6 +1,6 @@
 //! Acceptance tests for the Patch decider as decide / evolve / wants (#140):
-//! opening a patch, spawning and routing runs, and `next` asks; a `next`
-//! ask's options and suggestion (#141); the v4 run lifecycle (#166).
+//! opening a patch, spawning and routing runs, and `next` asks; the v4 run
+//! lifecycle (#166); answering the `next` ask (#167).
 
 use std::path::PathBuf;
 
@@ -8,7 +8,6 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use uuid::Uuid;
 
-use super::answer::{Suggestion, options};
 use super::*;
 use crate::decider::testing::given;
 use crate::{CustomOutcome, Workflow, WorkflowId};
@@ -302,6 +301,8 @@ fn spawned(id: &str, n: u32, seq: u32, second: i64) -> PatchEvent {
         parent: None,
         by: SpawnedBy::Graph,
         seq,
+        note: None,
+        session: None,
         at: at(second),
     }
 }
@@ -333,77 +334,22 @@ fn taken(id: &str, n: u32, edge: u32, outcome: Outcome) -> PatchEvent {
     }
 }
 
-/// Every answer, Resume first: a `next` ask on a resumable run.
-const EVERY_ANSWER: [AnswerOption; 5] = [
-    AnswerOption::Resume,
-    AnswerOption::Retry,
-    AnswerOption::SetOutcome,
-    AnswerOption::FollowUp,
-    AnswerOption::Close,
-];
-
-/// Every answer but Resume: a `next` ask on a run that can't be resumed.
-const NO_RESUME: [AnswerOption; 4] = [
-    AnswerOption::Retry,
-    AnswerOption::SetOutcome,
-    AnswerOption::FollowUp,
-    AnswerOption::Close,
-];
-
-fn suggested(option: AnswerOption) -> Suggestion {
-    Suggestion {
-        option,
-        prefill: None,
-    }
-}
-
-/// Retry, its note from run `id#n`'s Known gaps.
-fn retry_with_known_gaps(id: &str, n: u32) -> Suggestion {
-    Suggestion {
-        option: AnswerOption::Retry,
-        prefill: Some(Prefill::Note {
-            from: NoteSource::KnownGaps,
-            key: key(id, n),
-        }),
-    }
-}
-
-fn close_done_keep() -> Suggestion {
-    Suggestion {
-        option: AnswerOption::Close,
-        prefill: Some(Prefill::Close {
-            resolution: Resolution::Done,
-            cleanup: Cleanup::Keep,
-        }),
-    }
-}
-
-/// A `next` ask about run `id#n`, offering `options` and suggesting `suggestion`.
-fn ask_about(
-    id: &str,
-    n: u32,
-    why: Why,
-    text: &str,
-    options: &[AnswerOption],
-    suggestion: Suggestion,
-    second: i64,
-) -> PatchEvent {
+/// A `next` ask about run `id#n`.
+fn ask_about(id: &str, n: u32, why: Why, text: &str, second: i64) -> PatchEvent {
     PatchEvent::AskOpened {
         ask: ask_id(),
         kind: AskKind::Next,
-        key: Some(key(id, n)),
+        run: Some(key(id, n)),
         why: Some(why),
-        options: options.to_vec(),
-        suggested: Some(suggestion.option),
-        prefill: suggestion.prefill,
         text: text.to_string(),
+        choices: vec![],
         at: at(second),
     }
 }
 
-/// The `next` ask after done run `id#n`: a done run never resumes.
-fn next_ask(id: &str, n: u32, why: Why, text: &str, suggestion: Suggestion) -> PatchEvent {
-    ask_about(id, n, why, text, &NO_RESUME, suggestion, 3)
+/// The `next` ask a command at second 3 opens about run `id#n`.
+fn next_ask(id: &str, n: u32, why: Why, text: &str) -> PatchEvent {
+    ask_about(id, n, why, text, 3)
 }
 
 fn live_in(id: &str, n: u32, terminal: TerminalId) -> PatchEvent {
@@ -580,7 +526,6 @@ fn outcome_without_edge_opens_next_ask() {
             1,
             Why::Ended(Outcome::Fail),
             "run `s1/plan#1` ended with `fail`, and no edge leaves `plan` on it",
-            retry_with_known_gaps("plan", 1),
         ),
     ]);
 
@@ -602,7 +547,6 @@ fn success_at_a_step_without_edges_opens_next_ask() {
             1,
             Why::Ended(Outcome::Success),
             "run `s1/impl#1` ended with `success`, and no edge leaves `impl` on it",
-            close_done_keep(),
         ),
     ])
     .then_wants([PatchWant::Ask { ask: ask_id() }]);
@@ -613,13 +557,7 @@ fn open_next_ask_makes_the_patch_need_you() {
     let mut history = start_live(AGENT, "impl");
     history.extend([
         done("impl", 1, Outcome::Success),
-        next_ask(
-            "impl",
-            1,
-            Why::Ended(Outcome::Success),
-            "ended",
-            close_done_keep(),
-        ),
+        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
     ]);
 
     let status = fold(&history).status();
@@ -635,13 +573,7 @@ fn entering_step_at_max_runs_opens_next_ask_cap() {
     when.then([
         done("tc", 2, Outcome::Fail),
         taken("tc", 2, 3, Outcome::Fail),
-        next_ask(
-            "tc",
-            2,
-            Why::Cap,
-            "`impl` has had all 2 of its runs",
-            retry_with_known_gaps("impl", 2),
-        ),
+        next_ask("impl", 2, Why::Cap, "`impl` has had all 2 of its runs"),
     ])
     .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
@@ -653,13 +585,7 @@ fn cap_records_edge_then_opens_next_ask() {
     when.then([
         done("tc", 2, Outcome::Fail),
         taken("tc", 2, 3, Outcome::Fail),
-        next_ask(
-            "tc",
-            2,
-            Why::Cap,
-            "`impl` has had all 2 of its runs",
-            retry_with_known_gaps("impl", 2),
-        ),
+        next_ask("impl", 2, Why::Cap, "`impl` has had all 2 of its runs"),
     ]);
 }
 
@@ -935,31 +861,14 @@ proptest! {
             autonomy: Autonomy::Auto,
             now: at(0),
         };
-        // Each run's live terminal; the exited runs Continue can bring back.
+        // Each run's live terminal.
         let mut live: BTreeMap<RunKey, TerminalId> = BTreeMap::new();
-        let mut continuable = std::collections::BTreeSet::new();
-        let mut bound = std::collections::BTreeSet::new();
         for (i, pick) in picks.iter().enumerate() {
             let events = Patch::decide(&state, &command).unwrap();
             for event in &events {
                 state = Patch::evolve(state, event);
-                match event {
-                    PatchEvent::SessionBound { key, .. } => {
-                        bound.insert(key.clone());
-                    }
-                    PatchEvent::RunExited { key, .. } => {
-                        live.remove(key);
-                        if bound.contains(key) || kind_of(key) == StepKind::Shell {
-                            continuable.insert(key.clone());
-                        }
-                    }
-                    PatchEvent::RunDone { key, .. } => {
-                        live.remove(key);
-                    }
-                    PatchEvent::RunContinued { key, .. } => {
-                        continuable.remove(key);
-                    }
-                    _ => {}
+                if let PatchEvent::RunExited { key, .. } | PatchEvent::RunDone { key, .. } = event {
+                    live.remove(key);
                 }
             }
             let wants = Patch::wants(&state);
@@ -1017,17 +926,27 @@ proptest! {
                         }
                     }
                 },
-                // Only asks are left: continue an exited run, if one can be;
-                // nothing answers an ask yet (#167).
-                _ => match continuable.iter().next() {
-                    Some(key) => PatchCommand::Continue {
-                        text: (kind_of(key) == StepKind::Agent).then(|| "Go on".to_string()),
-                        key: key.clone(),
+                // Only asks are left: a person continues the `next` ask's
+                // run, or reruns it when it can't be continued.
+                _ => {
+                    let Some(open) = state.asks.first() else { break };
+                    let shell = open.run.as_ref().is_some_and(|key| kind_of(key) == StepKind::Shell);
+                    let answer = |action| PatchCommand::Answer {
+                        ask: open.ask,
+                        choice: None,
+                        text: (!shell).then(|| "Go on".to_string()),
+                        action: Some(action),
                         by: By::Person,
+                        via: Via::App,
                         now: at(6),
-                    },
-                    None => break,
-                },
+                    };
+                    let continued = answer(Action::Continue);
+                    if Patch::decide(&state, &continued).is_ok() {
+                        continued
+                    } else {
+                        answer(Action::Rerun { from_start: false })
+                    }
+                }
             };
         }
     }
@@ -1040,15 +959,6 @@ fn interrupt(id: &str, n: u32, by: By) -> PatchCommand {
         key: key(id, n),
         by,
         now: at(4),
-    }
-}
-
-fn continue_run(id: &str, n: u32, text: Option<&str>) -> PatchCommand {
-    PatchCommand::Continue {
-        key: key(id, n),
-        text: text.map(str::to_string),
-        by: By::Person,
-        now: at(6),
     }
 }
 
@@ -1077,32 +987,25 @@ fn continued(id: &str, n: u32, text: Option<&str>) -> PatchEvent {
     }
 }
 
-/// The `next` ask after run `id#n` exited: Resume when it can go on as the
-/// same run, else Retry.
-fn exited_ask(id: &str, n: u32, resumable: bool) -> PatchEvent {
-    let (options, option) = if resumable {
-        (EVERY_ANSWER.to_vec(), AnswerOption::Resume)
-    } else {
-        (NO_RESUME.to_vec(), AnswerOption::Retry)
-    };
+/// The `next` ask after run `id#n` exited.
+fn exited_ask(id: &str, n: u32) -> PatchEvent {
     let text = format!("run `{}` exited before it was done", key(id, n));
-    ask_about(id, n, Why::Exited, &text, &options, suggested(option), 5)
+    ask_about(id, n, Why::Exited, &text, 5)
 }
 
 /// AGENT's impl run 1 was live in `terminal_id()`, with `bound` as its
 /// session, and its terminal exited without an outcome.
 fn impl_exited(bound: Option<SessionId>) -> Vec<PatchEvent> {
     let mut history = start_live(AGENT, "impl");
-    let resumable = bound.is_some();
     history.extend(bound.map(|bound| session_bound("impl", 1, bound)));
-    history.extend([run_exited("impl", 1), exited_ask("impl", 1, resumable)]);
+    history.extend([run_exited("impl", 1), exited_ask("impl", 1)]);
     history
 }
 
 /// SHELL's tc run 1 exited without an outcome.
 fn tc_exited() -> Vec<PatchEvent> {
     let mut history = start_live(SHELL, "tc");
-    history.extend([run_exited("tc", 1), exited_ask("tc", 1, true)]);
+    history.extend([run_exited("tc", 1), exited_ask("tc", 1)]);
     history
 }
 
@@ -1130,7 +1033,7 @@ fn terminal_exit_without_outcome_makes_run_exited_and_opens_next_ask() {
 
     let when = given::<Patch>(live).when(exited_without_outcome("impl", 1, terminal_id()));
 
-    when.then([run_exited("impl", 1), exited_ask("impl", 1, true)])
+    when.then([run_exited("impl", 1), exited_ask("impl", 1)])
         .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
 
@@ -1161,49 +1064,34 @@ fn interrupt_on_a_run_that_isnt_live_is_rejected() {
 }
 
 #[test]
-fn continue_on_an_exited_run_resumes_its_session_with_the_text() {
-    let when = given::<Patch>(impl_exited(Some(session(1)))).when(continue_run(
-        "impl",
-        1,
-        Some("Use the cache"),
-    ));
-
-    when.then([continued("impl", 1, Some("Use the cache"))])
-        .then_wants([
-            resume_want("impl", 1, Some(session(1)), Some("Use the cache")),
-            PatchWant::Ask { ask: ask_id() },
-        ]);
-}
-
-#[test]
 fn exited_run_wants_no_terminal_until_continued() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.push(continued("impl", 1, None));
+    continued_run.extend([answered(None, Some(Action::Continue)), continued("impl", 1, None)]);
 
     given::<Patch>(impl_exited(Some(session(1)))).then_wants([PatchWant::Ask { ask: ask_id() }]);
-    given::<Patch>(continued_run).then_wants([
-        resume_want("impl", 1, Some(session(1)), None),
-        PatchWant::Ask { ask: ask_id() },
-    ]);
+    given::<Patch>(continued_run).then_wants([resume_want("impl", 1, Some(session(1)), None)]);
 }
 
 #[test]
 fn continue_on_an_agent_run_without_a_session_is_rejected() {
-    let when = given::<Patch>(impl_exited(None)).when(continue_run("impl", 1, Some("Go on")));
+    let when = given::<Patch>(impl_exited(None)).when(answer(Some("Go on"), Some(Action::Continue)));
 
     when.then_err(PatchError::NoSessionToContinue(key("impl", 1)));
 }
 
 #[test]
-fn continue_leaves_the_next_ask_open() {
+fn answer_closes_the_next_ask() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.push(continued("impl", 1, Some("Go on")));
+    continued_run.extend([
+        answered(Some("Go on"), Some(Action::Continue)),
+        continued("impl", 1, Some("Go on")),
+    ]);
 
     let state = fold(&continued_run);
 
-    assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
+    assert_eq!(state.status(), Some(PatchStatus::Running));
     assert!(
-        Patch::wants(&state).contains(&PatchWant::Ask { ask: ask_id() }),
+        !Patch::wants(&state).contains(&PatchWant::Ask { ask: ask_id() }),
         "{:?}",
         Patch::wants(&state)
     );
@@ -1211,6 +1099,8 @@ fn continue_leaves_the_next_ask_open() {
 
 #[test]
 fn an_exit_while_a_next_ask_is_open_opens_no_second_one() {
+    // A run that went on without its ask answered: not reachable through
+    // Answer, which closes the ask, but the rule holds for lanes later.
     let mut live_again = impl_exited(Some(session(1)));
     live_again.extend([
         continued("impl", 1, Some("Go on")),
@@ -1227,28 +1117,12 @@ fn an_exit_while_a_next_ask_is_open_opens_no_second_one() {
 #[test]
 fn continue_with_text_on_a_shell_step_is_rejected() {
     given::<Patch>(tc_exited())
-        .when(continue_run("tc", 1, Some("Faster")))
+        .when(answer(Some("Faster"), Some(Action::Continue)))
         .then_err(PatchError::TextOnShellStep(key("tc", 1)));
     given::<Patch>(tc_exited())
-        .when(continue_run("tc", 1, None))
-        .then([continued("tc", 1, None)])
-        .then_wants([run_want("tc", 1), PatchWant::Ask { ask: ask_id() }]);
-}
-
-#[test]
-fn continue_on_a_run_that_isnt_exited_is_rejected() {
-    given::<Patch>(impl_pending())
-        .when(continue_run("impl", 1, None))
-        .then_err(PatchError::RunNotExited(key("impl", 1)));
-    given::<Patch>(start_live(AGENT, "impl"))
-        .when(continue_run("impl", 1, None))
-        .then_err(PatchError::RunNotExited(key("impl", 1)));
-    given::<Patch>(plan_done())
-        .when(continue_run("plan", 1, None))
-        .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
-    given::<Patch>(impl_exited(Some(session(1))))
-        .when(continue_run("impl", 2, None))
-        .then_err(PatchError::UnknownRun(key("impl", 2)));
+        .when(answer(None, Some(Action::Continue)))
+        .then([answered(None, Some(Action::Continue)), continued("tc", 1, None)])
+        .then_wants([run_want("tc", 1)]);
 }
 
 #[test]
@@ -1257,7 +1131,8 @@ fn continued_run_that_finishes_routes_as_usual() {
     exited.extend([
         session_bound("plan", 1, session(1)),
         run_exited("plan", 1),
-        exited_ask("plan", 1, true),
+        exited_ask("plan", 1),
+        answered(Some("Go on"), Some(Action::Continue)),
         continued("plan", 1, Some("Go on")),
         live_in("plan", 1, other_terminal_id()),
     ]);
@@ -1292,7 +1167,8 @@ fn continuing_an_exited_shell_step_runs_it_again_in_the_same_run() {
         spawned("tc", 1, 3, 3),
         live("tc", 1),
         run_exited("tc", 1),
-        exited_ask("tc", 1, true),
+        exited_ask("tc", 1),
+        answered(None, Some(Action::Continue)),
         continued("tc", 1, None),
         live_in("tc", 1, other_terminal_id()),
     ]);
@@ -1335,13 +1211,20 @@ fn exit_reported_again_after_the_run_exited_changes_nothing() {
     }
 }
 
-#[test]
-fn exit_from_left_terminal_changes_nothing() {
+/// AGENT's impl#1 exited, was continued with "Use the cache" and is live
+/// again in `other_terminal_id()`.
+fn impl_live_again() -> Vec<PatchEvent> {
     let mut history = impl_exited(Some(session(1)));
     history.extend([
+        answered(Some("Use the cache"), Some(Action::Continue)),
         continued("impl", 1, Some("Use the cache")),
         live_in("impl", 1, other_terminal_id()),
     ]);
+    history
+}
+
+#[test]
+fn exit_from_left_terminal_changes_nothing() {
     let left_exit = |outcome: Option<Outcome>| PatchCommand::TerminalExited {
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -1351,13 +1234,13 @@ fn exit_from_left_terminal_changes_nothing() {
         now: at(7),
     };
 
-    given::<Patch>(history.clone())
+    given::<Patch>(impl_live_again())
         .when(left_exit(Some(Outcome::Success)))
         .then([]);
-    given::<Patch>(history.clone())
+    given::<Patch>(impl_live_again())
         .when(left_exit(None))
         .then([]);
-    given::<Patch>(history)
+    given::<Patch>(impl_live_again())
         .when(exited_without_outcome("impl", 1, third_terminal_id()))
         .then_err(PatchError::WrongTerminal(third_terminal_id()));
 }
@@ -1365,25 +1248,30 @@ fn exit_from_left_terminal_changes_nothing() {
 #[test]
 fn start_from_left_terminal_changes_nothing() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.push(continued("impl", 1, Some("Use the cache")));
+    continued_run.extend([
+        answered(Some("Use the cache"), Some(Action::Continue)),
+        continued("impl", 1, Some("Use the cache")),
+    ]);
 
     let when = given::<Patch>(continued_run).when(terminal_started("impl", 1, terminal_id()));
 
-    when.then([]).then_wants([
-        resume_want("impl", 1, Some(session(1)), Some("Use the cache")),
-        PatchWant::Ask { ask: ask_id() },
-    ]);
+    when.then([]).then_wants([resume_want(
+        "impl",
+        1,
+        Some(session(1)),
+        Some("Use the cache"),
+    )]);
 }
 
 #[test]
 fn continued_run_goes_live_in_its_next_terminal() {
     let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.push(continued("impl", 1, None));
+    continued_run.extend([answered(None, Some(Action::Continue)), continued("impl", 1, None)]);
 
     let when = given::<Patch>(continued_run).when(terminal_started("impl", 1, other_terminal_id()));
 
     when.then([live_in("impl", 1, other_terminal_id())])
-        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+        .then_wants([run_want("impl", 1)]);
 }
 
 #[test]
@@ -1428,19 +1316,16 @@ fn latest_session_binding_wins() {
     exited.extend([
         session_bound("impl", 1, session(2)),
         run_exited("impl", 1),
-        exited_ask("impl", 1, true),
+        exited_ask("impl", 1),
     ]);
 
     given::<Patch>(bound)
         .when(session_started("impl", 1, session(2)))
         .then([session_bound("impl", 1, session(2))]);
     given::<Patch>(exited)
-        .when(continue_run("impl", 1, None))
-        .then([continued("impl", 1, None)])
-        .then_wants([
-            resume_want("impl", 1, Some(session(2)), None),
-            PatchWant::Ask { ask: ask_id() },
-        ]);
+        .when(answer(None, Some(Action::Continue)))
+        .then([answered(None, Some(Action::Continue)), continued("impl", 1, None)])
+        .then_wants([resume_want("impl", 1, Some(session(2)), None)]);
 }
 
 #[cfg(unix)]
@@ -1463,12 +1348,12 @@ fn session_cwd_not_utf8_rejected() {
 }
 
 #[test]
-fn interrupt_and_continue_before_open_are_rejected() {
+fn interrupt_and_answer_before_open_are_rejected() {
     given::<Patch>([])
         .when(interrupt("impl", 1, By::Person))
         .then_err(PatchError::NotOpened);
     given::<Patch>([])
-        .when(continue_run("impl", 1, None))
+        .when(answer(Some("Go on"), Some(Action::Continue)))
         .then_err(PatchError::NotOpened);
 }
 
@@ -1481,7 +1366,7 @@ fn replay_of_interrupt_exit_and_continue_equals_live_state() {
         session_started("impl", 1, session(1)),
         interrupt("impl", 1, By::Person),
         exited_without_outcome("impl", 1, terminal_id()),
-        continue_run("impl", 1, Some("Go on")),
+        answer(Some("Go on"), Some(Action::Continue)),
         terminal_started("impl", 1, other_terminal_id()),
         exited_without_outcome("impl", 1, other_terminal_id()),
     ];
@@ -1502,230 +1387,350 @@ fn replay_of_interrupt_exit_and_continue_equals_live_state() {
     assert_eq!(Patch::wants(&live), [PatchWant::Ask { ask: ask_id() }]);
 }
 
-// A `next` ask's options and suggestion (#141).
+// Answering the `next` ask (#167).
 
-#[test]
-fn options_follow_run_state() {
-    let mut continued_run = impl_exited(Some(session(1)));
-    continued_run.push(continued("impl", 1, None));
-    let mut ended = start_live(AGENT, "impl");
-    ended.extend([
+/// A person answers the open ask through the app, at second 6.
+fn answer(text: Option<&str>, action: Option<Action>) -> PatchCommand {
+    answer_by(text, action, By::Person)
+}
+
+fn answer_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchCommand {
+    PatchCommand::Answer {
+        ask: ask_id(),
+        choice: None,
+        text: text.map(str::to_string),
+        action,
+        by,
+        via: Via::App,
+        now: at(6),
+    }
+}
+
+fn answered(text: Option<&str>, action: Option<Action>) -> PatchEvent {
+    answered_by(text, action, By::Person)
+}
+
+fn answered_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchEvent {
+    PatchEvent::Answered {
+        ask: ask_id(),
+        choice: None,
+        text: text.map(str::to_string),
+        action,
+        by,
+        via: Via::App,
+        at: at(6),
+    }
+}
+
+/// Run `id#n`, spawned by the answer to `ask_id()`.
+fn answer_spawned(
+    id: &str,
+    n: u32,
+    seq: u32,
+    note: Option<&str>,
+    session: Option<SessionId>,
+) -> PatchEvent {
+    PatchEvent::RunSpawned {
+        key: key(id, n),
+        parent: None,
+        by: SpawnedBy::Answer { ask: ask_id() },
+        seq,
+        note: note.map(str::to_string),
+        session,
+        at: at(6),
+    }
+}
+
+/// An exited run an answer leaves behind: done, with no outcome.
+fn left_done(id: &str, n: u32) -> PatchEvent {
+    PatchEvent::RunDone {
+        key: key(id, n),
+        outcome: None,
+        restore_point: None,
+        at: at(6),
+    }
+}
+
+fn rerun() -> Option<Action> {
+    Some(Action::Rerun { from_start: false })
+}
+
+fn go_to(id: &str) -> Option<Action> {
+    Some(Action::GoToStep { step: step(id) })
+}
+
+/// AGENT's impl#1, whose first terminal started at `started_at`, with
+/// session 1, ended with `success`: no edge leaves impl, so a `next` ask.
+fn impl_ended_from(started_at: Option<CommitSha>) -> Vec<PatchEvent> {
+    let mut history = with_workdir(AGENT);
+    history.extend([
+        spawned("impl", 1, 1, 1),
+        PatchEvent::TerminalStarted {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            restore_point: started_at,
+            at: at(2),
+        },
+        session_bound("impl", 1, session(1)),
         done("impl", 1, Outcome::Success),
-        next_ask(
-            "impl",
-            1,
-            Why::Ended(Outcome::Success),
-            "ended",
-            close_done_keep(),
-        ),
+        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
     ]);
-    let mut capped = tc_2_live();
-    capped.extend([
+    history
+}
+
+fn impl_ended() -> Vec<PatchEvent> {
+    impl_ended_from(Some(base()))
+}
+
+/// FEATURE's plan#1 ended with `fail`, which no edge routes on.
+fn plan_failed() -> Vec<PatchEvent> {
+    let mut history = start_live(FEATURE, "plan");
+    history.extend([
+        done("plan", 1, Outcome::Fail),
+        next_ask("plan", 1, Why::Ended(Outcome::Fail), "ended"),
+    ]);
+    history
+}
+
+/// FEATURE's tc#2 failed into impl, which has had both its runs: a `cap`
+/// ask about impl#2, which bound session 2.
+fn impl_capped() -> Vec<PatchEvent> {
+    let mut history = tc_2_live();
+    history.extend([
         done("tc", 2, Outcome::Fail),
         taken("tc", 2, 3, Outcome::Fail),
-        next_ask(
-            "tc",
-            2,
-            Why::Cap,
-            "`impl` has had all 2 of its runs",
-            retry_with_known_gaps("impl", 2),
-        ),
+        next_ask("impl", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+    ]);
+    // impl#2 had bound a session before it was done.
+    let at_done = history
+        .iter()
+        .position(|event| *event == done("impl", 2, Outcome::Success))
+        .unwrap();
+    history.insert(at_done, session_bound("impl", 2, session(2)));
+    history
+}
+
+#[test]
+fn answer_to_an_ask_that_isnt_open_is_rejected_without_events() {
+    let mut answered_already = impl_exited(Some(session(1)));
+    answered_already.extend([
+        answered(Some("Go on"), Some(Action::Continue)),
+        continued("impl", 1, Some("Go on")),
     ]);
 
-    let bound = fold(&impl_exited(Some(session(1)))).offered(ask_id());
-    let unbound = fold(&impl_exited(None)).offered(ask_id());
-    let shell = fold(&tc_exited()).offered(ask_id());
-    let pending_again = fold(&continued_run).offered(ask_id());
-    let done_run = fold(&ended).offered(ask_id());
-    let cap = fold(&capped).offered(ask_id());
-    let not_open = fold(&ended).offered(AskId::from_uuid(Uuid::from_u128(99)));
-
-    assert_eq!(bound, EVERY_ANSWER, "exited agent with a bound session");
-    assert_eq!(unbound, NO_RESUME, "exited agent, no session");
-    assert_eq!(shell, EVERY_ANSWER, "exited shell step");
-    assert_eq!(pending_again, NO_RESUME, "continued, so not exited");
-    assert_eq!(done_run, NO_RESUME, "done after ended(outcome)");
-    assert_eq!(cap, NO_RESUME, "done, then cap");
-    assert_eq!(not_open, []);
+    given::<Patch>(answered_already)
+        .when(answer(Some("Again"), Some(Action::Continue)))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(answer(Some("Go on"), Some(Action::Continue)))
+        .then_err(PatchError::AskNotOpen(ask_id()));
 }
 
 #[test]
-fn offered_is_options_of_the_run() {
-    // `decide` and `offered` agree: one function says what a run offers.
-    assert_eq!(options(true), EVERY_ANSWER);
-    assert_eq!(options(false), NO_RESUME);
+fn text_alone_on_a_next_ask_continues() {
+    let when =
+        given::<Patch>(impl_exited(Some(session(1)))).when(answer(Some("Use the cache"), None));
+
+    when.then([
+        answered(Some("Use the cache"), None),
+        continued("impl", 1, Some("Use the cache")),
+    ]);
 }
 
 #[test]
-fn next_ask_records_options_and_suggestion() {
-    let shell_fails =
-        given::<Patch>(start_live(SHELL, "tc")).when(terminal_exited("tc", 1, Outcome::Fail));
-    let capped = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
+fn continue_on_an_exited_run_continues_it() {
+    let when = given::<Patch>(impl_exited(Some(session(1))))
+        .when(answer(Some("Use the cache"), Some(Action::Continue)));
 
-    let exited = given::<Patch>(start_live(AGENT, "impl")).when(exited_without_outcome(
+    when.then([
+        answered(Some("Use the cache"), Some(Action::Continue)),
+        continued("impl", 1, Some("Use the cache")),
+    ])
+    .then_wants([resume_want(
         "impl",
         1,
-        terminal_id(),
-    ));
+        Some(session(1)),
+        Some("Use the cache"),
+    )]);
+}
 
-    exited.then([
-        run_exited("impl", 1),
-        ask_about(
-            "impl",
-            1,
-            Why::Exited,
-            "run `s1/impl#1` exited before it was done",
-            &NO_RESUME,
-            suggested(AnswerOption::Retry),
-            5,
-        ),
+#[test]
+fn continue_on_a_done_run_spawns_a_new_run_on_its_session() {
+    let when = given::<Patch>(impl_ended()).when(answer(Some("Add tests"), Some(Action::Continue)));
+
+    when.then([
+        answered(Some("Add tests"), Some(Action::Continue)),
+        answer_spawned("impl", 2, 2, None, Some(session(1))),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key("impl", 2),
+        resume: Some(Resume::Fork(session(1))),
+        message: Some("Add tests".to_string()),
+    }]);
+}
+
+#[test]
+fn rerun_spawns_the_next_run_fresh_with_the_note() {
+    let when = given::<Patch>(impl_ended()).when(answer(Some("Smaller steps"), rerun()));
+
+    when.then([
+        answered(Some("Smaller steps"), rerun()),
+        answer_spawned("impl", 2, 2, Some("Smaller steps"), None),
+    ])
+    .then_wants([resume_want("impl", 2, None, Some("Smaller steps"))]);
+}
+
+#[test]
+fn rerun_from_start_wants_restore_first() {
+    let from_start = Some(Action::Rerun { from_start: true });
+    let mut rerun_pending = impl_ended();
+    rerun_pending.extend([
+        answered(None, from_start.clone()),
+        answer_spawned("impl", 2, 2, None, None),
     ]);
-    shell_fails.then([
-        done("tc", 1, Outcome::Fail),
-        next_ask(
-            "tc",
-            1,
-            Why::Ended(Outcome::Fail),
-            "run `s1/tc#1` ended with `fail`, and no edge leaves `tc` on it",
-            Suggestion {
-                option: AnswerOption::FollowUp,
-                prefill: Some(Prefill::Instruct {
-                    input: Some("Make `cargo test` pass".to_string()),
-                }),
+
+    given::<Patch>(impl_ended())
+        .when(answer(None, from_start.clone()))
+        .then([
+            answered(None, from_start),
+            answer_spawned("impl", 2, 2, None, None),
+        ])
+        .then_wants([
+            PatchWant::Restore {
+                key: key("impl", 2),
+                to: base(),
             },
-        ),
-    ]);
-    capped.then([
-        done("tc", 2, Outcome::Fail),
-        taken("tc", 2, 3, Outcome::Fail),
-        next_ask(
-            "tc",
-            2,
-            Why::Cap,
-            "`impl` has had all 2 of its runs",
-            retry_with_known_gaps("impl", 2),
-        ),
-    ]);
-}
-
-// qa (#141): a `next` ask's options and suggestion against real sequences.
-
-/// The `AskOpened` among `events`.
-fn opened_ask(events: &[PatchEvent]) -> (Vec<AnswerOption>, Option<AnswerOption>, Option<Prefill>) {
-    events
-        .iter()
-        .find_map(|event| match event {
-            PatchEvent::AskOpened {
-                options,
-                suggested,
-                prefill,
-                ..
-            } => Some((options.clone(), *suggested, prefill.clone())),
-            _ => None,
-        })
-        .unwrap()
-}
-
-/// Decides `command` on `history`, checks the decided ask's options match
-/// what the folded state then offers, and returns the ask.
-fn decide_ask(
-    history: &[PatchEvent],
-    command: PatchCommand,
-) -> (Vec<AnswerOption>, Option<AnswerOption>, Option<Prefill>) {
-    let state = fold(history);
-    let events = Patch::decide(&state, &command).unwrap();
-    let after = events.iter().fold(state, Patch::evolve);
-    let ask = opened_ask(&events);
-    assert_eq!(
-        after.offered(ask_id()),
-        ask.0,
-        "stored vs offered: {events:?}"
-    );
-    assert!(ask.0.contains(&ask.1.unwrap()), "suggestion not offered");
-    ask
+            run_want("impl", 2),
+        ]);
+    given::<Patch>(rerun_pending)
+        .when(terminal_started("impl", 2, other_terminal_id()))
+        .then([live_in("impl", 2, other_terminal_id())])
+        .then_wants([run_want("impl", 2)]);
 }
 
 #[test]
-fn qa_exited_agent_with_a_session_suggests_resume() {
-    let mut history = start_live(AGENT, "impl");
-    history.push(session_bound("impl", 1, session(1)));
+fn going_past_a_cap_needs_a_person() {
+    for action in [rerun(), Some(Action::Continue)] {
+        given::<Patch>(impl_capped())
+            .when(answer_by(None, action.clone(), By::Patchbay))
+            .then_err(PatchError::CapNeedsPerson(step("impl")));
+    }
 
-    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
-
-    assert_eq!(
-        ask,
-        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
-    );
+    given::<Patch>(impl_capped())
+        .when(answer(None, rerun()))
+        .then([
+            answered(None, rerun()),
+            answer_spawned("impl", 3, 6, None, None),
+        ]);
+    given::<Patch>(impl_capped())
+        .when(answer(None, Some(Action::Continue)))
+        .then([
+            answered(None, Some(Action::Continue)),
+            answer_spawned("impl", 3, 6, None, Some(session(2))),
+        ]);
 }
 
 #[test]
-fn qa_interrupted_then_exited_agent_with_a_session_suggests_resume() {
-    let mut history = start_live(AGENT, "impl");
-    history.extend([
-        session_bound("impl", 1, session(1)),
-        interrupted("impl", 1, By::Person),
-    ]);
+fn go_to_step_routes_by_hand_and_records_who() {
+    let when = given::<Patch>(plan_failed()).when(answer(None, go_to("plan")));
 
-    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
-
-    assert_eq!(
-        ask,
-        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
-    );
+    // No edge leads back to plan; no EdgeTaken is made up for it.
+    when.then([
+        answered(None, go_to("plan")),
+        answer_spawned("plan", 2, 2, None, None),
+    ])
+    .then_wants([run_want("plan", 2)]);
 }
 
-#[test]
-fn qa_exited_agent_without_a_session_offers_no_resume() {
-    let history = start_live(AGENT, "impl");
+proptest! {
+    /// Any walk of exits with and without an outcome and answers of every
+    /// action, by a person or by Patchbay, over a looping workflow: after
+    /// every accepted command at most one `next` ask is open (D38).
+    #[test]
+    fn at_most_one_next_ask_open(picks in prop::collection::vec(any::<(u8, u8)>(), 1..80)) {
+        let workflow = workflow(IMPL_REVIEW);
+        let kind_of = |key: &RunKey| workflow.workflow().step(&key.path[0].step).unwrap().kind();
+        let mut state = Patch::initial();
+        let mut command = open(IMPL_REVIEW);
+        for (i, (pick, how)) in picks.iter().enumerate() {
+            if let Ok(events) = Patch::decide(&state, &command) {
+                state = events.iter().fold(state, Patch::evolve);
+                let next_asks = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
+                prop_assert!(next_asks <= 1, "{} next asks after {:?}", next_asks, events);
+            }
 
-    let ask = decide_ask(&history, exited_without_outcome("impl", 1, terminal_id()));
-
-    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
+            let id = u128::try_from(i).unwrap() + 100;
+            let wants = Patch::wants(&state);
+            let run = wants.iter().find_map(|want| match want {
+                PatchWant::Run { key, .. } => Some(key.clone()),
+                _ => None,
+            });
+            command = match (wants.first(), run) {
+                (Some(PatchWant::Workdir), _) => workdir_ready(),
+                (_, Some(key)) => match state.runs[&key].state {
+                    RunState::Live { terminal } => match pick % 4 {
+                        0 => PatchCommand::TerminalExited {
+                            key,
+                            terminal,
+                            outcome: None,
+                            restore_point: None,
+                            ask: AskId::from_uuid(Uuid::from_u128(id)),
+                            now: at(5),
+                        },
+                        1 if kind_of(&key) == StepKind::Agent => PatchCommand::SessionStarted {
+                            key,
+                            session: session(u32::try_from(i).unwrap()),
+                            harness: HarnessId::ClaudeCode,
+                            version: "2.1.0".to_string(),
+                            cwd: path(),
+                            now: at(2),
+                        },
+                        _ => PatchCommand::TerminalExited {
+                            key,
+                            terminal,
+                            outcome: Some(if how % 2 == 0 { Outcome::Success } else { Outcome::Fail }),
+                            restore_point: None,
+                            ask: AskId::from_uuid(Uuid::from_u128(id)),
+                            now: at(3),
+                        },
+                    },
+                    _ => PatchCommand::TerminalStarted {
+                        key,
+                        terminal: TerminalId::from_uuid(Uuid::from_u128(id + 10_000)),
+                        restore_point: (pick % 2 == 0).then(restore_point),
+                        now: at(2),
+                    },
+                },
+                _ => {
+                    let Some(open) = state.asks.first() else { break };
+                    let action = match pick % 8 {
+                        0 => None,
+                        1 => Some(Action::Continue),
+                        2 => Some(Action::Rerun { from_start: false }),
+                        3 => Some(Action::Rerun { from_start: true }),
+                        4 => Some(Action::GoToStep { step: step("impl") }),
+                        5 => Some(Action::GoToStep { step: step("review") }),
+                        6 => Some(Action::FollowUp),
+                        _ => Some(Action::Close),
+                    };
+                    PatchCommand::Answer {
+                        ask: open.ask,
+                        choice: None,
+                        text: (how % 3 != 0).then(|| "Go on".to_string()),
+                        action,
+                        by: if how % 2 == 0 { By::Person } else { By::Patchbay },
+                        via: Via::App,
+                        now: at(6),
+                    }
+                }
+            };
+        }
+    }
 }
 
-#[test]
-fn qa_exited_shell_step_suggests_resume() {
-    let history = start_live(SHELL, "tc");
-
-    let ask = decide_ask(&history, exited_without_outcome("tc", 1, terminal_id()));
-
-    assert_eq!(
-        ask,
-        (EVERY_ANSWER.to_vec(), Some(AnswerOption::Resume), None)
-    );
-}
-
-#[test]
-fn qa_unrouted_success_on_a_shell_step_suggests_close_done_keep() {
-    let history = start_live(SHELL, "tc");
-
-    let ask = decide_ask(&history, terminal_exited("tc", 1, Outcome::Success));
-
-    assert_eq!(
-        ask,
-        (
-            NO_RESUME.to_vec(),
-            Some(AnswerOption::Close),
-            close_done_keep().prefill
-        )
-    );
-}
-
-#[test]
-fn qa_unrouted_fail_on_an_agent_step_notes_its_own_known_gaps() {
-    let history = start_live(AGENT, "impl");
-
-    let ask = decide_ask(&history, terminal_exited("impl", 1, Outcome::Fail));
-
-    let expected = retry_with_known_gaps("impl", 1);
-    assert_eq!(
-        ask,
-        (NO_RESUME.to_vec(), Some(expected.option), expected.prefill)
-    );
-}
-
-const SELF_LOOP: &str = r#"
-name = "self-loop"
+/// impl ⇄ review: review sends impl back on `fail`; both may run twice.
+const IMPL_REVIEW: &str = r#"
+name = "impl-review"
 start = "impl"
 
 [[step]]
@@ -1735,219 +1740,111 @@ harness = "claude-code"
 max_runs = 2
 
 [[step]]
-id = "done"
+id = "review"
 kind = "shell"
-command = "true"
+command = "cargo test"
+max_runs = 2
 
 [[edge]]
 from = "impl"
+to = "review"
+
+[[edge]]
+from = "review"
 to = "impl"
 on = "fail"
-
-[[edge]]
-from = "impl"
-to = "done"
 "#;
 
 #[test]
-fn qa_self_loop_cap_notes_the_capped_runs_known_gaps() {
-    let mut history = start_live(SELF_LOOP, "impl");
-    history.extend([
-        done("impl", 1, Outcome::Fail),
-        taken("impl", 1, 0, Outcome::Fail),
-        spawned("impl", 2, 2, 3),
-        live("impl", 2),
+fn continue_on_a_done_shell_run_spawns_its_next_run() {
+    let mut tc_failed = start_live(SHELL, "tc");
+    tc_failed.extend([
+        done("tc", 1, Outcome::Fail),
+        next_ask("tc", 1, Why::Ended(Outcome::Fail), "ended"),
     ]);
 
-    let ask = decide_ask(&history, terminal_exited("impl", 2, Outcome::Fail));
-
-    let expected = retry_with_known_gaps("impl", 2);
-    assert_eq!(
-        ask,
-        (NO_RESUME.to_vec(), Some(expected.option), expected.prefill)
-    );
+    given::<Patch>(tc_failed.clone())
+        .when(answer(None, Some(Action::Continue)))
+        .then([
+            answered(None, Some(Action::Continue)),
+            answer_spawned("tc", 2, 2, None, None),
+        ])
+        .then_wants([run_want("tc", 2)]);
+    given::<Patch>(tc_failed)
+        .when(answer(Some("Faster"), Some(Action::Continue)))
+        .then_err(PatchError::TextOnShellStep(key("tc", 1)));
 }
 
 #[test]
-fn qa_replay_of_a_decided_ask_offers_what_it_stored() {
-    // Fold the full decided log from scratch; the replayed state offers
-    // exactly the stored options.
-    let mut history = start_live(AGENT, "impl");
-    history.push(session_bound("impl", 1, session(1)));
-    let events = Patch::decide(
-        &fold(&history),
-        &exited_without_outcome("impl", 1, terminal_id()),
-    )
-    .unwrap();
-    history.extend(events.clone());
+fn rerun_from_start_without_a_restore_point_is_rejected() {
+    let when = given::<Patch>(impl_ended_from(None))
+        .when(answer(None, Some(Action::Rerun { from_start: true })));
 
-    let replayed = fold(&history);
-
-    assert_eq!(replayed.offered(ask_id()), opened_ask(&events).0);
+    when.then_err(PatchError::NoRestorePoint(key("impl", 1)));
 }
 
-proptest! {
-    /// Any walk of starts, exits, interrupts and continues: every `next`
-    /// ask decided offers, once folded, exactly what it stored, and
-    /// suggests one of them.
-    #[test]
-    fn qa_every_decided_ask_offers_what_it_stored(
-        workflow in generated_workflow(),
-        picks in prop::collection::vec(any::<u8>(), 1..60),
-    ) {
-        let kind_of = |key: &RunKey| {
-            let step = &key.path[0].step;
-            workflow.workflow().step(step).unwrap().kind()
-        };
-        let mut state = Patch::initial();
-        let mut command = PatchCommand::Open {
-            patch: patch_id(),
-            workflow: workflow.clone(),
-            brief: Brief::new("brief"),
-            workdir: WorkdirSpec::Worktree,
-            branch: branch(),
-            autonomy: Autonomy::Auto,
-            now: at(0),
-        };
-        let mut live: BTreeMap<RunKey, TerminalId> = BTreeMap::new();
-        let mut exited = std::collections::BTreeSet::new();
-        for (i, pick) in picks.iter().enumerate() {
-            let Ok(events) = Patch::decide(&state, &command) else { break };
-            for event in &events {
-                state = Patch::evolve(state, event);
-            }
-            for event in &events {
-                match event {
-                    PatchEvent::AskOpened { ask, options, suggested, .. } => {
-                        prop_assert_eq!(&state.offered(*ask), options, "{:?}", events);
-                        prop_assert!(options.contains(&suggested.unwrap()), "{:?}", events);
-                    }
-                    PatchEvent::RunExited { key, .. } => {
-                        live.remove(key);
-                        exited.insert(key.clone());
-                    }
-                    PatchEvent::RunDone { key, .. } => {
-                        live.remove(key);
-                    }
-                    PatchEvent::RunContinued { key, .. } => {
-                        exited.remove(key);
-                    }
-                    _ => {}
-                }
-            }
-            let id = u128::try_from(i).unwrap() + 100;
-            let ask = AskId::from_uuid(Uuid::from_u128(id));
-            let wants = Patch::wants(&state);
-            let run = wants.iter().find_map(|want| match want {
-                PatchWant::Run { key, .. } => Some(key.clone()),
-                _ => None,
-            });
-            command = match (wants.first(), run) {
-                (Some(PatchWant::Workdir), _) => workdir_ready(),
-                (_, Some(key)) => match live.get(&key) {
-                    Some(_) if pick % 6 == 5 => PatchCommand::Interrupted {
-                        key,
-                        by: By::Person,
-                        now: at(4),
-                    },
-                    Some(terminal) if pick % 6 == 4 => PatchCommand::TerminalExited {
-                        outcome: None,
-                        key,
-                        terminal: *terminal,
-                        restore_point: None,
-                        ask,
-                        now: at(5),
-                    },
-                    Some(_) if pick % 6 == 3 && kind_of(&key) == StepKind::Agent => {
-                        PatchCommand::SessionStarted {
-                            key,
-                            session: session(u32::try_from(i).unwrap()),
-                            harness: HarnessId::ClaudeCode,
-                            version: "2.1.0".to_string(),
-                            cwd: path(),
-                            now: at(2),
-                        }
-                    }
-                    Some(terminal) => PatchCommand::TerminalExited {
-                        outcome: Some(outcome_for(kind_of(&key), *pick)),
-                        key,
-                        terminal: *terminal,
-                        restore_point: None,
-                        ask,
-                        now: at(3),
-                    },
-                    None => {
-                        let terminal = TerminalId::from_uuid(Uuid::from_u128(id + 10_000));
-                        live.insert(key.clone(), terminal);
-                        PatchCommand::TerminalStarted {
-                            key,
-                            terminal,
-                            restore_point: None,
-                            now: at(2),
-                        }
-                    }
-                },
-                // Only asks are left: continue an exited run, if any; an
-                // agent without a session rejects it and the walk ends.
-                _ => match exited.iter().next() {
-                    Some(key) => PatchCommand::Continue {
-                        key: key.clone(),
-                        text: None,
-                        by: By::Person,
-                        now: at(6),
-                    },
-                    None => break,
-                },
-            };
-        }
+#[test]
+fn rerun_leaves_an_exited_run_done_without_outcome() {
+    for action in [rerun(), go_to("impl")] {
+        let when = given::<Patch>(impl_exited(Some(session(1)))).when(answer(None, action.clone()));
+
+        when.then([
+            answered(None, action),
+            left_done("impl", 1),
+            answer_spawned("impl", 2, 2, None, None),
+        ])
+        .then_wants([run_want("impl", 2)]);
     }
 }
 
-const LINT_LOOP: &str = r#"
-name = "lint-loop"
-start = "lint"
+#[test]
+fn cap_ask_is_about_the_capped_steps_latest_run() {
+    // tc#2 routed, and the ask is about impl#2: what Continue and Rerun act on.
+    let when = given::<Patch>(tc_2_live()).when(terminal_exited("tc", 2, Outcome::Fail));
 
-[[step]]
-id = "lint"
-kind = "shell"
-command = "cargo clippy"
-max_runs = 1
-
-[[step]]
-id = "fix"
-kind = "agent"
-harness = "claude-code"
-
-[[step]]
-id = "done"
-kind = "shell"
-command = "true"
-
-[[edge]]
-from = "lint"
-to = "fix"
-on = "fail"
-
-[[edge]]
-from = "lint"
-to = "done"
-
-[[edge]]
-from = "fix"
-to = "lint"
-"#;
+    when.then([
+        done("tc", 2, Outcome::Fail),
+        taken("tc", 2, 3, Outcome::Fail),
+        next_ask("impl", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+    ]);
+}
 
 #[test]
-fn cap_on_a_shell_step_suggests_retry_without_a_note() {
-    let mut history = start_live(LINT_LOOP, "lint");
-    history.extend([
-        done("lint", 1, Outcome::Fail),
-        taken("lint", 1, 0, Outcome::Fail),
-        spawned("fix", 1, 2, 3),
-        live("fix", 1),
-    ]);
+fn go_to_step_past_a_cap_needs_a_person() {
+    given::<Patch>(impl_capped())
+        .when(answer_by(None, go_to("impl"), By::Patchbay))
+        .then_err(PatchError::CapNeedsPerson(step("impl")));
+    given::<Patch>(impl_capped())
+        .when(answer_by(None, go_to("plan"), By::Patchbay))
+        .then([
+            answered_by(None, go_to("plan"), By::Patchbay),
+            answer_spawned("plan", 2, 6, None, None),
+        ]);
+}
 
-    let ask = decide_ask(&history, terminal_exited("fix", 1, Outcome::Success));
+#[test]
+fn go_to_step_text_is_the_new_runs_note() {
+    let when = given::<Patch>(plan_failed()).when(answer(Some("The API changed"), go_to("impl")));
 
-    assert_eq!(ask, (NO_RESUME.to_vec(), Some(AnswerOption::Retry), None));
+    when.then([
+        answered(Some("The API changed"), go_to("impl")),
+        answer_spawned("impl", 1, 2, Some("The API changed"), None),
+    ])
+    .then_wants([resume_want("impl", 1, None, Some("The API changed"))]);
+}
+
+#[test]
+fn follow_up_and_close_are_rejected_until_163() {
+    for action in [Action::FollowUp, Action::Close] {
+        given::<Patch>(plan_failed())
+            .when(answer(Some("Next"), Some(action.clone())))
+            .then_err(PatchError::ActionNotSupported(action));
+    }
+}
+
+#[test]
+fn an_answer_with_nothing_in_it_is_rejected() {
+    let when = given::<Patch>(plan_failed()).when(answer(None, None));
+
+    when.then_err(PatchError::AnswerDoesntFit(ask_id()));
 }

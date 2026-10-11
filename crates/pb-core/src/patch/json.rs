@@ -10,13 +10,13 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    AnswerOption, Branch, Brief, By, Cleanup, Driver, NoteSource, Origin, PatchEvent, Prefill,
-    Resolution, SpawnedBy, WantKind, Why, WorkdirSpec,
+    Action, Branch, Brief, By, Driver, Origin, PatchEvent, SpawnedBy, Via, WantKind, Why,
+    WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
-    PatchId, RunKey, SessionId, SweepNumber, TerminalId, ValidWorkflow, Workflow, WorkflowError,
-    WorkflowFingerprint,
+    PatchId, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow, Workflow,
+    WorkflowError, WorkflowFingerprint,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -25,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 12] = [
+const TYPES: [&str; 13] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -38,6 +38,7 @@ const TYPES: [&str; 12] = [
     "RunDone",
     "EdgeTaken",
     "AskOpened",
+    "Answered",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -192,6 +193,10 @@ enum StoredEvent {
         parent: Option<StoredKey>,
         by: StoredSpawnedBy,
         seq: u32,
+        #[serde(deserialize_with = "Option::deserialize")]
+        note: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        session: Option<SessionId>,
         at: Timestamp,
     },
     TerminalStarted {
@@ -245,15 +250,23 @@ enum StoredEvent {
         ask: AskId,
         kind: AskKind,
         #[serde(deserialize_with = "Option::deserialize")]
-        key: Option<StoredKey>,
+        run: Option<StoredKey>,
         #[serde(deserialize_with = "Option::deserialize")]
         why: Option<StoredWhy>,
-        options: Vec<StoredAnswerOption>,
-        #[serde(deserialize_with = "Option::deserialize")]
-        suggested: Option<StoredAnswerOption>,
-        #[serde(deserialize_with = "Option::deserialize")]
-        prefill: Option<StoredPrefill>,
         text: String,
+        choices: Vec<String>,
+        at: Timestamp,
+    },
+    Answered {
+        ask: AskId,
+        #[serde(deserialize_with = "Option::deserialize")]
+        choice: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        text: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        action: Option<StoredAction>,
+        by: StoredBy,
+        via: StoredVia,
         at: Timestamp,
     },
 }
@@ -302,6 +315,7 @@ enum StoredOrigin {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredSpawnedBy {
     Graph {},
+    Answer { ask: AskId },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,8 +324,8 @@ enum StoredWhy {
     Ended { outcome: Outcome },
     Cap {},
     Exited {},
-    Changes {},
-    HandedOff {},
+    Limit { resets_at: Timestamp },
+    NoReport {},
     Failed { want: StoredWantKind },
 }
 
@@ -342,32 +356,12 @@ impl From<StoredBy> for By {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum StoredAnswerOption {
-    Resume {},
-    Retry {},
-    SetOutcome {},
+enum StoredAction {
+    Continue {},
+    Rerun { from_start: bool },
+    GoToStep { step: StepId },
     FollowUp {},
     Close {},
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum StoredPrefill {
-    Prompt {
-        text: String,
-    },
-    Note {
-        from: StoredNoteSource,
-        key: StoredKey,
-    },
-    Instruct {
-        #[serde(deserialize_with = "Option::deserialize")]
-        input: Option<String>,
-    },
-    Close {
-        resolution: StoredResolution,
-        cleanup: StoredCleanup,
-    },
 }
 
 // Closed sets of names, never to carry fields: plain strings.
@@ -382,23 +376,11 @@ enum StoredWantKind {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum StoredNoteSource {
-    KnownGaps,
-    ReviewComments,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum StoredResolution {
-    Done,
-    Dropped,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum StoredCleanup {
-    Keep,
-    Delete,
+enum StoredVia {
+    App,
+    Cli,
+    Mcp,
+    Terminal,
 }
 
 fn stored_key(key: &RunKey) -> StoredKey {
@@ -413,23 +395,57 @@ fn commit_sha(sha: Option<String>) -> Option<CommitSha> {
     sha.map(CommitSha::new)
 }
 
-fn stored_option(option: &AnswerOption) -> StoredAnswerOption {
-    match option {
-        AnswerOption::Resume => StoredAnswerOption::Resume {},
-        AnswerOption::Retry => StoredAnswerOption::Retry {},
-        AnswerOption::SetOutcome => StoredAnswerOption::SetOutcome {},
-        AnswerOption::FollowUp => StoredAnswerOption::FollowUp {},
-        AnswerOption::Close => StoredAnswerOption::Close {},
+fn stored_action(action: &Action) -> StoredAction {
+    match action {
+        Action::Continue => StoredAction::Continue {},
+        Action::Rerun { from_start } => StoredAction::Rerun {
+            from_start: *from_start,
+        },
+        Action::GoToStep { step } => StoredAction::GoToStep { step: step.clone() },
+        Action::FollowUp => StoredAction::FollowUp {},
+        Action::Close => StoredAction::Close {},
     }
 }
 
-fn answer_option(option: StoredAnswerOption) -> AnswerOption {
-    match option {
-        StoredAnswerOption::Resume {} => AnswerOption::Resume,
-        StoredAnswerOption::Retry {} => AnswerOption::Retry,
-        StoredAnswerOption::SetOutcome {} => AnswerOption::SetOutcome,
-        StoredAnswerOption::FollowUp {} => AnswerOption::FollowUp,
-        StoredAnswerOption::Close {} => AnswerOption::Close,
+fn action(action: StoredAction) -> Action {
+    match action {
+        StoredAction::Continue {} => Action::Continue,
+        StoredAction::Rerun { from_start } => Action::Rerun { from_start },
+        StoredAction::GoToStep { step } => Action::GoToStep { step },
+        StoredAction::FollowUp {} => Action::FollowUp,
+        StoredAction::Close {} => Action::Close,
+    }
+}
+
+fn stored_via(via: Via) -> StoredVia {
+    match via {
+        Via::App => StoredVia::App,
+        Via::Cli => StoredVia::Cli,
+        Via::Mcp => StoredVia::Mcp,
+        Via::Terminal => StoredVia::Terminal,
+    }
+}
+
+fn via(via: StoredVia) -> Via {
+    match via {
+        StoredVia::App => Via::App,
+        StoredVia::Cli => Via::Cli,
+        StoredVia::Mcp => Via::Mcp,
+        StoredVia::Terminal => Via::Terminal,
+    }
+}
+
+fn stored_spawned_by(by: SpawnedBy) -> StoredSpawnedBy {
+    match by {
+        SpawnedBy::Graph => StoredSpawnedBy::Graph {},
+        SpawnedBy::Answer { ask } => StoredSpawnedBy::Answer { ask },
+    }
+}
+
+fn spawned_by(by: StoredSpawnedBy) -> SpawnedBy {
+    match by {
+        StoredSpawnedBy::Graph {} => SpawnedBy::Graph,
+        StoredSpawnedBy::Answer { ask } => SpawnedBy::Answer { ask },
     }
 }
 
@@ -440,8 +456,10 @@ fn stored_why(why: &Why) -> StoredWhy {
         },
         Why::Cap => StoredWhy::Cap {},
         Why::Exited => StoredWhy::Exited {},
-        Why::Changes => StoredWhy::Changes {},
-        Why::HandedOff => StoredWhy::HandedOff {},
+        Why::Limit { resets_at } => StoredWhy::Limit {
+            resets_at: *resets_at,
+        },
+        Why::NoReport => StoredWhy::NoReport {},
         Why::Failed(want) => StoredWhy::Failed {
             want: match want {
                 WantKind::Workdir => StoredWantKind::Workdir,
@@ -457,69 +475,13 @@ fn why(why: StoredWhy) -> Why {
         StoredWhy::Ended { outcome } => Why::Ended(outcome),
         StoredWhy::Cap {} => Why::Cap,
         StoredWhy::Exited {} => Why::Exited,
-        StoredWhy::Changes {} => Why::Changes,
-        StoredWhy::HandedOff {} => Why::HandedOff,
+        StoredWhy::Limit { resets_at } => Why::Limit { resets_at },
+        StoredWhy::NoReport {} => Why::NoReport,
         StoredWhy::Failed { want } => Why::Failed(match want {
             StoredWantKind::Workdir => WantKind::Workdir,
             StoredWantKind::Run => WantKind::Run,
             StoredWantKind::Ask => WantKind::Ask,
         }),
-    }
-}
-
-fn stored_prefill(prefill: &Prefill) -> StoredPrefill {
-    match prefill {
-        Prefill::Prompt(text) => StoredPrefill::Prompt { text: text.clone() },
-        Prefill::Note { from, key } => StoredPrefill::Note {
-            from: match from {
-                NoteSource::KnownGaps => StoredNoteSource::KnownGaps,
-                NoteSource::ReviewComments => StoredNoteSource::ReviewComments,
-            },
-            key: stored_key(key),
-        },
-        Prefill::Instruct { input } => StoredPrefill::Instruct {
-            input: input.clone(),
-        },
-        Prefill::Close {
-            resolution,
-            cleanup,
-        } => StoredPrefill::Close {
-            resolution: match resolution {
-                Resolution::Done => StoredResolution::Done,
-                Resolution::Dropped => StoredResolution::Dropped,
-            },
-            cleanup: match cleanup {
-                Cleanup::Keep => StoredCleanup::Keep,
-                Cleanup::Delete => StoredCleanup::Delete,
-            },
-        },
-    }
-}
-
-fn prefill(prefill: StoredPrefill) -> Prefill {
-    match prefill {
-        StoredPrefill::Prompt { text } => Prefill::Prompt(text),
-        StoredPrefill::Note { from, key } => Prefill::Note {
-            from: match from {
-                StoredNoteSource::KnownGaps => NoteSource::KnownGaps,
-                StoredNoteSource::ReviewComments => NoteSource::ReviewComments,
-            },
-            key: key.0,
-        },
-        StoredPrefill::Instruct { input } => Prefill::Instruct { input },
-        StoredPrefill::Close {
-            resolution,
-            cleanup,
-        } => Prefill::Close {
-            resolution: match resolution {
-                StoredResolution::Done => Resolution::Done,
-                StoredResolution::Dropped => Resolution::Dropped,
-            },
-            cleanup: match cleanup {
-                StoredCleanup::Keep => Cleanup::Keep,
-                StoredCleanup::Delete => Cleanup::Delete,
-            },
-        },
     }
 }
 
@@ -578,14 +540,16 @@ impl From<&PatchEvent> for StoredEvent {
                 parent,
                 by,
                 seq,
+                note,
+                session,
                 at,
             } => Self::RunSpawned {
                 key: stored_key(key),
                 parent: parent.as_ref().map(stored_key),
-                by: match by {
-                    SpawnedBy::Graph => StoredSpawnedBy::Graph {},
-                },
+                by: stored_spawned_by(*by),
                 seq: *seq,
+                note: note.clone(),
+                session: session.clone(),
                 at: *at,
             },
             PatchEvent::TerminalStarted {
@@ -624,22 +588,35 @@ impl From<&PatchEvent> for StoredEvent {
             PatchEvent::AskOpened {
                 ask,
                 kind,
-                key,
+                run,
                 why,
-                options,
-                suggested,
-                prefill,
                 text,
+                choices,
                 at,
             } => Self::AskOpened {
                 ask: *ask,
                 kind: *kind,
-                key: key.as_ref().map(stored_key),
+                run: run.as_ref().map(stored_key),
                 why: why.as_ref().map(stored_why),
-                options: options.iter().map(stored_option).collect(),
-                suggested: suggested.as_ref().map(stored_option),
-                prefill: prefill.as_ref().map(stored_prefill),
                 text: text.clone(),
+                choices: choices.clone(),
+                at: *at,
+            },
+            PatchEvent::Answered {
+                ask,
+                choice,
+                text,
+                action,
+                by,
+                via,
+                at,
+            } => Self::Answered {
+                ask: *ask,
+                choice: choice.clone(),
+                text: text.clone(),
+                action: action.as_ref().map(stored_action),
+                by: (*by).into(),
+                via: stored_via(*via),
                 at: *at,
             },
             PatchEvent::SessionBound {
@@ -737,14 +714,16 @@ impl StoredEvent {
                 parent,
                 by,
                 seq,
+                note,
+                session,
                 at,
             } => PatchEvent::RunSpawned {
                 key: key.0,
                 parent: parent.map(|parent| parent.0),
-                by: match by {
-                    StoredSpawnedBy::Graph {} => SpawnedBy::Graph,
-                },
+                by: spawned_by(by),
                 seq,
+                note,
+                session,
                 at,
             },
             Self::TerminalStarted {
@@ -818,22 +797,35 @@ impl StoredEvent {
             Self::AskOpened {
                 ask,
                 kind,
-                key,
+                run,
                 why,
-                options,
-                suggested,
-                prefill: stored,
                 text,
+                choices,
                 at,
             } => PatchEvent::AskOpened {
                 ask,
                 kind,
-                key: key.map(|key| key.0),
+                run: run.map(|run| run.0),
                 why: why.map(self::why),
-                options: options.into_iter().map(answer_option).collect(),
-                suggested: suggested.map(answer_option),
-                prefill: stored.map(prefill),
                 text,
+                choices,
+                at,
+            },
+            Self::Answered {
+                ask,
+                choice,
+                text,
+                action,
+                by,
+                via,
+                at,
+            } => PatchEvent::Answered {
+                ask,
+                choice,
+                text,
+                action: action.map(self::action),
+                by: by.into(),
+                via: self::via(via),
                 at,
             },
         };
