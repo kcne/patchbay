@@ -4193,3 +4193,418 @@ proptest! {
         );
     }
 }
+
+// qa (#142): reviewing a run, attacked.
+
+/// REVIEWED, but Changes continues impl's run twice.
+const TWO_ROUNDS: &str = r#"
+name = "two-rounds"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human", rounds = 2 }
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[edge]]
+from = "impl"
+to = "tc"
+"#;
+
+fn ended_after_review(id: &str, n: u32, outcome: Outcome) -> PatchEvent {
+    let text = format!(
+        "run `{}` ended with `{outcome}`, and no edge leaves `{id}` on it",
+        key(id, n)
+    );
+    PatchEvent::AskOpened {
+        ask: later_ask_id(),
+        kind: AskKind::Next,
+        run: Some(key(id, n)),
+        why: Some(Why::Ended(outcome)),
+        text,
+        choices: vec![],
+        at: at(6),
+    }
+}
+
+#[test]
+fn qa_changes_resumed_in_a_new_terminal_leaves_the_open_one() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, ask_changes(false, "rename X"));
+
+    let resumed = act(
+        &mut history,
+        terminal_started("impl", 1, other_terminal_id()),
+    );
+
+    assert_eq!(resumed, [live_in("impl", 1, other_terminal_id())]);
+    given::<Patch>(history.clone())
+        .when(exited_without_outcome("impl", 1, terminal_id()))
+        .then([]);
+    given::<Patch>(history.clone())
+        .when(turn_ended_in(
+            "impl",
+            1,
+            terminal_id(),
+            check("impl", 1, FILLED),
+            true,
+        ))
+        .then([]);
+    given::<Patch>(history.clone())
+        .when(terminal_started("impl", 1, terminal_id()))
+        .then([]);
+    assert_eq!(
+        act(
+            &mut history,
+            turn_ended_in(
+                "impl",
+                1,
+                other_terminal_id(),
+                check("impl", 1, FILLED),
+                true
+            )
+        ),
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+            impl_review_ask(),
+        ]
+    );
+}
+
+#[test]
+fn qa_open_terminal_exiting_before_the_resume_keeps_the_comments() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, ask_changes(false, "rename X"));
+
+    let exit = act(
+        &mut history,
+        exited_without_outcome("impl", 1, terminal_id()),
+    );
+
+    assert_eq!(exit, []);
+    given::<Patch>(history.clone()).then_wants([resume_want(
+        "impl",
+        1,
+        Some(session(1)),
+        Some("rename X"),
+    )]);
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Running));
+    act(
+        &mut history,
+        terminal_started("impl", 1, other_terminal_id()),
+    );
+    given::<Patch>(history).then_wants([run_want("impl", 1)]);
+}
+
+#[test]
+fn qa_two_rounds_end_the_run_on_the_third_changes() {
+    let mut history = impl_reviewing(TWO_ROUNDS);
+    for round in 0..2 {
+        let text = format!("round {round}");
+        assert_eq!(
+            act(&mut history, ask_changes(false, &text)),
+            [
+                changes_asked(false, &text),
+                continued("impl", 1, Some(&text))
+            ]
+        );
+        back_to_review(&mut history);
+    }
+
+    let third = given::<Patch>(history).when(ask_changes(false, "round 2"));
+
+    third.then([
+        changes_asked(false, "round 2"),
+        reviewed_done("impl", 1, Some(Outcome::Changes)),
+        ended_after_review("impl", 1, Outcome::Changes),
+    ]);
+}
+
+#[test]
+fn qa_a_fresh_run_starts_its_rounds_over() {
+    let mut history = impl_reviewing(ONE_ROUND);
+    act(&mut history, ask_changes(false, "rename X"));
+    back_to_review(&mut history);
+    act(&mut history, ask_changes(true, "start over"));
+    act(&mut history, terminal_started("impl", 2, terminal_id()));
+    act(&mut history, session_started("impl", 2, session(2)));
+    act(&mut history, valid_stop("impl", 2));
+
+    let first_of_impl_2 = given::<Patch>(history).when(ask_changes(false, "again"));
+
+    first_of_impl_2.then([
+        changes_asked(false, "again"),
+        continued("impl", 2, Some("again")),
+    ]);
+}
+
+#[test]
+fn qa_typed_changes_count_as_rounds() {
+    let typed = || review_answer(changes(false), Some("typed"), By::Person, Via::Terminal);
+    let mut history = impl_reviewing(ONE_ROUND);
+    act(&mut history, typed());
+    act(&mut history, valid_stop("impl", 1));
+
+    let second = act(&mut history, typed());
+
+    assert_eq!(
+        second,
+        [
+            review_answered(changes(false), Some("typed"), By::Person, Via::Terminal),
+            reviewed_done("impl", 1, Some(Outcome::Changes)),
+            ended_after_review("impl", 1, Outcome::Changes),
+        ]
+    );
+    given::<Patch>(history)
+        .when(turn_ended("impl", 1, check("impl", 1, FILLED), true))
+        .then([]);
+}
+
+#[test]
+fn qa_headless_exit_after_the_stop_refreshes_the_review_and_exits() {
+    let mut history = impl_reviewing(REVIEWED);
+    let exit = PatchCommand::TerminalExited {
+        key: key("impl", 1),
+        terminal: terminal_id(),
+        outcome: Some(Outcome::Success),
+        handoff: Some(handoff_ref("impl", 1)),
+        restore_point: Some(restore_point()),
+        ask: later_ask_id(),
+        now: at(4),
+    };
+
+    let exited = act(&mut history, exit);
+
+    assert_eq!(
+        exited,
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+            PatchEvent::RunExited {
+                key: key("impl", 1),
+                restore_point: Some(restore_point()),
+                at: at(4),
+            },
+        ]
+    );
+    given::<Patch>(history.clone()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+    given::<Patch>(history)
+        .when(ask_changes(false, "rename X"))
+        .then([
+            changes_asked(false, "rename X"),
+            continued("impl", 1, Some("rename X")),
+        ])
+        .then_wants([resume_want("impl", 1, Some(session(1)), Some("rename X"))]);
+}
+
+#[test]
+fn qa_a_report_after_the_stop_changes_what_approve_finishes_with() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, report("impl", 1, Outcome::Fail));
+    let refreshed = act(&mut history, valid_stop("impl", 1));
+    assert_eq!(
+        refreshed,
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Fail, ReviewScope::Run),
+        ]
+    );
+
+    let approved_fail = given::<Patch>(history).when(approve());
+
+    approved_fail.then([
+        approved(),
+        reviewed_done("impl", 1, Some(Outcome::Fail)),
+        ended_after_review("impl", 1, Outcome::Fail),
+    ]);
+}
+
+#[test]
+fn qa_reviewed_shell_step_that_fails_waits_and_approve_routes_fail() {
+    let mut history = start_live(REVIEWED_SHELL, "tc");
+    let exited = act(&mut history, terminal_exited("tc", 1, Outcome::Fail));
+    assert_eq!(
+        exited,
+        [
+            PatchEvent::ReviewRequested {
+                key: key("tc", 1),
+                outcome: Outcome::Fail,
+                handoff: None,
+                restore_point: Some(restore_point()),
+                scope: ReviewScope::Run,
+                at: at(3),
+            },
+            review_ask("tc", 1, "review `s1/tc#1`: its diff", 3),
+            PatchEvent::RunExited {
+                key: key("tc", 1),
+                restore_point: Some(restore_point()),
+                at: at(3),
+            },
+        ]
+    );
+    given::<Patch>(history.clone()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+
+    let approved_fail = given::<Patch>(history).when(approve());
+
+    approved_fail.then([
+        approved(),
+        PatchEvent::RunDone {
+            key: key("tc", 1),
+            outcome: Some(Outcome::Fail),
+            handoff: None,
+            restore_point: Some(restore_point()),
+            at: at(6),
+        },
+        ended_after_review("tc", 1, Outcome::Fail),
+    ]);
+}
+
+#[test]
+fn qa_changes_fresh_after_an_exit_spawns_the_next_run() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(
+        &mut history,
+        exited_without_outcome("impl", 1, terminal_id()),
+    );
+
+    let fresh = act(&mut history, ask_changes(true, "start over"));
+
+    assert_eq!(fresh.len(), 3, "{fresh:?}");
+    assert_eq!(fresh[0], changes_asked(true, "start over"));
+    assert!(
+        matches!(&fresh[1], PatchEvent::RunDone { key: done, outcome: None, .. } if *done == key("impl", 1)),
+        "{fresh:?}"
+    );
+    assert!(
+        matches!(&fresh[2], PatchEvent::RunSpawned { key: spawned, note: Some(note), session: None, .. }
+            if *spawned == key("impl", 2) && note == "start over"),
+        "{fresh:?}"
+    );
+    given::<Patch>(history.clone()).then_wants([PatchWant::Run {
+        key: key("impl", 2),
+        resume: None,
+        message: Some("start over".to_string()),
+    }]);
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Running));
+}
+
+#[test]
+fn qa_a_review_answered_twice_is_rejected() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, approve());
+
+    given::<Patch>(history.clone())
+        .when(approve())
+        .then_err(PatchError::AskNotOpen(ask_id()));
+    given::<Patch>(history)
+        .when(ask_changes(false, "late"))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+}
+
+#[test]
+fn qa_a_review_ask_stays_open_across_blocked_late_stops() {
+    let mut history = impl_reviewing(REVIEWED);
+    for _ in 0..5 {
+        act(&mut history, turn_ended("impl", 1, None, true));
+    }
+
+    let state = fold(&history);
+
+    assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
+    given::<Patch>(history.clone())
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(history).when(approve()).then([
+        approved(),
+        reviewed_done("impl", 1, Some(Outcome::Success)),
+        taken_at_answer("impl", 1, 0, Outcome::Success),
+        spawned_at_answer("tc", 1, 2),
+    ]);
+}
+
+#[test]
+fn qa_changes_then_an_invalid_stop_past_its_blocks_opens_no_report() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, ask_changes(false, "rename X"));
+    act(&mut history, terminal_started("impl", 1, terminal_id()));
+
+    let gave_up = act(&mut history, turn_ended("impl", 1, None, false));
+
+    assert!(
+        gave_up
+            .iter()
+            .any(|event| matches!(event, PatchEvent::RunDone { outcome: None, .. })),
+        "{gave_up:?}"
+    );
+    assert!(
+        gave_up.iter().any(|event| matches!(
+            event,
+            PatchEvent::AskOpened {
+                kind: AskKind::Next,
+                why: Some(Why::NoReport),
+                ..
+            }
+        )),
+        "{gave_up:?}"
+    );
+}
+
+#[test]
+fn qa_review_scope_sweep_names_the_sweeps_diff() {
+    let mut history = start_live(CHANGES_EDGE, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+
+    let stop = act(&mut history, valid_stop("impl", 1));
+
+    assert_eq!(
+        stop[2],
+        review_ask("impl", 1, "review `s1/impl#1`: the sweep's diff", 4)
+    );
+}
+
+#[test]
+fn qa_replay_of_changes_resumed_elsewhere_equals_live_state() {
+    let mut history = impl_reviewing(ONE_ROUND);
+    act(&mut history, ask_changes(false, "rename X"));
+    act(
+        &mut history,
+        terminal_started("impl", 1, other_terminal_id()),
+    );
+    act(
+        &mut history,
+        exited_without_outcome("impl", 1, terminal_id()),
+    );
+    let mut live = fold(&history);
+    for event in act(
+        &mut history,
+        turn_ended_in(
+            "impl",
+            1,
+            other_terminal_id(),
+            check("impl", 1, FILLED),
+            true,
+        ),
+    ) {
+        live = Patch::evolve(live, &event);
+    }
+    for event in act(&mut history, ask_changes(false, "again")) {
+        live = Patch::evolve(live, &event);
+    }
+
+    let replayed = fold(&history);
+
+    assert_eq!(replayed, live);
+    assert_eq!(
+        Patch::wants(&replayed),
+        [PatchWant::Ask {
+            ask: later_ask_id()
+        }]
+    );
+}
