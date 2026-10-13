@@ -5,8 +5,12 @@ use std::num::NonZeroU32;
 use schemars::generate::SchemaSettings;
 use schemars::transform::RecursiveTransform;
 use schemars::{JsonSchema, Schema};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Edge, Layout, Step, WorkdirEnv, WorkflowError};
 use crate::{StepId, StepKind};
@@ -52,7 +56,7 @@ struct RawWorkflowFile {
     start: StepId,
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table")]
     workdir: Option<WorkdirEnv>,
     #[serde(default)]
     step: Vec<toml::Table>,
@@ -114,6 +118,10 @@ pub(super) trait StepTable {
     /// Takes `kind` out, leaving the kind's settings.
     fn take_kind(&mut self) -> Option<Self::Value>;
 
+    /// True when the step still has the old `devices.permissions`, which
+    /// became the step's own `permissions` (D49).
+    fn has_permissions_device(&self) -> bool;
+
     /// The table as a value, to deserialize the settings from.
     fn into_value(self) -> Self::Value;
 
@@ -130,6 +138,12 @@ impl StepTable for toml::Table {
 
     fn take_kind(&mut self) -> Option<toml::Value> {
         self.remove("kind")
+    }
+
+    fn has_permissions_device(&self) -> bool {
+        self.get("devices")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|devices| devices.contains_key("permissions"))
     }
 
     fn into_value(self) -> toml::Value {
@@ -154,6 +168,15 @@ pub(super) fn read_step<S: StepTable>(at: &str, mut table: S) -> Result<Step, Wo
         });
     };
     let kind: StepKind = S::deserialize_at(&format!("{at}.kind"), kind)?;
+    if table.has_permissions_device() {
+        return Err(WorkflowError::Shape {
+            path: format!("{at}.devices.permissions"),
+            message: "the Permissions device is gone: write \
+                      `permissions = { allow = [...], ask = [...], deny = [...] }` on the step, \
+                      in the harness's own rule syntax"
+                .to_string(),
+        });
+    }
     let settings = table.into_value();
     let step = match kind {
         StepKind::Agent => Step::Agent(S::deserialize_at(at, settings)?),
@@ -176,6 +199,36 @@ fn read_edge(at: &str, table: toml::Table) -> Result<Edge, WorkflowError> {
         });
     }
     deserialize_at(at, toml::Value::Table(table))
+}
+
+/// Reads an optional table, and only a table: serde would read a struct from
+/// an array too, one field per item, so `workdir = ["a.sh", "b.sh"]` would
+/// quietly set `setup` and `teardown`. For `deserialize_with` with `default`.
+pub(super) fn table<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Table<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Table<T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a table")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Option<T>, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map)).map(Some)
+        }
+
+        // A stored JSON `null` reads as absent, as it did for a plain `Option`.
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Option<T>, E> {
+            Ok(None)
+        }
+    }
+
+    deserializer.deserialize_any(Table(PhantomData))
 }
 
 /// Deserializes `value`, which sits at TOML path `at` in the file; a failure

@@ -99,6 +99,13 @@ pub struct WorkdirEnv {
     pub teardown: Option<String>,
 }
 
+impl WorkdirEnv {
+    /// True when it names no command: the same as no `[workdir]` at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.setup.is_none() && self.teardown.is_none()
+    }
+}
+
 /// Canvas positions of steps; editor only, not part of the fingerprint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]

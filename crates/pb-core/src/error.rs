@@ -51,4 +51,7 @@ pub enum ParseError {
         /// The text that was given.
         name: String,
     },
+    /// A permission rule was empty or only whitespace.
+    #[error("a permission rule must not be blank")]
+    BlankPermissionRule,
 }

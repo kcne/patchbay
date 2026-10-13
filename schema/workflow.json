@@ -252,7 +252,8 @@
       "type": "string"
     },
     "PermissionRule": {
-      "description": "One permission rule as written (`\"Bash(cargo *)\"`); opaque to Patchbay.",
+      "description": "One rule in the harness's own syntax, like `Bash(cargo *)`; never blank.",
+      "pattern": "\\S",
       "type": "string"
     },
     "Permissions": {
