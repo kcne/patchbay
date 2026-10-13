@@ -863,7 +863,7 @@ fn outcome_for(kind: StepKind, pick: u8) -> Outcome {
 /// A turn that ended in `terminal`, with a filled handoff file or none, and
 /// a harness that can refuse the stop or not, picked by `pick`.
 fn gated_stop(key: RunKey, terminal: TerminalId, pick: u8, ask: AskId) -> PatchCommand {
-    let handoff = (pick % 2 == 0).then(|| HandoffCheck {
+    let handoff = pick.is_multiple_of(2).then(|| HandoffCheck {
         path: path().join(format!("{key}.md")),
         sha: handoff_sha(),
         text: "## What I did\nThe work.\n".to_string(),
@@ -872,7 +872,7 @@ fn gated_stop(key: RunKey, terminal: TerminalId, pick: u8, ask: AskId) -> PatchC
         key,
         terminal,
         handoff,
-        can_block: pick % 3 != 0,
+        can_block: !pick.is_multiple_of(3),
         restore_point: None,
         ask,
         now: at(4),
