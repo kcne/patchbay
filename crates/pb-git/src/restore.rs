@@ -1,17 +1,44 @@
 //! Restore points (D40): a workdir recorded as commits under private refs in its own repo.
 
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use pb_core::{CommitSha, PatchId, RunKey};
+use sha2::{Digest, Sha256};
 
 use crate::GitError;
+use crate::cli::{exclude_handoffs, run};
 
 /// Files the user's repo doesn't track are left out above this size, unless overridden.
 const DEFAULT_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
 
 /// Every restore point's ref starts with this, then the patch: `refs/patchbay/<patch>/`.
 const RESTORE_REFS: &str = "refs/patchbay/";
+
+/// The folder handoffs are written to, relative to the workdir; restore points leave it out (D24).
+const HANDOFFS: &[u8] = b".patchbay/handoffs";
+
+/// Variables through which the caller's environment would point git at another repo,
+/// index or object store, or change how pathspecs read. Restore point commands never
+/// inherit them.
+const CALLER_GIT_ENV: [&str; 11] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 /// The name a restore point is stored under: `refs/patchbay/<patch>/<run>/<at>`, shown by `Display`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,16 +120,105 @@ pub struct FileStat {
 }
 
 /// A workdir's restore points in its own repo, or in a private one outside git.
+///
+/// Commands use a private index of their own, kept in the git dir, so the user's index
+/// is never read or written by them and stat info carries over between restore points.
+/// Not safe to use from two places at once on one workdir: the patch's actor owns it.
+/// Blocking, like [`crate::GitCli`].
+///
+/// Commits are made with a fixed identity and date (1970), so the same tree on the same
+/// `HEAD` always gives the same commit.
 #[derive(Debug, Clone)]
 pub struct RestoreRepo {
+    workdir: PathBuf,
     git_dir: PathBuf,
+    index: PathBuf,
+    place: Place,
     size_limit: u64,
+}
+
+/// Where a workdir's restore points live.
+#[derive(Debug, Clone)]
+enum Place {
+    /// In the user's repo, whose work tree is at `top`. `prefix` is the workdir's path
+    /// from there, ending in `/`, as `git rev-parse --show-prefix` prints it; empty at the top.
+    Repo { top: PathBuf, prefix: OsString },
+    /// Outside git: in the private bare repo at `git_dir`, with the workdir as its work tree.
+    Private,
 }
 
 impl RestoreRepo {
     /// Opens the repo `workdir` is in, or creates/opens `private_git_dir` when it is in none. Absolute paths.
     pub fn open(workdir: &Path, private_git_dir: &Path) -> Result<Self, GitError> {
-        todo!()
+        for path in [workdir, private_git_dir] {
+            if path.is_relative() {
+                return Err(GitError::RelativePath {
+                    path: path.to_path_buf(),
+                });
+            }
+        }
+        ensure_workdir(workdir)?;
+        let mut inside = user_git(workdir);
+        inside.args(["rev-parse", "--is-inside-work-tree"]);
+        let inside = run(&mut inside, &[])?;
+        let points = if inside.status.success() && inside.stdout.trim_ascii() == b"true" {
+            Self::in_repo(workdir)?
+        } else {
+            Self::in_private_repo(workdir, private_git_dir)?
+        };
+        Ok(points)
+    }
+
+    fn in_repo(workdir: &Path) -> Result<Self, GitError> {
+        let ask = |args: &[&str]| -> Result<Vec<u8>, GitError> {
+            let mut stdout = checked(user_git(workdir).args(args), &args.join(" "), &[])?;
+            // One line; only the newline goes, a path may end in spaces.
+            if stdout.last() == Some(&b'\n') {
+                stdout.pop();
+            }
+            Ok(stdout)
+        };
+        let path = |bytes: Vec<u8>| PathBuf::from(OsString::from_vec(bytes));
+        let common_dir = path(ask(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])?);
+        // Per worktree, so worktrees of one repo don't share it.
+        let own_git_dir = path(ask(&["rev-parse", "--path-format=absolute", "--git-dir"])?);
+        let top = path(ask(&["rev-parse", "--show-toplevel"])?);
+        let prefix = OsString::from_vec(ask(&["rev-parse", "--show-prefix"])?);
+        // Per subfolder too: a restore resets the whole index it uses.
+        let index = if prefix.is_empty() {
+            own_git_dir.join("patchbay-index")
+        } else {
+            let digest = Sha256::digest(prefix.as_bytes());
+            let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+            own_git_dir.join(format!("patchbay-index-{hash}"))
+        };
+        Ok(Self {
+            workdir: workdir.to_path_buf(),
+            git_dir: common_dir,
+            index,
+            place: Place::Repo { top, prefix },
+            size_limit: DEFAULT_SIZE_LIMIT,
+        })
+    }
+
+    fn in_private_repo(workdir: &Path, git_dir: &Path) -> Result<Self, GitError> {
+        // No templates: no sample hooks, and `info/exclude` holds only our line.
+        let mut init = caller_free_git();
+        init.args(["init", "--quiet", "--bare", "--template="])
+            .arg(git_dir);
+        checked(&mut init, "init --bare", &[])?;
+        exclude_handoffs(git_dir)?;
+        Ok(Self {
+            workdir: workdir.to_path_buf(),
+            git_dir: git_dir.to_path_buf(),
+            index: git_dir.join("index"),
+            place: Place::Private,
+            size_limit: DEFAULT_SIZE_LIMIT,
+        })
     }
 
     /// Overrides the limit above which a file the user's repo doesn't track is left out.
@@ -119,9 +235,304 @@ impl RestoreRepo {
     }
 }
 
+impl RestoreRepo {
+    /// `git` on the workdir with the private index, a fixed identity and date, and the
+    /// workdir as cwd: pathspecs and listed paths are relative to it.
+    fn git(&self) -> Command {
+        let mut git = caller_free_git();
+        if let Place::Private = self.place {
+            git.env("GIT_DIR", &self.git_dir)
+                .env("GIT_WORK_TREE", &self.workdir);
+        }
+        git.env("GIT_INDEX_FILE", &self.index)
+            .env("GIT_AUTHOR_NAME", "Patchbay")
+            .env("GIT_AUTHOR_EMAIL", "patchbay@localhost")
+            .env("GIT_AUTHOR_DATE", "@0 +0000")
+            .env("GIT_COMMITTER_NAME", "Patchbay")
+            .env("GIT_COMMITTER_EMAIL", "patchbay@localhost")
+            .env("GIT_COMMITTER_DATE", "@0 +0000")
+            .current_dir(&self.workdir);
+        git
+    }
+
+    /// Runs `git <args>` on the workdir and returns its stdout.
+    fn workdir_git<S: AsRef<OsStr>>(&self, args: &[S], stdin: &[u8]) -> Result<Vec<u8>, GitError> {
+        ensure_workdir(&self.workdir)?;
+        checked(self.git().args(args), &describe(args), stdin)
+    }
+
+    /// Like [`Self::workdir_git`], as one trimmed line.
+    fn workdir_line<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
+        let stdout = self.workdir_git(args, &[])?;
+        Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+    }
+
+    /// Runs `git <args>` on the repo's objects and refs alone, so it works without the workdir.
+    fn repo_git(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        checked(repo_git(&self.git_dir).args(args), &args.join(" "), &[])
+    }
+
+    /// The workdir's path from the repo's top; empty at the top and outside git.
+    fn prefix(&self) -> &OsStr {
+        match &self.place {
+            Place::Repo { prefix, .. } => prefix,
+            Place::Private => OsStr::new(""),
+        }
+    }
+
+    /// Records the workdir under `name`; returns the commit and what it left out.
+    fn record(&self, name: &RestorePointName) -> Result<(CommitSha, Vec<Vec<u8>>), GitError> {
+        // Left-out paths leave the private index too, so the tree never holds a stale
+        // copy and a restore, which removes what the index has, leaves them be.
+        let left_out = self.left_out()?;
+        let mut specs = b".\0".to_vec();
+        specs.extend(pathspecs(b"", &left_out, ":(exclude,literal)"));
+        self.workdir_git(
+            &[
+                "add",
+                "--all",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            &specs,
+        )?;
+        // Handoffs leave after the add, not by an exclude pathspec: `add` fails on one
+        // naming an ignored path, as they are in a worktree, and a `dir` workdir's repo
+        // may not ignore them; the user's exclude file is not ours to write.
+        let mut forgotten = left_out.clone();
+        forgotten.push(HANDOFFS.to_vec());
+        self.forget(&self.index, &forgotten)?;
+        let tree = self.write_tree()?;
+
+        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
+        let head = self.head()?;
+        if let Some(head) = &head {
+            commit_tree.extend(["-p", head.as_str()]);
+        }
+        commit_tree.push(&tree);
+        let commit = CommitSha::new(self.workdir_line(&commit_tree)?);
+        self.workdir_git(&["update-ref", &name.to_string(), commit.as_str()], &[])?;
+        Ok((commit, left_out))
+    }
+
+    /// The workdir's tree from the private index.
+    fn write_tree(&self) -> Result<String, GitError> {
+        let prefix = self.prefix();
+        if prefix.is_empty() {
+            return self.workdir_line(&["write-tree"]);
+        }
+        // `write-tree --prefix` fails on an empty index; an empty subfolder is an empty tree.
+        if self
+            .workdir_git(&["ls-files", "-z", "--cached"], &[])?
+            .is_empty()
+        {
+            return self.workdir_line(&["mktree"]);
+        }
+        let mut arg = OsString::from("--prefix=");
+        arg.push(prefix);
+        self.workdir_line(&[OsStr::new("write-tree"), &arg])
+    }
+
+    /// The commit `HEAD` is on, recorded as a restore point's parent; none when unborn or outside git.
+    fn head(&self) -> Result<Option<String>, GitError> {
+        if let Place::Private = self.place {
+            return Ok(None);
+        }
+        ensure_workdir(&self.workdir)?;
+        let output = run(
+            self.git()
+                .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+            &[],
+        )?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
+    }
+
+    /// What restore points leave out besides ignored files and handoffs, relative to
+    /// the workdir, as git prints them: files over the size limit that the user's repo
+    /// doesn't track (a large file the user committed is still recorded), and nested
+    /// repos without a commit, which git can't add.
+    fn left_out(&self) -> Result<Vec<Vec<u8>>, GitError> {
+        let candidates = self.workdir_git(
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            &[],
+        )?;
+        let mut left_out: Vec<Vec<u8>> = nul_separated(&candidates)
+            .filter(|path| self.is_unborn_repo(path))
+            .map(<[u8]>::to_vec)
+            .collect();
+        let large: Vec<&[u8]> = nul_separated(&candidates)
+            .filter(|path| self.is_large(path))
+            .collect();
+        if large.is_empty() {
+            return Ok(left_out);
+        }
+        let tracked = self.tracked_by_user_repo()?;
+        left_out.extend(
+            large
+                .into_iter()
+                .filter(|path| !tracked.contains(*path))
+                .map(<[u8]>::to_vec),
+        );
+        Ok(left_out)
+    }
+
+    /// The files the user's index tracks, relative to the workdir; none outside git.
+    /// Read-only: optional locks are off, so git doesn't refresh the user's index either.
+    fn tracked_by_user_repo(&self) -> Result<HashSet<Vec<u8>>, GitError> {
+        if let Place::Private = self.place {
+            return Ok(HashSet::new());
+        }
+        let tracked = checked(
+            user_git(&self.workdir).args(["ls-files", "-z"]),
+            "ls-files -z",
+            &[],
+        )?;
+        Ok(nul_separated(&tracked).map(<[u8]>::to_vec).collect())
+    }
+
+    /// Drops `paths`, relative to the workdir, and everything under them, from the index
+    /// at `index`. `--force`: a file recorded small that has since grown differs from
+    /// both its staged and its committed copy.
+    fn forget(&self, index: &Path, paths: &[Vec<u8>]) -> Result<(), GitError> {
+        ensure_workdir(&self.workdir)?;
+        // From the top: in a subfolder, `rm` takes the folder as a pathspec of its own
+        // and refuses `--pathspec-from-file` beside it.
+        let (top, prefix) = match &self.place {
+            Place::Repo { top, prefix } => (top.as_path(), prefix.as_bytes()),
+            Place::Private => (self.workdir.as_path(), &b""[..]),
+        };
+        let mut rm = self.git();
+        rm.current_dir(top).env("GIT_INDEX_FILE", index).args([
+            "rm",
+            "-r",
+            "--quiet",
+            "--cached",
+            "--force",
+            "--ignore-unmatch",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]);
+        checked(
+            &mut rm,
+            "rm --cached",
+            &pathspecs(prefix, paths, ":(literal)"),
+        )?;
+        Ok(())
+    }
+
+    /// The tree of the commit `point`, once every object under it is known to be there,
+    /// so a restore never stops halfway through the workdir.
+    fn complete_tree(&self, point: &CommitSha) -> Result<String, GitError> {
+        let incomplete = |missing: String| GitError::RestorePointIncomplete {
+            commit: point.as_str().to_owned(),
+            missing,
+        };
+        // A full sha, never a name like `HEAD` that git would resolve.
+        let sha = point.as_str();
+        if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(incomplete("not a full commit sha".to_owned()));
+        }
+        let peeled = run(
+            repo_git(&self.git_dir).args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{sha}^{{commit}}^{{tree}}"),
+            ]),
+            &[],
+        )?;
+        if !peeled.status.success() {
+            return Err(incomplete("no such commit".to_owned()));
+        }
+        let tree = String::from_utf8_lossy(&peeled.stdout).trim().to_owned();
+        let output = run(
+            repo_git(&self.git_dir).args(["rev-list", "--objects", "--missing=print", &tree]),
+            &[],
+        )?;
+        if !output.status.success() {
+            return Err(incomplete(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let missing: Vec<&str> = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix('?'))
+            .collect();
+        if missing.is_empty() {
+            Ok(tree)
+        } else {
+            Err(incomplete(missing.join(" ")))
+        }
+    }
+
+    /// The root tree a restore resets the private index to: `tree` placed at the
+    /// workdir's prefix, without `left_out`, so a restore leaves what restore points
+    /// leave out alone, also where `tree` held it, e.g. a file recorded while it was small.
+    fn target(&self, tree: &str, left_out: &[Vec<u8>]) -> Result<String, GitError> {
+        let prefix = self.prefix();
+        if prefix.is_empty() && left_out.is_empty() {
+            return Ok(tree.to_owned());
+        }
+        let mut index = self.index.clone().into_os_string();
+        index.push(".restore");
+        let index = PathBuf::from(index);
+        // A stale one from a crash would add its entries to the target.
+        let _ = fs::remove_file(&index);
+        let mut read_tree = self.git();
+        read_tree.env("GIT_INDEX_FILE", &index).arg("read-tree");
+        if !prefix.is_empty() {
+            let mut arg = OsString::from("--prefix=");
+            arg.push(prefix);
+            read_tree.arg(arg);
+        }
+        read_tree.arg(tree);
+        checked(&mut read_tree, "read-tree --prefix", &[])?;
+        if !left_out.is_empty() {
+            self.forget(&index, left_out)?;
+        }
+        let mut write_tree = self.git();
+        write_tree.env("GIT_INDEX_FILE", &index).arg("write-tree");
+        let written = checked(&mut write_tree, "write-tree", &[])?;
+        // Best effort: the next restore removes it first anyway.
+        let _ = fs::remove_file(&index);
+        Ok(String::from_utf8_lossy(&written).trim().to_owned())
+    }
+
+    /// Whether `path` is a nested repo without a commit; git lists a nested repo as `<path>/`.
+    fn is_unborn_repo(&self, path: &[u8]) -> bool {
+        if !path.ends_with(b"/") {
+            return false;
+        }
+        let repo = self.workdir.join(OsStr::from_bytes(path));
+        if fs::symlink_metadata(repo.join(".git")).is_err() {
+            return false;
+        }
+        let mut head = caller_free_git();
+        head.current_dir(&repo)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        run(&mut head, &[]).is_ok_and(|output| !output.status.success())
+    }
+
+    /// Whether `path` is a regular file over the size limit.
+    fn is_large(&self, path: &[u8]) -> bool {
+        fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > self.size_limit)
+    }
+}
+
 impl RestorePoints for RestoreRepo {
     fn take(&self, name: &RestorePointName) -> Result<CommitSha, GitError> {
-        todo!()
+        self.record(name).map(|(commit, _)| commit)
     }
 
     fn restore(
@@ -129,17 +540,163 @@ impl RestorePoints for RestoreRepo {
         point: &CommitSha,
         save_as: &RestorePointName,
     ) -> Result<CommitSha, GitError> {
-        todo!()
+        let (saved, left_out) = self.record(save_as)?;
+        let tree = self.complete_tree(point)?;
+        let target = self.target(&tree, &left_out)?;
+        // The private index now matches `saved`, so git removes exactly the files
+        // `saved` has and the target lacks: left-out files are never in it and stay,
+        // and so do files outside a subfolder workdir.
+        self.workdir_git(&["read-tree", "-u", "--reset", &target], &[])?;
+        Ok(saved)
     }
 
     fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
-        todo!()
+        let (from, to) = (from.as_str(), to.as_str());
+        let numstat = self.repo_git(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--numstat",
+            "--no-renames",
+            from,
+            to,
+        ])?;
+        let unified = self.repo_git(&[
+            "diff-tree",
+            "-r",
+            "-p",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to,
+        ])?;
+        Ok(Diff {
+            files: nul_separated(&numstat).filter_map(file_stat).collect(),
+            unified: String::from_utf8_lossy(&unified).into_owned(),
+        })
     }
 }
 
 /// Deletes every ref under `refs/patchbay/<patch>/` in the repo at `git_dir`; the workdir may be gone.
+/// A `git_dir` that is gone has no refs left to delete.
 pub fn remove_restore_points(git_dir: &Path, patch: &PatchId) -> Result<(), GitError> {
-    todo!()
+    if git_dir.is_relative() {
+        return Err(GitError::RelativePath {
+            path: git_dir.to_path_buf(),
+        });
+    }
+    if !git_dir.is_dir() {
+        return Ok(());
+    }
+    let prefix = format!("{RESTORE_REFS}{patch}/");
+    let refs = checked(
+        repo_git(git_dir).args(["for-each-ref", "--format=%(refname)", &prefix]),
+        "for-each-ref",
+        &[],
+    )?;
+    let deletes: String = String::from_utf8_lossy(&refs)
+        .lines()
+        .map(|reference| format!("delete {reference}\n"))
+        .collect();
+    if deletes.is_empty() {
+        return Ok(());
+    }
+    checked(
+        repo_git(git_dir).args(["update-ref", "--stdin"]),
+        "update-ref --stdin",
+        deletes.as_bytes(),
+    )?;
+    Ok(())
+}
+
+/// Fails with [`GitError::WorkdirMissing`] unless `workdir` is a folder; else git
+/// can't start in it, and that would read as git missing.
+fn ensure_workdir(workdir: &Path) -> Result<(), GitError> {
+    if workdir.is_dir() {
+        Ok(())
+    } else {
+        Err(GitError::WorkdirMissing {
+            path: workdir.to_path_buf(),
+        })
+    }
+}
+
+/// `git`, cleared of the caller's [`CALLER_GIT_ENV`].
+fn caller_free_git() -> Command {
+    let mut git = Command::new("git");
+    for var in CALLER_GIT_ENV {
+        git.env_remove(var);
+    }
+    git
+}
+
+/// `git` on the user's repo around `workdir`, read-only: optional locks are off, so
+/// git doesn't refresh the user's index.
+fn user_git(workdir: &Path) -> Command {
+    let mut git = caller_free_git();
+    git.env("GIT_OPTIONAL_LOCKS", "0").current_dir(workdir);
+    git
+}
+
+/// `git` on the repo at `git_dir` alone: its objects and refs, no work tree.
+fn repo_git(git_dir: &Path) -> Command {
+    let mut git = caller_free_git();
+    git.env("GIT_DIR", git_dir).current_dir(git_dir);
+    git
+}
+
+/// Runs `git`, returning its stdout, or [`GitError::Failed`] naming `what` ran.
+fn checked(git: &mut Command, what: &str, stdin: &[u8]) -> Result<Vec<u8>, GitError> {
+    let output = run(git, stdin)?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(GitError::Failed {
+            command: what.to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
+}
+
+/// The arguments, for an error message.
+fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
+    args.iter()
+        .map(|arg| arg.as_ref().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One `added<TAB>removed<TAB>path` line of `--numstat -z`; git prints `-` counts for binary files.
+fn file_stat(line: &[u8]) -> Option<FileStat> {
+    let mut fields = line.splitn(3, |&b| b == b'\t');
+    let count = |field: &[u8]| std::str::from_utf8(field).ok()?.parse().ok();
+    let added = count(fields.next()?);
+    let removed = count(fields.next()?);
+    let path = PathBuf::from(OsStr::from_bytes(fields.next()?));
+    Some(FileStat {
+        path,
+        added,
+        removed,
+    })
+}
+
+/// The entries of git's `-z` output.
+fn nul_separated(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split(|&b| b == 0).filter(|entry| !entry.is_empty())
+}
+
+/// Each path behind `magic` and `prefix`, NUL-separated for `--pathspec-file-nul`.
+fn pathspecs(prefix: &[u8], paths: &[Vec<u8>], magic: &str) -> Vec<u8> {
+    let mut specs = Vec::new();
+    for path in paths {
+        specs.extend_from_slice(magic.as_bytes());
+        specs.extend_from_slice(prefix);
+        specs.extend_from_slice(path);
+        specs.push(0);
+    }
+    specs
 }
 
 #[cfg(test)]
