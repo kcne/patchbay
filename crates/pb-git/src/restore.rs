@@ -676,8 +676,12 @@ pub fn remove_restore_points(git_dir: &Path, patch: &PatchId) -> Result<(), GitE
 
 /// Whether the folder at `prefix`, from the repo's top at `top`, is one the repo ignores.
 fn is_ignored(top: &Path, prefix: &OsStr) -> Result<bool, GitError> {
+    // `check-ignore` reads its argument as a pathspec and rejects `literal` magic; a
+    // leading `./` keeps a name like `:scratch/` from being read as short magic.
+    let mut path = OsString::from("./");
+    path.push(prefix);
     let mut check = user_git(top);
-    check.args(["check-ignore", "--quiet", "--"]).arg(prefix);
+    check.args(["check-ignore", "--quiet", "--"]).arg(path);
     let output = run(&mut check, &[])?;
     match output.status.code() {
         Some(0) => Ok(true),
