@@ -261,6 +261,8 @@ fn has_session(step: &Step) -> bool {
 struct Graph<'a> {
     workflow: &'a Workflow,
     start: usize,
+    /// Per edge, the index of the step it leaves.
+    from: Vec<usize>,
     /// Per edge, the index of the step it enters.
     to: Vec<usize>,
     /// Per step, the indexes of its edges, in file order.
@@ -277,15 +279,18 @@ impl<'a> Graph<'a> {
             .map(|(at, step)| (step.id(), at))
             .collect();
         let start = *index.get(&workflow.start)?;
+        let mut from = Vec::with_capacity(workflow.edges.len());
         let mut to = Vec::with_capacity(workflow.edges.len());
         let mut outgoing = vec![Vec::new(); workflow.steps.len()];
         for (at, edge) in workflow.edges.iter().enumerate() {
-            outgoing[*index.get(&edge.from)?].push(at);
+            from.push(*index.get(&edge.from)?);
+            outgoing[from[at]].push(at);
             to.push(*index.get(&edge.to)?);
         }
         Some(Self {
             workflow,
             start,
+            from,
             to,
             outgoing,
         })
@@ -326,6 +331,7 @@ impl<'a> Graph<'a> {
             diagnostics.extend(self.join_error(step));
         }
         diagnostics.extend(self.ships_unreviewed());
+        diagnostics.extend(self.continues_before_run(&reached));
         diagnostics.extend(self.unrouted_outcomes(&reached));
         diagnostics
     }
@@ -430,6 +436,31 @@ impl<'a> Graph<'a> {
                 )
             })
             .collect()
+    }
+
+    /// A warning per reachable `continue` edge `from → to` that a sweep can
+    /// take before `to` has run: start reaches `from` without passing `to`.
+    /// The run then starts fresh. A self-loop always follows a run.
+    fn continues_before_run(&self, reached: &[bool]) -> Vec<Diagnostic> {
+        let mut warnings = Vec::new();
+        for (at, edge) in self.workflow.edges.iter().enumerate() {
+            let (from, to) = (self.from[at], self.to[at]);
+            if edge.session != EdgeSession::Continue || from == to || !reached[from] {
+                continue;
+            }
+            if self.reachable(self.start, |step| step == to)[from] {
+                warnings.push(Diagnostic::warning(
+                    DiagnosticId::ContinueBeforeRun,
+                    Some(self.id(to)),
+                    format!(
+                        "the edge {} → {} can be taken before `{}` has run; \
+                         that run starts fresh",
+                        edge.from, edge.to, edge.to
+                    ),
+                ));
+            }
+        }
+        warnings
     }
 
     /// An info per reachable step with edges out and per outcome it can end
