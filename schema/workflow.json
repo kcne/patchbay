@@ -17,13 +17,7 @@
     },
     "Devices": {
       "additionalProperties": false,
-      "description": "A step's devices. Only Permissions is typed so far; any other key is unknown.",
-      "properties": {
-        "permissions": {
-          "$ref": "#/$defs/Permissions",
-          "description": "The Permissions device."
-        }
-      },
+      "description": "A step's devices. None is typed yet; any key is unknown.",
       "type": "object"
     },
     "Edge": {
@@ -42,6 +36,10 @@
           "$ref": "#/$defs/Outcome",
           "description": "The outcome it routes on, as written; when absent, the default outcome\nof the step it leaves."
         },
+        "session": {
+          "$ref": "#/$defs/EdgeSession",
+          "description": "Whether the next run starts fresh or forks the step's latest session (D37)."
+        },
         "to": {
           "$ref": "#/$defs/StepId",
           "description": "The step the edge enters."
@@ -52,6 +50,21 @@
         "to"
       ],
       "type": "object"
+    },
+    "EdgeSession": {
+      "description": "`session` on an edge: how the run it spawns starts (D37).",
+      "oneOf": [
+        {
+          "const": "fresh",
+          "description": "A new session.",
+          "type": "string"
+        },
+        {
+          "const": "continue",
+          "description": "A fork of the session of the entered step's latest run.",
+          "type": "string"
+        }
+      ]
     },
     "Effort": {
       "description": "How hard the model thinks.",
@@ -238,25 +251,34 @@
       "minLength": 1,
       "type": "string"
     },
+    "PermissionRule": {
+      "description": "One permission rule as written (`\"Bash(cargo *)\"`); opaque to Patchbay.",
+      "type": "string"
+    },
     "Permissions": {
       "additionalProperties": false,
-      "description": "The Permissions device: a verdict per kind of tool use.",
+      "description": "`permissions = { allow, ask, deny }` on a step: rules in the harness's own\nsyntax, compiled into the per-run settings on top of the user's own (D15).",
       "properties": {
-        "git_push": {
-          "$ref": "#/$defs/Verdict",
-          "description": "Pushing with git."
+        "allow": {
+          "description": "What the agent may do without asking.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
         },
-        "network": {
-          "$ref": "#/$defs/Verdict",
-          "description": "Reaching the network."
+        "ask": {
+          "description": "What raises a permission ask.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
         },
-        "shell": {
-          "$ref": "#/$defs/Verdict",
-          "description": "Running shell commands."
-        },
-        "write": {
-          "$ref": "#/$defs/Verdict",
-          "description": "Writing files."
+        "deny": {
+          "description": "What the agent may never do; wins over `allow` and `ask`.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -304,6 +326,11 @@
         }
       ]
     },
+    "SkillName": {
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
     "Step": {
       "description": "One step, per kind (`kind = \"agent\"` …), with that kind's settings.",
       "oneOf": [
@@ -349,6 +376,10 @@
               "description": "The model the harness uses; its own default when absent.",
               "type": "string"
             },
+            "permissions": {
+              "$ref": "#/$defs/Permissions",
+              "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
+            },
             "prompt": {
               "description": "The prompt, or a path to a prompt file.",
               "type": "string"
@@ -356,6 +387,10 @@
             "review": {
               "$ref": "#/$defs/Review",
               "description": "Who approves a run before it is done."
+            },
+            "skill": {
+              "$ref": "#/$defs/SkillName",
+              "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
             }
           },
           "required": [
@@ -437,6 +472,10 @@
               "description": "The model the harness uses; its own default when absent.",
               "type": "string"
             },
+            "permissions": {
+              "$ref": "#/$defs/Permissions",
+              "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
+            },
             "prompt": {
               "description": "The prompt, or a path to a prompt file.",
               "type": "string"
@@ -444,6 +483,10 @@
             "review": {
               "$ref": "#/$defs/Review",
               "description": "Who approves a run before it is done."
+            },
+            "skill": {
+              "$ref": "#/$defs/SkillName",
+              "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
             }
           },
           "required": [
@@ -523,25 +566,20 @@
       "pattern": "^[a-z0-9_-]+$",
       "type": "string"
     },
-    "Verdict": {
-      "description": "A permission rule's answer.",
-      "oneOf": [
-        {
-          "const": "allow",
-          "description": "Let the agent go ahead.",
+    "WorkdirEnv": {
+      "additionalProperties": false,
+      "description": "`[workdir]`: commands run when a workdir is made and removed (D42).",
+      "properties": {
+        "setup": {
+          "description": "Run in a new workdir before the first step (copy `.env`, install dependencies).",
           "type": "string"
         },
-        {
-          "const": "ask",
-          "description": "Raise a permission ask.",
-          "type": "string"
-        },
-        {
-          "const": "deny",
-          "description": "Refuse.",
+        "teardown": {
+          "description": "Run in a workdir before it is removed.",
           "type": "string"
         }
-      ]
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -579,6 +617,10 @@
         "$ref": "#/$defs/Step"
       },
       "type": "array"
+    },
+    "workdir": {
+      "$ref": "#/$defs/WorkdirEnv",
+      "description": "Commands run when a workdir is made and removed."
     }
   },
   "required": [
