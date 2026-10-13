@@ -1364,3 +1364,113 @@ fn diff_rejects_a_sha_that_is_not_a_full_hex_sha() {
     }
     assert!(!written.exists());
 }
+
+#[test]
+fn qa3_points_across_a_restart_after_git_init_stay_in_one_repo_and_diff() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    git(&workdir, &["init", "-q", "-b", "main"]).unwrap();
+    git(&workdir, &["add", "-A"]).unwrap();
+    git(&workdir, &["commit", "-q", "-m", "agent"]).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+
+    let reopened = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let end = reopened.take(&end()).unwrap();
+    let diff = reopened.diff(&start, &end).unwrap();
+
+    assert_eq!(reopened.git_dir(), private(&root));
+    assert_eq!(
+        diff.files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect::<Vec<_>>(),
+        vec![PathBuf::from("README.md")]
+    );
+    assert!(ref_target(&private(&root), &point_name("s1/impl#1", RunBoundary::End)).is_some());
+    remove_restore_points(reopened.git_dir(), &patch(1)).unwrap();
+    assert!(
+        ref_target(
+            &private(&root),
+            &point_name("s1/impl#1", RunBoundary::Start)
+        )
+        .is_none()
+    );
+    assert!(ref_target(&private(&root), &point_name("s1/impl#1", RunBoundary::End)).is_none());
+}
+
+#[test]
+fn qa3_restore_after_a_restart_leaves_the_agents_repo_alone() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    git(&workdir, &["init", "-q", "-b", "main"]).unwrap();
+    fs::write(workdir.join("new.txt"), "n\n").unwrap();
+    git(&workdir, &["add", "-A"]).unwrap();
+    git(&workdir, &["commit", "-q", "-m", "agent"]).unwrap();
+    fs::write(workdir.join("staged.txt"), "s\n").unwrap();
+    git(&workdir, &["add", "staged.txt"]).unwrap();
+    let head = git(&workdir, &["rev-parse", "HEAD"]).unwrap();
+    let index = fs::read(workdir.join(".git/index")).unwrap();
+
+    let reopened = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let saved = reopened.restore(&start, &replaced()).unwrap();
+
+    assert!(!workdir.join("new.txt").exists());
+    assert!(!workdir.join("staged.txt").exists());
+    assert_eq!(git(&workdir, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(fs::read(workdir.join(".git/index")).unwrap(), index);
+    assert!(
+        tree_paths(&private(&root), &saved)
+            .unwrap()
+            .iter()
+            .all(|path| !path.starts_with(".git/"))
+    );
+    // And back again: the replaced state comes back from the same private repo.
+    reopened.restore(&saved, &replaced()).unwrap();
+    assert_eq!(read(workdir.join("new.txt")), "n\n");
+}
+
+#[test]
+fn qa3_a_reopened_worktree_patch_still_uses_the_users_repo() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "edited\n").unwrap();
+
+    let reopened = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    reopened.restore(&start, &replaced()).unwrap();
+
+    assert!(!private(&root).exists());
+    assert_eq!(reopened.git_dir(), repo.join(".git"));
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+}
+
+#[test]
+fn qa3_diff_rejects_short_and_non_hex_shas_on_either_side() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    let short = CommitSha::new(&start.as_str()[..12]);
+    let non_hex = CommitSha::new("g".repeat(40));
+    let empty = CommitSha::new("");
+
+    for bad in [short, non_hex, empty] {
+        let forward = points.diff(&start, &bad);
+        let backward = points.diff(&bad, &start);
+
+        assert!(
+            matches!(&forward, Err(GitError::RestorePointIncomplete { .. })),
+            "{bad:?}: {forward:?}"
+        );
+        assert!(
+            matches!(&backward, Err(GitError::RestorePointIncomplete { .. })),
+            "{bad:?}: {backward:?}"
+        );
+    }
+    assert!(points.diff(&start, &start).unwrap().files.is_empty());
+}
