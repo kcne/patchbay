@@ -1198,3 +1198,150 @@ fn missing_workdir_is_named() {
     }
     assert!(!workdir.exists());
 }
+
+// qa (#169): attacks on the restore point invariants.
+
+#[test]
+#[ignore = "qa: reopening a dir workdir the agent git-inited loses its private repo's points"]
+fn qa2_restore_after_the_agent_git_inits_a_dir_workdir_and_the_daemon_restarts() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    // The agent starts a project from scratch: `git init` and a first commit.
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+    git(&workdir, &["init", "-q", "-b", "main"]).unwrap();
+    git(&workdir, &["add", "-A"]).unwrap();
+    git(&workdir, &["commit", "-q", "-m", "agent"]).unwrap();
+
+    // A daemon restart opens the workdir again; the event log holds `start`.
+    let reopened = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let restored = reopened.restore(&start, &replaced());
+
+    assert!(restored.is_ok(), "{restored:?}");
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+}
+
+#[test]
+fn qa2_take_after_the_agent_git_inits_a_dir_workdir_leaves_its_git_dir_alone() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    git(&workdir, &["init", "-q", "-b", "main"]).unwrap();
+    git(&workdir, &["add", "-A"]).unwrap();
+    git(&workdir, &["commit", "-q", "-m", "agent"]).unwrap();
+    let head = git(&workdir, &["rev-parse", "HEAD"]).unwrap();
+
+    let end = points.take(&end()).unwrap();
+    points.restore(&start, &replaced()).unwrap();
+
+    assert_eq!(start, end);
+    assert!(
+        tree_paths(&private(&root), &end)
+            .unwrap()
+            .iter()
+            .all(|path| !path.starts_with(".git/"))
+    );
+    assert_eq!(git(&workdir, &["rev-parse", "HEAD"]).unwrap(), head);
+}
+
+#[test]
+fn qa2_a_restored_workdir_takes_the_same_point_again() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join("untracked.txt"), "u\n").unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    fs::remove_file(wt.join("untracked.txt")).unwrap();
+    fs::create_dir_all(wt.join("new/deep")).unwrap();
+    fs::write(wt.join("new/deep/f.txt"), "f\n").unwrap();
+    fs::write(wt.join("src/lib.rs"), "changed\n").unwrap();
+
+    points.restore(&start, &replaced()).unwrap();
+    let again = points.take(&end()).unwrap();
+
+    assert_eq!(again, start);
+    assert!(!wt.join("new").exists());
+}
+
+#[test]
+fn qa2_handoffs_in_a_subfolder_workdir_are_left_out_and_kept_by_a_restore() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    let sub = repo.join("src");
+    fs::create_dir_all(sub.join(".patchbay/handoffs")).unwrap();
+    fs::write(sub.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
+    let points = RestoreRepo::open(&sub, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    fs::write(sub.join(".patchbay/handoffs/y.md"), "later\n").unwrap();
+
+    points.restore(&start, &replaced()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &start).unwrap(),
+        vec!["lib.rs"]
+    );
+    assert_eq!(read(sub.join(".patchbay/handoffs/x.md")), "handoff\n");
+    assert_eq!(read(sub.join(".patchbay/handoffs/y.md")), "later\n");
+}
+
+#[test]
+fn qa2_removal_deletes_packed_refs_too() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    points.take(&start()).unwrap();
+    git(&repo, &["pack-refs", "--all"]).unwrap();
+    fs::write(wt.join("x"), "x\n").unwrap();
+    points.take(&end()).unwrap();
+
+    remove_restore_points(points.git_dir(), &patch(1)).unwrap();
+
+    assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
+}
+
+#[test]
+fn qa2_diff_works_after_the_worktree_is_removed() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "edited\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    git(
+        &repo,
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    )
+    .unwrap();
+
+    let diff = points.diff(&a, &b).unwrap();
+
+    assert_eq!(diff.files.len(), 1);
+    assert!(diff.unified.contains("+edited"));
+    assert!(!diff.unified.starts_with(a.as_str()));
+}
+
+#[test]
+fn qa2_staged_user_changes_survive_a_restore_in_the_user_index() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "staged\n").unwrap();
+    git(&wt, &["add", "README.md"]).unwrap();
+    let before = user_repo_state(&repo, &wt).unwrap();
+    let staged = git(&wt, &["diff", "--cached", "--name-only"]).unwrap();
+
+    points.restore(&start, &replaced()).unwrap();
+
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+    assert_eq!(
+        git(&wt, &["diff", "--cached", "--name-only"]).unwrap(),
+        staged
+    );
+    // Only the working tree moved; status differs, the rest is as it was.
+    let after = user_repo_state(&repo, &wt).unwrap();
+    assert_eq!(before[6..11], after[6..11]);
+    assert_eq!(before[12..], after[12..]);
+}
