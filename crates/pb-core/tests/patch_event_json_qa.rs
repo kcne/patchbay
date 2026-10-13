@@ -695,3 +695,103 @@ fn qa_new_whys_read_back_and_reject_unknown_parts() {
         assert!(message.starts_with("`why"), "{why}: {message}");
     }
 }
+
+// #168: skills, permissions, edge sessions and `[workdir]` in the stored workflow.
+
+const NEW_FIELDS: &str = r#"
+name = "qa"
+start = "a"
+
+[workdir]
+setup = "pnpm install"
+
+[[step]]
+id = "a"
+kind = "agent"
+harness = "codex"
+skill = "plan"
+prompt = "the auth module"
+permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["Bash(git push *)"] }
+
+[[step]]
+id = "b"
+kind = "agent"
+harness = "codex"
+
+[[edge]]
+from = "a"
+to = "b"
+session = "continue"
+"#;
+
+fn stored_workflow(json: &mut Value) -> &mut Map<String, Value> {
+    match object(json).get_mut("workflow") {
+        Some(workflow) => object(workflow),
+        None => panic!("no workflow"),
+    }
+}
+
+#[test]
+fn sweep_started_round_trips_skill_permissions_session_and_workdir() {
+    let event = sweep_started(NEW_FIELDS);
+
+    assert_eq!(through_a_line(&event), event);
+}
+
+#[test]
+fn stored_workflow_without_new_fields_writes_none_of_them() {
+    // A workflow stored before #168 has the same JSON as one written now.
+    let text = sweep_started(FANOUT).to_json().to_string();
+
+    for key in ["\"session\"", "\"workdir\"", "\"skill\"", "\"permissions\""] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+}
+
+#[test]
+fn stored_edge_with_explicit_fresh_session_still_reads() {
+    let mut json = sweep_started(FANOUT).to_json();
+    let Some(Value::Array(edges)) = stored_workflow(&mut json).get_mut("edges") else {
+        panic!("no edges");
+    };
+    object(&mut edges[0]).insert("session".to_string(), json!("fresh"));
+
+    assert!(PatchEvent::from_json(json).is_ok());
+}
+
+#[test]
+fn stored_null_workdir_reads_as_absent() {
+    let mut json = sweep_started(FANOUT).to_json();
+    stored_workflow(&mut json).insert("workdir".to_string(), Value::Null);
+
+    assert!(PatchEvent::from_json(json).is_ok());
+}
+
+#[test]
+fn bad_stored_skill_names_its_path_under_workflow() {
+    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
+        panic!("no steps");
+    };
+    object(&mut steps[0]).insert("skill".to_string(), json!("Plan"));
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("steps[0].skill"), "{message}");
+}
+
+#[test]
+fn stored_old_permissions_device_is_rejected_with_its_path() {
+    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
+        panic!("no steps");
+    };
+    object(&mut steps[0]).insert(
+        "devices".to_string(),
+        json!({"permissions": {"write": "allow"}}),
+    );
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("devices.permissions"), "{message}");
+}
