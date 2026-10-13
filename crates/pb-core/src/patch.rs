@@ -510,6 +510,10 @@ pub enum PatchError {
     /// The handoff's path isn't UTF-8, so its event couldn't be stored.
     #[error("handoff path `{}` isn't UTF-8", .0.display())]
     HandoffPathNotUtf8(PathBuf),
+    /// A terminal exited with a handoff but no outcome: only a run that ends
+    /// with an outcome leaves one.
+    #[error("run `{0}` exited with a handoff but no outcome")]
+    HandoffWithoutOutcome(RunKey),
 }
 
 /// The issue or note a patch carries out.
@@ -831,7 +835,8 @@ impl PatchState {
     /// Run `key`'s terminal exited. One it had before or was done in
     /// changes nothing. With
     /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
-    /// the sweep routes on it; without one it is exited.
+    /// the sweep routes on it; without one it is exited, and a handoff is
+    /// rejected.
     fn exit_terminal(
         &self,
         key: &RunKey,
@@ -841,6 +846,9 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        if outcome.is_none() && ending.handoff.is_some() {
+            return Err(PatchError::HandoffWithoutOutcome(key.clone()));
+        }
         let run = self.run(key)?;
         if !self.in_current_terminal(key, run, terminal)? {
             return Ok(vec![]);

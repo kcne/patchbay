@@ -2305,6 +2305,22 @@ fn shell_run_done_carries_patchbay_handoff() {
 }
 
 #[test]
+fn terminal_exited_with_a_handoff_but_no_outcome_is_rejected() {
+    // Only a run that ends with an outcome leaves a handoff.
+    given::<Patch>(start_live(SHELL, "tc"))
+        .when(PatchCommand::TerminalExited {
+            key: key("tc", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: Some(handoff_ref("tc", 1)),
+            restore_point: Some(restore_point()),
+            ask: ask_id(),
+            now: at(3),
+        })
+        .then_err(PatchError::HandoffWithoutOutcome(key("tc", 1)));
+}
+
+#[test]
 fn below_l3_checks_once_after_the_turn() {
     given::<Patch>(start_live(GATED, "impl"))
         .when(turn_ended("impl", 1, None, false))
