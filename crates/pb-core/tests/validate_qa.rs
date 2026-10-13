@@ -745,3 +745,196 @@ fn reviewed_route_with_only_changes_edges_needs_two_outs() {
     );
     assert!(ids(&diagnostics, DiagnosticId::RouteEdgeWithoutOutcome).is_empty());
 }
+
+// ---- #168: edge sessions (qa) ----
+
+fn edge_continue(from: &str, to: &str, on: Option<&str>) -> String {
+    let on = on.map(|on| format!("on = \"{on}\"\n")).unwrap_or_default();
+    format!("\n[[edge]]\nfrom = \"{from}\"\nto = \"{to}\"\n{on}session = \"continue\"\n")
+}
+
+#[test]
+fn continue_back_into_the_start_step_does_not_warn() {
+    // Start runs first in every sweep, so it dominates every step.
+    let text = format!(
+        "{}{}{}{}{}{}",
+        header("a"),
+        agent("a"),
+        agent("b"),
+        shell("pr", "true"),
+        edge("a", "b"),
+        edge_continue("b", "a", Some("fail")),
+    ) + &edge("b", "pr");
+
+    let valid = valid(&text);
+
+    assert!(
+        ids(valid.diagnostics(), DiagnosticId::ContinueBeforeRun).is_empty(),
+        "{:#?}",
+        valid.diagnostics()
+    );
+}
+
+#[test]
+fn continue_reached_around_its_step_warns() {
+    // plan fails straight to tc, so tc → impl can be taken before impl ran.
+    let text = header("plan")
+        + &agent("plan")
+        + &agent("impl")
+        + &shell("tc", "pnpm tsc")
+        + &shell("pr", "true")
+        + &edge("plan", "impl")
+        + &edge_on("plan", "tc", "fail")
+        + &edge("impl", "tc")
+        + &edge("tc", "pr")
+        + &edge_continue("tc", "impl", Some("fail"));
+
+    let valid = valid(&text);
+
+    assert_eq!(
+        ids(valid.diagnostics(), DiagnosticId::ContinueBeforeRun),
+        vec![Some("impl".to_string())],
+        "{:#?}",
+        valid.diagnostics()
+    );
+}
+
+#[test]
+fn only_the_continue_edge_taken_first_warns() {
+    let text = header("plan")
+        + &agent("plan")
+        + &agent("impl")
+        + &shell("tc", "pnpm tsc")
+        + &shell("pr", "true")
+        + &edge_continue("plan", "impl", None)
+        + &edge("impl", "tc")
+        + &edge("tc", "pr")
+        + &edge_continue("tc", "impl", Some("fail"));
+
+    let valid = valid(&text);
+    let warnings: Vec<&Diagnostic> = valid
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.id == DiagnosticId::ContinueBeforeRun)
+        .collect();
+
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    assert!(warnings[0].message.contains("plan → impl"), "{warnings:#?}");
+    assert_eq!(warnings[0].severity, Severity::Warning);
+}
+
+#[test]
+fn continue_into_a_route_step_is_valid() {
+    let text = header("a")
+        + &agent("a")
+        + &route("r")
+        + &shell("x", "true")
+        + &shell("y", "true")
+        + &edge("a", "r")
+        + &edge_on("r", "x", "small")
+        + &edge_on("r", "y", "big")
+        + &edge_continue("x", "r", Some("fail"));
+
+    let valid = valid(&text);
+
+    assert!(ids(valid.diagnostics(), DiagnosticId::ContinueNeedsSession).is_empty());
+    assert!(ids(valid.diagnostics(), DiagnosticId::ContinueBeforeRun).is_empty());
+}
+
+#[test]
+fn continue_on_a_changes_edge_back_to_a_reviewed_step_is_valid() {
+    let text = header("impl")
+        + &reviewed("impl")
+        + &agent("fix")
+        + &shell("pr", "true")
+        + &edge("impl", "pr")
+        + &edge_on("impl", "fix", "changes")
+        + &edge_continue("fix", "impl", None);
+
+    let valid = valid(&text);
+
+    assert!(
+        ids(valid.diagnostics(), DiagnosticId::ContinueBeforeRun).is_empty(),
+        "{:#?}",
+        valid.diagnostics()
+    );
+}
+
+#[test]
+fn continue_out_of_a_fanout_into_a_fresh_step_warns() {
+    let text = header("f")
+        + &fanout("f", "takes", "{ pick = \"human\" }")
+        + &agent("impl")
+        + &edge_continue("f", "impl", None);
+
+    let valid = valid(&text);
+
+    assert_eq!(
+        ids(valid.diagnostics(), DiagnosticId::ContinueBeforeRun),
+        vec![Some("impl".to_string())]
+    );
+}
+
+#[test]
+fn continue_needs_session_is_a_shape_error_that_stops_graph_rules() {
+    // `z` is unreachable, but the shape error comes alone.
+    let text = header("a")
+        + &agent("a")
+        + &shell("b", "true")
+        + &agent("z")
+        + &edge_continue("a", "b", None);
+
+    let diagnostics = invalid(&text);
+
+    assert_eq!(
+        ids(&diagnostics, DiagnosticId::ContinueNeedsSession),
+        vec![Some("b".to_string())]
+    );
+    assert!(
+        ids(&diagnostics, DiagnosticId::Unreachable).is_empty(),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn every_continue_into_a_shell_step_is_reported() {
+    let text = header("a")
+        + &agent("a")
+        + &agent("c")
+        + &shell("b", "true")
+        + &edge("a", "c")
+        + &edge_continue("a", "b", Some("fail"))
+        + &edge_continue("c", "b", None);
+
+    let diagnostics = invalid(&text);
+    let found: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.id == DiagnosticId::ContinueNeedsSession)
+        .collect();
+
+    assert_eq!(found.len(), 2, "{diagnostics:#?}");
+    assert!(found.iter().any(|d| d.message.contains("a → b")));
+    assert!(found.iter().any(|d| d.message.contains("c → b")));
+}
+
+#[test]
+fn continue_into_an_unknown_step_is_only_unknown_step() {
+    let text = header("a") + &agent("a") + &edge_continue("a", "ghost", None);
+
+    let diagnostics = invalid(&text);
+
+    assert!(!ids(&diagnostics, DiagnosticId::UnknownStep).is_empty());
+    assert!(ids(&diagnostics, DiagnosticId::ContinueNeedsSession).is_empty());
+}
+
+#[test]
+fn fresh_into_a_shell_step_is_not_an_error() {
+    let text = header("a")
+        + &agent("a")
+        + &shell("b", "true")
+        + "\n[[edge]]\nfrom = \"a\"\nto = \"b\"\nsession = \"fresh\"\n";
+
+    let valid = valid(&text);
+
+    assert!(ids(valid.diagnostics(), DiagnosticId::ContinueNeedsSession).is_empty());
+}

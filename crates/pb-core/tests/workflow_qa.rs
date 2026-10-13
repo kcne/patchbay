@@ -761,3 +761,255 @@ fn approve_and_discard_read_as_custom_outcomes() {
     }
     assert!(workflow.validate().is_ok());
 }
+
+// ---- #168: skills, permissions, edge sessions, [workdir] (qa) ----
+
+/// Two agent steps `a → b`, with `edge` added to the edge's keys.
+fn two_agents(edge: &str) -> String {
+    format!(
+        "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n\n[[step]]\nid = \"b\"\nkind = \"agent\"\nharness = \"codex\"\n\n[[edge]]\nfrom = \"a\"\nto = \"b\"\n{edge}\n"
+    )
+}
+
+fn agent_permissions(workflow: &Workflow) -> Permissions {
+    match workflow.step(&step_id("a")) {
+        Some(Step::Agent(step)) => match &step.permissions {
+            Some(permissions) => permissions.clone(),
+            None => panic!("no permissions"),
+        },
+        other => panic!("`a` is not an agent step: {other:?}"),
+    }
+}
+
+fn rule_strings(rules: &[PermissionRule]) -> Vec<String> {
+    rules.iter().map(|rule| rule.as_str().to_string()).collect()
+}
+
+#[test]
+fn bad_skill_on_a_route_step_reports_its_path() {
+    let text = one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"Triage\"");
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[0].skill");
+}
+
+#[test]
+fn skill_of_the_wrong_type_reports_its_path() {
+    let text = one_step("id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = 3");
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[0].skill");
+}
+
+#[test]
+fn skill_and_permissions_on_shell_and_fanout_steps_are_unknown() {
+    let shell = "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"";
+    let fanout = "id = \"a\"\nkind = \"fanout\"\nmode = \"takes\"\nlanes = [{ harness = \"codex\" }]\njoin = { pick = \"human\" }";
+    for (base, key, line) in [
+        (shell, "skill", "skill = \"plan\""),
+        (shell, "permissions", "permissions = { deny = [\"Edit\"] }"),
+        (fanout, "skill", "skill = \"plan\""),
+        (fanout, "permissions", "permissions = { deny = [\"Edit\"] }"),
+    ] {
+        let text = one_step(&format!("{base}\n{line}"));
+
+        assert_eq!(
+            shape_path(&parse_error(&text)),
+            format!("step[0].{key}"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn bad_session_value_reports_the_edge_path() {
+    for value in ["\"Continue\"", "\"resume\"", "\"\"", "true"] {
+        let text = two_agents(&format!("session = {value}"));
+
+        assert_eq!(
+            shape_path(&parse_error(&text)),
+            "edge[0].session",
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn unknown_workdir_key_reports_its_path() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = \"pnpm install\"\nport = 3000\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n";
+
+    assert_eq!(shape_path(&parse_error(text)), "workdir.port");
+}
+
+#[test]
+fn workdir_command_of_the_wrong_type_reports_its_path() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = [\"pnpm\", \"install\"]\n";
+
+    assert_eq!(shape_path(&parse_error(text)), "workdir.setup");
+}
+
+#[test]
+fn permission_rule_of_the_wrong_type_reports_its_path() {
+    let base = "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n";
+    for (line, path) in [
+        (
+            "permissions = { allow = [\"Edit\", 1] }",
+            "step[0].permissions.allow[1]",
+        ),
+        (
+            "permissions = { ask = \"Edit\" }",
+            "step[0].permissions.ask",
+        ),
+        // serde reads a struct from a sequence too, so the path ends in `[0]`.
+        ("permissions = [\"Edit\"]", "step[0].permissions[0]"),
+    ] {
+        let text = one_step(&format!("{base}{line}"));
+
+        assert_eq!(shape_path(&parse_error(&text)), path, "{line}");
+    }
+}
+
+#[test]
+fn permission_rules_keep_duplicates_and_order() {
+    let workflow = parse(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = { deny = [\"Write\", \"Edit\", \"Write\"] }",
+    ));
+
+    let back = roundtrip(&workflow);
+
+    assert_eq!(
+        rule_strings(&agent_permissions(&back).deny),
+        ["Write", "Edit", "Write"]
+    );
+}
+
+#[test]
+fn permission_rules_and_workdir_commands_that_need_quoting_roundtrip() {
+    let awkward = [
+        r#"Bash(echo "hi")"#,
+        r"Read(C:\Users\*)",
+        "Bash(printf 'a\nb')",
+        "Bash(ls # not a comment)",
+        "WebFetch(domain:例え.jp)",
+        "",
+        "  padded  ",
+    ];
+    let rules = awkward
+        .iter()
+        .map(|rule| toml::Value::String((*rule).to_string()).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let script =
+        toml::Value::String("cp ../.env .\npnpm install \"--frozen\" \\\n  # done".to_string());
+    let text = format!(
+        "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = {script}\nteardown = {script}\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {{ allow = [{rules}], ask = [{rules}], deny = [{rules}] }}\n"
+    );
+    let workflow = parse(&text);
+
+    let back = roundtrip(&workflow);
+
+    assert_eq!(back, workflow);
+    assert_eq!(back.fingerprint(), workflow.fingerprint());
+    let permissions = agent_permissions(&back);
+    for list in [&permissions.allow, &permissions.ask, &permissions.deny] {
+        assert_eq!(rule_strings(list), awkward);
+    }
+    assert_eq!(
+        back.workdir.and_then(|env| env.setup).as_deref(),
+        Some("cp ../.env .\npnpm install \"--frozen\" \\\n  # done")
+    );
+}
+
+#[test]
+fn empty_workdir_roundtrips_as_present() {
+    let workflow = parse(
+        "name = \"QA\"\nstart = \"a\"\n\n[workdir]\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n",
+    );
+
+    let back = roundtrip(&workflow);
+
+    assert!(workflow.workdir.is_some());
+    assert_eq!(back, workflow);
+}
+
+#[test]
+fn permissions_with_empty_lists_equal_empty_permissions() {
+    let empty = parse(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {}",
+    ));
+    let empty_lists = parse(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = { allow = [], ask = [], deny = [] }",
+    ));
+
+    assert_eq!(empty_lists, empty);
+    assert_eq!(empty_lists.fingerprint(), empty.fingerprint());
+    assert_eq!(roundtrip(&empty_lists), empty);
+}
+
+#[test]
+fn written_new_fields_are_stable() {
+    let workflow = parse(&format!(
+        "{}session = \"continue\"\n\n[workdir]\nsetup = \"pnpm install\"\n",
+        two_agents("")
+    ));
+
+    let once = to_toml(&workflow);
+    let twice = to_toml(&roundtrip(&workflow));
+
+    assert_eq!(once, twice);
+    assert!(once.contains("session = \"continue\""), "{once}");
+}
+
+#[test]
+fn schema_types_skill_session_permissions_and_workdir() {
+    let schema = workflow_schema().to_string();
+
+    for word in [
+        "\"skill\"",
+        "\"session\"",
+        "\"continue\"",
+        "\"allow\"",
+        "\"ask\"",
+        "\"deny\"",
+        "\"workdir\"",
+        "\"setup\"",
+        "\"teardown\"",
+    ] {
+        assert!(schema.contains(word), "schema lacks {word}");
+    }
+    assert!(
+        !schema.contains("\"git_push\""),
+        "old Permissions device still in the schema"
+    );
+}
+
+proptest::proptest! {
+    // The Rust check and the schema's pattern accept the same names: 1–64
+    // characters, segments of [a-z0-9]+ joined by single `-`.
+    #[test]
+    fn skill_name_matches_its_schema_pattern(name in "[a-z0-9:_A-Z-]{0,70}") {
+        let by_pattern = !name.is_empty()
+            && name.len() <= 64
+            && name.split('-').all(|segment| {
+                !segment.is_empty()
+                    && segment.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            });
+
+        proptest::prop_assert_eq!(pb_core::SkillName::new(name.clone()).is_ok(), by_pattern, "{}", name);
+    }
+
+    // Rules are opaque: any string survives TOML byte for byte.
+    #[test]
+    fn any_permission_rule_roundtrips(rules in proptest::collection::vec(".{0,20}", 0..4)) {
+        let list = rules
+            .iter()
+            .map(|rule| toml::Value::String(rule.clone()).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let workflow = parse(&one_step(&format!(
+            "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {{ allow = [{list}] }}"
+        )));
+
+        let back = roundtrip(&workflow);
+
+        proptest::prop_assert_eq!(rule_strings(&agent_permissions(&back).allow), rules);
+    }
+}
