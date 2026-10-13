@@ -24,9 +24,17 @@ pub struct RestorePointName {
     pub at: RunBoundary,
 }
 
+/// A run key's segments always end in `#<n>`, so no run's folder of refs is named
+/// like a leaf: a parent run's `start` and its child runs' refs can't clash.
 impl fmt::Display for RestorePointName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        write!(
+            f,
+            "{RESTORE_REFS}{}/{}/{}",
+            self.patch,
+            self.run,
+            self.at.leaf()
+        )
     }
 }
 
@@ -40,6 +48,17 @@ pub enum RunBoundary {
     End,
     /// The state a restore replaced, so it can be undone.
     Replaced,
+}
+
+impl RunBoundary {
+    /// The last part of the ref.
+    fn leaf(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Replaced => "replaced",
+        }
+    }
 }
 
 /// Records a workdir as restore points and puts it back (D40). One per patch workdir.
