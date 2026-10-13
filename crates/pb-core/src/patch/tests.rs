@@ -860,6 +860,25 @@ fn outcome_for(kind: StepKind, pick: u8) -> Outcome {
     }
 }
 
+/// A turn that ended in `terminal`, with a filled handoff file or none, and
+/// a harness that can refuse the stop or not, picked by `pick`.
+fn gated_stop(key: RunKey, terminal: TerminalId, pick: u8, ask: AskId) -> PatchCommand {
+    let handoff = (pick % 2 == 0).then(|| HandoffCheck {
+        path: path().join(format!("{key}.md")),
+        sha: handoff_sha(),
+        text: "## What I did\nThe work.\n".to_string(),
+    });
+    PatchCommand::TurnEnded {
+        key,
+        terminal,
+        handoff,
+        can_block: pick % 3 != 0,
+        restore_point: None,
+        ask,
+        now: at(4),
+    }
+}
+
 proptest! {
     #[test]
     fn wants_never_empty_for_an_open_patch(
@@ -902,13 +921,13 @@ proptest! {
             command = match (wants.first(), run) {
                 (Some(PatchWant::Workdir), _) => workdir_ready(),
                 (_, Some(key)) => match live.get(&key) {
-                    Some(_) if pick % 5 == 0 => PatchCommand::Interrupted {
+                    Some(_) if pick % 7 == 0 => PatchCommand::Interrupted {
                         key,
                         by: By::Person,
                         now: at(4),
                     },
                     // Exits without an outcome come often, so Continue does too.
-                    Some(terminal) if pick % 5 == 1 => PatchCommand::TerminalExited {
+                    Some(terminal) if pick % 7 == 1 => PatchCommand::TerminalExited {
                         outcome: None,
                         handoff: None,
                         key,
@@ -925,6 +944,20 @@ proptest! {
                             version: "2.1.0".to_string(),
                             cwd: path(),
                             now: at(2),
+                        }
+                    }
+                    // The gate: a stop with or without a file, blocked or not.
+                    Some(terminal)
+                        if pick % 7 == 3
+                            && matches!(kind_of(&key), StepKind::Agent | StepKind::Route) =>
+                    {
+                        gated_stop(key, *terminal, *pick, ask)
+                    }
+                    Some(_) if pick % 7 == 4 && kind_of(&key) == StepKind::Agent => {
+                        PatchCommand::Report {
+                            key,
+                            outcome: if pick % 2 == 0 { Outcome::Success } else { Outcome::Fail },
+                            now: at(3),
                         }
                     }
                     Some(terminal) => PatchCommand::TerminalExited {
@@ -1682,8 +1715,9 @@ fn go_to_step_routes_by_hand_and_records_who() {
 }
 
 proptest! {
-    /// Any walk of exits with and without an outcome and answers of every
-    /// action, by a person or by Patchbay, over a looping workflow: after
+    /// Any walk of exits with and without an outcome, stops at the handoff
+    /// gate, reports and answers of every action, by a person or by
+    /// Patchbay, over a looping workflow: after
     /// every accepted command at most one `next` ask is open (D38).
     #[test]
     fn at_most_one_next_ask_open(picks in prop::collection::vec(any::<(u8, u8)>(), 1..80)) {
@@ -1707,7 +1741,7 @@ proptest! {
             command = match (wants.first(), run) {
                 (Some(PatchWant::Workdir), _) => workdir_ready(),
                 (_, Some(key)) => match state.runs[&key].state {
-                    RunState::Live { terminal } => match pick % 4 {
+                    RunState::Live { terminal } => match pick % 6 {
                         0 => PatchCommand::TerminalExited {
                             key,
                             terminal,
@@ -1724,6 +1758,14 @@ proptest! {
                             version: "2.1.0".to_string(),
                             cwd: path(),
                             now: at(2),
+                        },
+                        2 if kind_of(&key) == StepKind::Agent => {
+                            gated_stop(key, terminal, *how, AskId::from_uuid(Uuid::from_u128(id)))
+                        }
+                        3 if kind_of(&key) == StepKind::Agent => PatchCommand::Report {
+                            key,
+                            outcome: if how % 2 == 0 { Outcome::Success } else { Outcome::Fail },
+                            now: at(3),
                         },
                         _ => PatchCommand::TerminalExited {
                             key,
