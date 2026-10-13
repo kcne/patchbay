@@ -127,7 +127,7 @@ Code: `PatchName`. _Avoid:_ slug, track slug.
 
 **Sweep**
 One workflow or script carried out on a patch, pinned to its fingerprint. A patch's first sweep starts from its brief; each later one starts from the last handoff, after a Follow up. Run numbers and run caps count per sweep, and the same workflow can sweep a patch more than once.
-Code: `Sweep`, `SweepNumber` (`s1`, from 1), `SweepStarted`, `SweepEnded`, `Origin` (the brief or a handoff it starts from). _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
+Code: `Sweep`, `SweepNumber` (`s1`, from 1), `SweepStarted`, `SweepEnded`, `Origin` (`Brief`, or `Handoff{run}`: the patch's newest valid handoff, which run left it), `input` (a Follow up's text, its first run's first message), `max_sweeps` (how many sweeps of one workflow a patch may have before only a person follows up into it; 1 by default, and 10 sweeps per patch in all). _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
 
 **Event**
 Something that happened, stored in a patch's log: an input recorded, or a decision such as an edge taken. Never an effect: what must happen next is a want.
@@ -138,12 +138,12 @@ Something the core says must be true now: a workdir, a live terminal for a run, 
 Code: `wants(state)`, `PatchWant`; `WantKind` names one without its data, as in the `failed(effect)` why. _Avoid:_ effect event, intent, need.
 
 **Decision point**
-Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `exited`, `limit`, `no report`, `failed(effect)`). Every action is legal on every one, and Patchbay suggests none: the agent writes its own suggestions in its handoff. The person replies in words and picks an action: Continue, Rerun, Go to step, Follow up or Close.
+Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `exited`, `limit`, `no report`, `failed(effect)`, `reopened`). Every action is legal on every one, and Patchbay suggests none: the agent writes its own suggestions in its handoff. The person replies in words and picks an action: Continue, Rerun, Go to step, Follow up or Close.
 Code: `AskKind::Next`, `Why`, `Action`. _Avoid:_ checkpoint, gate, halt, suggestion.
 
 **Continue / Rerun / Go to step / Follow up / Close**
 The five actions on a decision point. **Continue** (the default) sends the text to the step's last session: an exited run goes on as the same run, a done run gets a new run of its step on a fork of that session, and a shell step runs again. **Rerun** spawns a new run of the step in a fresh session, with the text as its note, optionally from the restore point where the step last started. **Go to step** picks the next step by hand, edge or not, with the text as the new run's note; its answer is the record, not an edge taken. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
-Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`; `Resume` is how a run's next terminal continues its session, the `resume` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and sweep as actions, cancel, remove.
+Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`, and `ActionTaken`, what `Answered` records of it (a Follow up's workflow by id); `Resume` is how a run's next terminal continues its session, the `resume` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and sweep as actions, cancel, remove.
 
 **Instruct**
 The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
@@ -182,8 +182,8 @@ A run that is finished for good, with its outcome and its handoff. A done run ne
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
-End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch whose workdir was kept can be reopened.
-Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch can be reopened until its workdir is removed, which cancels a pending delete; it comes back at a `next` ask, why `reopened`.
+Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir, `Cleanup{after}`), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
 **Restore point**
 A commit of a workdir at a run boundary, untracked files included, under a private ref in its own repo; no branch moves. The review page diffs a run's two; Rerun can go back to where its step last started.
