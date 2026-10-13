@@ -6,7 +6,7 @@ use jiff::Timestamp;
 
 use super::{
     By, Driver, Fresh, MAX_SWEEPS_PER_PATCH, OpenSweep, Origin, PatchError, PatchEvent, PatchState,
-    Run, RunState, SpawnedBy, enterable_step,
+    Run, RunState, SpawnedBy, enterable_step, step_in,
 };
 use crate::{AskId, AskKind, CommitSha, RunKey, StepId, StepKind, ValidWorkflow, WorkflowId};
 
@@ -312,7 +312,7 @@ impl PatchState {
             runs_per_step: Default::default(),
         };
         let start = &workflow.workflow().start;
-        if reply.text.is_some() && super::step_in(workflow, start)?.kind() == StepKind::Shell {
+        if reply.text.is_some() && step_in(workflow, start)?.kind() == StepKind::Shell {
             let key = RunKey::graph(sweep.number, start.clone(), sweep.next_run(start));
             return Err(PatchError::TextOnShellStep(key));
         }
@@ -354,7 +354,9 @@ impl PatchState {
             .iter()
             .filter(|(_, run)| run.handed_off)
             .max_by_key(|(_, run)| run.seq)
-            .map_or(Origin::Brief, |(key, _)| Origin::Handoff { run: key.clone() })
+            .map_or(Origin::Brief, |(key, _)| Origin::Handoff {
+                run: key.clone(),
+            })
     }
 
     /// Where `step`'s latest run started, for a Rerun from start.

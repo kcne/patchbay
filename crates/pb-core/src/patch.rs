@@ -1400,10 +1400,7 @@ impl Closed {
         if self.cleanup == Cleanup::Keep || workdir_removed {
             return vec![];
         }
-        let after = self
-            .at
-            .checked_add(CLEANUP_DELAY)
-            .unwrap_or(Timestamp::MAX);
+        let after = self.at.checked_add(CLEANUP_DELAY).unwrap_or(Timestamp::MAX);
         vec![PatchWant::Cleanup { after }]
     }
 }
