@@ -45,8 +45,8 @@ What a step asks of whoever does it: the agent's prompt for an agent step, the t
 _Avoid:_ check, look_for.
 
 **Skill**
-What an agent step runs: a `SKILL.md` the harness loads (`.claude/skills/<name>/` for Claude Code), shared with plain use of the harness. One that keeps to the shared frontmatter runs in Claude Code and Codex alike (Agent Skills). A step names a skill or a prompt, never both.
-Code: `skill = "plan"`. _Avoid:_ recipe, template, playbook.
+What an agent step runs: a `SKILL.md` the harness loads (`.claude/skills/<name>/` for Claude Code), shared with plain use of the harness. One that keeps to the shared frontmatter runs in Claude Code and Codex alike (Agent Skills). A step names a skill, a prompt, both (the prompt is the skill's arguments) or neither. Its name follows the Agent Skills rule: lowercase letters, digits and single `-`, at most 64.
+Code: `skill = "plan"`, `SkillName`. _Avoid:_ recipe, template, playbook.
 
 **`command`**
 The shell command a shell step or a service runs.
@@ -67,7 +67,7 @@ Code: `outputs = ["report.md"]`. _Avoid:_ artifact (A2A's word for a remote agen
 **Edge**
 A connection from one step to another, taken when the step it leaves ends with a matching outcome (`on`).
 An edge's `session` is `fresh` (the default: the next run starts a new conversation) or `continue` (the next run continues on a fork of the session of that step's latest run).
-Code: `Edge`, `EdgeId`, `[[edge]]`, `session = "continue"`; `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
+Code: `Edge`, `EdgeId`, `[[edge]]`, `session = "continue"` (`EdgeSession`); `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
 
 **Outcome**
 The named result a run ends with; it picks the edge to take next: `success`, `fail`, `changes` (from a review), or a custom outcome. An agent step's is `success` unless the agent reports `fail`; a route step's agent must report one.
@@ -285,7 +285,7 @@ Code: `Autonomy`. _Avoid:_ ask, guarded, safe and full as level names.
 
 **Permission rule**
 One rule that answers a permission on the person's behalf, with a **verdict**: `allow`, `ask` (raises an ask) or `deny`. A step's rules are written in the harness's own syntax and compiled into its per-run settings, so the harness applies them.
-Code: `permissions = { allow = [...], deny = [...] }`, `PermissionRule`, `Verdict`. _Avoid:_ autonomy rule, policy.
+Code: `permissions = { allow = [...], ask = [...], deny = [...] }`, `Permissions`, `PermissionRule`, `Verdict`. _Avoid:_ autonomy rule, policy.
 
 ## Agents and harnesses
 
@@ -316,7 +316,7 @@ Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), projec
 
 **Workdir**
 The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open. Its **environment** comes from the workflow's `[workdir]`: a `setup` script when it's made, a `teardown` when it's removed, and its own `$PORT`.
-Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with). _Avoid:_ workspace, sandbox, checkout.
+Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with), `WorkdirEnv` (its `[workdir]` table). _Avoid:_ workspace, sandbox, checkout.
 
 **Worktree**
 A git worktree: the `worktree` workdir provider, and each lane's workdir in a repo.
@@ -344,7 +344,7 @@ Code: `LimitWindow`, `LimitReading`, `LimitReached`. _Avoid:_ quota, LimitHit.
 
 **Device**
 A block in a step's chain that shapes or checks the step: Model, Context, Limits, Permissions, Handoff, Command, Review, or a device package. Its settings are **params**, each drawn as a **control** (knob, segmented, meter).
-Code: `Device`, `[[param]]`, `control`; a step's devices are `devices.<name>` in its workflow (`Devices`; the Permissions device is `Permissions`). _Avoid:_ module, middleware.
+Code: `Device`, `[[param]]`, `control`; a step's devices are `devices.<name>` in its workflow (`Devices`). _Avoid:_ module, middleware.
 
 **Chain**
 A step's ordered devices.
