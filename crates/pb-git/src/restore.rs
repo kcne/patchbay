@@ -47,7 +47,7 @@ pub struct RestorePointName {
     pub patch: PatchId,
     /// The run it was taken for.
     pub run: RunKey,
-    /// Which end of the run.
+    /// Which boundary of the run, or the state a restore replaced.
     pub at: RunBoundary,
 }
 
@@ -65,7 +65,7 @@ impl fmt::Display for RestorePointName {
     }
 }
 
-/// Which end of a run a restore point was taken at.
+/// Which boundary of a run, or the state a restore replaced, a restore point records.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunBoundary {
@@ -442,11 +442,7 @@ impl RestoreRepo {
             commit: point.as_str().to_owned(),
             missing,
         };
-        // A full sha, never a name like `HEAD` that git would resolve.
-        let sha = point.as_str();
-        if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(incomplete("not a full commit sha".to_owned()));
-        }
+        let sha = full_sha(point)?;
         let peeled = run(
             repo_git(&self.git_dir).args([
                 "rev-parse",
@@ -557,13 +553,14 @@ impl RestorePoints for RestoreRepo {
     }
 
     fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
-        let (from, to) = (from.as_str(), to.as_str());
+        let (from, to) = (full_sha(from)?, full_sha(to)?);
         let numstat = self.repo_git(&[
             "diff-tree",
             "-r",
             "-z",
             "--numstat",
             "--no-renames",
+            "--end-of-options",
             from,
             to,
         ])?;
@@ -575,12 +572,27 @@ impl RestorePoints for RestoreRepo {
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--end-of-options",
             from,
             to,
         ])?;
         Ok(Diff {
             files: nul_separated(&numstat).filter_map(file_stat).collect(),
             unified: String::from_utf8_lossy(&unified).into_owned(),
+        })
+    }
+}
+
+/// `point` as a full hex sha: never a name like `HEAD` that git would resolve, nor an
+/// option like `--output=…` from a corrupt event log.
+fn full_sha(point: &CommitSha) -> Result<&str, GitError> {
+    let sha = point.as_str();
+    if matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(sha)
+    } else {
+        Err(GitError::RestorePointIncomplete {
+            commit: sha.to_owned(),
+            missing: "not a full commit sha".to_owned(),
         })
     }
 }
