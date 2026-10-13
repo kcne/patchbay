@@ -155,6 +155,7 @@ expression: log
     "by": {
       "kind": "person"
     },
+    "sweep": 1,
     "type": "PatchReopened",
     "v": 1
   },

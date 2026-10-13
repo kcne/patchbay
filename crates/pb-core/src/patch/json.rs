@@ -308,6 +308,7 @@ enum StoredEvent {
         at: Timestamp,
     },
     PatchReopened {
+        sweep: NonZeroU32,
         by: StoredBy,
         at: Timestamp,
     },
@@ -837,7 +838,8 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::PatchReopened { by, at } => Self::PatchReopened {
+            PatchEvent::PatchReopened { sweep, by, at } => Self::PatchReopened {
+                sweep: sweep.as_non_zero(),
                 by: (*by).into(),
                 at: *at,
             },
@@ -1053,7 +1055,11 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
-            Self::PatchReopened { by, at } => PatchEvent::PatchReopened { by: by.into(), at },
+            Self::PatchReopened { sweep, by, at } => PatchEvent::PatchReopened {
+                sweep: SweepNumber::new(sweep),
+                by: by.into(),
+                at,
+            },
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },
         };
         Ok(event)
