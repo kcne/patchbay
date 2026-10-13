@@ -1,12 +1,16 @@
-//! `ShadowRepo` restore points against real temp folders and repos (#143).
+//! `RestoreRepo` restore points under private refs, against real temp folders and repos (#169).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pb_core::Branch;
-use pb_git::{FileStat, Git, GitCli, GitError, RestorePoint, RestorePoints, ShadowRepo};
+use pb_core::{Branch, CommitSha, PatchId, RunKey};
+use pb_git::{
+    FileStat, Git, GitCli, GitError, RestorePointName, RestorePoints, RestoreRepo, RunBoundary,
+    remove_restore_points,
+};
 use tempfile::TempDir;
+use uuid::Uuid;
 
 /// Helpers fail with a message; the tests unwrap it.
 type Setup<T> = Result<T, Box<dyn std::error::Error>>;
@@ -31,10 +35,10 @@ fn git(dir: &Path, args: &[&str]) -> Setup<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
-/// Runs git against the shadow repo's object store, for reading what a restore point holds.
-fn shadow_git(shadow: &Path, args: &[&str]) -> Setup<String> {
+/// Runs git against the repo at `git_dir` alone, for reading what a restore point holds.
+fn git_at(git_dir: &Path, args: &[&str]) -> Setup<String> {
     let out = Command::new("git")
-        .env("GIT_DIR", shadow)
+        .env("GIT_DIR", git_dir)
         .args(args)
         .output()?;
     if !out.status.success() {
@@ -45,12 +49,18 @@ fn shadow_git(shadow: &Path, args: &[&str]) -> Setup<String> {
 }
 
 /// The paths in a restore point's tree, sorted.
-fn tree_paths(shadow: &Path, point: &RestorePoint) -> Setup<Vec<String>> {
-    let listed = shadow_git(
-        shadow,
-        &["ls-tree", "-r", "--name-only", point.tree.as_str()],
-    )?;
+fn tree_paths(git_dir: &Path, point: &CommitSha) -> Setup<Vec<String>> {
+    let listed = git_at(git_dir, &["ls-tree", "-r", "--name-only", point.as_str()])?;
     Ok(listed.lines().map(str::to_owned).collect())
+}
+
+/// The commit the ref of `name` points at, if any.
+fn ref_target(git_dir: &Path, name: &RestorePointName) -> Option<String> {
+    git_at(
+        git_dir,
+        &["rev-parse", "--verify", "--quiet", &name.to_string()],
+    )
+    .ok()
 }
 
 /// A canonical temp dir (macOS temp dirs sit behind the `/var` → `/private/var` symlink).
@@ -69,9 +79,8 @@ fn plain_workdir(root: &Path) -> Setup<PathBuf> {
     Ok(workdir)
 }
 
-/// `root/repo` with one commit of `README.md` and `src/lib.rs`, and a worktree of it at
-/// `root/wt`, made the way the daemon makes one. Returns `(repo, worktree)`.
-fn repo_and_worktree(root: &Path) -> Setup<(PathBuf, PathBuf)> {
+/// `root/repo` with one commit of `README.md` and `src/lib.rs`.
+fn repo(root: &Path) -> Setup<PathBuf> {
     let repo = root.join("repo");
     fs::create_dir_all(repo.join("src"))?;
     git(&repo, &["init", "-q", "-b", "main"])?;
@@ -79,9 +88,51 @@ fn repo_and_worktree(root: &Path) -> Setup<(PathBuf, PathBuf)> {
     fs::write(repo.join("src/lib.rs"), "pub fn a() {}\n")?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-q", "-m", "first"])?;
+    Ok(repo)
+}
+
+/// `root/repo` and a worktree of it at `root/wt`, made the way the daemon makes one.
+/// Returns `(repo, worktree)`.
+fn repo_and_worktree(root: &Path) -> Setup<(PathBuf, PathBuf)> {
+    let repo = repo(root)?;
     let wt = root.join("wt");
     GitCli.create_worktree(&repo, &Branch::new("pb/x"), &wt)?;
     Ok((repo, wt))
+}
+
+/// Where a workdir outside git keeps its restore points in these tests.
+fn private(root: &Path) -> PathBuf {
+    root.join("patches/p1/restore.git")
+}
+
+/// Patch `n`'s made-up id.
+fn patch(n: u128) -> PatchId {
+    PatchId::from_uuid(Uuid::from_u128(n))
+}
+
+/// The restore point of patch 1's `run` at `at`.
+fn point_name(run: &str, at: RunBoundary) -> RestorePointName {
+    point_of(patch(1), run, at)
+}
+
+fn point_of(patch: PatchId, run: &str, at: RunBoundary) -> RestorePointName {
+    RestorePointName {
+        patch,
+        run: run.parse::<RunKey>().unwrap(),
+        at,
+    }
+}
+
+fn start() -> RestorePointName {
+    point_name("s1/impl#1", RunBoundary::Start)
+}
+
+fn end() -> RestorePointName {
+    point_name("s1/impl#1", RunBoundary::End)
+}
+
+fn replaced() -> RestorePointName {
+    point_name("s1/impl#1", RunBoundary::Replaced)
 }
 
 /// The loose object file of `sha` under `objects`.
@@ -89,13 +140,21 @@ fn loose(objects: &Path, sha: &str) -> PathBuf {
     objects.join(&sha[..2]).join(&sha[2..])
 }
 
-/// Everything the user can see of a repo's state, as text.
+/// Everything the user can see of a repo's state besides Patchbay's refs, as bytes.
 fn user_repo_state(repo: &Path, wt: &Path) -> Setup<Vec<Vec<u8>>> {
     let mut state = Vec::new();
     for dir in [repo, wt] {
         state.push(git(dir, &["rev-parse", "HEAD"])?.into_bytes());
+        state.push(git(dir, &["symbolic-ref", "HEAD"])?.into_bytes());
         state.push(git(dir, &["write-tree"])?.into_bytes());
-        state.push(git(dir, &["for-each-ref"])?.into_bytes());
+        state.push(
+            git(
+                dir,
+                &["for-each-ref", "refs/heads/", "refs/tags/", "refs/stash"],
+            )?
+            .into_bytes(),
+        );
+        state.push(git(dir, &["log", "--branches", "--oneline"])?.into_bytes());
         state.push(git(dir, &["--no-optional-locks", "status", "--porcelain"])?.into_bytes());
     }
     state.push(fs::read(repo.join(".git/index"))?);
@@ -104,268 +163,214 @@ fn user_repo_state(repo: &Path, wt: &Path) -> Setup<Vec<Vec<u8>>> {
     Ok(state)
 }
 
+/// Every path under `dir`, relative and sorted, `.git` included.
+fn listing(dir: &Path) -> Setup<Vec<PathBuf>> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Setup<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            out.push(path.strip_prefix(base)?.to_path_buf());
+            if path.is_dir() && !path.is_symlink() {
+                walk(base, &path, out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
 #[test]
-fn snapshot_never_touches_user_repo() {
+fn restore_point_leaves_branch_index_and_head_untouched() {
     let (_tmp, root) = temp().unwrap();
     let (repo, wt) = repo_and_worktree(&root).unwrap();
-    for dir in [&repo, &wt] {
-        fs::write(dir.join("staged.txt"), "staged\n").unwrap();
-        git(dir, &["add", "staged.txt"]).unwrap();
-        fs::write(dir.join("README.md"), "unstaged\n").unwrap();
-    }
+    fs::write(wt.join("staged.txt"), "staged\n").unwrap();
+    git(&wt, &["add", "staged.txt"]).unwrap();
+    fs::write(wt.join("README.md"), "unstaged\n").unwrap();
+    fs::write(wt.join("untracked.txt"), "untracked\n").unwrap();
     let before = user_repo_state(&repo, &wt).unwrap();
-    let shadow = ShadowRepo::init(
-        &root.join("shadow.git"),
-        &wt,
-        Some(&repo.join(".git/objects")),
-    )
-    .unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
 
-    shadow.snapshot().unwrap();
-    fs::write(wt.join("new.txt"), "new\n").unwrap();
-    fs::write(wt.join("src/lib.rs"), "pub fn b() {}\n").unwrap();
-    shadow.snapshot().unwrap();
-    fs::remove_file(wt.join("new.txt")).unwrap();
-    fs::write(wt.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    let point = points.take(&start()).unwrap();
 
     assert_eq!(user_repo_state(&repo, &wt).unwrap(), before);
+    assert_eq!(points.git_dir(), repo.join(".git"));
+    assert_eq!(
+        ref_target(points.git_dir(), &start()).as_deref(),
+        Some(point.as_str())
+    );
+    assert_eq!(
+        start().to_string(),
+        "refs/patchbay/00000000-0000-0000-0000-000000000001/s1/impl#1/start"
+    );
+    assert!(!private(&root).exists());
 }
 
 #[test]
-fn snapshot_works_without_a_repo() {
+fn restore_point_includes_untracked_but_not_handoffs_or_ignored() {
     let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("patches/p1/shadow.git");
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join("new.txt"), "new\n").unwrap();
+    fs::create_dir_all(wt.join(".patchbay/handoffs")).unwrap();
+    fs::write(wt.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
+    fs::write(wt.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(wt.join("debug.log"), "noise\n").unwrap();
+    fs::write(wt.join("big.bin"), vec![b'x'; 200]).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
 
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let point = shadow.snapshot().unwrap();
+    let point = points.take(&start()).unwrap();
 
     assert_eq!(
-        tree_paths(&shadow_dir, &point).unwrap(),
-        vec!["README.md", "src/main.rs"]
-    );
-    assert_eq!(
-        shadow_git(&shadow_dir, &["rev-parse", "refs/restore/1"]).unwrap(),
-        point.commit.as_str()
+        tree_paths(&repo.join(".git"), &point).unwrap(),
+        vec![".gitignore", "README.md", "new.txt", "src/lib.rs"]
     );
 }
 
 #[test]
-fn identical_tree_reuses_restore_point() {
+fn qa_handoffs_are_left_out_in_a_repo_without_the_exclude_line() {
     let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let first = shadow.snapshot().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::create_dir_all(repo.join(".patchbay/handoffs")).unwrap();
+    fs::write(repo.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
+    fs::write(repo.join(".patchbay/keep.toml"), "kept\n").unwrap();
+    let points = RestoreRepo::open(&repo, &private(&root)).unwrap();
 
-    let again = shadow.snapshot().unwrap();
+    let point = points.take(&start()).unwrap();
+
+    assert_eq!(
+        tree_paths(&repo.join(".git"), &point).unwrap(),
+        vec![".patchbay/keep.toml", "README.md", "src/lib.rs"]
+    );
+    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default();
+    assert!(!exclude.contains(".patchbay"), "{exclude}");
+}
+
+#[test]
+fn same_tree_reuses_the_latest_point() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join("new.txt"), "new\n").unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let first = points.take(&start()).unwrap();
+
+    let again = points.take(&end()).unwrap();
 
     assert_eq!(again, first);
-    assert!(shadow_git(&shadow_dir, &["rev-parse", "--verify", "refs/restore/2"]).is_err());
+    let git_dir = repo.join(".git");
+    assert_eq!(
+        ref_target(&git_dir, &start()).as_deref(),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        ref_target(&git_dir, &end()).as_deref(),
+        Some(first.as_str())
+    );
 
-    fs::write(workdir.join("README.md"), "changed\n").unwrap();
-    let changed = shadow.snapshot().unwrap();
+    fs::write(wt.join("new.txt"), "changed\n").unwrap();
+    let changed = points.take(&end()).unwrap();
 
     assert_ne!(changed, first);
     assert_eq!(
-        shadow_git(&shadow_dir, &["rev-parse", "refs/restore/2"]).unwrap(),
-        changed.commit.as_str()
+        ref_target(&git_dir, &end()).as_deref(),
+        Some(changed.as_str())
     );
     assert_eq!(
-        shadow_git(
-            &shadow_dir,
-            &["rev-parse", &format!("{}^", changed.commit.as_str())]
+        ref_target(&git_dir, &start()).as_deref(),
+        Some(first.as_str())
+    );
+}
+
+#[test]
+fn restore_brings_back_files_changed_by_bash() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join(".gitignore"), "*.log\n").unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    let before = user_repo_state(&repo, &wt).unwrap();
+    fs::write(wt.join("README.md"), "edited\n").unwrap();
+    fs::remove_file(wt.join("src/lib.rs")).unwrap();
+    fs::create_dir_all(wt.join("new/deeper")).unwrap();
+    fs::write(wt.join("new/deeper/file.rs"), "new\n").unwrap();
+    fs::write(wt.join("added.txt"), "added\n").unwrap();
+    fs::write(wt.join("debug.log"), "noise\n").unwrap();
+    fs::create_dir_all(wt.join(".patchbay/handoffs")).unwrap();
+    fs::write(wt.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
+
+    let saved = points.restore(&start_point, &replaced()).unwrap();
+
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+    assert_eq!(read(wt.join("src/lib.rs")), "pub fn a() {}\n");
+    assert!(!wt.join("new/deeper/file.rs").exists());
+    assert!(!wt.join("added.txt").exists());
+    assert_eq!(read(wt.join("debug.log")), "noise\n");
+    assert_eq!(read(wt.join(".patchbay/handoffs/x.md")), "handoff\n");
+    assert_eq!(user_repo_state(&repo, &wt).unwrap(), before);
+    let git_dir = repo.join(".git");
+    assert_eq!(
+        ref_target(&git_dir, &replaced()).as_deref(),
+        Some(saved.as_str())
+    );
+    assert_eq!(
+        git_at(
+            &git_dir,
+            &["show", &format!("{}:README.md", saved.as_str())]
         )
         .unwrap(),
-        first.commit.as_str()
+        "edited"
     );
-}
-
-#[test]
-fn snapshot_skips_handoffs_ignored_and_large_untracked() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::create_dir_all(workdir.join(".patchbay/handoffs")).unwrap();
-    fs::write(workdir.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
-    fs::write(workdir.join(".gitignore"), "*.log\n").unwrap();
-    fs::write(workdir.join("debug.log"), "noise\n").unwrap();
-    fs::write(workdir.join("big.bin"), vec![b'x'; 200]).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-
-    let point = shadow.snapshot().unwrap();
-
-    assert_eq!(
-        tree_paths(&shadow_dir, &point).unwrap(),
-        vec![".gitignore", "README.md", "src/main.rs"]
-    );
-}
-
-#[test]
-fn restore_brings_back_files_and_removes_new_ones() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join(".gitignore"), "*.log\n").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "edited\n").unwrap();
-    fs::remove_file(workdir.join("src/main.rs")).unwrap();
-    fs::create_dir_all(workdir.join("new")).unwrap();
-    fs::write(workdir.join("new/file.rs"), "new\n").unwrap();
-    fs::write(workdir.join("debug.log"), "noise\n").unwrap();
-    fs::create_dir_all(workdir.join(".patchbay/handoffs")).unwrap();
-    fs::write(workdir.join(".patchbay/handoffs/x.md"), "handoff\n").unwrap();
-
-    shadow.restore(&a).unwrap();
-
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("src/main.rs")).unwrap(),
-        "fn main() {}\n"
-    );
-    assert!(!workdir.join("new/file.rs").exists());
-    assert_eq!(
-        fs::read_to_string(workdir.join("debug.log")).unwrap(),
-        "noise\n"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join(".patchbay/handoffs/x.md")).unwrap(),
-        "handoff\n"
-    );
-}
-
-#[test]
-fn alternates_share_objects_with_user_repo() {
-    let (_tmp, root) = temp().unwrap();
-    let (repo, wt) = repo_and_worktree(&root).unwrap();
-    let objects = repo.join(".git/objects");
-    let shadow_dir = root.join("shadow.git");
-
-    let shadow = ShadowRepo::init(&shadow_dir, &wt, Some(&objects)).unwrap();
-    shadow.snapshot().unwrap();
-
-    let alternates = fs::read_to_string(shadow_dir.join("objects/info/alternates")).unwrap();
-    assert_eq!(alternates.trim(), objects.to_str().unwrap());
-    for file in ["README.md", "src/lib.rs"] {
-        let blob = git(&repo, &["rev-parse", &format!("HEAD:{file}")]).unwrap();
-        assert!(loose(&objects, &blob).exists());
-        assert!(
-            !loose(&shadow_dir.join("objects"), &blob).exists(),
-            "{file} was stored twice"
-        );
-    }
-}
-
-#[test]
-fn restore_returns_a_restore_point_of_the_state_it_replaced() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "edited\n").unwrap();
-    fs::write(workdir.join("added.txt"), "added\n").unwrap();
-
-    let b = shadow.restore(&a).unwrap();
-    shadow.restore(&b).unwrap();
-
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "edited\n"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("added.txt")).unwrap(),
-        "added\n"
-    );
-}
-
-#[test]
-fn restore_leaves_large_untracked_files_alone() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
-    let big = vec![b'x'; 200];
-    fs::write(workdir.join("big.bin"), &big).unwrap();
-
-    shadow.restore(&a).unwrap();
-
-    assert_eq!(fs::read(workdir.join("big.bin")).unwrap(), big);
-}
-
-#[test]
-fn large_file_tracked_by_user_repo_is_kept() {
-    let (_tmp, root) = temp().unwrap();
-    let (repo, _) = repo_and_worktree(&root).unwrap();
-    fs::write(repo.join("asset.bin"), vec![b'x'; 200]).unwrap();
-    git(&repo, &["add", "asset.bin"]).unwrap();
-    git(&repo, &["commit", "-q", "-m", "asset"]).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &repo, Some(&repo.join(".git/objects")))
-        .unwrap()
-        .with_size_limit(100);
-
-    let point = shadow.snapshot().unwrap();
-
     assert!(
-        tree_paths(&shadow_dir, &point)
+        tree_paths(&git_dir, &saved)
             .unwrap()
-            .contains(&"asset.bin".to_owned()),
-        "{:?}",
-        tree_paths(&shadow_dir, &point).unwrap()
+            .contains(&"new/deeper/file.rs".to_owned())
     );
 }
 
 #[test]
-fn restore_with_missing_objects_fails_without_touching_workdir() {
+fn restore_saves_the_current_state_first() {
     let (_tmp, root) = temp().unwrap();
-    let (repo, wt) = repo_and_worktree(&root).unwrap();
-    let objects = repo.join(".git/objects");
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &wt, Some(&objects)).unwrap();
-    let a = shadow.snapshot().unwrap();
-    let blob = git(&repo, &["rev-parse", "HEAD:README.md"]).unwrap();
-    fs::remove_file(loose(&objects, &blob)).unwrap();
-    fs::write(wt.join("README.md"), "edited\n").unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    points.take(&end()).unwrap();
+    // The person edits after the run ended, then reruns from start.
+    fs::write(wt.join("README.md"), "edited after the run\n").unwrap();
     fs::write(wt.join("added.txt"), "added\n").unwrap();
 
-    let result = shadow.restore(&a);
+    let saved = points.restore(&start_point, &replaced()).unwrap();
+    let back = point_name("s1/impl#2", RunBoundary::Replaced);
+    points.restore(&saved, &back).unwrap();
 
-    assert!(
-        matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
-        "{result:?}"
-    );
     assert_eq!(
-        fs::read_to_string(wt.join("README.md")).unwrap(),
-        "edited\n"
+        ref_target(points.git_dir(), &replaced()).as_deref(),
+        Some(saved.as_str())
     );
-    assert_eq!(fs::read_to_string(wt.join("added.txt")).unwrap(), "added\n");
-    assert_eq!(
-        fs::read_to_string(wt.join("src/lib.rs")).unwrap(),
-        "pub fn a() {}\n"
-    );
+    assert_eq!(read(wt.join("README.md")), "edited after the run\n");
+    assert_eq!(read(wt.join("added.txt")), "added\n");
 }
 
 #[test]
-fn diff_stat_lists_files_with_binary_as_none() {
+fn diff_between_start_and_end_shows_the_runs_changes() {
     let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("logo.png"), [0u8, 1, 2, 0, 3]).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "one\ntwo\nthree\n").unwrap();
-    fs::write(workdir.join("logo.png"), [0u8, 9, 9, 0, 9]).unwrap();
-    let b = shadow.snapshot().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join("logo.png"), [0u8, 1, 2, 0, 3]).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "one\ntwo\nthree\n").unwrap();
+    fs::write(wt.join("logo.png"), [0u8, 9, 9, 0, 9]).unwrap();
+    let b = points.take(&end()).unwrap();
 
-    let stats = shadow.diff_stat(&a, &b).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
 
     assert_eq!(
-        stats,
+        diff.files,
         vec![
             FileStat {
                 path: PathBuf::from("README.md"),
@@ -379,353 +384,33 @@ fn diff_stat_lists_files_with_binary_as_none() {
             },
         ]
     );
-}
-
-#[test]
-fn qa_snapshot_with_a_nested_repo_without_commits() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::create_dir_all(workdir.join("app/src")).unwrap();
-    git(&workdir.join("app"), &["init", "-q"]).unwrap();
-    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-
-    let result = shadow.snapshot();
-
-    assert!(result.is_ok(), "{result:?}");
-}
-
-#[test]
-fn qa_odd_file_names_round_trip() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let names = [":colon", "*star", "sp ace", "new\nline", "tab\tname", "[x]"];
-    for name in names {
-        fs::write(workdir.join(name), name).unwrap();
-    }
-    for name in [":big", "*big", "big\nline"] {
-        fs::write(workdir.join(name), vec![b'x'; 200]).unwrap();
-    }
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
-    for name in names {
-        fs::write(workdir.join(name), "changed").unwrap();
-    }
-    let b = shadow.snapshot().unwrap();
-
-    let stats = shadow.diff_stat(&a, &b).unwrap();
-    shadow.restore(&a).unwrap();
-
-    let mut paths: Vec<PathBuf> = stats.into_iter().map(|s| s.path).collect();
-    paths.sort();
-    let mut expected: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
-    expected.sort();
-    assert_eq!(paths, expected);
-    for name in names {
-        assert_eq!(fs::read_to_string(workdir.join(name)).unwrap(), name);
-    }
-    for name in [":big", "*big", "big\nline"] {
-        assert_eq!(fs::read(workdir.join(name)).unwrap(), vec![b'x'; 200]);
-    }
-}
-
-#[test]
-fn qa_restore_keeps_a_large_untracked_file_that_was_small_in_the_target() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("data.db"), "small").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
-    let grown = vec![b'x'; 200];
-    fs::write(workdir.join("data.db"), &grown).unwrap();
-
-    let b = shadow.restore(&a).unwrap();
-    shadow.restore(&b).unwrap();
-
-    assert_eq!(fs::read(workdir.join("data.db")).unwrap(), grown);
-}
-
-#[test]
-fn qa_large_file_in_a_repo_subfolder_workdir() {
-    let (_tmp, root) = temp().unwrap();
-    let (repo, _) = repo_and_worktree(&root).unwrap();
-    fs::write(repo.join("src/asset.bin"), vec![b'x'; 200]).unwrap();
-    git(&repo, &["add", "src/asset.bin"]).unwrap();
-    git(&repo, &["commit", "-q", "-m", "asset"]).unwrap();
-    fs::write(repo.join("src/big.bin"), vec![b'y'; 200]).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(
-        &shadow_dir,
-        &repo.join("src"),
-        Some(&repo.join(".git/objects")),
-    )
-    .unwrap()
-    .with_size_limit(100);
-
-    let point = shadow.snapshot().unwrap();
-
-    assert_eq!(
-        tree_paths(&shadow_dir, &point).unwrap(),
-        vec!["asset.bin", "lib.rs"]
-    );
-}
-
-#[test]
-fn qa_workdir_behind_a_symlink() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let link = root.join("link");
-    std::os::unix::fs::symlink(&workdir, &link).unwrap();
-    fs::write(workdir.join("big.bin"), vec![b'x'; 200]).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &link, None)
-        .unwrap()
-        .with_size_limit(100);
-
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "edited\n").unwrap();
-    shadow.restore(&a).unwrap();
-
-    assert_eq!(
-        tree_paths(&shadow_dir, &a).unwrap(),
-        vec!["README.md", "src/main.rs"]
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
-}
-
-#[test]
-fn qa_caller_git_env_does_not_leak_into_shadow() {
-    let (_tmp, root) = temp().unwrap();
-    let (repo, wt) = repo_and_worktree(&root).unwrap();
-    let before = user_repo_state(&repo, &wt).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let workdir = plain_workdir(&root).unwrap();
-    // Every test in this binary runs with these: harmless only if the shadow ignores them.
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "qa_child_snapshot", "--include-ignored"])
-        .env("QA_SHADOW", &shadow_dir)
-        .env("QA_WORKDIR", &workdir)
-        .env("GIT_DIR", repo.join(".git"))
-        .env("GIT_WORK_TREE", &repo)
-        .env("GIT_INDEX_FILE", repo.join(".git/index"))
-        .output()
-        .unwrap();
+    assert!(diff.unified.contains("--- a/README.md"), "{}", diff.unified);
+    assert!(diff.unified.contains("-hello\n"), "{}", diff.unified);
     assert!(
-        out.status.success(),
+        diff.unified.contains("+one\n+two\n+three\n"),
         "{}",
-        String::from_utf8_lossy(&out.stdout)
+        diff.unified
     );
-
-    assert_eq!(user_repo_state(&repo, &wt).unwrap(), before);
-    let listed = shadow_git(
-        &shadow_dir,
-        &["ls-tree", "-r", "--name-only", "refs/restore/1"],
-    )
-    .unwrap();
-    assert_eq!(listed, "README.md\nsrc/main.rs");
-}
-
-/// Run by `qa_caller_git_env_does_not_leak_into_shadow` under a caller's `GIT_*` env.
-#[test]
-#[ignore = "child process of qa_caller_git_env_does_not_leak_into_shadow"]
-fn qa_child_snapshot() {
-    let (Some(shadow), Some(workdir)) = (
-        std::env::var_os("QA_SHADOW"),
-        std::env::var_os("QA_WORKDIR"),
-    ) else {
-        return;
-    };
-    let shadow = ShadowRepo::init(Path::new(&shadow), Path::new(&workdir), None).unwrap();
-    shadow.snapshot().unwrap();
+    assert!(diff.unified.contains("Binary files"), "{}", diff.unified);
 }
 
 #[test]
-fn qa_snapshot_after_a_recorded_file_grows_past_the_limit() {
+fn qa_diff_counts_deleted_and_added_files_and_same_point_is_empty() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("data.db"), "small").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    shadow.snapshot().unwrap();
-    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
-
-    let point = shadow.snapshot();
-
-    let point = point.unwrap();
-    assert_eq!(
-        tree_paths(&shadow_dir, &point).unwrap(),
-        vec!["README.md", "src/main.rs"]
-    );
-}
-
-#[test]
-fn qa_restore_swaps_files_and_folders_symlinks_and_modes() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("x"), "file\n").unwrap();
-    fs::create_dir_all(workdir.join("d")).unwrap();
-    fs::write(workdir.join("d/inner"), "inner\n").unwrap();
-    symlink("README.md", workdir.join("link")).unwrap();
-    fs::write(workdir.join("run.sh"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(workdir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::remove_file(workdir.join("x")).unwrap();
-    fs::create_dir_all(workdir.join("x")).unwrap();
-    fs::write(workdir.join("x/nested"), "nested\n").unwrap();
-    fs::remove_dir_all(workdir.join("d")).unwrap();
-    fs::write(workdir.join("d"), "now a file\n").unwrap();
-    fs::remove_file(workdir.join("link")).unwrap();
-    fs::write(workdir.join("link"), "plain\n").unwrap();
-    fs::set_permissions(workdir.join("run.sh"), fs::Permissions::from_mode(0o644)).unwrap();
-    fs::create_dir_all(workdir.join("deep/er")).unwrap();
-    fs::write(workdir.join("deep/er/f"), "f\n").unwrap();
-
-    shadow.restore(&a).unwrap();
-
-    assert_eq!(fs::read_to_string(workdir.join("x")).unwrap(), "file\n");
-    assert_eq!(
-        fs::read_to_string(workdir.join("d/inner")).unwrap(),
-        "inner\n"
-    );
-    assert_eq!(
-        fs::read_link(workdir.join("link")).unwrap(),
-        PathBuf::from("README.md")
-    );
-    let mode = fs::metadata(workdir.join("run.sh"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o111, 0o111);
-    assert!(!workdir.join("deep").exists(), "empty folders stay behind");
-}
-
-#[test]
-fn qa_restore_to_the_current_point_changes_nothing() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-
-    let replaced = shadow.restore(&a).unwrap();
-
-    assert_eq!(replaced, a);
-    assert!(shadow_git(&shadow_dir, &["rev-parse", "--verify", "refs/restore/2"]).is_err());
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
-}
-
-#[test]
-fn qa_back_to_an_older_tree_is_a_new_point_and_reopen_keeps_counting() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "b\n").unwrap();
-    let b = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "hello\n").unwrap();
-
-    let reopened = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let again = reopened.snapshot().unwrap();
-
-    assert_eq!(again.tree, a.tree);
-    assert_ne!(again.commit, a.commit);
-    assert_eq!(
-        shadow_git(&shadow_dir, &["rev-parse", "refs/restore/3"]).unwrap(),
-        again.commit.as_str()
-    );
-    assert_eq!(
-        shadow_git(
-            &shadow_dir,
-            &["rev-parse", &format!("{}^", again.commit.as_str())]
-        )
-        .unwrap(),
-        b.commit.as_str()
-    );
-    let exclude = fs::read_to_string(shadow_dir.join("info/exclude")).unwrap();
-    assert_eq!(exclude.matches(".patchbay/handoffs/").count(), 1);
-    // Ten and beyond sort after nine, not after one.
-    for n in 0..8 {
-        fs::write(workdir.join("README.md"), format!("{n}\n")).unwrap();
-        reopened.snapshot().unwrap();
-    }
-    let latest = reopened.snapshot().unwrap();
-    assert_eq!(
-        shadow_git(&shadow_dir, &["rev-parse", "refs/restore/11"]).unwrap(),
-        latest.commit.as_str()
-    );
-}
-
-#[test]
-fn qa_empty_workdir_snapshots_and_restores() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = root.join("empty");
-    fs::create_dir_all(&workdir).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let empty = shadow.snapshot().unwrap();
-    fs::write(workdir.join("new.txt"), "new\n").unwrap();
-
-    shadow.restore(&empty).unwrap();
-
-    assert!(!workdir.join("new.txt").exists());
-}
-
-#[test]
-fn qa_restore_to_an_unknown_point_fails_without_touching_workdir() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let other = root.join("other");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(other.join("only-there.txt"), "elsewhere\n").unwrap();
-    let foreign = ShadowRepo::init(&root.join("other.git"), &other, None)
-        .unwrap()
-        .snapshot()
-        .unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "edited\n").unwrap();
-
-    let result = shadow.restore(&foreign);
-
-    assert!(
-        matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
-        "{result:?}"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "edited\n"
-    );
-    assert!(!workdir.join("only-there.txt").exists());
-}
-
-#[test]
-fn qa_diff_stat_counts_deleted_and_added_files_and_same_point_is_empty() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
     fs::remove_file(workdir.join("src/main.rs")).unwrap();
     fs::write(workdir.join("new.txt"), "1\n2\n").unwrap();
-    let b = shadow.snapshot().unwrap();
+    let b = points.take(&end()).unwrap();
 
-    assert!(shadow.diff_stat(&a, &a).unwrap().is_empty());
+    let same = points.diff(&a, &a).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+
+    assert!(same.files.is_empty());
+    assert!(same.unified.is_empty());
     assert_eq!(
-        shadow.diff_stat(&a, &b).unwrap(),
+        diff.files,
         vec![
             FileStat {
                 path: PathBuf::from("new.txt"),
@@ -742,192 +427,422 @@ fn qa_diff_stat_counts_deleted_and_added_files_and_same_point_is_empty() {
 }
 
 #[test]
-fn qa_init_rejects_relative_paths() {
+fn removing_a_patchs_points_deletes_its_refs() {
     let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    for (shadow, work, alt) in [
-        (Path::new("shadow.git"), workdir.as_path(), None),
-        (root.join("s.git").as_path(), Path::new("work"), None),
-        (
-            root.join("s.git").as_path(),
-            workdir.as_path(),
-            Some(Path::new("objects")),
-        ),
-    ] {
-        let result = ShadowRepo::init(shadow, work, alt);
-        assert!(
-            matches!(result, Err(GitError::RelativePath { .. })),
-            "{result:?}"
-        );
+    let (repo, wt_a) = repo_and_worktree(&root).unwrap();
+    let wt_b = root.join("wt-b");
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/b"), &wt_b)
+        .unwrap();
+    let (a, b) = (patch(1), patch(2));
+    let points_a = RestoreRepo::open(&wt_a, &root.join("a.git")).unwrap();
+    let points_b = RestoreRepo::open(&wt_b, &root.join("b.git")).unwrap();
+    for at in [RunBoundary::Start, RunBoundary::End] {
+        points_a.take(&point_of(a, "s1/impl#1", at)).unwrap();
+        points_a
+            .take(&point_of(a, "s1/research#1/reader.2#1", at))
+            .unwrap();
+        points_b.take(&point_of(b, "s1/impl#1", at)).unwrap();
     }
+    let git_dir = points_a.git_dir().to_path_buf();
+    git(
+        &repo,
+        &["worktree", "remove", "--force", wt_a.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(!wt_a.exists());
+
+    remove_restore_points(&git_dir, &a).unwrap();
+
+    let refs = git_at(
+        &git_dir,
+        &["for-each-ref", "--format=%(refname)", "refs/patchbay/"],
+    )
+    .unwrap();
+    assert_eq!(
+        refs.lines().collect::<Vec<_>>(),
+        vec![
+            point_of(b, "s1/impl#1", RunBoundary::End).to_string(),
+            point_of(b, "s1/impl#1", RunBoundary::Start).to_string(),
+        ]
+    );
+    // Removing again, or a patch with no points, is fine.
+    remove_restore_points(&git_dir, &a).unwrap();
+    remove_restore_points(&git_dir, &patch(3)).unwrap();
 }
 
 #[test]
-fn qa_snapshot_while_the_user_repo_index_is_locked() {
+fn dir_workdir_outside_git_uses_a_private_repo() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let before = listing(&workdir).unwrap();
+    let private = private(&root);
+
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(points.git_dir(), private);
+    assert_eq!(
+        git_at(&private, &["rev-parse", "--is-bare-repository"]).unwrap(),
+        "true"
+    );
+    assert_eq!(ref_target(&private, &start()).as_deref(), Some(a.as_str()));
+    assert_eq!(
+        tree_paths(&private, &a).unwrap(),
+        vec!["README.md", "src/main.rs"]
+    );
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    assert_eq!(listing(&workdir).unwrap(), before);
+    assert!(!workdir.join(".git").exists());
+}
+
+#[test]
+fn qa_private_repo_reopens_and_keeps_one_exclude_line() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let first = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = first.take(&start()).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+
+    // A daemon restart: only the commit survives, in the event log.
+    let reopened = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    reopened.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    let exclude = read(private(&root).join("info/exclude"));
+    assert_eq!(exclude.matches(".patchbay/handoffs/").count(), 1);
+}
+
+#[test]
+fn subfolder_workdir_records_only_its_own_tree() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    let sub = repo.join("sub dir*");
+    fs::create_dir_all(sub.join("inner")).unwrap();
+    fs::write(sub.join("a.rs"), "a\n").unwrap();
+    fs::write(sub.join("inner/:b.rs"), "b\n").unwrap();
+    fs::write(sub.join("debug.log"), "noise\n").unwrap();
+    // A sibling a glob on the folder's name would also match.
+    let sibling = repo.join("sub dirX");
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(sibling.join("s.rs"), "s\n").unwrap();
+    let points = RestoreRepo::open(&sub, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(sub.join("a.rs"), "changed\n").unwrap();
+    fs::write(sub.join("new.rs"), "new\n").unwrap();
+    fs::write(repo.join("README.md"), "outside\n").unwrap();
+    fs::write(repo.join("outside.txt"), "outside\n").unwrap();
+    fs::write(sibling.join("s.rs"), "changed\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(points.git_dir(), repo.join(".git"));
+    assert_eq!(
+        tree_paths(points.git_dir(), &a).unwrap(),
+        vec!["a.rs", "inner/:b.rs"]
+    );
+    let changed: Vec<PathBuf> = diff.files.into_iter().map(|f| f.path).collect();
+    assert_eq!(
+        changed,
+        vec![PathBuf::from("a.rs"), PathBuf::from("new.rs")]
+    );
+    assert_eq!(read(sub.join("a.rs")), "a\n");
+    assert!(!sub.join("new.rs").exists());
+    assert_eq!(read(sub.join("debug.log")), "noise\n");
+    assert_eq!(read(repo.join("README.md")), "outside\n");
+    assert_eq!(read(repo.join("outside.txt")), "outside\n");
+    assert_eq!(read(repo.join("src/lib.rs")), "pub fn a() {}\n");
+    assert_eq!(read(sibling.join("s.rs")), "changed\n");
+    assert!(!private(&root).exists());
+}
+
+#[test]
+fn qa_two_subfolder_workdirs_of_one_repo_keep_apart() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    for sub in ["one", "two"] {
+        fs::create_dir_all(repo.join(sub)).unwrap();
+        fs::write(repo.join(sub).join("f.txt"), "first\n").unwrap();
+    }
+    let one = RestoreRepo::open(&repo.join("one"), &root.join("one.git")).unwrap();
+    let two = RestoreRepo::open(&repo.join("two"), &root.join("two.git")).unwrap();
+    let one_start = one
+        .take(&point_of(patch(1), "s1/impl#1", RunBoundary::Start))
+        .unwrap();
+    two.take(&point_of(patch(2), "s1/impl#1", RunBoundary::Start))
+        .unwrap();
+    fs::write(repo.join("one/f.txt"), "changed\n").unwrap();
+    fs::write(repo.join("two/f.txt"), "changed\n").unwrap();
+
+    one.restore(
+        &one_start,
+        &point_of(patch(1), "s1/impl#1", RunBoundary::Replaced),
+    )
+    .unwrap();
+
+    assert_eq!(read(repo.join("one/f.txt")), "first\n");
+    assert_eq!(read(repo.join("two/f.txt")), "changed\n");
+}
+
+#[test]
+fn qa_empty_subfolder_workdir_takes_and_restores() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    let sub = repo.join("empty");
+    fs::create_dir_all(&sub).unwrap();
+    let points = RestoreRepo::open(&sub, &private(&root)).unwrap();
+    let empty = points.take(&start()).unwrap();
+    fs::write(sub.join("new.txt"), "new\n").unwrap();
+
+    points.restore(&empty, &replaced()).unwrap();
+
+    assert!(tree_paths(points.git_dir(), &empty).unwrap().is_empty());
+    assert!(!sub.join("new.txt").exists());
+    assert_eq!(read(repo.join("README.md")), "hello\n");
+}
+
+#[test]
+fn point_records_head_as_its_parent() {
     let (_tmp, root) = temp().unwrap();
     let (repo, wt) = repo_and_worktree(&root).unwrap();
-    fs::write(wt.join("big.bin"), vec![b'x'; 200]).unwrap();
-    let wt_git_dir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]).unwrap());
-    fs::write(wt_git_dir.join("index.lock"), "").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &wt, Some(&repo.join(".git/objects")))
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("agent.txt"), "committed by the agent\n").unwrap();
+    git(&wt, &["add", "agent.txt"]).unwrap();
+    git(&wt, &["commit", "-q", "-m", "agent"]).unwrap();
+    let b = points.take(&end()).unwrap();
+
+    let parent = |sha: &CommitSha| {
+        git_at(
+            &repo.join(".git"),
+            &["rev-parse", &format!("{}^", sha.as_str())],
+        )
+    };
+    assert_eq!(
+        parent(&a).unwrap(),
+        git(&repo, &["rev-parse", "main"]).unwrap()
+    );
+    assert_eq!(
+        parent(&b).unwrap(),
+        git(&wt, &["rev-parse", "HEAD"]).unwrap()
+    );
+
+    let workdir = plain_workdir(&root).unwrap();
+    let outside = RestoreRepo::open(&workdir, &root.join("outside.git")).unwrap();
+    let c = outside.take(&start()).unwrap();
+    let unborn = root.join("unborn");
+    fs::create_dir_all(&unborn).unwrap();
+    git(&unborn, &["init", "-q"]).unwrap();
+    fs::write(unborn.join("f.txt"), "f\n").unwrap();
+    let unborn_points = RestoreRepo::open(&unborn, &root.join("unborn.git")).unwrap();
+    let d = unborn_points.take(&start()).unwrap();
+
+    let parents = |git_dir: &Path, sha: &CommitSha| {
+        git_at(git_dir, &["rev-list", "--parents", "-n", "1", sha.as_str()]).unwrap()
+    };
+    assert_eq!(parents(outside.git_dir(), &c), c.as_str());
+    assert_eq!(parents(unborn_points.git_dir(), &d), d.as_str());
+    assert_eq!(unborn_points.git_dir(), unborn.join(".git"));
+}
+
+#[test]
+fn run_key_paths_become_valid_ref_names() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let names = [
+        point_name("s1/research#1", RunBoundary::Start),
+        point_name("s1/research#1/reader.2#1", RunBoundary::Start),
+        point_name("s1/research#1/reader.2#1", RunBoundary::End),
+        point_name("s1/research#1", RunBoundary::End),
+        point_name("s12/impl#10", RunBoundary::Replaced),
+    ];
+
+    for (n, name) in names.iter().enumerate() {
+        fs::write(wt.join("n.txt"), n.to_string()).unwrap();
+        let point = points.take(name).unwrap();
+        assert_eq!(
+            ref_target(points.git_dir(), name).as_deref(),
+            Some(point.as_str()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        names[1].to_string(),
+        "refs/patchbay/00000000-0000-0000-0000-000000000001/s1/research#1/reader.2#1/start"
+    );
+}
+
+#[test]
+fn qa_large_file_tracked_by_user_repo_is_kept() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join("asset.bin"), vec![b'x'; 200]).unwrap();
+    git(&repo, &["add", "asset.bin"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "asset"]).unwrap();
+    let points = RestoreRepo::open(&repo, &private(&root))
         .unwrap()
         .with_size_limit(100);
 
-    let point = shadow.snapshot().unwrap();
+    let point = points.take(&start()).unwrap();
 
     assert_eq!(
-        tree_paths(&shadow_dir, &point).unwrap(),
-        vec!["README.md", "src/lib.rs"]
+        tree_paths(points.git_dir(), &point).unwrap(),
+        vec!["README.md", "asset.bin", "src/lib.rs"]
     );
-    assert_eq!(fs::read(wt_git_dir.join("index.lock")).unwrap(), b"");
 }
 
 #[test]
-fn restore_point_from_its_commit() {
+fn qa_large_file_in_a_repo_subfolder_workdir() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join("src/asset.bin"), vec![b'x'; 200]).unwrap();
+    git(&repo, &["add", "src/asset.bin"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "asset"]).unwrap();
+    fs::write(repo.join("src/big.bin"), vec![b'y'; 200]).unwrap();
+    let points = RestoreRepo::open(&repo.join("src"), &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+
+    let point = points.take(&start()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &point).unwrap(),
+        vec!["asset.bin", "lib.rs"]
+    );
+}
+
+#[test]
+fn qa_restore_leaves_large_untracked_files_alone() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let first = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let a = first.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "changed\n").unwrap();
-    first.snapshot().unwrap();
-    // A daemon restart: only the commit survives, in the event log.
-    let reopened = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+    let a = points.take(&start()).unwrap();
+    let big = vec![b'x'; 200];
+    fs::write(workdir.join("big.bin"), &big).unwrap();
 
-    let found = reopened.restore_point(a.commit.as_str()).unwrap();
-    let unknown = reopened.restore_point(&a.tree.to_string());
+    points.restore(&a, &replaced()).unwrap();
 
-    assert_eq!(found, a);
-    reopened.restore(&found).unwrap();
+    assert_eq!(fs::read(workdir.join("big.bin")).unwrap(), big);
+}
+
+#[test]
+fn qa_restore_keeps_a_large_untracked_file_that_was_small_in_the_target() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("data.db"), "small").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+    let a = points.take(&start()).unwrap();
+    let grown = vec![b'x'; 200];
+    fs::write(workdir.join("data.db"), &grown).unwrap();
+
+    let b = points.restore(&a, &replaced()).unwrap();
+    points
+        .restore(&b, &point_name("s1/impl#2", RunBoundary::Replaced))
+        .unwrap();
+
+    assert_eq!(fs::read(workdir.join("data.db")).unwrap(), grown);
+}
+
+#[test]
+fn qa_take_after_a_recorded_file_grows_past_the_limit() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("data.db"), "small").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+    points.take(&start()).unwrap();
+    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
+
+    let point = points.take(&end()).unwrap();
+
     assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
+        tree_paths(points.git_dir(), &point).unwrap(),
+        vec!["README.md", "src/main.rs"]
     );
+}
+
+#[test]
+fn qa_grown_file_shrinks_back_and_is_recorded_again() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("data.db"), "small").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
+    points.take(&end()).unwrap();
+    fs::write(workdir.join("data.db"), "again").unwrap();
+
+    let c = points
+        .take(&point_name("s1/impl#2", RunBoundary::Start))
+        .unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
     assert!(
-        matches!(&unknown, Err(GitError::UnknownRestorePoint { commit }) if commit == a.tree.as_str()),
-        "{unknown:?}"
+        tree_paths(points.git_dir(), &c)
+            .unwrap()
+            .contains(&"data.db".to_owned())
     );
+    assert_eq!(read(workdir.join("data.db")), "small");
 }
 
 #[test]
-fn missing_workdir_is_named() {
+fn qa_odd_file_names_round_trip() {
     let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    fs::remove_dir_all(&workdir).unwrap();
-
-    let result = shadow.snapshot();
-
-    assert!(
-        matches!(&result, Err(GitError::WorkdirMissing { path }) if *path == workdir),
-        "{result:?}"
-    );
-}
-
-#[test]
-fn qa_restore_with_a_nested_repo_without_commits_keeps_it_and_restores_the_rest() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::create_dir_all(workdir.join("app/src")).unwrap();
-    git(&workdir.join("app"), &["init", "-q"]).unwrap();
-    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
-    fs::write(workdir.join("README.md"), "changed\n").unwrap();
-    let b = shadow.snapshot().unwrap();
-
-    let replaced = shadow.restore(&a).unwrap();
-
-    assert_eq!(replaced, b);
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("app/src/main.rs")).unwrap(),
-        "fn main() {}\n"
-    );
-    shadow.restore(&b).unwrap();
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "changed\n"
-    );
-}
-
-#[test]
-fn qa_folder_recorded_then_turned_into_a_repo_without_commits() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::create_dir_all(workdir.join("app/src")).unwrap();
-    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    git(&workdir.join("app"), &["init", "-q"]).unwrap();
-    fs::write(workdir.join("app/src/main.rs"), "fn main() { new() }\n").unwrap();
-
-    let b = shadow.snapshot().unwrap();
-    let recorded = shadow_git(
-        &shadow_dir,
-        &["show", &format!("{}:app/src/main.rs", b.tree)],
-    );
-    let replaced = shadow.restore(&a).unwrap();
-    let after_restore = fs::read_to_string(workdir.join("app/src/main.rs")).unwrap();
-    shadow.restore(&replaced).unwrap();
-
-    // Either left out (and kept through the restore) or recorded with its current
-    // content (and brought back by undoing the restore); never a stale copy.
-    match recorded {
-        Ok(content) => assert_eq!(content, "fn main() { new() }"),
-        Err(_) => assert_eq!(after_restore, "fn main() { new() }\n"),
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let names = [
+        ":colon",
+        "*star",
+        "sp ace",
+        "new\nline",
+        "tab\tname",
+        "[x]",
+        "#hash",
+    ];
+    for name in names {
+        fs::write(wt.join(name), name).unwrap();
     }
-    assert_eq!(
-        fs::read_to_string(workdir.join("app/src/main.rs")).unwrap(),
-        "fn main() { new() }\n"
-    );
-    assert!(workdir.join("app/.git").is_dir());
-}
+    for name in [":big", "*big", "big\nline"] {
+        fs::write(wt.join(name), vec![b'x'; 200]).unwrap();
+    }
+    let points = RestoreRepo::open(&wt, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+    let a = points.take(&start()).unwrap();
+    for name in names {
+        fs::write(wt.join(name), "changed").unwrap();
+    }
+    let b = points.take(&end()).unwrap();
 
-#[test]
-fn qa_nested_repo_gets_its_first_commit_later() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::create_dir_all(workdir.join("app")).unwrap();
-    git(&workdir.join("app"), &["init", "-q"]).unwrap();
-    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    git(&workdir.join("app"), &["add", "-A"]).unwrap();
-    git(&workdir.join("app"), &["commit", "-q", "-m", "first"]).unwrap();
-    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
 
-    let b = shadow.snapshot().unwrap();
-    shadow.restore(&a).unwrap();
-
-    assert_ne!(a, b);
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("app/lib.rs")).unwrap(),
-        "x\n"
-    );
-}
-
-#[test]
-fn qa_nested_repo_with_a_broken_git_file_is_left_out() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    fs::create_dir_all(workdir.join("app")).unwrap();
-    fs::write(workdir.join("app/.git"), "gitdir: /nowhere\n").unwrap();
-    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-
-    let result = shadow.snapshot();
-
-    assert!(result.is_ok(), "{result:?}");
+    let mut paths: Vec<PathBuf> = diff.files.into_iter().map(|s| s.path).collect();
+    paths.sort();
+    let mut expected: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    expected.sort();
+    assert_eq!(paths, expected);
+    for name in names {
+        assert_eq!(read(wt.join(name)), name);
+    }
+    for name in [":big", "*big", "big\nline"] {
+        assert_eq!(fs::read(wt.join(name)).unwrap(), vec![b'x'; 200]);
+    }
 }
 
 #[test]
@@ -942,11 +857,10 @@ fn qa_odd_named_files_grow_past_the_limit_and_survive_a_restore() {
     // Neighbours a glob or prefix match would catch too.
     fs::write(workdir.join("agrow"), "keep").unwrap();
     fs::write(workdir.join("dir/a"), "keep").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
+    let points = RestoreRepo::open(&workdir, &private(&root))
         .unwrap()
         .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
+    let a = points.take(&start()).unwrap();
     let grown = vec![b'x'; 200];
     for name in names {
         fs::write(workdir.join(name), &grown).unwrap();
@@ -954,151 +868,76 @@ fn qa_odd_named_files_grow_past_the_limit_and_survive_a_restore() {
     fs::write(workdir.join("agrow"), "changed").unwrap();
     fs::write(workdir.join("dir/a"), "changed").unwrap();
 
-    let b = shadow.snapshot().unwrap();
-    shadow.restore(&a).unwrap();
+    let b = points.take(&end()).unwrap();
+    points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(
-        tree_paths(&shadow_dir, &b).unwrap(),
+        tree_paths(points.git_dir(), &b).unwrap(),
         vec!["README.md", "agrow", "dir/a", "src/main.rs"]
     );
     for name in names {
         assert_eq!(fs::read(workdir.join(name)).unwrap(), grown, "{name:?}");
     }
-    assert_eq!(fs::read_to_string(workdir.join("agrow")).unwrap(), "keep");
-    assert_eq!(fs::read_to_string(workdir.join("dir/a")).unwrap(), "keep");
+    assert_eq!(read(workdir.join("agrow")), "keep");
+    assert_eq!(read(workdir.join("dir/a")), "keep");
 }
 
 #[test]
-fn qa_grown_file_shrinks_back_and_is_recorded_again() {
+fn qa_nested_repo_without_commits_is_left_out_and_kept_by_a_restore() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("data.db"), "small").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
-    shadow.snapshot().unwrap();
-    fs::write(workdir.join("data.db"), "again").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::create_dir_all(workdir.join("app/src")).unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+    let b = points.take(&end()).unwrap();
 
-    let c = shadow.snapshot().unwrap();
-    shadow.restore(&a).unwrap();
+    let saved = points.restore(&a, &replaced()).unwrap();
 
-    assert!(
-        tree_paths(&shadow_dir, &c)
-            .unwrap()
-            .contains(&"data.db".to_owned())
-    );
-    assert_eq!(
-        fs::read_to_string(workdir.join("data.db")).unwrap(),
-        "small"
-    );
+    assert_eq!(saved, b);
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    assert_eq!(read(workdir.join("app/src/main.rs")), "fn main() {}\n");
+    points
+        .restore(&b, &point_name("s1/impl#2", RunBoundary::Replaced))
+        .unwrap();
+    assert_eq!(read(workdir.join("README.md")), "changed\n");
 }
 
 #[test]
-fn qa_restore_leaves_no_index_behind_and_repeats() {
+fn qa_nested_repo_gets_its_first_commit_later() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
-    fs::write(workdir.join("data.db"), "small").unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None)
-        .unwrap()
-        .with_size_limit(100);
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("data.db"), vec![b'x'; 200]).unwrap();
+    fs::create_dir_all(workdir.join("app")).unwrap();
+    git(&workdir.join("app"), &["init", "-q"]).unwrap();
+    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    git(&workdir.join("app"), &["add", "-A"]).unwrap();
+    git(&workdir.join("app"), &["commit", "-q", "-m", "first"]).unwrap();
     fs::write(workdir.join("README.md"), "changed\n").unwrap();
 
-    let b = shadow.restore(&a).unwrap();
-    shadow.restore(&b).unwrap();
-    shadow.restore(&a).unwrap();
+    let b = points.take(&end()).unwrap();
+    points.restore(&a, &replaced()).unwrap();
 
-    assert!(!shadow_dir.join("restore-index").exists());
-    assert!(!shadow_dir.join("restore-index.lock").exists());
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "hello\n"
-    );
+    assert_ne!(a, b);
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    assert_eq!(read(workdir.join("app/lib.rs")), "x\n");
 }
 
 #[test]
-fn qa_restore_point_finds_the_point_a_restore_returned() {
+fn qa_nested_repo_with_a_broken_git_file_is_left_out() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
-    let shadow_dir = root.join("shadow.git");
-    let shadow = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::write(workdir.join("README.md"), "unsnapshotted\n").unwrap();
-    let replaced = shadow.restore(&a).unwrap();
-    let reopened = ShadowRepo::init(&shadow_dir, &workdir, None).unwrap();
+    fs::create_dir_all(workdir.join("app")).unwrap();
+    fs::write(workdir.join("app/.git"), "gitdir: /nowhere\n").unwrap();
+    fs::write(workdir.join("app/lib.rs"), "x\n").unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
 
-    let found = reopened.restore_point(replaced.commit.as_str()).unwrap();
-    reopened.restore(&found).unwrap();
+    let result = points.take(&start());
 
-    assert_eq!(found, replaced);
-    assert_eq!(
-        fs::read_to_string(workdir.join("README.md")).unwrap(),
-        "unsnapshotted\n"
-    );
-}
-
-#[test]
-fn qa_restore_point_rejects_abbreviated_empty_and_user_repo_commits() {
-    let (_tmp, root) = temp().unwrap();
-    let (repo, wt) = repo_and_worktree(&root).unwrap();
-    let shadow = ShadowRepo::init(
-        &root.join("shadow.git"),
-        &wt,
-        Some(&repo.join(".git/objects")),
-    )
-    .unwrap();
-    let a = shadow.snapshot().unwrap();
-    let user_head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
-
-    for commit in [
-        &a.commit.as_str()[..7],
-        "",
-        user_head.as_str(),
-        "HEAD",
-        "refs/restore/1",
-    ] {
-        let result = shadow.restore_point(commit);
-        assert!(
-            matches!(&result, Err(GitError::UnknownRestorePoint { commit: c }) if c == commit),
-            "{commit:?}: {result:?}"
-        );
-    }
-}
-
-#[test]
-fn qa_restore_point_on_a_new_shadow_is_unknown() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-
-    let result = shadow.restore_point(&"a".repeat(40));
-
-    assert!(
-        matches!(&result, Err(GitError::UnknownRestorePoint { .. })),
-        "{result:?}"
-    );
-}
-
-#[test]
-fn qa_workdir_removed_between_snapshot_and_restore_is_named() {
-    let (_tmp, root) = temp().unwrap();
-    let workdir = plain_workdir(&root).unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
-    fs::remove_dir_all(&workdir).unwrap();
-
-    let result = shadow.restore(&a);
-
-    assert!(
-        matches!(&result, Err(GitError::WorkdirMissing { path }) if *path == workdir),
-        "{result:?}"
-    );
-    assert!(!workdir.exists());
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]
@@ -1106,19 +945,249 @@ fn qa_restore_where_the_target_has_a_file_at_a_left_out_repos_path() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
     fs::write(workdir.join("app"), "a file\n").unwrap();
-    let shadow = ShadowRepo::init(&root.join("shadow.git"), &workdir, None).unwrap();
-    let a = shadow.snapshot().unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
     fs::remove_file(workdir.join("app")).unwrap();
     fs::create_dir_all(workdir.join("app")).unwrap();
     git(&workdir.join("app"), &["init", "-q"]).unwrap();
     fs::write(workdir.join("app/main.rs"), "fn main() {}\n").unwrap();
 
-    let result = shadow.restore(&a);
+    let result = points.restore(&a, &replaced());
 
     // Restoring may fail, but never deletes the left-out repo's files.
     assert_eq!(
-        fs::read_to_string(workdir.join("app/main.rs")).unwrap(),
+        read(workdir.join("app/main.rs")),
         "fn main() {}\n",
         "{result:?}"
     );
+}
+
+#[test]
+fn qa_caller_git_env_does_not_leak() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let before = user_repo_state(&repo, &wt).unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    // Every test in this binary runs with these: harmless only if restore points ignore them.
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "qa_child_take", "--include-ignored"])
+        .env("QA_PRIVATE", private(&root))
+        .env("QA_WORKDIR", &workdir)
+        .env("GIT_DIR", repo.join(".git"))
+        .env("GIT_WORK_TREE", &repo)
+        .env("GIT_INDEX_FILE", repo.join(".git/index"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    assert_eq!(user_repo_state(&repo, &wt).unwrap(), before);
+    assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
+    let listed = git_at(
+        &private(&root),
+        &["ls-tree", "-r", "--name-only", &start().to_string()],
+    )
+    .unwrap();
+    assert_eq!(listed, "README.md\nsrc/main.rs");
+}
+
+/// Run by `qa_caller_git_env_does_not_leak` under a caller's `GIT_*` env.
+#[test]
+#[ignore = "child process of qa_caller_git_env_does_not_leak"]
+fn qa_child_take() {
+    let (Some(private), Some(workdir)) = (
+        std::env::var_os("QA_PRIVATE"),
+        std::env::var_os("QA_WORKDIR"),
+    ) else {
+        return;
+    };
+    let points = RestoreRepo::open(Path::new(&workdir), Path::new(&private)).unwrap();
+    points.take(&start()).unwrap();
+}
+
+#[test]
+fn qa_restore_swaps_files_and_folders_symlinks_and_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    fs::write(workdir.join("x"), "file\n").unwrap();
+    fs::create_dir_all(workdir.join("d")).unwrap();
+    fs::write(workdir.join("d/inner"), "inner\n").unwrap();
+    symlink("README.md", workdir.join("link")).unwrap();
+    fs::write(workdir.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(workdir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::remove_file(workdir.join("x")).unwrap();
+    fs::create_dir_all(workdir.join("x")).unwrap();
+    fs::write(workdir.join("x/nested"), "nested\n").unwrap();
+    fs::remove_dir_all(workdir.join("d")).unwrap();
+    fs::write(workdir.join("d"), "now a file\n").unwrap();
+    fs::remove_file(workdir.join("link")).unwrap();
+    fs::write(workdir.join("link"), "plain\n").unwrap();
+    fs::set_permissions(workdir.join("run.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::create_dir_all(workdir.join("deep/er")).unwrap();
+    fs::write(workdir.join("deep/er/f"), "f\n").unwrap();
+
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(read(workdir.join("x")), "file\n");
+    assert_eq!(read(workdir.join("d/inner")), "inner\n");
+    assert_eq!(
+        fs::read_link(workdir.join("link")).unwrap(),
+        PathBuf::from("README.md")
+    );
+    let mode = fs::metadata(workdir.join("run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111);
+    assert!(!workdir.join("deep").exists(), "empty folders stay behind");
+}
+
+#[test]
+fn qa_empty_workdir_takes_and_restores() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = root.join("empty");
+    fs::create_dir_all(&workdir).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let empty = points.take(&start()).unwrap();
+    fs::write(workdir.join("new.txt"), "new\n").unwrap();
+
+    points.restore(&empty, &replaced()).unwrap();
+
+    assert!(!workdir.join("new.txt").exists());
+}
+
+#[test]
+fn qa_workdir_behind_a_symlink() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&workdir, &link).unwrap();
+    let points = RestoreRepo::open(&link, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &a).unwrap(),
+        vec!["README.md", "src/main.rs"]
+    );
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+}
+
+#[test]
+fn qa_restore_with_missing_objects_fails_without_touching_workdir() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    let blob = git(&repo, &["rev-parse", "HEAD:README.md"]).unwrap();
+    fs::remove_file(loose(&repo.join(".git/objects"), &blob)).unwrap();
+    fs::write(wt.join("README.md"), "edited\n").unwrap();
+    fs::write(wt.join("added.txt"), "added\n").unwrap();
+
+    let result = points.restore(&a, &replaced());
+
+    assert!(
+        matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
+        "{result:?}"
+    );
+    assert_eq!(read(wt.join("README.md")), "edited\n");
+    assert_eq!(read(wt.join("added.txt")), "added\n");
+    assert_eq!(read(wt.join("src/lib.rs")), "pub fn a() {}\n");
+}
+
+#[test]
+fn qa_restore_to_an_unknown_point_fails_without_touching_workdir() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let other = root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("only-there.txt"), "elsewhere\n").unwrap();
+    let foreign = RestoreRepo::open(&other, &root.join("other.git"))
+        .unwrap()
+        .take(&start())
+        .unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    points.take(&start()).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+
+    for unknown in [foreign, CommitSha::new("HEAD"), CommitSha::new("")] {
+        let result = points.restore(&unknown, &replaced());
+
+        assert!(
+            matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
+            "{unknown:?}: {result:?}"
+        );
+        assert_eq!(read(workdir.join("README.md")), "edited\n");
+        assert!(!workdir.join("only-there.txt").exists());
+    }
+}
+
+#[test]
+fn qa_take_while_the_user_repo_index_is_locked() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::write(wt.join("big.bin"), vec![b'x'; 200]).unwrap();
+    let wt_git_dir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]).unwrap());
+    fs::write(wt_git_dir.join("index.lock"), "").unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root))
+        .unwrap()
+        .with_size_limit(100);
+
+    let point = points.take(&start()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &point).unwrap(),
+        vec!["README.md", "src/lib.rs"]
+    );
+    assert_eq!(fs::read(wt_git_dir.join("index.lock")).unwrap(), b"");
+}
+
+#[test]
+fn qa_open_rejects_relative_paths() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    for (work, private) in [
+        (workdir.as_path(), Path::new("restore.git")),
+        (Path::new("work"), root.join("r.git").as_path()),
+    ] {
+        let result = RestoreRepo::open(work, private);
+        assert!(
+            matches!(result, Err(GitError::RelativePath { .. })),
+            "{result:?}"
+        );
+    }
+    let removal = remove_restore_points(Path::new(".git"), &patch(1));
+    assert!(
+        matches!(removal, Err(GitError::RelativePath { .. })),
+        "{removal:?}"
+    );
+}
+
+#[test]
+fn missing_workdir_is_named() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::remove_dir_all(&workdir).unwrap();
+
+    let taken = points.take(&end());
+    let restored = points.restore(&a, &replaced());
+    let opened = RestoreRepo::open(&workdir, &private(&root));
+
+    for result in [taken.map(|_| ()), restored.map(|_| ()), opened.map(|_| ())] {
+        assert!(
+            matches!(&result, Err(GitError::WorkdirMissing { path }) if *path == workdir),
+            "{result:?}"
+        );
+    }
+    assert!(!workdir.exists());
 }

@@ -2,8 +2,9 @@
 //!
 //! [`Git`] is the port; [`GitCli`] runs the `git` binary on PATH, and `FakeGit`
 //! (feature `fake`) records calls in memory for other crates' tests (D21).
-//! [`RestorePoints`] is the port for one patch's restore points (D40); [`ShadowRepo`]
-//! keeps them in the patch's shadow repo, and `FakeRestorePoints` records calls.
+//! [`RestorePoints`] is the port for one workdir's restore points (D40); [`RestoreRepo`]
+//! keeps them under private refs in the workdir's own repo, and `FakeRestorePoints`
+//! records calls.
 
 mod cli;
 mod error;
@@ -12,17 +13,19 @@ mod fake;
 mod path;
 mod restore;
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
-use pb_core::Branch;
+use pb_core::{Branch, CommitSha};
 
 pub use cli::GitCli;
 pub use error::GitError;
 #[cfg(feature = "fake")]
 pub use fake::{FakeGit, FakeRestorePoints, RestorePointCall};
 pub use path::default_worktree_path;
-pub use restore::{FileStat, RestorePoint, RestorePoints, ShadowRepo, TreeSha};
+pub use restore::{
+    Diff, FileStat, RestorePointName, RestorePoints, RestoreRepo, RunBoundary,
+    remove_restore_points,
+};
 
 /// The line `create_worktree` keeps in the repo's `info/exclude`: handoffs stay
 /// out of `git status` without touching committed files (D24).
@@ -50,25 +53,4 @@ pub struct Worktree {
     pub branch: Branch,
     /// The commit the branch started from: the repo's HEAD at the time.
     pub base: CommitSha,
-}
-
-/// A full commit sha, as `git rev-parse` prints it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CommitSha(String);
-
-impl CommitSha {
-    fn new(sha: impl Into<String>) -> Self {
-        Self(sha.into())
-    }
-
-    /// The sha in hex.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for CommitSha {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
 }
