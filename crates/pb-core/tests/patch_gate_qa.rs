@@ -302,7 +302,6 @@ fn impl_live() -> Vec<PatchCommand> {
 }
 
 #[test]
-#[ignore = "qa: TerminalExited after the gate finished the run is rejected as RunAlreadyDone"]
 fn qa_closing_the_terminal_of_a_run_the_gate_finished_changes_nothing() {
     // The run is done at its stop; the person then closes its terminal.
     let mut commands = impl_live();
@@ -322,7 +321,6 @@ fn qa_closing_the_terminal_of_a_run_the_gate_finished_changes_nothing() {
 }
 
 #[test]
-#[ignore = "qa: TerminalExited after a no-report stop is rejected as RunAlreadyDone"]
 fn qa_closing_the_terminal_after_a_no_report_stop_changes_nothing() {
     let mut commands = impl_live();
     commands.push(turn_ended(key("impl", 1), 1, None, false, 1));

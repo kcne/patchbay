@@ -701,11 +701,26 @@ fn commands_for_a_done_run_are_rejected() {
         spawned("impl", 1, 2, 3),
     ]);
 
+    // The terminal it was done in is one it left; a repeat from it changes nothing.
     given::<Patch>(history.clone())
         .when(terminal_exited("plan", 1, Outcome::Success))
+        .then([]);
+    given::<Patch>(history.clone())
+        .when(PatchCommand::TerminalExited {
+            key: key("plan", 1),
+            terminal: other_terminal_id(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            ask: ask_id(),
+            now: at(3),
+        })
         .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
-    given::<Patch>(history)
+    given::<Patch>(history.clone())
         .when(terminal_started("plan", 1, terminal_id()))
+        .then([]);
+    given::<Patch>(history)
+        .when(terminal_started("plan", 1, other_terminal_id()))
         .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
 }
 
@@ -2520,12 +2535,15 @@ fn turn_ended_on_a_run_that_isnt_live_is_rejected() {
         .when(turn_ended_in("impl", 1, other_terminal_id(), None, true))
         .then_err(PatchError::RunNotLive(key("impl", 1)));
     given::<Patch>(plan_done())
-        .when(turn_ended("plan", 1, None, true))
+        .when(turn_ended_in("plan", 1, other_terminal_id(), None, true))
+        .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
+    given::<Patch>(plan_done())
+        .when(report("plan", 1, Outcome::Fail))
         .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
 }
 
 #[test]
-fn an_interactive_terminal_stays_live_after_its_run_is_done() {
+fn an_interactive_terminal_stays_open_after_its_run_is_done() {
     // The run is done; its terminal is still open, and its exit changes nothing.
     let mut done_in_terminal = start_live(GATED, "impl");
     done_in_terminal.extend([
@@ -2538,8 +2556,20 @@ fn an_interactive_terminal_stays_live_after_its_run_is_done() {
         ),
     ]);
 
-    given::<Patch>(done_in_terminal)
+    given::<Patch>(done_in_terminal.clone())
         .when(turn_ended("impl", 1, check("impl", 1, FILLED), true))
+        .then([]);
+    given::<Patch>(done_in_terminal.clone())
+        .when(exited_without_outcome("impl", 1, terminal_id()))
+        .then([]);
+    given::<Patch>(done_in_terminal)
+        .when(turn_ended_in(
+            "impl",
+            1,
+            other_terminal_id(),
+            check("impl", 1, FILLED),
+            true,
+        ))
         .then_err(PatchError::RunAlreadyDone(key("impl", 1)));
 }
 
