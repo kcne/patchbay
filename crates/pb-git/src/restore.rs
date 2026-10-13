@@ -290,6 +290,9 @@ impl RestoreRepo {
     fn record(&self, name: &RestorePointName) -> Result<(CommitSha, Vec<Vec<u8>>), GitError> {
         // Left-out paths leave the private index too, so the tree never holds a stale
         // copy and a restore, which removes what the index has, leaves them be.
+        if !self.index.exists() {
+            self.seed_index()?;
+        }
         let left_out = self.left_out()?;
         let mut specs = b".\0".to_vec();
         specs.extend(pathspecs(b"", &left_out, ":(exclude,literal)"));
@@ -319,6 +322,43 @@ impl RestoreRepo {
         let commit = CommitSha::new(self.workdir_line(&commit_tree)?);
         self.workdir_git(&["update-ref", &name.to_string(), commit.as_str()], &[])?;
         Ok((commit, left_out))
+    }
+
+    /// Fills a new private index with the workdir's part of `HEAD`, so `add --all`
+    /// keeps recording a file the user's repo tracks even once `.gitignore` matches it.
+    /// Nothing to seed from when `HEAD` is unborn, lacks the subfolder, or outside git.
+    fn seed_index(&self) -> Result<(), GitError> {
+        let Some(head) = self.head()? else {
+            return Ok(());
+        };
+        let prefix = self.prefix();
+        // `<head>:<prefix>` names the subfolder's tree; `<head>:` alone would take a
+        // following `^{tree}` as a path.
+        let mut spec = OsString::from(head);
+        if prefix.is_empty() {
+            spec.push("^{tree}");
+        } else {
+            spec.push(":");
+            spec.push(prefix);
+        }
+        let mut verify = self.git();
+        verify.args(["rev-parse", "--verify", "--quiet"]).arg(spec);
+        let verified = run(&mut verify, &[])?;
+        if !verified.status.success() {
+            return Ok(());
+        }
+        let tree = String::from_utf8_lossy(&verified.stdout).trim().to_owned();
+        // The index holds paths from the repo's top, as `write-tree --prefix` reads them.
+        let mut read_tree = self.git();
+        read_tree.arg("read-tree");
+        if !prefix.is_empty() {
+            let mut arg = OsString::from("--prefix=");
+            arg.push(prefix);
+            read_tree.arg(arg);
+        }
+        read_tree.arg(tree);
+        checked(&mut read_tree, "read-tree HEAD", &[])?;
+        Ok(())
     }
 
     /// The workdir's tree from the private index.
