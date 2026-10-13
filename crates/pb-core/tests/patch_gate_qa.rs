@@ -679,3 +679,120 @@ fn qa_report_on_a_shell_run_is_judged_by_its_kind() {
         "{decided:?}"
     );
 }
+
+#[test]
+fn qa_a_done_runs_terminal_closing_after_continue_leaves_the_forked_run_alone() {
+    // triage#1 stops without a report and is done; the person continues it,
+    // then closes triage#1's old terminal while triage#2 works.
+    let (state, log) = drive(&[
+        open(ROUTE),
+        workdir_ready(),
+        started(key("triage", 1), 1),
+        bound(key("triage", 1), 1),
+        turn_ended(key("triage", 1), 1, None, false, 1),
+        continue_run(1),
+        started(key("triage", 2), 2),
+    ]);
+    assert_eq!(run_done(&log), [(key("triage", 1), None, None)]);
+
+    for command in [
+        exited(key("triage", 1), 1, None, 2),
+        turn_ended(
+            key("triage", 1),
+            1,
+            file(&key("triage", 1), FILLED),
+            true,
+            2,
+        ),
+        started(key("triage", 1), 1),
+    ] {
+        assert_eq!(Patch::decide(&state, &command), Ok(vec![]), "{command:?}");
+    }
+
+    let (state, _) = decide_then_fold(state, &report(key("triage", 2), custom("small")));
+    let (_, last) = decide_then_fold(
+        state,
+        &turn_ended(
+            key("triage", 2),
+            2,
+            file(&key("triage", 2), FILLED),
+            true,
+            2,
+        ),
+    );
+    assert_eq!(
+        run_done(&last)
+            .into_iter()
+            .map(|(key, outcome, _)| (key, outcome))
+            .collect::<Vec<_>>(),
+        [(key("triage", 2), Some(custom("small")))]
+    );
+    assert!(next_asks(&last).is_empty());
+}
+
+#[test]
+fn qa_a_gate_finished_runs_terminal_closing_after_a_replay_changes_nothing() {
+    // The daemon restarts between the stop and the close: the state it
+    // rebuilds from the stored log still knows the terminal is left.
+    let mut commands = impl_live();
+    commands.push(turn_ended(
+        key("impl", 1),
+        1,
+        file(&key("impl", 1), FILLED),
+        true,
+        1,
+    ));
+    let (_, log) = drive(&commands);
+    let replayed = log
+        .iter()
+        .map(|event| ok(PatchEvent::from_json(event.to_json())))
+        .fold(Patch::initial(), |state, event| {
+            Patch::evolve(state, &event)
+        });
+
+    for command in [
+        exited(key("impl", 1), 1, None, 2),
+        started(key("impl", 1), 1),
+    ] {
+        assert_eq!(
+            Patch::decide(&replayed, &command),
+            Ok(vec![]),
+            "{command:?}"
+        );
+    }
+    // The next step's run still starts.
+    let (_, last) = decide_then_fold(replayed, &started(key("tc", 1), 3));
+    assert!(matches!(
+        last.as_slice(),
+        [PatchEvent::TerminalStarted { .. }]
+    ));
+}
+
+#[test]
+fn qa_closing_a_gate_finished_runs_terminal_opens_no_exited_ask_while_tc_runs() {
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), FILLED), true, 1),
+        started(key("tc", 1), 2),
+        exited(key("impl", 1), 1, None, 2),
+        exited(key("tc", 1), 2, Some(Outcome::Success), 3),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    let done: Vec<_> = run_done(&log)
+        .into_iter()
+        .map(|(key, outcome, _)| (key, outcome))
+        .collect();
+    assert_eq!(
+        done,
+        [
+            (key("impl", 1), Some(Outcome::Success)),
+            (key("tc", 1), Some(Outcome::Success)),
+        ]
+    );
+    assert_eq!(
+        next_asks(&log),
+        [(Some(key("tc", 1)), Some(Why::Ended(Outcome::Success)))]
+    );
+}
