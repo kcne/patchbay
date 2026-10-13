@@ -471,7 +471,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 
 **Restore points (D40)**
 
-- A restore point is a commit of the workdir made with a temporary index (`add -A`, `write-tree`, `commit-tree`), leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit, and stored under a private ref in the workdir's own repo: `refs/patchbay/<patch>/<run>/start` and `/end`. The user's branches, index and `HEAD` are never touched, and no history is added. A tree identical to the latest restore point's reuses that point; nested repos are recorded as gitlinks.
+- A restore point is a commit of the workdir made with a private index of its own in the git dir (`add -A`, `write-tree`, `commit-tree`), leaving out `.patchbay/handoffs/`, ignored files and untracked files over a size limit, and stored under a private ref in the workdir's own repo: `refs/patchbay/<patch>/<run>/start` and `/end`; a restore first saves the state it replaces under `/replaced`. The user's branches, index and `HEAD` are never touched, and no history is added. Each point's parent is `HEAD` and its author and date are fixed, so the same tree on the same `HEAD` is the same commit; nested repos are recorded as gitlinks. A `dir` workdir in a repo subfolder records only the subfolder.
 - Taken when a run's first terminal starts and when the run exits or is done; the daemon sends it with the result command. The review page diffs a run's `start` and `end`; Rerun with `from_start` restores the workdir to where its step last started. Close with `delete` removes the patch's refs after 7 days.
 - A `dir` workdir outside git gets a private repo beside it, `<data>/patches/<id>/restore.git`, used the same way.
 
