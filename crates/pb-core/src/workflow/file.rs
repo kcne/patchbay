@@ -8,7 +8,7 @@ use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{Edge, Layout, Step, WorkflowError};
+use super::{Edge, Layout, Step, WorkdirEnv, WorkflowError};
 use crate::{StepId, StepKind};
 
 /// A workflow file, `.patchbay/workflows/<id>.toml`: steps joined by edges.
@@ -25,6 +25,9 @@ pub(super) struct WorkflowFile {
     /// How many runs each step may have in one sweep, unless it sets its own; 3 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
+    /// Commands run when a workdir is made and removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<WorkdirEnv>,
     /// The steps; `kind` picks the settings each one takes.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
@@ -49,6 +52,8 @@ struct RawWorkflowFile {
     start: StepId,
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
+    #[serde(default)]
+    workdir: Option<WorkdirEnv>,
     #[serde(default)]
     step: Vec<toml::Table>,
     #[serde(default)]
@@ -83,6 +88,7 @@ impl WorkflowFile {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
+            workdir: raw.workdir,
             steps,
             edges,
             layout: raw.layout,

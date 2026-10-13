@@ -122,7 +122,7 @@ impl Workflow {
             max_runs: file.max_runs,
             steps: file.steps,
             edges: file.edges,
-            workdir: None,
+            workdir: file.workdir,
             layout: file.layout,
         })
     }
@@ -133,6 +133,7 @@ impl Workflow {
             name: self.name.clone(),
             start: self.start.clone(),
             max_runs: self.max_runs,
+            workdir: self.workdir.clone(),
             steps: self.steps.clone(),
             edges: self.edges.clone(),
             layout: self.layout.clone(),
