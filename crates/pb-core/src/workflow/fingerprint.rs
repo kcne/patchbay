@@ -68,6 +68,7 @@ fn canonical(workflow: &Workflow) -> Value {
         max_runs,
         steps,
         edges,
+        workdir: _,
         layout: _,
     } = workflow;
     let edges = edges

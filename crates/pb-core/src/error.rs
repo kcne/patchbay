@@ -4,10 +4,10 @@
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
-    /// A step or workflow id was the empty string.
+    /// An id or name was the empty string.
     #[error("{kind} id must not be empty")]
     EmptyId {
-        /// Which id: `step` or `workflow`.
+        /// Which: `step`, `session`, `workflow` or `skill`.
         kind: &'static str,
     },
     /// A step id holds only lowercase letters, digits, `-` and `_`.
@@ -39,6 +39,15 @@ pub enum ParseError {
         "invalid patch name `{name}`: use lowercase letters, digits and `-`, not starting with `-`"
     )]
     InvalidPatchName {
+        /// The text that was given.
+        name: String,
+    },
+    /// A skill name is 1–64 lowercase letters, digits and `-`, with no `-`
+    /// at either end or twice in a row.
+    #[error(
+        "invalid skill name `{name}`: use 1–64 lowercase letters, digits and single `-` inside"
+    )]
+    InvalidSkillName {
         /// The text that was given.
         name: String,
     },

@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
-use crate::{HarnessId, Outcome, StepId, StepKind};
+use crate::{HarnessId, Outcome, SkillName, StepId, StepKind};
 
 /// One step, per kind (`kind = "agent"` …), with that kind's settings.
 // Written with its `kind` tag, but read by `Workflow::from_toml`, which picks
@@ -108,6 +108,9 @@ pub struct AgentStep {
     /// How hard the model thinks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
+    #[serde(skip)]
+    pub skill: Option<SkillName>,
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -117,6 +120,9 @@ pub struct AgentStep {
     /// The step's devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Devices>,
+    /// What the agent may do without asking, in the harness's rule syntax.
+    #[serde(skip)]
+    pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
@@ -162,9 +168,15 @@ pub struct RouteStep {
     /// How hard the model thinks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
+    #[serde(skip)]
+    pub skill: Option<SkillName>,
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// What the agent may do without asking, in the harness's rule syntax.
+    #[serde(skip)]
+    pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
@@ -489,31 +501,42 @@ pub struct HandoffSpec {
     pub required: Vec<String>,
 }
 
-/// A step's devices. Only Permissions is typed so far; any other key is unknown.
+/// A step's devices. None is typed yet; any key is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Devices {
-    /// The Permissions device.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Permissions>,
-}
+pub struct Devices {}
 
-/// The Permissions device: a verdict per kind of tool use.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// `permissions = { allow, ask, deny }` on a step: rules in the harness's own
+/// syntax, compiled into the per-run settings on top of the user's own (D15).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Writing files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write: Option<Verdict>,
-    /// Running shell commands.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shell: Option<Verdict>,
-    /// Reaching the network.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<Verdict>,
-    /// Pushing with git.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_push: Option<Verdict>,
+    /// What the agent may do without asking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<PermissionRule>,
+    /// What raises a permission ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask: Vec<PermissionRule>,
+    /// What the agent may never do; wins over `allow` and `ask`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<PermissionRule>,
+}
+
+/// One permission rule as written (`"Bash(cargo *)"`); opaque to Patchbay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct PermissionRule(String);
+
+impl PermissionRule {
+    /// Wraps a rule as the harness writes it.
+    pub fn new(rule: impl Into<String>) -> Self {
+        Self(rule.into())
+    }
+
+    /// The rule as written.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// How hard the model thinks.

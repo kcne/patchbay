@@ -17,7 +17,7 @@ pub use domain::{
 pub use error::ParseError;
 pub use ids::{
     AskId, CommitSha, EdgeId, LaneId, PatchId, RepoId, RunKey, RunNumber, RunSegment, SessionId,
-    StepId, SweepNumber, TerminalId, WorkflowId,
+    SkillName, StepId, SweepNumber, TerminalId, WorkflowId,
 };
 pub use patch::{
     Action, Branch, Brief, By, Driver, EventReadError, Origin, Patch, PatchCommand, PatchError,
@@ -25,8 +25,9 @@ pub use patch::{
     WorkdirSpec,
 };
 pub use workflow::{
-    AgentStep, Devices, Diagnostic, DiagnosticId, Edge, Effort, FanoutMode, FanoutStep,
-    HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, OnConflict, OnLaneFail, Permissions,
-    Picker, Review, ReviewScope, Reviewer, RouteStep, Severity, ShellStep, Step, ValidWorkflow,
-    Verdict, Workflow, WorkflowError, WorkflowFingerprint, workflow_schema,
+    AgentStep, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort, FanoutMode,
+    FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, OnConflict, OnLaneFail,
+    PermissionRule, Permissions, Picker, Review, ReviewScope, Reviewer, RouteStep, Severity,
+    ShellStep, Step, ValidWorkflow, Verdict, WorkdirEnv, Workflow, WorkflowError,
+    WorkflowFingerprint, workflow_schema,
 };

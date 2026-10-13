@@ -11,9 +11,10 @@ label = "Plan"
 harness = "claude-code"
 model = "opus"
 effort = "medium"
+skill = "plan"
 prompt = "Write the plan"
 handoff.required = ["Decisions"]
-devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["Bash(git push *)"] }
 max_runs = 4
 review = { by = "human", rounds = 2, scope = "sweep" }
 
@@ -32,7 +33,9 @@ label = "Route"
 harness = "codex"
 model = "gpt-5.3"
 effort = "low"
+skill = "triage"
 prompt = "Pick a size"
+permissions = { deny = ["Write"] }
 max_runs = 7
 
 [[step]]
@@ -65,3 +68,8 @@ from = "checks"
 to = "plan"
 on = "changes"
 label = "again"
+session = "continue"
+
+[workdir]
+setup = "cp ../.env ."
+teardown = "rm -rf node_modules"

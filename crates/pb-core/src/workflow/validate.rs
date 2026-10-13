@@ -48,6 +48,9 @@ pub enum DiagnosticId {
     OutcomeNotForKind,
     /// No path from start reaches the step.
     Unreachable,
+    /// An edge with `session = "continue"` enters a step with no session
+    /// (shell, fan-out).
+    ContinueNeedsSession,
     /// A route step has fewer than two outgoing edges.
     RouteNeedsTwoOuts,
     /// An edge leaving a route step names no custom outcome.
@@ -58,6 +61,8 @@ pub enum DiagnosticId {
     NoEnd,
     /// A step ships work on a path with no reviewed step.
     ShipWithoutReview,
+    /// A `continue` edge can be taken before the step it enters has run.
+    ContinueBeforeRun,
     /// A step can end with an outcome that has no edge, so the sweep ends
     /// there on it (D36).
     UnroutedOutcome,

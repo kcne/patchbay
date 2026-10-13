@@ -1,15 +1,18 @@
-//! Acceptance tests for reading and writing workflow files (#44), and for
-//! run caps, reviews and joins in them (#139).
+//! Acceptance tests for reading and writing workflow files (#44), for run
+//! caps, reviews and joins in them (#139), and for skills, permissions, edge
+//! sessions and `[workdir]` (#168).
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use std::num::NonZeroU32;
 
+use jiff::Timestamp;
 use pb_core::{
-    Edge, FanoutMode, HarnessId, Join, LaneSpec, MergeBy, OnConflict, OnLaneFail, Outcome, Picker,
-    Review, ReviewScope, Reviewer, Step, StepId, StepKind, Workflow, WorkflowError,
-    WorkflowFingerprint, WorkflowId, workflow_schema,
+    DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
+    OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, Picker, Review,
+    ReviewScope, Reviewer, Severity, SkillName, Step, StepId, StepKind, SweepNumber, WorkdirEnv,
+    Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -97,8 +100,8 @@ fn layout_change_keeps_fingerprint() {
 fn step_change_changes_fingerprint() {
     let changed = replace_once(
         FEATURE,
-        "model = \"sonnet\"\neffort = \"high\"\ndevices",
-        "model = \"opus\"\neffort = \"high\"\ndevices",
+        "model = \"sonnet\"\neffort = \"high\"\npermissions",
+        "model = \"opus\"\neffort = \"high\"\npermissions",
     );
 
     let before = fingerprint(FEATURE);
@@ -260,8 +263,8 @@ fn fanout_steps_parse_with_their_joins() {
 fn unknown_device_is_an_error() {
     let text = replace_once(
         FEATURE,
-        "devices.permissions",
-        "devices.bundle_size = { max_kb = 200 }\ndevices.permissions",
+        "max_runs = 4",
+        "devices.bundle_size = { max_kb = 200 }\nmax_runs = 4",
     );
 
     let error = parse_error(&text);
@@ -353,6 +356,7 @@ fn fingerprint_hashes_serialized_model() {
         "max_runs": workflow.max_runs,
         "steps": workflow.steps,
         "edges": edges,
+        "workdir": workflow.workdir,
     });
     let digest = Sha256::digest(sorted_keys(model).to_string());
     let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -387,13 +391,21 @@ fn every_field_changes_fingerprint() {
             r#"["Decisions"]"#,
             r#"["Decisions", "Risks"]"#,
         ),
-        ("agent write", r#"write = "allow""#, r#"write = "ask""#),
-        ("agent shell", r#"shell = "ask""#, r#"shell = "allow""#),
-        ("agent network", r#"network = "deny""#, r#"network = "ask""#),
+        ("agent skill", r#"skill = "plan""#, r#"skill = "draft""#),
         (
-            "agent git_push",
-            r#"git_push = "deny""#,
-            r#"git_push = "allow""#,
+            "agent permissions allow",
+            r#"allow = ["Edit"]"#,
+            r#"allow = ["Edit", "Write"]"#,
+        ),
+        (
+            "agent permissions ask",
+            r#"ask = ["Bash(rm *)"]"#,
+            r#"ask = ["Bash(rm -rf *)"]"#,
+        ),
+        (
+            "agent permissions deny",
+            r#"deny = ["Bash(git push *)"]"#,
+            r#"deny = ["Bash(git *)"]"#,
         ),
         ("agent max_runs", "max_runs = 4", "max_runs = 1"),
         (
@@ -434,6 +446,12 @@ fn every_field_changes_fingerprint() {
             "route prompt",
             r#"prompt = "Pick a size""#,
             r#"prompt = "Size it""#,
+        ),
+        ("route skill", r#"skill = "triage""#, r#"skill = "size""#),
+        (
+            "route permissions",
+            r#"deny = ["Write"]"#,
+            r#"allow = ["Write"]"#,
         ),
         ("route max_runs", "max_runs = 7", "max_runs = 2"),
         ("fanout mode", r#"mode = "takes""#, r#"mode = "parts""#),
@@ -499,6 +517,21 @@ fn every_field_changes_fingerprint() {
         ("edge to", r#"to = "checks""#, r#"to = "route""#),
         ("edge on", r#"on = "changes""#, r#"on = "fail""#),
         ("edge label", r#"label = "go""#, r#"label = "next""#),
+        (
+            "edge session",
+            r#"session = "continue""#,
+            r#"session = "fresh""#,
+        ),
+        (
+            "workdir setup",
+            r#"setup = "cp ../.env .""#,
+            r#"setup = "cp .env.example .env""#,
+        ),
+        (
+            "workdir teardown",
+            r#"teardown = "rm -rf node_modules""#,
+            r#"teardown = "dropdb app""#,
+        ),
     ];
     let base = fingerprint(EVERY_FIELD);
 
@@ -534,7 +567,7 @@ const SHAPES: [(&str, &str); 8] = [
     ),
     (
         "empty permissions",
-        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ndevices.permissions = {}\n",
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {}\n",
     ),
     (
         "empty lanes",
@@ -858,4 +891,398 @@ fn old_step_kinds_are_rejected() {
 
         assert_eq!(shape_path(&parse_error(&text)), "step[0].kind", "{kind}");
     }
+}
+
+// #168: skills, permissions, edge sessions and `[workdir]`.
+
+/// `workflow` written into a `SweepStarted` event as stored JSON and read back.
+fn json_roundtrip(workflow: &Workflow) -> Workflow {
+    let valid = match workflow.clone().validate() {
+        Ok(valid) => valid,
+        Err(diagnostics) => panic!("expected Ok, got {diagnostics:#?}"),
+    };
+    let at = match Timestamp::from_second(1_800_000_000) {
+        Ok(at) => at,
+        Err(error) => panic!("bad timestamp: {error}"),
+    };
+    let event = PatchEvent::SweepStarted {
+        sweep: SweepNumber::FIRST,
+        driver: Driver::Graph,
+        workflow_fingerprint: valid.workflow().fingerprint(),
+        workflow: Box::new(valid),
+        origin: Origin::Brief,
+        at,
+    };
+    match PatchEvent::from_json(event.to_json()) {
+        Ok(PatchEvent::SweepStarted { workflow, .. }) => workflow.workflow().clone(),
+        other => panic!("expected SweepStarted back, got {other:?}"),
+    }
+}
+
+fn to_toml(workflow: &Workflow) -> String {
+    match workflow.to_toml() {
+        Ok(text) => text,
+        Err(error) => panic!("to_toml failed: {error}"),
+    }
+}
+
+fn agent_step(workflow: &Workflow, id: &str) -> pb_core::AgentStep {
+    match workflow.step(&step_id(id)) {
+        Some(Step::Agent(step)) => step.clone(),
+        other => panic!("`{id}` is not an agent step: {other:?}"),
+    }
+}
+
+fn rules(rules: &[PermissionRule]) -> Vec<&str> {
+    rules.iter().map(PermissionRule::as_str).collect()
+}
+
+/// Two agent steps, `a → b`, with `edge` added to the edge's keys.
+fn two_agents(edge: &str) -> String {
+    format!(
+        "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n\n[[step]]\nid = \"b\"\nkind = \"agent\"\nharness = \"codex\"\n\n[[edge]]\nfrom = \"a\"\nto = \"b\"\n{edge}\n"
+    )
+}
+
+#[test]
+fn agent_step_with_a_skill_round_trips() {
+    let workflow = parse(&agent_with("", "skill = \"plan\""));
+
+    let text = to_toml(&workflow);
+
+    assert!(text.contains("skill = \"plan\""), "{text}");
+    assert_eq!(
+        agent_step(&workflow, "a")
+            .skill
+            .as_ref()
+            .map(SkillName::as_str),
+        Some("plan")
+    );
+    assert_eq!(roundtrip(&workflow), workflow);
+    assert_eq!(json_roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn skill_with_a_prompt_round_trips() {
+    let workflow = parse(&agent_with(
+        "",
+        "skill = \"review\"\nprompt = \"focus on the migration\"",
+    ));
+
+    let back = roundtrip(&workflow);
+
+    assert_eq!(back, workflow);
+    assert_eq!(json_roundtrip(&workflow), workflow);
+    let step = agent_step(&back, "a");
+    assert_eq!(step.skill.as_ref().map(SkillName::as_str), Some("review"));
+    assert_eq!(step.prompt.as_deref(), Some("focus on the migration"));
+    assert!(workflow.validate().is_ok());
+}
+
+#[test]
+fn step_without_skill_or_prompt_is_valid() {
+    let workflow = parse(&agent_with("", ""));
+
+    let valid = match workflow.validate() {
+        Ok(valid) => valid,
+        Err(diagnostics) => panic!("expected Ok, got {diagnostics:#?}"),
+    };
+
+    let about_skill_or_prompt: Vec<_> = valid
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.message.contains("skill") || diagnostic.message.contains("prompt")
+        })
+        .collect();
+    assert!(
+        about_skill_or_prompt.is_empty(),
+        "{about_skill_or_prompt:#?}"
+    );
+}
+
+#[test]
+fn skill_name_must_be_an_agent_skills_slug() {
+    let too_long = "a".repeat(65);
+    let longest = "a".repeat(64);
+    let bad = ["Plan", "a:b", "-a", "a-", "a--b", "", too_long.as_str()];
+    let good = ["code-review", "plan", "a1-b2", longest.as_str()];
+
+    for name in bad {
+        let error = parse_error(&agent_with("", &format!("skill = \"{name}\"")));
+
+        assert_eq!(shape_path(&error), "step[0].skill", "{name}");
+        assert!(SkillName::new(name).is_err(), "{name}");
+    }
+    for name in good {
+        let step = agent_step(&parse(&agent_with("", &format!("skill = \"{name}\""))), "a");
+
+        assert_eq!(step.skill.as_ref().map(SkillName::as_str), Some(name));
+    }
+}
+
+#[test]
+fn step_permissions_round_trip_as_written() {
+    let full = parse(&agent_with(
+        "",
+        "permissions = { allow = [\"Edit\", \"Bash(pnpm *)\"], ask = [\"Bash(rm *)\"], deny = [\"Bash(git push *)\"] }",
+    ));
+    let deny_only = parse(&agent_with("", "permissions = { deny = [\"Edit\"] }"));
+
+    let back = roundtrip(&full);
+
+    assert_eq!(back, full);
+    assert_eq!(json_roundtrip(&full), full);
+    let Some(permissions) = agent_step(&back, "a").permissions else {
+        panic!("permissions went missing");
+    };
+    assert_eq!(rules(&permissions.allow), ["Edit", "Bash(pnpm *)"]);
+    assert_eq!(rules(&permissions.ask), ["Bash(rm *)"]);
+    assert_eq!(rules(&permissions.deny), ["Bash(git push *)"]);
+    let text = to_toml(&full);
+    assert!(text.contains(r#""Bash(pnpm *)""#), "{text}");
+    assert_eq!(roundtrip(&deny_only), deny_only);
+    assert_eq!(json_roundtrip(&deny_only), deny_only);
+    let Some(permissions) = agent_step(&deny_only, "a").permissions else {
+        panic!("permissions went missing");
+    };
+    assert!(permissions.allow.is_empty() && permissions.ask.is_empty());
+    assert_eq!(rules(&permissions.deny), ["Edit"]);
+}
+
+#[test]
+fn route_step_takes_skill_prompt_and_permissions() {
+    let text = r#"
+name = "Route"
+start = "size"
+
+[[step]]
+id = "size"
+kind = "route"
+harness = "claude-code"
+skill = "triage"
+prompt = "size the change"
+permissions = { allow = ["Read"], deny = ["Edit", "Write"] }
+
+[[step]]
+id = "small"
+kind = "shell"
+command = "true"
+
+[[step]]
+id = "big"
+kind = "shell"
+command = "false"
+
+[[edge]]
+from = "size"
+to = "small"
+on = "small"
+
+[[edge]]
+from = "size"
+to = "big"
+on = "big"
+"#;
+
+    let workflow = parse(text);
+
+    let Some(Step::Route(route)) = workflow.step(&step_id("size")) else {
+        panic!("size is not a route step");
+    };
+    assert_eq!(route.skill.as_ref().map(SkillName::as_str), Some("triage"));
+    assert_eq!(route.prompt.as_deref(), Some("size the change"));
+    let Some(permissions) = &route.permissions else {
+        panic!("permissions went missing");
+    };
+    assert_eq!(rules(&permissions.allow), ["Read"]);
+    assert_eq!(rules(&permissions.deny), ["Edit", "Write"]);
+    assert_eq!(roundtrip(&workflow), workflow);
+    assert_eq!(json_roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn edge_session_defaults_to_fresh() {
+    let bare = parse(&two_agents(""));
+    let fresh = parse(&two_agents("session = \"fresh\""));
+    let continued = parse(&two_agents("session = \"continue\""));
+
+    let written = to_toml(&fresh);
+
+    assert_eq!(bare.edges[0].session, EdgeSession::Fresh);
+    assert_eq!(fresh.edges[0].session, EdgeSession::Fresh);
+    assert_eq!(continued.edges[0].session, EdgeSession::Continue);
+    assert!(!written.contains("session"), "{written}");
+    assert_eq!(fresh.fingerprint(), bare.fingerprint());
+    assert_eq!(roundtrip(&continued), continued);
+    assert!(to_toml(&continued).contains("session = \"continue\""));
+}
+
+#[test]
+fn continue_into_a_shell_step_is_an_error() {
+    let text = "name = \"M\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n\n[[step]]\nid = \"b\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"a\"\nto = \"b\"\nsession = \"continue\"\n";
+
+    let diagnostics = match parse(text).validate() {
+        Ok(valid) => panic!("expected Err, got {:#?}", valid.diagnostics()),
+        Err(diagnostics) => diagnostics,
+    };
+
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.id == DiagnosticId::ContinueNeedsSession
+                && diagnostic.severity == Severity::Error
+                && diagnostic.step.as_ref().map(StepId::as_str) == Some("b")
+        }),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn workdir_setup_and_teardown_round_trip() {
+    let both = parse(&agent_with(
+        "\n[workdir]\nsetup = \"cp ../.env . && pnpm install\"\nteardown = \"dropdb app\"\n",
+        "",
+    ));
+    let setup_only = parse(&agent_with("\n[workdir]\nsetup = \"pnpm install\"\n", ""));
+    let teardown_only = parse(&agent_with("\n[workdir]\nteardown = \"dropdb app\"\n", ""));
+    let absent = parse(&agent_with("", ""));
+
+    assert_eq!(
+        both.workdir,
+        Some(WorkdirEnv {
+            setup: Some("cp ../.env . && pnpm install".to_string()),
+            teardown: Some("dropdb app".to_string()),
+        })
+    );
+    for workflow in [&both, &setup_only, &teardown_only, &absent] {
+        assert_eq!(&roundtrip(workflow), workflow);
+        assert_eq!(&json_roundtrip(workflow), workflow);
+    }
+    assert_eq!(
+        setup_only
+            .workdir
+            .as_ref()
+            .map(|env| env.teardown.is_none()),
+        Some(true)
+    );
+    assert_eq!(
+        teardown_only
+            .workdir
+            .as_ref()
+            .map(|env| env.setup.is_none()),
+        Some(true)
+    );
+    assert_eq!(absent.workdir, None);
+    assert!(!to_toml(&absent).contains("workdir"));
+}
+
+const NEW_FIELDS: &str = r#"
+name = "M"
+start = "a"
+
+[workdir]
+setup = "pnpm install"
+teardown = "dropdb app"
+
+[[step]]
+id = "a"
+kind = "agent"
+harness = "codex"
+skill = "plan"
+permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["WebFetch"] }
+
+[[step]]
+id = "b"
+kind = "agent"
+harness = "codex"
+
+[[edge]]
+from = "a"
+to = "b"
+session = "continue"
+"#;
+
+#[test]
+fn fingerprint_changes_with_skill_session_permissions_and_workdir() {
+    let edits = [
+        ("skill", r#"skill = "plan""#, r#"skill = "draft""#),
+        ("no skill", "skill = \"plan\"\n", ""),
+        ("session", r#"session = "continue""#, r#"session = "fresh""#),
+        ("allow", r#"allow = ["Edit"]"#, r#"allow = ["Write"]"#),
+        ("ask", r#"ask = ["Bash(rm *)"]"#, r#"ask = ["Bash"]"#),
+        ("deny", r#"deny = ["WebFetch"]"#, r#"deny = ["WebSearch"]"#),
+        ("setup", r#"setup = "pnpm install""#, r#"setup = "npm ci""#),
+        (
+            "teardown",
+            r#"teardown = "dropdb app""#,
+            r#"teardown = "true""#,
+        ),
+    ];
+    let base = fingerprint(NEW_FIELDS);
+
+    let unchanged: Vec<&str> = edits
+        .iter()
+        .filter(|(_, from, to)| fingerprint(&replace_once(NEW_FIELDS, from, to)) == base)
+        .map(|(field, _, _)| *field)
+        .collect();
+
+    assert!(unchanged.is_empty(), "fingerprint ignores {unchanged:?}");
+}
+
+/// A workflow with none of #168's fields: an agent, a route and two shell steps.
+const WITHOUT_NEW_FIELDS: &str = r#"name = "Plain"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+prompt = "Write the plan"
+
+[[step]]
+id = "size"
+kind = "route"
+harness = "codex"
+prompt = "Pick a size"
+
+[[step]]
+id = "small"
+kind = "shell"
+command = "just test"
+
+[[step]]
+id = "big"
+kind = "shell"
+command = "just e2e"
+
+[[edge]]
+from = "plan"
+to = "size"
+
+[[edge]]
+from = "size"
+to = "small"
+on = "small"
+
+[[edge]]
+from = "size"
+to = "big"
+on = "big"
+"#;
+
+#[test]
+fn workflow_without_new_fields_keeps_its_fingerprint() {
+    // Computed on origin/main (ccc6c73) before #168.
+    let on_main = "02382142ab6d7151617c3c2afab819266ec092956abfc2f47866396660dc5fd8";
+
+    assert_eq!(fingerprint(WITHOUT_NEW_FIELDS).as_str(), on_main);
+}
+
+#[test]
+fn old_permissions_device_is_an_error() {
+    let text = agent_with("", "devices.permissions = { write = \"allow\" }");
+
+    let error = parse_error(&text);
+
+    assert_eq!(shape_path(&error), "step[0].devices.permissions");
 }

@@ -1,13 +1,13 @@
 //! Acceptance tests for validating a workflow into diagnostics (#45), with
-//! reviews and joins (#139).
+//! reviews and joins (#139) and edge sessions (#168).
 
 use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 
 use pb_core::{
-    AgentStep, CustomOutcome, Diagnostic, DiagnosticId, Edge, FanoutMode, FanoutStep, HarnessId,
-    Join, Layout, MergeBy, Outcome, Picker, Review, ReviewScope, Reviewer, RouteStep, Severity,
-    ShellStep, Step, StepId, ValidWorkflow, Workflow, WorkflowId,
+    AgentStep, CustomOutcome, Diagnostic, DiagnosticId, Edge, EdgeSession, FanoutMode, FanoutStep,
+    HarnessId, Join, Layout, MergeBy, Outcome, Picker, Review, ReviewScope, Reviewer, RouteStep,
+    Severity, ShellStep, Step, StepId, ValidWorkflow, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 
@@ -645,6 +645,176 @@ fn feature_and_fanout_fixtures_are_valid() {
     );
 }
 
+// #168: edge sessions.
+
+#[test]
+fn continue_into_a_fanout_step_is_an_error() {
+    let text = r#"
+name = "x"
+start = "a"
+
+[[step]]
+id = "a"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "f"
+kind = "fanout"
+mode = "takes"
+lanes = [{ harness = "codex" }]
+join = { pick = "human" }
+
+[[edge]]
+from = "a"
+to = "f"
+session = "continue"
+"#;
+
+    let diagnostics = invalid(text);
+
+    assert!(
+        has(
+            &diagnostics,
+            DiagnosticId::ContinueNeedsSession,
+            Severity::Error,
+            Some("f")
+        ),
+        "{diagnostics:#?}"
+    );
+}
+
+const CONTINUE_BEFORE_RUN: &str = r#"
+name = "x"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+
+[[edge]]
+from = "plan"
+to = "impl"
+session = "continue"
+"#;
+
+const CONTINUE_AFTER_RUN: &str = r#"
+name = "x"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "pnpm tsc"
+
+[[step]]
+id = "pr"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "plan"
+to = "impl"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "tc"
+to = "pr"
+
+[[edge]]
+from = "tc"
+to = "impl"
+on = "fail"
+session = "continue"
+"#;
+
+const CONTINUE_SELF_LOOP: &str = r#"
+name = "x"
+start = "plan"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+
+[[step]]
+id = "pr"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "plan"
+to = "impl"
+
+[[edge]]
+from = "impl"
+to = "impl"
+on = "fail"
+session = "continue"
+
+[[edge]]
+from = "impl"
+to = "pr"
+"#;
+
+#[test]
+fn continue_before_the_step_ran_warns() {
+    let before = valid(CONTINUE_BEFORE_RUN);
+    let after = valid(CONTINUE_AFTER_RUN);
+    let self_loop = valid(CONTINUE_SELF_LOOP);
+
+    assert!(
+        has(
+            before.diagnostics(),
+            DiagnosticId::ContinueBeforeRun,
+            Severity::Warning,
+            Some("impl")
+        ),
+        "{:#?}",
+        before.diagnostics()
+    );
+    assert!(
+        before
+            .diagnostics()
+            .iter()
+            .any(|d| d.id == DiagnosticId::ContinueBeforeRun && d.message.contains("plan → impl")),
+        "{:#?}",
+        before.diagnostics()
+    );
+    assert!(!has_id(
+        after.diagnostics(),
+        DiagnosticId::ContinueBeforeRun
+    ));
+    assert!(!has_id(
+        self_loop.diagnostics(),
+        DiagnosticId::ContinueBeforeRun
+    ));
+}
+
 // ---- properties ----
 
 fn harness() -> HarnessId {
@@ -660,9 +830,11 @@ fn step(index: usize, agent: bool) -> Step {
             harness: harness(),
             model: None,
             effort: None,
+            skill: None,
             prompt: None,
             handoff: None,
             devices: None,
+            permissions: None,
             max_runs: None,
             review: None,
         })
@@ -701,8 +873,10 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
                 to: step_id(&format!("s{to}")),
                 on: fail.then_some(Outcome::Fail),
                 label: None,
+                session: EdgeSession::Fresh,
             })
             .collect(),
+        workdir: None,
         layout: Layout::default(),
     }
 }
@@ -773,9 +947,11 @@ fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> S
             harness: harness(),
             model: None,
             effort: None,
+            skill: None,
             prompt: None,
             handoff: None,
             devices: None,
+            permissions: None,
             max_runs,
             review,
         }),
@@ -792,7 +968,9 @@ fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> S
             harness: harness(),
             model: None,
             effort: None,
+            skill: None,
             prompt: None,
+            permissions: None,
             max_runs,
             review,
         }),
@@ -861,8 +1039,15 @@ fn any_workflow() -> impl Strategy<Value = Workflow> {
                             to: name(to),
                             on: any_on(on),
                             label: None,
+                            // The high bit, which `any_on` doesn't look at.
+                            session: if on >= 128 {
+                                EdgeSession::Continue
+                            } else {
+                                EdgeSession::Fresh
+                            },
                         })
                         .collect(),
+                    workdir: None,
                     layout: Layout::default(),
                 }
             })
