@@ -20,6 +20,8 @@ struct WorkflowJson<'a> {
     start: &'a StepId,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_runs: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_sweeps: Option<NonZeroU32>,
     steps: &'a [Step],
     edges: &'a [Edge],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,6 +39,8 @@ struct RawWorkflowJson {
     start: StepId,
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
+    #[serde(default)]
+    max_sweeps: Option<NonZeroU32>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
     #[serde(default, deserialize_with = "table")]
@@ -68,13 +72,14 @@ impl StepTable for Map<String, Value> {
 
 impl Workflow {
     /// The workflow as one JSON object: `id`, `name`, `start`, `max_runs`
-    /// (when set), `steps`, `edges`, `workdir` (when set), `layout`.
+    /// and `max_sweeps` (when set), `steps`, `edges`, `workdir` (when set), `layout`.
     pub(crate) fn to_json(&self) -> Value {
         let json = WorkflowJson {
             id: &self.id,
             name: &self.name,
             start: &self.start,
             max_runs: self.max_runs,
+            max_sweeps: self.max_sweeps,
             steps: &self.steps,
             edges: &self.edges,
             workdir: self.workdir.as_ref(),
@@ -107,7 +112,7 @@ impl Workflow {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
-            max_sweeps: None,
+            max_sweeps: raw.max_sweeps,
             steps,
             edges: raw.edges,
             workdir: raw.workdir,

@@ -52,6 +52,9 @@ struct Canonical<'a> {
     // fingerprint.
     #[serde(skip_serializing_if = "Option::is_none")]
     max_runs: Option<NonZeroU32>,
+    // Absent stays absent, for workflows written before `max_sweeps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_sweeps: Option<NonZeroU32>,
     steps: Vec<Step>,
     edges: Vec<Edge>,
     // Absent stays absent too, for workflows written before `[workdir]`.
@@ -70,7 +73,7 @@ fn canonical(workflow: &Workflow) -> Value {
         name,
         start,
         max_runs,
-        max_sweeps: _,
+        max_sweeps,
         steps,
         edges,
         workdir,
@@ -88,6 +91,7 @@ fn canonical(workflow: &Workflow) -> Value {
         name,
         start,
         max_runs: *max_runs,
+        max_sweeps: *max_sweeps,
         steps,
         edges,
         workdir: workdir.as_ref().filter(|workdir| !workdir.is_empty()),

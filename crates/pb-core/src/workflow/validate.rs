@@ -9,6 +9,9 @@ use crate::{EdgeId, Outcome, StepId};
 /// A step's run cap when neither it nor its workflow sets one (D22).
 const DEFAULT_MAX_RUNS: u32 = 3;
 
+/// A workflow's sweeps in one patch when it sets no `max_sweeps` (D43).
+const DEFAULT_MAX_SWEEPS: u32 = 1;
+
 /// One result of validating a workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -125,7 +128,9 @@ impl ValidWorkflow {
     /// How many sweeps of this workflow a patch may have before only a
     /// person follows up into it: its `max_sweeps`, else 1.
     pub fn max_sweeps(&self) -> u32 {
-        todo!()
+        self.workflow
+            .max_sweeps
+            .map_or(DEFAULT_MAX_SWEEPS, NonZeroU32::get)
     }
 
     /// The edge leaving `step` on `outcome`, if any.

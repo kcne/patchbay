@@ -29,6 +29,9 @@ pub(super) struct WorkflowFile {
     /// How many runs each step may have in one sweep, unless it sets its own; 3 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
+    /// How many sweeps of this workflow a patch may have before only a person follows up into it; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sweeps: Option<NonZeroU32>,
     /// Commands run when a workdir is made and removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workdir: Option<WorkdirEnv>,
@@ -56,6 +59,8 @@ struct RawWorkflowFile {
     start: StepId,
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
+    #[serde(default)]
+    max_sweeps: Option<NonZeroU32>,
     #[serde(default, deserialize_with = "table")]
     workdir: Option<WorkdirEnv>,
     #[serde(default)]
@@ -92,6 +97,7 @@ impl WorkflowFile {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
+            max_sweeps: raw.max_sweeps,
             workdir: raw.workdir,
             steps,
             edges,

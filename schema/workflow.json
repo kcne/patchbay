@@ -604,6 +604,12 @@
       "minimum": 1,
       "type": "integer"
     },
+    "max_sweeps": {
+      "description": "How many sweeps of this workflow a patch may have before only a person follows up into it; 1 when absent.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
     "name": {
       "description": "Display label.",
       "type": "string"

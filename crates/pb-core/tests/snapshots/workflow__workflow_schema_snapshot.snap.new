@@ -1,0 +1,644 @@
+---
+source: crates/pb-core/tests/workflow.rs
+assertion_line: 187
+expression: schema
+---
+{
+  "$defs": {
+    "By": {
+      "description": "`human` or `judge`: who reviews or picks.",
+      "oneOf": [
+        {
+          "const": "human",
+          "description": "A person.",
+          "type": "string"
+        },
+        {
+          "const": "judge",
+          "description": "An agent, named by `judge`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Devices": {
+      "additionalProperties": false,
+      "description": "A step's devices. None is typed yet; any key is unknown.",
+      "type": "object"
+    },
+    "Edge": {
+      "additionalProperties": false,
+      "description": "A link from one step to the next, taken when `from` ends with the edge's outcome.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/StepId",
+          "description": "The step the edge leaves."
+        },
+        "label": {
+          "description": "Text drawn on the edge in the editor.",
+          "type": "string"
+        },
+        "on": {
+          "$ref": "#/$defs/Outcome",
+          "description": "The outcome it routes on, as written; when absent, the default outcome\nof the step it leaves."
+        },
+        "session": {
+          "$ref": "#/$defs/EdgeSession",
+          "description": "Whether the next run starts fresh or forks the step's latest session (D37)."
+        },
+        "to": {
+          "$ref": "#/$defs/StepId",
+          "description": "The step the edge enters."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "EdgeSession": {
+      "description": "`session` on an edge: how the run it spawns starts (D37).",
+      "oneOf": [
+        {
+          "const": "fresh",
+          "description": "A new session.",
+          "type": "string"
+        },
+        {
+          "const": "continue",
+          "description": "A fork of the session of the entered step's latest run.",
+          "type": "string"
+        }
+      ]
+    },
+    "Effort": {
+      "description": "How hard the model thinks.",
+      "oneOf": [
+        {
+          "const": "low",
+          "description": "`low`",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "`medium`",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "`high`",
+          "type": "string"
+        }
+      ]
+    },
+    "FanoutMode": {
+      "description": "What a fan-out's lanes do.",
+      "oneOf": [
+        {
+          "const": "takes",
+          "description": "Every lane does the same work; the join picks one take.",
+          "type": "string"
+        },
+        {
+          "const": "parts",
+          "description": "The work is divided across lanes; the join merges the parts.",
+          "type": "string"
+        }
+      ]
+    },
+    "HandoffSpec": {
+      "additionalProperties": false,
+      "description": "`handoff.required`: the handoff sections a run must write.",
+      "properties": {
+        "required": {
+          "default": [],
+          "description": "The `##` headings that must exist and not be empty.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "HarnessId": {
+      "description": "`claude-code`, `codex` or `acp:<name>`.",
+      "pattern": "^(claude-code|codex|acp:.+)$",
+      "type": "string"
+    },
+    "Join": {
+      "additionalProperties": false,
+      "description": "How a fan-out ends: `pick` for takes, `merge` for parts, each with the keys\nthat go with it.",
+      "properties": {
+        "criteria": {
+          "description": "What the judge picks by; only with `pick = \"judge\"`.",
+          "type": "string"
+        },
+        "judge": {
+          "$ref": "#/$defs/LaneSpec",
+          "description": "The judge's harness and model; only with `pick = \"judge\"`."
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeBy",
+          "description": "Parts: how they come together, `git` or `handoffs`."
+        },
+        "on_conflict": {
+          "$ref": "#/$defs/OnConflict",
+          "description": "What happens on a merge conflict; only with `merge`."
+        },
+        "pick": {
+          "$ref": "#/$defs/By",
+          "description": "Takes: who picks, `human` or `judge`."
+        }
+      },
+      "type": "object"
+    },
+    "LaneSpec": {
+      "additionalProperties": false,
+      "description": "A lane's (or a judge's) harness and model: `{ harness = \"codex\", model = \"gpt-5.3\" }`.",
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/HarnessId",
+          "description": "The agent CLI."
+        },
+        "model": {
+          "description": "The model the harness uses; its own default when absent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "harness"
+      ],
+      "type": "object"
+    },
+    "LanesFrom": {
+      "additionalProperties": false,
+      "description": "Where a parts fan-out reads its lanes: `{ step = \"plan\", section = \"Subtasks\" }`.",
+      "properties": {
+        "section": {
+          "description": "The handoff section that lists them.",
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/StepId",
+          "description": "The step whose handoff lists the parts."
+        }
+      },
+      "required": [
+        "step",
+        "section"
+      ],
+      "type": "object"
+    },
+    "Layout": {
+      "additionalProperties": false,
+      "description": "Canvas positions of steps; editor only, not part of the fingerprint.",
+      "patternProperties": {
+        "^[a-z0-9_-]+$": {
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "MergeBy": {
+      "description": "How a parts fan-out's merge brings the parts together.",
+      "oneOf": [
+        {
+          "const": "git",
+          "description": "Merge the lanes' branches with git.",
+          "type": "string"
+        },
+        {
+          "const": "handoffs",
+          "description": "Join the lanes' handoffs.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnConflict": {
+      "description": "What a merge does on a merge conflict.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Raise an ask.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "Let an agent resolve it.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnLaneFail": {
+      "description": "What a fan-out does when one lane fails.",
+      "oneOf": [
+        {
+          "const": "continue",
+          "description": "Keep the other lanes going.",
+          "type": "string"
+        },
+        {
+          "const": "retry_once",
+          "description": "Run the failed lane once more.",
+          "type": "string"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "PermissionRule": {
+      "description": "One rule in the harness's own syntax, like `Bash(cargo *)`; never blank.",
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "Permissions": {
+      "additionalProperties": false,
+      "description": "`permissions = { allow, ask, deny }` on a step: rules in the harness's own\nsyntax, compiled into the per-run settings on top of the user's own (D15).",
+      "properties": {
+        "allow": {
+          "description": "What the agent may do without asking.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
+        },
+        "ask": {
+          "description": "What raises a permission ask.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "What the agent may never do; wins over `allow` and `ask`.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Review": {
+      "additionalProperties": false,
+      "description": "`review = { by, rounds, scope }`: a run isn't done until it is approved\n(D46). `by = \"judge\"` comes with a `judge` table.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Who approves: `human` or `judge`."
+        },
+        "judge": {
+          "$ref": "#/$defs/LaneSpec",
+          "description": "The judge's harness and model; only with `by = \"judge\"`."
+        },
+        "rounds": {
+          "description": "How many times `changes` resumes the run; 3 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/ReviewScope",
+          "description": "`run` (the default) or `sweep`."
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "ReviewScope": {
+      "description": "What a review looks at.",
+      "oneOf": [
+        {
+          "const": "run",
+          "description": "The run's own diff.",
+          "type": "string"
+        },
+        {
+          "const": "sweep",
+          "description": "The whole sweep's diff.",
+          "type": "string"
+        }
+      ]
+    },
+    "SkillName": {
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
+    "Step": {
+      "description": "One step, per kind (`kind = \"agent\"` …), with that kind's settings.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A harness works on the workdir from a prompt.",
+          "properties": {
+            "devices": {
+              "$ref": "#/$defs/Devices",
+              "description": "The step's devices."
+            },
+            "effort": {
+              "$ref": "#/$defs/Effort",
+              "description": "How hard the model thinks."
+            },
+            "handoff": {
+              "$ref": "#/$defs/HandoffSpec",
+              "description": "The handoff sections the run must write."
+            },
+            "harness": {
+              "$ref": "#/$defs/HarnessId",
+              "description": "The agent CLI that runs the step."
+            },
+            "id": {
+              "$ref": "#/$defs/StepId",
+              "description": "The step's id."
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "label": {
+              "description": "Display label.",
+              "type": "string"
+            },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "model": {
+              "description": "The model the harness uses; its own default when absent.",
+              "type": "string"
+            },
+            "permissions": {
+              "$ref": "#/$defs/Permissions",
+              "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
+            },
+            "prompt": {
+              "description": "The prompt, or a path to a prompt file.",
+              "type": "string"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
+            },
+            "skill": {
+              "$ref": "#/$defs/SkillName",
+              "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "harness"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A shell command runs in the workdir.",
+          "properties": {
+            "command": {
+              "description": "The command line to run.",
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/StepId",
+              "description": "The step's id."
+            },
+            "kind": {
+              "const": "shell",
+              "type": "string"
+            },
+            "label": {
+              "description": "Display label.",
+              "type": "string"
+            },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An agent sends the patch down one of the step's custom outcomes.",
+          "properties": {
+            "effort": {
+              "$ref": "#/$defs/Effort",
+              "description": "How hard the model thinks."
+            },
+            "harness": {
+              "$ref": "#/$defs/HarnessId",
+              "description": "The agent CLI that decides the route."
+            },
+            "id": {
+              "$ref": "#/$defs/StepId",
+              "description": "The step's id."
+            },
+            "kind": {
+              "const": "route",
+              "type": "string"
+            },
+            "label": {
+              "description": "Display label.",
+              "type": "string"
+            },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "model": {
+              "description": "The model the harness uses; its own default when absent.",
+              "type": "string"
+            },
+            "permissions": {
+              "$ref": "#/$defs/Permissions",
+              "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
+            },
+            "prompt": {
+              "description": "The prompt, or a path to a prompt file.",
+              "type": "string"
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
+            },
+            "skill": {
+              "$ref": "#/$defs/SkillName",
+              "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "harness"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs several lanes at once, each in its own workdir, and joins them.",
+          "properties": {
+            "count": {
+              "description": "Parts mode: this many lanes.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "$ref": "#/$defs/StepId",
+              "description": "The step's id."
+            },
+            "join": {
+              "$ref": "#/$defs/Join",
+              "description": "How the lanes end: a pick for takes, a merge for parts."
+            },
+            "kind": {
+              "const": "fanout",
+              "type": "string"
+            },
+            "label": {
+              "description": "Display label.",
+              "type": "string"
+            },
+            "lanes": {
+              "description": "One entry per lane.",
+              "items": {
+                "$ref": "#/$defs/LaneSpec"
+              },
+              "type": "array"
+            },
+            "lanes_from": {
+              "$ref": "#/$defs/LanesFrom",
+              "description": "Parts mode: one lane per item of a handoff section."
+            },
+            "max_runs": {
+              "description": "How many runs the step may have; the workflow's `max_runs` when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/FanoutMode",
+              "description": "Takes (same work, pick one) or parts (divided work, merge all)."
+            },
+            "on_lane_fail": {
+              "$ref": "#/$defs/OnLaneFail",
+              "description": "What happens to the fan-out when one lane fails."
+            },
+            "review": {
+              "$ref": "#/$defs/Review",
+              "description": "Who approves a run before it is done."
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "mode",
+            "join"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StepId": {
+      "pattern": "^[a-z0-9_-]+$",
+      "type": "string"
+    },
+    "WorkdirEnv": {
+      "additionalProperties": false,
+      "description": "`[workdir]`: commands run when a workdir is made and removed (D42).",
+      "properties": {
+        "setup": {
+          "description": "Run in a new workdir before the first step (copy `.env`, install dependencies).",
+          "type": "string"
+        },
+        "teardown": {
+          "description": "Run in a workdir before it is removed.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A workflow file, `.patchbay/workflows/<id>.toml`: steps joined by edges.\nIts file stem is the workflow's id.",
+  "properties": {
+    "edge": {
+      "description": "Links between steps; an edge routes on the outcome of the step it leaves.",
+      "items": {
+        "$ref": "#/$defs/Edge"
+      },
+      "type": "array"
+    },
+    "layout": {
+      "$ref": "#/$defs/Layout",
+      "description": "Canvas positions, `step = [x, y]`; editor only, not part of the fingerprint."
+    },
+    "max_runs": {
+      "description": "How many runs each step may have in one sweep, unless it sets its own; 3 when absent.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "max_sweeps": {
+      "description": "How many sweeps of this workflow a patch may have before only a person follows up into it; 1 when absent.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "name": {
+      "description": "Display label.",
+      "type": "string"
+    },
+    "start": {
+      "$ref": "#/$defs/StepId",
+      "description": "The step a patch starts at."
+    },
+    "step": {
+      "description": "The steps; `kind` picks the settings each one takes.",
+      "items": {
+        "$ref": "#/$defs/Step"
+      },
+      "type": "array"
+    },
+    "workdir": {
+      "$ref": "#/$defs/WorkdirEnv",
+      "description": "Commands run when a workdir is made and removed."
+    }
+  },
+  "required": [
+    "name",
+    "start"
+  ],
+  "title": "Workflow",
+  "type": "object"
+}
