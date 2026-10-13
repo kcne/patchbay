@@ -78,7 +78,8 @@ struct Run {
     session: Option<SessionId>,
     /// The earlier run's session its first terminal forks (Continue on a done run).
     fork: Option<SessionId>,
-    /// The terminals it had before its current one; their exits change nothing.
+    /// The terminals it had before its current one, and the one it was done
+    /// in; their reports and exits change nothing.
     left: Vec<TerminalId>,
     /// Where the workdir was when its first terminal started.
     started_at: Option<CommitSha>,
@@ -827,7 +828,8 @@ impl PatchState {
         }
     }
 
-    /// Run `key`'s terminal exited. One it had before changes nothing. With
+    /// Run `key`'s terminal exited. One it had before or was done in
+    /// changes nothing. With
     /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
     /// the sweep routes on it; without one it is exited.
     fn exit_terminal(
@@ -856,8 +858,8 @@ impl PatchState {
     }
 
     /// Whether `terminal` is live run `key`'s own: false for one it had
-    /// before, whose reports change nothing; an error for any other terminal
-    /// or a run that isn't live.
+    /// before or was done in, whose reports change nothing; an error for any
+    /// other terminal or a run that isn't live.
     fn in_current_terminal(
         &self,
         key: &RunKey,
@@ -1045,7 +1047,14 @@ impl PatchState {
                     run.start(*terminal, restore_point);
                 }
             }
-            PatchEvent::RunDone { key, .. } => self.set_run_state(key, RunState::Done),
+            // A run the gate finished keeps its terminal open (an interactive
+            // one); its later reports and exit change nothing.
+            PatchEvent::RunDone { key, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.leave_terminal();
+                    run.state = RunState::Done;
+                }
+            }
             PatchEvent::AskOpened { ask, kind, run, .. } => {
                 self.asks.push(OpenAsk {
                     ask: *ask,

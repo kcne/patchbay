@@ -346,9 +346,12 @@ fn exit_reported_again_after_the_next_ask_is_rejected() {
     commands.extend(run_once(key("done", 1), 1, Outcome::Success, 2));
     let (state, _) = drive(&commands);
 
-    let result = Patch::decide(&state, &exited(key("done", 1), 1, Outcome::Success, 3));
+    // Its own terminal again is a repeat and changes nothing; any other is an error.
+    let again = Patch::decide(&state, &exited(key("done", 1), 1, Outcome::Success, 3));
+    let other = Patch::decide(&state, &exited(key("done", 1), 9, Outcome::Success, 3));
 
-    assert_eq!(result, Err(PatchError::RunAlreadyDone(key("done", 1))));
+    assert_eq!(again, Ok(vec![]));
+    assert_eq!(other, Err(PatchError::RunAlreadyDone(key("done", 1))));
     assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(2) }]);
 }
 
