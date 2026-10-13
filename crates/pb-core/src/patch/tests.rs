@@ -3253,6 +3253,55 @@ fn follow_up_before_workdir_ready_keeps_its_text() {
         }]);
 }
 
+fn reopen_by(by: By) -> PatchCommand {
+    PatchCommand::Reopen {
+        by,
+        ask: ask_id(),
+        now: at(7),
+    }
+}
+
+/// `history`, closed, then reopened by `by` and closed again.
+fn reopened_and_closed(mut history: Vec<PatchEvent>, by: By) -> Vec<PatchEvent> {
+    history.extend(Patch::decide(&fold(&history), &reopen_by(by)).unwrap());
+    closed_with(history, Cleanup::Keep)
+}
+
+#[test]
+fn automatic_reopen_refused_after_three() {
+    let mut history = closed_with(impl_ended(), Cleanup::Keep);
+    for _ in 0..3 {
+        history = reopened_and_closed(history, By::Patchbay);
+    }
+
+    given::<Patch>(history.clone())
+        .when(reopen_by(By::Patchbay))
+        .then_err(PatchError::ReopenCapNeedsPerson);
+    given::<Patch>(history)
+        .when(reopen())
+        .then([reopened(), reopen_ask(Some(key("impl", 1)))]);
+}
+
+#[test]
+fn person_reopens_dont_count_toward_the_automatic_cap() {
+    let mut history = closed_with(impl_ended(), Cleanup::Keep);
+    for _ in 0..5 {
+        history = reopened_and_closed(history, By::Person);
+    }
+    for _ in 0..2 {
+        history = reopened_and_closed(history, By::Patchbay);
+    }
+
+    let reopened_by_patchbay = PatchEvent::PatchReopened {
+        sweep: sweep(1),
+        by: By::Patchbay,
+        at: at(7),
+    };
+    given::<Patch>(history)
+        .when(reopen_by(By::Patchbay))
+        .then([reopened_by_patchbay, reopen_ask(Some(key("impl", 1)))]);
+}
+
 #[test]
 fn closed_patch_rejects_commands() {
     // impl#1 exited in terminal 3 and was left done by the Close.

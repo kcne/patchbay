@@ -19,6 +19,9 @@ use crate::{
 /// How many sweeps a patch has before only a person starts another (D43).
 const MAX_SWEEPS_PER_PATCH: u32 = 10;
 
+/// How many times anyone but a person reopens a patch (D43).
+const MAX_AUTOMATIC_REOPENS: u32 = 3;
+
 /// How long a patch closed with `delete` keeps its workdir (D39).
 const CLEANUP_DELAY: SignedDuration = SignedDuration::from_hours(7 * 24);
 
@@ -65,6 +68,8 @@ pub struct PatchState {
     closed: Option<Closed>,
     /// True once the daemon removed a deleted patch's workdir.
     workdir_removed: bool,
+    /// How many times anyone but a person reopened the patch (D43).
+    automatic_reopens: u32,
 }
 
 /// How a closed patch was closed: what happens to its workdir, and when.
@@ -577,6 +582,9 @@ pub enum PatchError {
     /// Only a closed patch is reopened or has its workdir removed.
     #[error("the patch isn't closed")]
     PatchNotClosed,
+    /// Only a person reopens a patch already reopened automatically 3 times (D43).
+    #[error("only a person reopens a patch after {MAX_AUTOMATIC_REOPENS} automatic reopens")]
+    ReopenCapNeedsPerson,
     /// The closed patch keeps its workdir, so the daemon removes none.
     #[error("the closed patch keeps its workdir")]
     WorkdirKept,
@@ -827,11 +835,14 @@ impl PatchState {
 
     /// `by` reopens the closed patch while its workdir exists: a `next` ask
     /// about its last run, why `reopened` (D39), in its last sweep. A pending
-    /// cleanup is off.
+    /// cleanup is off. Past 3 automatic reopens, only a person reopens (D43).
     fn reopen(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         self.closed()?;
         if self.workdir_removed {
             return Err(PatchError::WorkdirRemoved);
+        }
+        if by != By::Person && self.automatic_reopens >= MAX_AUTOMATIC_REOPENS {
+            return Err(PatchError::ReopenCapNeedsPerson);
         }
         Ok(vec![
             PatchEvent::PatchReopened {
@@ -1216,7 +1227,12 @@ impl PatchState {
                     at: *at,
                 });
             }
-            PatchEvent::PatchReopened { .. } => self.closed = None,
+            PatchEvent::PatchReopened { by, .. } => {
+                self.closed = None;
+                if *by != By::Person {
+                    self.automatic_reopens = self.automatic_reopens.saturating_add(1);
+                }
+            }
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
             PatchEvent::RunSpawned {
