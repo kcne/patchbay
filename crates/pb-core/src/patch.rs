@@ -82,6 +82,9 @@ struct OpenSweep {
     workflow: Box<ValidWorkflow>,
     /// The latest run of each step entered in this sweep; run caps count these (D22).
     runs_per_step: BTreeMap<StepId, RunNumber>,
+    /// A Follow up's text, kept for the start step's run when the workdir
+    /// is ready only after the sweep started.
+    input: Option<String>,
 }
 
 /// An ask no one has answered yet, and the run it is about.
@@ -284,7 +287,8 @@ pub enum PatchEvent {
         parent: Option<RunKey>,
         by: SpawnedBy,
         seq: u32,
-        /// The note a Rerun or Go to step gave it.
+        /// The note a Rerun or Go to step gave it, or the Follow up text a
+        /// sweep's start step takes once its late workdir is ready.
         note: Option<String>,
         /// The session it forks (Continue on a done run).
         session: Option<SessionId>,
@@ -871,7 +875,8 @@ impl PatchState {
             .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 
-    /// The workdir exists: the sweep spawns its start step's first run.
+    /// The workdir exists: the sweep spawns its start step's first run, which
+    /// takes a Follow up's text as its first message.
     fn ready_workdir(
         &self,
         path: &Path,
@@ -894,7 +899,16 @@ impl PatchState {
                 base: base.clone(),
                 at: now,
             },
-            self.spawn(sweep, start, now)?,
+            self.spawn_run(
+                sweep,
+                start,
+                SpawnedBy::Graph,
+                Fresh {
+                    note: sweep.input.clone(),
+                    session: None,
+                },
+                now,
+            )?,
         ])
     }
 
@@ -1180,13 +1194,17 @@ impl PatchState {
         match event {
             PatchEvent::PatchOpened { .. } => self.opened = true,
             PatchEvent::SweepStarted {
-                sweep, workflow, ..
+                sweep,
+                workflow,
+                input,
+                ..
             } => {
                 self.sweeps.push(workflow.workflow().id.clone());
                 self.sweep = Some(OpenSweep {
                     number: *sweep,
                     workflow: workflow.clone(),
                     runs_per_step: BTreeMap::new(),
+                    input: input.clone(),
                 });
             }
             // The sweep stays, so a reopened patch carries on in it; a Follow
