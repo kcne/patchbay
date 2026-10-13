@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 
 use super::handoff::sections;
-use super::{HandoffCheck, PatchError, PatchEvent, PatchState, Run, RunState, Why, next_ask};
+use super::{
+    Ending, HandoffCheck, HandoffRef, PatchError, PatchEvent, PatchState, Run, RunState, Why,
+    next_ask,
+};
 use crate::{AskId, CommitSha, Outcome, RunKey, StepKind, TerminalId};
 
 /// The stops the gate refuses per run, across its terminals (D23).
@@ -85,9 +88,13 @@ impl PatchState {
         }
         let handoff = stop.handoff.as_ref().map(HandoffCheck::to_ref);
         let missing = self.missing(run, stop.handoff.as_ref())?;
-        if missing.is_none() {
+        if missing.is_empty() {
             let outcome = run.reported.clone().unwrap_or(Outcome::Success);
-            return self.finish(key, run, &outcome, &handoff, &stop.restore_point, ask, now);
+            let ending = Ending {
+                handoff,
+                restore_point: stop.restore_point,
+            };
+            return self.finish(key, run, &outcome, ending, ask, now);
         }
         let mut events = Vec::new();
         if let Some(handoff) = &handoff {
@@ -117,8 +124,8 @@ impl PatchState {
         Ok(events)
     }
 
-    /// What run `run`'s stop lacks with `handoff` as its file; `None` when
-    /// it lacks nothing.
+    /// What `run`'s stop lacks with `handoff` as its file; empty when it
+    /// lacks nothing.
     fn missing(&self, run: &Run, handoff: Option<&HandoffCheck>) -> Result<Missing, PatchError> {
         let workflow = &self.sweep()?.workflow;
         let step = super::step_in(workflow, &run.step)?;
@@ -150,7 +157,7 @@ impl PatchState {
 
 impl Missing {
     /// The stop lacks nothing.
-    fn is_none(&self) -> bool {
+    fn is_empty(&self) -> bool {
         !self.file && self.sections.is_empty() && self.outcomes.is_none()
     }
 
@@ -204,8 +211,8 @@ impl Missing {
 
 impl HandoffCheck {
     /// The file as the log keeps it: its path and hash, never its text.
-    fn to_ref(&self) -> super::HandoffRef {
-        super::HandoffRef {
+    fn to_ref(&self) -> HandoffRef {
+        HandoffRef {
             path: self.path.clone(),
             sha: self.sha.clone(),
         }
@@ -215,7 +222,7 @@ impl HandoffCheck {
 /// Run `key`'s handoff `handoff` goes into the log.
 pub(super) fn handoff_written(
     key: &RunKey,
-    handoff: &super::HandoffRef,
+    handoff: &HandoffRef,
     now: Timestamp,
 ) -> Result<PatchEvent, PatchError> {
     if handoff.path.to_str().is_none() {
