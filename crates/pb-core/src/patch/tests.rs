@@ -692,19 +692,21 @@ fn terminal_exited_for_pending_run_is_rejected() {
     when.then_err(PatchError::RunNotLive(key("impl", 1)));
 }
 
-#[test]
-fn commands_for_a_done_run_are_rejected() {
+/// plan is done in terminal 1 and impl runs in terminal 2.
+fn plan_done_and_impl_spawned() -> Vec<PatchEvent> {
     let mut history = start_live(FEATURE, "plan");
     history.extend([
         done("plan", 1, Outcome::Success),
         taken("plan", 1, 0, Outcome::Success),
         spawned("impl", 1, 2, 3),
     ]);
+    history
+}
 
-    // The terminal it was done in is one it left; a repeat from it changes nothing.
-    given::<Patch>(history.clone())
-        .when(terminal_exited("plan", 1, Outcome::Success))
-        .then([]);
+#[test]
+fn commands_for_a_done_run_are_rejected() {
+    let history = plan_done_and_impl_spawned();
+
     given::<Patch>(history.clone())
         .when(PatchCommand::TerminalExited {
             key: key("plan", 1),
@@ -716,12 +718,22 @@ fn commands_for_a_done_run_are_rejected() {
             now: at(3),
         })
         .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
-    given::<Patch>(history.clone())
-        .when(terminal_started("plan", 1, terminal_id()))
-        .then([]);
     given::<Patch>(history)
         .when(terminal_started("plan", 1, other_terminal_id()))
         .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
+}
+
+#[test]
+fn a_repeat_from_a_done_runs_own_terminal_changes_nothing() {
+    let history = plan_done_and_impl_spawned();
+
+    // The terminal it was done in is one it left; the daemon may resend after a crash (D11).
+    given::<Patch>(history.clone())
+        .when(terminal_exited("plan", 1, Outcome::Success))
+        .then([]);
+    given::<Patch>(history)
+        .when(terminal_started("plan", 1, terminal_id()))
+        .then([]);
 }
 
 #[test]
