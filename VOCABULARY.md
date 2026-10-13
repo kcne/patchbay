@@ -187,7 +187,7 @@ Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want
 
 **Restore point**
 A commit of a workdir at a run boundary, untracked files included, under a private ref in its own repo; no branch moves. The review page diffs a run's two; Rerun can go back to where its step last started.
-Code: `RestorePoint`, `refs/patchbay/<patch>/<run>/start` and `/end`. _Avoid:_ checkpoint, snapshot (insta's), ghost commit.
+Code: `RestorePoints`, `RestoreRepo`, `RestorePointName`, `RunBoundary`, `refs/patchbay/<patch>/<run>/start`, `/end` and `/replaced`. _Avoid:_ checkpoint, snapshot (insta's), ghost commit.
 
 **Terminal**
 The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and type into. A run can have several, one after another.
