@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 
-use super::{Edge, FanoutMode, Join, Step, Workflow};
+use super::{Edge, EdgeSession, FanoutMode, Join, Step, Workflow};
 use crate::{EdgeId, Outcome, StepId};
 
 /// A step's run cap when neither it nor its workflow sets one (D22).
@@ -168,7 +168,8 @@ impl Diagnostic {
 }
 
 /// The errors that make the graph meaningless: no start, two steps with one
-/// id, edges into nothing, outcomes a step can't end with.
+/// id, edges into nothing, outcomes a step can't end with, sessions a step
+/// doesn't have.
 fn shape_errors(workflow: &Workflow) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     if workflow.step(&workflow.start).is_none() {
@@ -195,7 +196,8 @@ fn shape_errors(workflow: &Workflow) -> Vec<Diagnostic> {
     errors
 }
 
-/// An edge's unknown steps, and an `on` its source can't end with.
+/// An edge's unknown steps, an `on` its source can't end with, and a
+/// `continue` into a step with no session to fork.
 fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for end in [&edge.from, &edge.to] {
@@ -227,7 +229,31 @@ fn edge_errors(workflow: &Workflow, edge: &Edge) -> Vec<Diagnostic> {
             message,
         ));
     }
+    if edge.session == EdgeSession::Continue
+        && let Some(to) = workflow.step(&edge.to)
+        && !has_session(to)
+    {
+        errors.push(Diagnostic::error(
+            DiagnosticId::ContinueNeedsSession,
+            Some(&edge.to),
+            format!(
+                "the edge {} → {} continues a session, and {} step has none",
+                edge.from,
+                edge.to,
+                to.kind().with_article()
+            ),
+        ));
+    }
     errors
+}
+
+/// True for a step whose run is one harness session, which a `continue`
+/// edge can fork (D37).
+fn has_session(step: &Step) -> bool {
+    match step {
+        Step::Agent(_) | Step::Route(_) => true,
+        Step::Shell(_) | Step::Fanout(_) => false,
+    }
 }
 
 /// A workflow's steps as indexes into `workflow.steps`, with each step's
