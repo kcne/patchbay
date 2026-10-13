@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -18,6 +18,9 @@ use crate::{
 
 /// How many sweeps a patch has before only a person starts another (D43).
 const MAX_SWEEPS_PER_PATCH: u32 = 10;
+
+/// How long a patch closed with `delete` keeps its workdir (D39).
+const CLEANUP_DELAY: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 mod answer;
 mod gate;
@@ -42,8 +45,14 @@ pub struct PatchState {
     opened: bool,
     /// True once `WorkdirReady`.
     workdir_ready: bool,
-    /// The sweep under way; a patch opens with its first.
+    /// The sweep under way; a patch opens with its first. A closed patch
+    /// keeps its last, which Reopen goes back to.
     sweep: Option<OpenSweep>,
+    /// The workflow id of every sweep the patch has had, in order; the sweep
+    /// caps count these (D43).
+    sweeps: Vec<WorkflowId>,
+    /// The run spawned last, which Reopen asks about.
+    last_run: Option<RunKey>,
     /// Every run spawned, by key.
     runs: BTreeMap<RunKey, Run>,
     /// The asks no one has answered yet, in the order they opened.
@@ -103,6 +112,10 @@ struct Run {
     blocks: u8,
     /// The outcome its agent reported last.
     reported: Option<Outcome>,
+    /// Orders it among all the patch's runs, from 1.
+    seq: u32,
+    /// It was done with a valid handoff, which a Follow up can start from.
+    handed_off: bool,
 }
 
 /// Where a run is (D37): pending → live ⇄ exited → done.
@@ -646,6 +659,9 @@ impl Decider for Patch {
     type Error = PatchError;
 
     fn decide(state: &PatchState, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
+        if state.closed.is_some() {
+            return state.decide_closed(cmd);
+        }
         match cmd {
             PatchCommand::Open { .. } if state.opened => Err(PatchError::AlreadyOpened),
             PatchCommand::Open {
@@ -696,7 +712,8 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
-            PatchCommand::Reopen { .. } | PatchCommand::WorkdirRemoved { .. } => todo!(),
+            PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
+            PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
             PatchCommand::TurnEnded {
@@ -755,17 +772,80 @@ impl Decider for Patch {
 }
 
 impl PatchState {
-    /// The patch's status: None before `PatchOpened`; NeedsYou while an ask
-    /// is open; else Running.
+    /// The patch's status: None before `PatchOpened`; Closed once closed;
+    /// NeedsYou while an ask is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
         if !self.opened {
             return None;
+        }
+        if self.closed.is_some() {
+            return Some(PatchStatus::Closed);
         }
         if self.asks.is_empty() {
             Some(PatchStatus::Running)
         } else {
             Some(PatchStatus::NeedsYou)
         }
+    }
+
+    /// A closed patch takes only Reopen and WorkdirRemoved; a late exit from
+    /// a terminal one of its runs had before changes nothing.
+    fn decide_closed(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
+        match cmd {
+            PatchCommand::Open { .. } => Err(PatchError::AlreadyOpened),
+            PatchCommand::Reopen { by, ask, now } => self.reopen(*by, *ask, *now),
+            PatchCommand::WorkdirRemoved { now } => self.remove_workdir(*now),
+            PatchCommand::TerminalExited { key, terminal, .. }
+                if self
+                    .runs
+                    .get(key)
+                    .is_some_and(|run| run.left.contains(terminal)) =>
+            {
+                Ok(vec![])
+            }
+            _ => Err(PatchError::PatchClosed),
+        }
+    }
+
+    /// How the patch was closed; an error unless it is.
+    fn closed(&self) -> Result<&Closed, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        self.closed.as_ref().ok_or(PatchError::PatchNotClosed)
+    }
+
+    /// `by` reopens the closed patch while its workdir exists: a `next` ask
+    /// about its last run, why `reopened` (D39). A pending cleanup is off.
+    fn reopen(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        self.closed()?;
+        if self.workdir_removed {
+            return Err(PatchError::WorkdirRemoved);
+        }
+        Ok(vec![
+            PatchEvent::PatchReopened { by, at: now },
+            PatchEvent::AskOpened {
+                ask,
+                kind: AskKind::Next,
+                run: self.last_run.clone(),
+                why: Some(Why::Reopened),
+                text: "the patch was reopened".to_string(),
+                choices: Vec::new(),
+                at: now,
+            },
+        ])
+    }
+
+    /// The daemon removed the workdir of a patch closed with `delete`.
+    fn remove_workdir(&self, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        let closed = self.closed()?;
+        if self.workdir_removed {
+            return Err(PatchError::WorkdirRemoved);
+        }
+        if closed.cleanup == Cleanup::Keep {
+            return Err(PatchError::WorkdirKept);
+        }
+        Ok(vec![PatchEvent::WorkdirRemoved { at: now }])
     }
 
     /// The run carries out a shell step.
@@ -1091,12 +1171,24 @@ impl PatchState {
             PatchEvent::SweepStarted {
                 sweep, workflow, ..
             } => {
+                self.sweeps.push(workflow.workflow().id.clone());
                 self.sweep = Some(OpenSweep {
                     number: *sweep,
                     workflow: workflow.clone(),
                     runs_per_step: BTreeMap::new(),
                 });
             }
+            // The sweep stays, so a reopened patch carries on in it; a Follow
+            // up's SweepStarted replaces it.
+            PatchEvent::SweepEnded { .. } => {}
+            PatchEvent::PatchClosed { cleanup, at, .. } => {
+                self.closed = Some(Closed {
+                    cleanup: *cleanup,
+                    at: *at,
+                });
+            }
+            PatchEvent::PatchReopened { .. } => self.closed = None,
+            PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
             PatchEvent::RunSpawned {
                 key,
@@ -1118,10 +1210,11 @@ impl PatchState {
             }
             // A run the gate finished keeps its terminal open (an interactive
             // one); its later reports and exit change nothing.
-            PatchEvent::RunDone { key, .. } => {
+            PatchEvent::RunDone { key, handoff, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
                     run.state = RunState::Done;
+                    run.handed_off = handoff.is_some();
                 }
             }
             PatchEvent::AskOpened { ask, kind, run, .. } => {
@@ -1152,10 +1245,6 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
-            PatchEvent::SweepEnded { .. }
-            | PatchEvent::PatchClosed { .. }
-            | PatchEvent::PatchReopened { .. }
-            | PatchEvent::WorkdirRemoved { .. } => todo!(),
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
             PatchEvent::RunExited { key, .. } => {
@@ -1188,6 +1277,7 @@ impl PatchState {
         fork: &Option<SessionId>,
     ) {
         self.seq = seq;
+        self.last_run = Some(key.clone());
         let Some(segment) = key.path.last() else {
             return;
         };
@@ -1209,6 +1299,8 @@ impl PatchState {
                 restore_to: answering.restore_to,
                 blocks: 0,
                 reported: None,
+                seq,
+                handed_off: false,
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
@@ -1223,10 +1315,15 @@ impl PatchState {
     }
 
     /// The workdir until it is ready, then a terminal for every pending or
-    /// live run, then every open ask.
+    /// live run, then every open ask. A closed patch wants only its
+    /// workdir's cleanup, when it was closed with `delete` and the workdir
+    /// is still there.
     fn wants(&self) -> Vec<PatchWant> {
         if !self.opened {
             return vec![];
+        }
+        if let Some(closed) = &self.closed {
+            return closed.wants(self.workdir_removed);
         }
         let mut wants = Vec::new();
         if !self.workdir_ready {
@@ -1294,6 +1391,20 @@ impl Run {
             message,
         });
         wants
+    }
+}
+
+impl Closed {
+    /// Cleanup from 7 days after the close, until the workdir is removed.
+    fn wants(&self, workdir_removed: bool) -> Vec<PatchWant> {
+        if self.cleanup == Cleanup::Keep || workdir_removed {
+            return vec![];
+        }
+        let after = self
+            .at
+            .checked_add(CLEANUP_DELAY)
+            .unwrap_or(Timestamp::MAX);
+        vec![PatchWant::Cleanup { after }]
     }
 }
 

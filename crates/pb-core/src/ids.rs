@@ -283,6 +283,11 @@ impl SweepNumber {
         self.0
     }
 
+    /// The sweep after this one.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
     /// The sweep number as a plain integer.
     pub fn get(self) -> u32 {
         self.0.get()
