@@ -1,0 +1,179 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "answer": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:16Z",
+    "sweep": 1,
+    "type": "SweepEnded",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:16Z",
+    "driver": {
+      "kind": "graph"
+    },
+    "input": "Open the PR",
+    "origin": {
+      "kind": "handoff",
+      "run": "s1/impl#2"
+    },
+    "sweep": 2,
+    "type": "SweepStarted",
+    "v": 1,
+    "workflow": {
+      "edges": [
+        {
+          "from": "plan",
+          "to": "impl"
+        },
+        {
+          "from": "impl",
+          "to": "tc"
+        },
+        {
+          "from": "tc",
+          "to": "pr"
+        },
+        {
+          "from": "tc",
+          "on": "fail",
+          "session": "continue",
+          "to": "impl"
+        },
+        {
+          "from": "tc",
+          "on": "changes",
+          "to": "impl"
+        }
+      ],
+      "id": "feature",
+      "layout": {
+        "impl": [
+          220,
+          190
+        ],
+        "plan": [
+          30,
+          190
+        ],
+        "pr": [
+          600,
+          190
+        ],
+        "tc": [
+          410,
+          190
+        ]
+      },
+      "max_runs": 3,
+      "name": "Feature",
+      "start": "plan",
+      "steps": [
+        {
+          "effort": "high",
+          "handoff": {
+            "required": [
+              "What I did",
+              "Decisions and why",
+              "Known gaps",
+              "For the next step"
+            ]
+          },
+          "harness": "claude-code",
+          "id": "plan",
+          "kind": "agent",
+          "label": "Plan",
+          "model": "opus",
+          "prompt": "prompts/plan.md"
+        },
+        {
+          "effort": "high",
+          "harness": "claude-code",
+          "id": "impl",
+          "kind": "agent",
+          "label": "Implement",
+          "max_runs": 4,
+          "model": "sonnet",
+          "permissions": {
+            "allow": [
+              "Edit",
+              "Bash(pnpm *)"
+            ],
+            "deny": [
+              "Bash(git push *)"
+            ]
+          }
+        },
+        {
+          "command": "pnpm tsc --noEmit",
+          "id": "tc",
+          "kind": "shell",
+          "label": "Typecheck",
+          "review": {
+            "by": "human",
+            "scope": "sweep"
+          }
+        },
+        {
+          "command": "gh pr create --fill",
+          "id": "pr",
+          "kind": "shell",
+          "label": "Open PR"
+        }
+      ],
+      "workdir": {
+        "setup": "pnpm install"
+      }
+    },
+    "workflow_fingerprint": "9f5698776557a6ae40c7ee2b31ccbdefd469e853bd60c3bec48491d06b988e69"
+  },
+  {
+    "at": "2027-01-15T08:00:17Z",
+    "by": {
+      "kind": "person"
+    },
+    "cleanup": "delete",
+    "resolution": "done",
+    "type": "PatchClosed",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:17Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "cleanup": "keep",
+    "resolution": "dropped",
+    "type": "PatchClosed",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:18Z",
+    "by": {
+      "kind": "person"
+    },
+    "type": "PatchReopened",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000107",
+    "at": "2027-01-15T08:00:18Z",
+    "choices": [],
+    "kind": "next",
+    "run": "s1/impl#2",
+    "text": "the patch was reopened",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "reopened"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:19Z",
+    "type": "WorkdirRemoved",
+    "v": 1
+  }
+]

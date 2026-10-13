@@ -20,6 +20,7 @@ expression: log
     "driver": {
       "kind": "graph"
     },
+    "input": null,
     "origin": {
       "kind": "brief"
     },

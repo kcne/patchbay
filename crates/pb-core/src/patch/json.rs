@@ -10,13 +10,13 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Driver, HandoffRef, Origin, PatchEvent, SpawnedBy, Via, WantKind,
-    Why, WorkdirSpec,
+    ActionTaken, Branch, Brief, By, Cleanup, Driver, HandoffRef, Origin, PatchEvent, Resolution,
+    SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
     ParseError, PatchId, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow,
-    Workflow, WorkflowError, WorkflowFingerprint,
+    Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -25,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 16] = [
+const TYPES: [&str; 20] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -42,6 +42,10 @@ const TYPES: [&str; 16] = [
     "EdgeTaken",
     "AskOpened",
     "Answered",
+    "SweepEnded",
+    "PatchClosed",
+    "PatchReopened",
+    "WorkdirRemoved",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -181,6 +185,8 @@ enum StoredEvent {
         workflow: Value,
         workflow_fingerprint: WorkflowFingerprint,
         origin: StoredOrigin,
+        #[serde(deserialize_with = "Option::deserialize")]
+        input: Option<String>,
         at: Timestamp,
     },
     WorkdirReady {
@@ -290,6 +296,24 @@ enum StoredEvent {
         via: StoredVia,
         at: Timestamp,
     },
+    SweepEnded {
+        sweep: NonZeroU32,
+        answer: AskId,
+        at: Timestamp,
+    },
+    PatchClosed {
+        resolution: StoredResolution,
+        cleanup: StoredCleanup,
+        by: StoredBy,
+        at: Timestamp,
+    },
+    PatchReopened {
+        by: StoredBy,
+        at: Timestamp,
+    },
+    WorkdirRemoved {
+        at: Timestamp,
+    },
 }
 
 /// A run key as its path string, `s1/research#1/reader.2#1`.
@@ -338,6 +362,7 @@ enum StoredDriver {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredOrigin {
     Brief {},
+    Handoff { run: StoredKey },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -356,6 +381,7 @@ enum StoredWhy {
     Limit { resets_at: Timestamp },
     NoReport {},
     Failed { want: StoredWantKind },
+    Reopened {},
 }
 
 #[derive(Serialize, Deserialize)]
@@ -389,8 +415,13 @@ enum StoredAction {
     Continue {},
     Rerun { from_start: bool },
     GoToStep { step: StepId },
-    FollowUp {},
-    Close {},
+    FollowUp {
+        workflow: WorkflowId,
+    },
+    Close {
+        resolution: StoredResolution,
+        cleanup: StoredCleanup,
+    },
 }
 
 // Closed sets of names, never to carry fields: plain strings.
@@ -401,6 +432,56 @@ enum StoredWantKind {
     Workdir,
     Run,
     Ask,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredResolution {
+    Done,
+    Dropped,
+}
+
+impl From<Resolution> for StoredResolution {
+    fn from(resolution: Resolution) -> Self {
+        match resolution {
+            Resolution::Done => Self::Done,
+            Resolution::Dropped => Self::Dropped,
+        }
+    }
+}
+
+impl From<StoredResolution> for Resolution {
+    fn from(resolution: StoredResolution) -> Self {
+        match resolution {
+            StoredResolution::Done => Self::Done,
+            StoredResolution::Dropped => Self::Dropped,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredCleanup {
+    Keep,
+    Delete,
+}
+
+impl From<Cleanup> for StoredCleanup {
+    fn from(cleanup: Cleanup) -> Self {
+        match cleanup {
+            Cleanup::Keep => Self::Keep,
+            Cleanup::Delete => Self::Delete,
+        }
+    }
+}
+
+impl From<StoredCleanup> for Cleanup {
+    fn from(cleanup: StoredCleanup) -> Self {
+        match cleanup {
+            StoredCleanup::Keep => Self::Keep,
+            StoredCleanup::Delete => Self::Delete,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -445,7 +526,16 @@ fn stored_action(action: &ActionTaken) -> StoredAction {
             from_start: *from_start,
         },
         ActionTaken::GoToStep { step } => StoredAction::GoToStep { step: step.clone() },
-        ActionTaken::FollowUp { .. } | ActionTaken::Close { .. } => todo!(),
+        ActionTaken::FollowUp { workflow } => StoredAction::FollowUp {
+            workflow: workflow.clone(),
+        },
+        ActionTaken::Close {
+            resolution,
+            cleanup,
+        } => StoredAction::Close {
+            resolution: (*resolution).into(),
+            cleanup: (*cleanup).into(),
+        },
     }
 }
 
@@ -454,7 +544,14 @@ fn action(action: StoredAction) -> ActionTaken {
         StoredAction::Continue {} => ActionTaken::Continue,
         StoredAction::Rerun { from_start } => ActionTaken::Rerun { from_start },
         StoredAction::GoToStep { step } => ActionTaken::GoToStep { step },
-        StoredAction::FollowUp {} | StoredAction::Close {} => todo!(),
+        StoredAction::FollowUp { workflow } => ActionTaken::FollowUp { workflow },
+        StoredAction::Close {
+            resolution,
+            cleanup,
+        } => ActionTaken::Close {
+            resolution: resolution.into(),
+            cleanup: cleanup.into(),
+        },
     }
 }
 
@@ -501,7 +598,7 @@ fn stored_why(why: &Why) -> StoredWhy {
             resets_at: *resets_at,
         },
         Why::NoReport => StoredWhy::NoReport {},
-        Why::Reopened => todo!(),
+        Why::Reopened => StoredWhy::Reopened {},
         Why::Failed(want) => StoredWhy::Failed {
             want: match want {
                 WantKind::Workdir => StoredWantKind::Workdir,
@@ -519,6 +616,7 @@ fn why(why: StoredWhy) -> Why {
         StoredWhy::Exited {} => Why::Exited,
         StoredWhy::Limit { resets_at } => Why::Limit { resets_at },
         StoredWhy::NoReport {} => Why::NoReport,
+        StoredWhy::Reopened {} => Why::Reopened,
         StoredWhy::Failed { want } => Why::Failed(match want {
             StoredWantKind::Workdir => WantKind::Workdir,
             StoredWantKind::Run => WantKind::Run,
@@ -553,7 +651,7 @@ impl From<&PatchEvent> for StoredEvent {
                 workflow,
                 workflow_fingerprint,
                 origin,
-                input: _,
+                input,
                 at,
             } => Self::SweepStarted {
                 sweep: sweep.as_non_zero(),
@@ -564,8 +662,11 @@ impl From<&PatchEvent> for StoredEvent {
                 workflow_fingerprint: workflow_fingerprint.clone(),
                 origin: match origin {
                     Origin::Brief => StoredOrigin::Brief {},
-                    Origin::Handoff { .. } => todo!(),
+                    Origin::Handoff { run } => StoredOrigin::Handoff {
+                        run: stored_key(run),
+                    },
                 },
+                input: input.clone(),
                 at: *at,
             },
             PatchEvent::WorkdirReady {
@@ -716,10 +817,27 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::SweepEnded { .. }
-            | PatchEvent::PatchClosed { .. }
-            | PatchEvent::PatchReopened { .. }
-            | PatchEvent::WorkdirRemoved { .. } => todo!(),
+            PatchEvent::SweepEnded { sweep, answer, at } => Self::SweepEnded {
+                sweep: sweep.as_non_zero(),
+                answer: *answer,
+                at: *at,
+            },
+            PatchEvent::PatchClosed {
+                resolution,
+                cleanup,
+                by,
+                at,
+            } => Self::PatchClosed {
+                resolution: (*resolution).into(),
+                cleanup: (*cleanup).into(),
+                by: (*by).into(),
+                at: *at,
+            },
+            PatchEvent::PatchReopened { by, at } => Self::PatchReopened {
+                by: (*by).into(),
+                at: *at,
+            },
+            PatchEvent::WorkdirRemoved { at } => Self::WorkdirRemoved { at: *at },
         }
     }
 }
@@ -751,6 +869,7 @@ impl StoredEvent {
                 workflow,
                 workflow_fingerprint,
                 origin,
+                input,
                 at,
             } => PatchEvent::SweepStarted {
                 sweep: SweepNumber::new(sweep),
@@ -761,8 +880,9 @@ impl StoredEvent {
                 workflow_fingerprint,
                 origin: match origin {
                     StoredOrigin::Brief {} => Origin::Brief,
+                    StoredOrigin::Handoff { run } => Origin::Handoff { run: run.0 },
                 },
-                input: None,
+                input,
                 at,
             },
             Self::WorkdirReady {
@@ -913,6 +1033,24 @@ impl StoredEvent {
                 via: self::via(via),
                 at,
             },
+            Self::SweepEnded { sweep, answer, at } => PatchEvent::SweepEnded {
+                sweep: SweepNumber::new(sweep),
+                answer,
+                at,
+            },
+            Self::PatchClosed {
+                resolution,
+                cleanup,
+                by,
+                at,
+            } => PatchEvent::PatchClosed {
+                resolution: resolution.into(),
+                cleanup: cleanup.into(),
+                by: by.into(),
+                at,
+            },
+            Self::PatchReopened { by, at } => PatchEvent::PatchReopened { by: by.into(), at },
+            Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },
         };
         Ok(event)
     }
