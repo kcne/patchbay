@@ -150,9 +150,20 @@ text_id!(
     { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64 }
 );
 
-/// `name` when it follows the Agent Skills naming rule.
+/// `name` when it follows the Agent Skills naming rule: at most 64 lowercase
+/// ASCII letters, digits and `-`, with no `-` at either end or twice in a row.
 fn agent_skills_name(name: String) -> Result<String, ParseError> {
-    todo!("{name}")
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    let valid = name.len() <= 64
+        && name.chars().all(allowed)
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--");
+    if valid {
+        Ok(name)
+    } else {
+        Err(ParseError::InvalidSkillName { name })
+    }
 }
 
 /// `id` when it is a slug: lowercase ASCII letters, digits, `-` and `_`.

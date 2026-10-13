@@ -109,7 +109,7 @@ pub struct AgentStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillName>,
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +169,7 @@ pub struct RouteStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillName>,
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
