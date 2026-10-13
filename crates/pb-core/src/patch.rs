@@ -256,7 +256,9 @@ pub enum PatchEvent {
         input: Option<String>,
         at: Timestamp,
     },
-    /// The sweep ended, by the answer to `answer` (Follow up or Close).
+    /// The sweep ended, by the answer to `answer` (Follow up or Close). A
+    /// sweep a Reopen resumed ends again, with another `SweepEnded` for the
+    /// same number.
     SweepEnded {
         sweep: SweepNumber,
         answer: AskId,

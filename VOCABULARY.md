@@ -182,7 +182,7 @@ A run that is finished for good, with its outcome and its handoff. A done run ne
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
-End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch can be reopened until its workdir is removed, which cancels a pending delete; it comes back at a `next` ask, why `reopened`.
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch can be reopened until its workdir is removed, which cancels a pending delete; it comes back at a `next` ask, why `reopened`, in the sweep it closed in. After 3 automatic reopens, only a person reopens it.
 Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir, `Cleanup{after}`), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
 **Restore point**
