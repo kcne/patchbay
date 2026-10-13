@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
-    EventReadError, HarnessId, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
-    RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, SweepNumber, TerminalId,
-    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
+    EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
+    PatchCommand, PatchEvent, PatchId, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId,
+    SweepNumber, TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -262,11 +262,47 @@ fn next_ask_events() -> Vec<PatchEvent> {
     ]
 }
 
+/// The handoff gate's events (#49): a report, a refused stop, a logged
+/// handoff and a run done with it.
+fn handoff_events() -> Vec<PatchEvent> {
+    let path = PathBuf::from("/worktrees/rate-limit/.patchbay/handoffs/02-impl-r2.md");
+    let handoff_sha = HandoffSha::new("5d41402abc4b2a76b9719d911017c592");
+    vec![
+        PatchEvent::OutcomeReported {
+            key: graph_key("impl", 2),
+            outcome: Outcome::Fail,
+            at: at(13),
+        },
+        PatchEvent::StopBlocked {
+            key: graph_key("impl", 2),
+            reason: "Write your handoff to $PATCHBAY_HANDOFF with sections: Known gaps".to_string(),
+            at: at(14),
+        },
+        PatchEvent::HandoffWritten {
+            key: graph_key("impl", 2),
+            path: path.clone(),
+            sha: handoff_sha.clone(),
+            at: at(15),
+        },
+        PatchEvent::RunDone {
+            key: graph_key("impl", 2),
+            outcome: Some(Outcome::Fail),
+            handoff: Some(HandoffRef {
+                path,
+                sha: handoff_sha,
+            }),
+            restore_point: Some(sha('e')),
+            at: at(15),
+        },
+    ]
+}
+
 /// One of each event, with and without its optional fields.
 fn every_event() -> Vec<PatchEvent> {
     let mut events = first_events();
     events.extend(run_events());
     events.extend(next_ask_events());
+    events.extend(handoff_events());
     events
 }
 
@@ -382,6 +418,9 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::RunExited { .. } => "RunExited",
         PatchEvent::RunContinued { .. } => "RunContinued",
         PatchEvent::Answered { .. } => "Answered",
+        PatchEvent::OutcomeReported { .. } => "OutcomeReported",
+        PatchEvent::StopBlocked { .. } => "StopBlocked",
+        PatchEvent::HandoffWritten { .. } => "HandoffWritten",
         other => panic!("no type name for {other:?}"),
     }
 }
@@ -448,6 +487,13 @@ fn run_events_snapshot() {
 #[test]
 fn next_ask_events_snapshot() {
     let log: Vec<Value> = next_ask_events().iter().map(PatchEvent::to_json).collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn handoff_events_snapshot() {
+    let log: Vec<Value> = handoff_events().iter().map(PatchEvent::to_json).collect();
 
     insta::assert_json_snapshot!(log);
 }

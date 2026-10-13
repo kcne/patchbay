@@ -193,6 +193,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:04Z",
+    "handoff": null,
     "key": "s1/impl#2",
     "outcome": "fail",
     "restore_point": "cccccccccccccccccccccccccccccccccccccccc",
@@ -201,6 +202,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:04Z",
+    "handoff": null,
     "key": "s1/impl#2",
     "outcome": null,
     "restore_point": null,

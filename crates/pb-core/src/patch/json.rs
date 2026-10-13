@@ -619,9 +619,22 @@ impl From<&PatchEvent> for StoredEvent {
                 restore_point: stored_sha(restore_point),
                 at: *at,
             },
-            PatchEvent::OutcomeReported { .. }
-            | PatchEvent::StopBlocked { .. }
-            | PatchEvent::HandoffWritten { .. } => todo!(),
+            PatchEvent::OutcomeReported { key, outcome, at } => Self::OutcomeReported {
+                key: stored_key(key),
+                outcome: outcome.clone(),
+                at: *at,
+            },
+            PatchEvent::StopBlocked { key, reason, at } => Self::StopBlocked {
+                key: stored_key(key),
+                reason: reason.clone(),
+                at: *at,
+            },
+            PatchEvent::HandoffWritten { key, path, sha, at } => Self::HandoffWritten {
+                key: stored_key(key),
+                path: path.clone(),
+                sha: sha.as_str().to_string(),
+                at: *at,
+            },
             PatchEvent::EdgeTaken {
                 from,
                 edge,
@@ -833,11 +846,22 @@ impl StoredEvent {
                 restore_point: commit_sha(restore_point),
                 at,
             },
-            Self::OutcomeReported { .. }
-            | Self::StopBlocked { .. }
-            | Self::HandoffWritten { .. } => {
-                todo!()
-            }
+            Self::OutcomeReported { key, outcome, at } => PatchEvent::OutcomeReported {
+                key: key.0,
+                outcome,
+                at,
+            },
+            Self::StopBlocked { key, reason, at } => PatchEvent::StopBlocked {
+                key: key.0,
+                reason,
+                at,
+            },
+            Self::HandoffWritten { key, path, sha, at } => PatchEvent::HandoffWritten {
+                key: key.0,
+                path,
+                sha: HandoffSha::new(sha),
+                at,
+            },
             Self::EdgeTaken {
                 from,
                 edge,
