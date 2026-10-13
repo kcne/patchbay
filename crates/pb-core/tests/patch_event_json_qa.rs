@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, Driver, EdgeId,
+    ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, Driver, EdgeId,
     EventReadError, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchState,
     PatchWant, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, StepKind, SweepNumber,
     TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
@@ -93,6 +93,7 @@ fn sweep_started(text: &str) -> PatchEvent {
         workflow_fingerprint: workflow.workflow().fingerprint(),
         workflow: Box::new(workflow),
         origin: Origin::Brief,
+        input: None,
         at: at(0),
     }
 }
@@ -109,7 +110,7 @@ fn ask_opened(why: Option<Why>) -> PatchEvent {
     }
 }
 
-fn answered(action: Option<Action>) -> PatchEvent {
+fn answered(action: Option<ActionTaken>) -> PatchEvent {
     PatchEvent::Answered {
         ask: ask(1),
         choice: Some("yes".to_string()),
@@ -168,7 +169,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             at: at(1),
         },
         ask_opened(Some(Why::Cap)),
-        answered(Some(Action::Rerun { from_start: true })),
+        answered(Some(ActionTaken::Rerun { from_start: true })),
     ]
 }
 
@@ -373,6 +374,7 @@ fn sweep_started_round_trips_every_fixture_workflow() {
             workflow_fingerprint: valid.workflow().fingerprint(),
             workflow: Box::new(valid),
             origin: Origin::Brief,
+            input: None,
             at: at(0),
         };
 

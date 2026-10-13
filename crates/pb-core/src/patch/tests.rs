@@ -283,6 +283,7 @@ fn opened(text: &str) -> Vec<PatchEvent> {
             workflow_fingerprint: workflow.workflow().fingerprint(),
             workflow: Box::new(workflow),
             origin: Origin::Brief,
+            input: None,
             at: at(0),
         },
     ]
@@ -922,10 +923,22 @@ proptest! {
                 }
             }
             let wants = Patch::wants(&state);
-            prop_assert!(!wants.is_empty(), "no wants after {:?}", events);
+            let closed = state.status() == Some(PatchStatus::Closed);
+            prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
 
             let id = u128::try_from(i).unwrap() + 100;
             let ask = AskId::from_uuid(Uuid::from_u128(id));
+            // A closed patch waits for Reopen, or for its workdir's removal.
+            if closed {
+                command = match wants.first() {
+                    Some(PatchWant::Cleanup { .. }) if pick % 2 == 0 => {
+                        PatchCommand::WorkdirRemoved { now: at(8) }
+                    }
+                    _ if state.workdir_removed => break,
+                    _ => PatchCommand::Reopen { by: By::Person, ask, now: at(7) },
+                };
+                continue;
+            }
             let run = wants.iter().find_map(|want| match want {
                 PatchWant::Run { key, .. } => Some(key.clone()),
                 _ => None,
@@ -1006,11 +1019,26 @@ proptest! {
                         via: Via::App,
                         now: at(6),
                     };
+                    let start = &workflow.workflow().start;
+                    let start_is_shell = workflow.workflow().step(start).unwrap().kind() == StepKind::Shell;
                     let continued = answer(Action::Continue);
-                    if Patch::decide(&state, &continued).is_ok() {
-                        continued
-                    } else {
-                        answer(Action::Rerun { from_start: false })
+                    match pick % 6 {
+                        // Another sweep of the same workflow; a shell start step takes no text.
+                        4 => PatchCommand::Answer {
+                            ask: open.ask,
+                            choice: None,
+                            text: (!start_is_shell).then(|| "Next".to_string()),
+                            action: Some(Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                            by: By::Person,
+                            via: Via::App,
+                            now: at(6),
+                        },
+                        5 => answer(Action::Close {
+                            resolution: Resolution::Done,
+                            cleanup: if pick % 4 == 1 { Cleanup::Delete } else { Cleanup::Keep },
+                        }),
+                        _ if Patch::decide(&state, &continued).is_ok() => continued,
+                        _ => answer(Action::Rerun { from_start: false }),
                     }
                 }
             };
@@ -1498,7 +1526,7 @@ fn answered_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchEvent
         ask: ask_id(),
         choice: None,
         text: text.map(str::to_string),
-        action,
+        action: action.as_ref().map(ActionTaken::from),
         by,
         via: Via::App,
         at: at(6),
@@ -1805,8 +1833,8 @@ proptest! {
                         3 => Some(Action::Rerun { from_start: true }),
                         4 => Some(Action::GoToStep { step: step("impl") }),
                         5 => Some(Action::GoToStep { step: step("review") }),
-                        6 => Some(Action::FollowUp),
-                        _ => Some(Action::Close),
+                        6 => Some(Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                        _ => Some(Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep }),
                     };
                     PatchCommand::Answer {
                         ask: open.ask,
@@ -1936,27 +1964,6 @@ fn go_to_step_text_is_the_new_runs_note() {
         answer_spawned("impl", 1, 2, Some("The API changed"), None),
     ])
     .then_wants([resume_want("impl", 1, None, Some("The API changed"))]);
-}
-
-#[test]
-fn follow_up_and_close_are_rejected_until_163() {
-    for action in [Action::FollowUp, Action::Close] {
-        given::<Patch>(plan_failed())
-            .when(answer(Some("Next"), Some(action.clone())))
-            .then_err(PatchError::ActionNotSupported(action));
-    }
-}
-
-#[test]
-fn follow_up_and_close_name_themselves_in_their_error() {
-    assert_eq!(
-        PatchError::ActionNotSupported(Action::FollowUp).to_string(),
-        "Follow up isn't supported yet"
-    );
-    assert_eq!(
-        PatchError::ActionNotSupported(Action::Close).to_string(),
-        "Close isn't supported yet"
-    );
 }
 
 #[test]
@@ -2701,4 +2708,584 @@ fn replay_of_the_handoff_gate_equals_live_state() {
     assert_eq!(replayed, live);
     assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
     assert_eq!(Patch::wants(&live), [run_want("small", 1)]);
+}
+
+// Follow up, Close and Reopen (#163).
+
+fn workflow_named(id: &str, text: &str) -> ValidWorkflow {
+    let id = WorkflowId::new(id).unwrap();
+    Workflow::from_toml(id, text).unwrap().validate().unwrap()
+}
+
+fn sweep(n: u32) -> SweepNumber {
+    SweepNumber::new(std::num::NonZeroU32::new(n).unwrap())
+}
+
+/// Run `id#n` in sweep `s`.
+fn key_in(s: u32, id: &str, n: u32) -> RunKey {
+    RunKey::graph(sweep(s), step(id), run(n))
+}
+
+/// Follow up into `text` read as workflow `id`.
+fn follow_up(id: &str, text: &str) -> Option<Action> {
+    Some(Action::FollowUp {
+        workflow: Box::new(workflow_named(id, text)),
+    })
+}
+
+fn close(resolution: Resolution, cleanup: Cleanup) -> Option<Action> {
+    Some(Action::Close {
+        resolution,
+        cleanup,
+    })
+}
+
+fn sweep_ended(n: u32) -> PatchEvent {
+    PatchEvent::SweepEnded {
+        sweep: sweep(n),
+        answer: ask_id(),
+        at: at(6),
+    }
+}
+
+/// Sweep `n` of `text` read as workflow `id`, started by the answer at second 6.
+fn sweep_started(n: u32, id: &str, text: &str, origin: Origin, input: Option<&str>) -> PatchEvent {
+    let workflow = workflow_named(id, text);
+    PatchEvent::SweepStarted {
+        sweep: sweep(n),
+        driver: Driver::Graph,
+        workflow_fingerprint: workflow.workflow().fingerprint(),
+        workflow: Box::new(workflow),
+        origin,
+        input: input.map(str::to_string),
+        at: at(6),
+    }
+}
+
+/// The first run of sweep `s`'s start step `id`, spawned by the answer.
+fn sweep_spawned(s: u32, id: &str, seq: u32) -> PatchEvent {
+    PatchEvent::RunSpawned {
+        key: key_in(s, id, 1),
+        parent: None,
+        by: SpawnedBy::Answer { ask: ask_id() },
+        seq,
+        note: None,
+        session: None,
+        at: at(6),
+    }
+}
+
+fn closed(resolution: Resolution, cleanup: Cleanup) -> PatchEvent {
+    PatchEvent::PatchClosed {
+        resolution,
+        cleanup,
+        by: By::Person,
+        at: at(6),
+    }
+}
+
+fn reopen() -> PatchCommand {
+    PatchCommand::Reopen {
+        by: By::Person,
+        ask: ask_id(),
+        now: at(7),
+    }
+}
+
+fn reopened() -> PatchEvent {
+    PatchEvent::PatchReopened {
+        by: By::Person,
+        at: at(7),
+    }
+}
+
+/// The `next` ask Reopen opens about `run`.
+fn reopen_ask(run: Option<RunKey>) -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Next,
+        run,
+        why: Some(Why::Reopened),
+        text: "the patch was reopened".to_string(),
+        choices: vec![],
+        at: at(7),
+    }
+}
+
+fn workdir_removed() -> PatchCommand {
+    PatchCommand::WorkdirRemoved { now: at(8) }
+}
+
+fn removed() -> PatchEvent {
+    PatchEvent::WorkdirRemoved { at: at(8) }
+}
+
+/// Seven days after second `second`.
+fn week_after(second: i64) -> Timestamp {
+    at(second + 7 * 24 * 3600)
+}
+
+/// `history`, then a person's Close of the open `next` ask with `cleanup`.
+fn closed_with(mut history: Vec<PatchEvent>, cleanup: Cleanup) -> Vec<PatchEvent> {
+    history.extend([
+        answered(None, close(Resolution::Done, cleanup)),
+        sweep_ended(1),
+        closed(Resolution::Done, cleanup),
+    ]);
+    history
+}
+
+/// Run `id#n` done with `success` and a valid handoff, at second 3.
+fn done_with_handoff(id: &str, n: u32) -> PatchEvent {
+    PatchEvent::RunDone {
+        key: key(id, n),
+        outcome: Some(Outcome::Success),
+        handoff: Some(handoff_ref(id, n)),
+        restore_point: Some(restore_point()),
+        at: at(3),
+    }
+}
+
+/// `impl_capped`, with plan#1 and impl#2 done with valid handoffs.
+fn capped_with_handoffs() -> Vec<PatchEvent> {
+    impl_capped()
+        .into_iter()
+        .map(|event| {
+            if event == done("plan", 1, Outcome::Success) {
+                done_with_handoff("plan", 1)
+            } else if event == done("impl", 2, Outcome::Success) {
+                done_with_handoff("impl", 2)
+            } else {
+                event
+            }
+        })
+        .collect()
+}
+
+/// `history` after `count` more sweeps of AGENT, each a Follow up by a
+/// person into workflow `ids[i]`, whose impl#1 ended with `success`.
+fn followed_up_into(mut history: Vec<PatchEvent>, ids: &[&str]) -> Vec<PatchEvent> {
+    for id in ids {
+        let state = fold(&history);
+        let answer = answer(None, follow_up(id, AGENT));
+        let events = Patch::decide(&state, &answer).unwrap();
+        history.extend(events);
+        let state = fold(&history);
+        let PatchEvent::RunSpawned { key, .. } = history.last().unwrap().clone() else {
+            panic!("the Follow up spawned no run");
+        };
+        let s = state.sweep.as_ref().unwrap().number;
+        history.extend([
+            PatchEvent::TerminalStarted {
+                key: key.clone(),
+                terminal: terminal_id(),
+                restore_point: None,
+                at: at(2),
+            },
+            PatchEvent::RunDone {
+                key: key.clone(),
+                outcome: Some(Outcome::Success),
+                handoff: None,
+                restore_point: None,
+                at: at(3),
+            },
+            PatchEvent::AskOpened {
+                ask: ask_id(),
+                kind: AskKind::Next,
+                run: Some(RunKey::graph(s, step("impl"), run(1))),
+                why: Some(Why::Ended(Outcome::Success)),
+                text: "ended".to_string(),
+                choices: vec![],
+                at: at(3),
+            },
+        ]);
+    }
+    history
+}
+
+#[test]
+fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
+    let when = given::<Patch>(capped_with_handoffs()).when(answer(Some("t"), follow_up("agent", AGENT)));
+
+    // impl had both its runs in s1; in s2 it gets #1 again.
+    when.then([
+        answered(Some("t"), follow_up("agent", AGENT)),
+        sweep_ended(1),
+        sweep_started(
+            2,
+            "agent",
+            AGENT,
+            Origin::Handoff {
+                run: key("impl", 2),
+            },
+            Some("t"),
+        ),
+        sweep_spawned(2, "impl", 6),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key_in(2, "impl", 1),
+        resume: None,
+        message: Some("t".to_string()),
+    }]);
+}
+
+#[test]
+fn follow_up_records_the_workflows_id_in_its_answer() {
+    let events = Patch::decide(&fold(&plan_failed()), &answer(None, follow_up("ship", AGENT))).unwrap();
+
+    let PatchEvent::Answered { action, .. } = &events[0] else {
+        panic!("expected Answered first, got {events:?}");
+    };
+    assert_eq!(
+        *action,
+        Some(ActionTaken::FollowUp {
+            workflow: WorkflowId::new("ship").unwrap()
+        })
+    );
+}
+
+#[test]
+fn close_delete_wants_cleanup_after_seven_days() {
+    let when = given::<Patch>(plan_failed()).when(answer(None, close(Resolution::Done, Cleanup::Delete)));
+
+    when.then([
+        answered(None, close(Resolution::Done, Cleanup::Delete)),
+        sweep_ended(1),
+        closed(Resolution::Done, Cleanup::Delete),
+    ])
+    .then_wants([PatchWant::Cleanup {
+        after: week_after(6),
+    }]);
+    let state = fold(&closed_with(plan_failed(), Cleanup::Delete));
+    assert_eq!(state.status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+fn reopen_after_close_keep() {
+    let closed = closed_with(impl_ended(), Cleanup::Keep);
+    let mut reopened_history = closed.clone();
+    reopened_history.extend([reopened(), reopen_ask(Some(key("impl", 1)))]);
+
+    given::<Patch>(closed)
+        .when(reopen())
+        .then([reopened(), reopen_ask(Some(key("impl", 1)))])
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(
+        fold(&reopened_history).status(),
+        Some(PatchStatus::NeedsYou)
+    );
+    given::<Patch>(reopened_history)
+        .when(answer(Some("More"), Some(Action::Continue)))
+        .then([
+            answered(Some("More"), Some(Action::Continue)),
+            answer_spawned("impl", 2, 2, None, Some(session(1))),
+        ])
+        .then_wants([PatchWant::Run {
+            key: key("impl", 2),
+            resume: Some(Resume::Fork(session(1))),
+            message: Some("More".to_string()),
+        }]);
+}
+
+#[test]
+fn follow_up_starts_from_the_brief_when_no_handoff_exists() {
+    let when = given::<Patch>(plan_failed()).when(answer(None, follow_up("ship", AGENT)));
+
+    when.then([
+        answered(None, follow_up("ship", AGENT)),
+        sweep_ended(1),
+        sweep_started(2, "ship", AGENT, Origin::Brief, None),
+        sweep_spawned(2, "impl", 2),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key_in(2, "impl", 1),
+        resume: None,
+        message: None,
+    }]);
+}
+
+#[test]
+fn follow_up_leaves_an_exited_run_done() {
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(answer(None, follow_up("ship", AGENT)))
+        .then([
+            answered(None, follow_up("ship", AGENT)),
+            left_done("impl", 1),
+            sweep_ended(1),
+            sweep_started(2, "ship", AGENT, Origin::Brief, None),
+            sweep_spawned(2, "impl", 2),
+        ]);
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(answer(None, close(Resolution::Dropped, Cleanup::Keep)))
+        .then([
+            answered(None, close(Resolution::Dropped, Cleanup::Keep)),
+            left_done("impl", 1),
+            sweep_ended(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ])
+        .then_wants([]);
+}
+
+#[test]
+fn follow_up_into_a_shell_start_step_with_text_is_rejected() {
+    let when = given::<Patch>(plan_failed()).when(answer(Some("Faster"), follow_up("checks", SHELL)));
+
+    when.then_err(PatchError::TextOnShellStep(key_in(2, "tc", 1)));
+}
+
+#[test]
+fn follow_up_into_a_workflow_with_a_fanout_step_is_unsupported() {
+    let when = given::<Patch>(plan_failed()).when(answer(None, follow_up("fanout", FANOUT)));
+
+    when.then_err(PatchError::UnsupportedStep(StepKind::Fanout));
+}
+
+#[test]
+fn automatic_follow_up_refused_past_max_sweeps() {
+    // Sweep 1 ran `test`, whose max_sweeps is 1 by default.
+    let by_patchbay = |history: Vec<PatchEvent>, text: &str| {
+        given::<Patch>(history).when(answer_by(None, follow_up("test", text), By::Patchbay))
+    };
+    let twice = format!("max_sweeps = 2\n{AGENT}");
+
+    by_patchbay(plan_failed(), AGENT)
+        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+    given::<Patch>(plan_failed())
+        .when(answer(None, follow_up("test", AGENT)))
+        .then([
+            answered(None, follow_up("test", AGENT)),
+            sweep_ended(1),
+            sweep_started(2, "test", AGENT, Origin::Brief, None),
+            sweep_spawned(2, "impl", 2),
+        ]);
+    let accepted = Patch::decide(
+        &fold(&plan_failed()),
+        &answer_by(None, follow_up("test", &twice), By::Patchbay),
+    )
+    .unwrap();
+    let PatchEvent::SweepStarted { sweep: started, .. } = &accepted[2] else {
+        panic!("expected SweepStarted third, got {accepted:?}");
+    };
+    assert_eq!(*started, sweep(2));
+    let second = followed_up_into(plan_failed(), &["test"]);
+    by_patchbay(second, &twice)
+        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+}
+
+#[test]
+fn automatic_follow_up_refused_past_ten_sweeps() {
+    let ids = ["w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10"];
+    let ten = followed_up_into(plan_failed(), &ids);
+    assert_eq!(fold(&ten).sweep.as_ref().unwrap().number, sweep(10));
+
+    given::<Patch>(ten.clone())
+        .when(answer_by(None, follow_up("w11", AGENT), By::Patchbay))
+        .then_err(PatchError::PatchSweepCapNeedsPerson);
+    let events = Patch::decide(&fold(&ten), &answer(None, follow_up("w11", AGENT))).unwrap();
+    assert!(
+        events.contains(&PatchEvent::SweepEnded {
+            sweep: sweep(10),
+            answer: ask_id(),
+            at: at(6),
+        }),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn sweep_counts_survive_reopen() {
+    // `test` ran in s1; Close, Reopen, then Patchbay follows up into it.
+    let mut history = closed_with(plan_failed(), Cleanup::Keep);
+    history.extend([reopened(), reopen_ask(Some(key("plan", 1)))]);
+
+    given::<Patch>(history)
+        .when(answer_by(None, follow_up("test", AGENT), By::Patchbay))
+        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+}
+
+#[test]
+fn reopen_within_delete_window_cancels_cleanup() {
+    let mut history = closed_with(plan_failed(), Cleanup::Delete);
+
+    given::<Patch>(history.clone())
+        .when(reopen())
+        .then([reopened(), reopen_ask(Some(key("plan", 1)))])
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+    history.extend([reopened(), reopen_ask(Some(key("plan", 1)))]);
+    given::<Patch>(history)
+        .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
+        .then([
+            answered(None, close(Resolution::Done, Cleanup::Keep)),
+            sweep_ended(1),
+            closed(Resolution::Done, Cleanup::Keep),
+        ])
+        .then_wants([]);
+}
+
+#[test]
+fn reopen_after_workdir_removed_is_rejected() {
+    let mut history = closed_with(plan_failed(), Cleanup::Delete);
+
+    given::<Patch>(history.clone())
+        .when(workdir_removed())
+        .then([removed()])
+        .then_wants([]);
+    history.push(removed());
+    given::<Patch>(history.clone())
+        .when(reopen())
+        .then_err(PatchError::WorkdirRemoved);
+    given::<Patch>(history)
+        .when(workdir_removed())
+        .then_err(PatchError::WorkdirRemoved);
+}
+
+#[test]
+fn workdir_removed_on_an_open_patch_is_rejected() {
+    given::<Patch>(plan_failed())
+        .when(workdir_removed())
+        .then_err(PatchError::PatchNotClosed);
+    given::<Patch>(closed_with(plan_failed(), Cleanup::Keep))
+        .when(workdir_removed())
+        .then_err(PatchError::WorkdirKept);
+    given::<Patch>([])
+        .when(workdir_removed())
+        .then_err(PatchError::NotOpened);
+}
+
+#[test]
+fn reopen_on_an_open_patch_is_rejected() {
+    given::<Patch>(plan_failed())
+        .when(reopen())
+        .then_err(PatchError::PatchNotClosed);
+    given::<Patch>([]).when(reopen()).then_err(PatchError::NotOpened);
+}
+
+#[test]
+fn reopen_at_an_ask_about_no_run_opens_one_about_no_run() {
+    // The workdir couldn't be made, so no run was ever spawned.
+    let mut history = opened(AGENT);
+    history.push(PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Next,
+        run: None,
+        why: Some(Why::Failed(WantKind::Workdir)),
+        text: "the workdir couldn't be made".to_string(),
+        choices: vec![],
+        at: at(1),
+    });
+    let history = closed_with(history, Cleanup::Keep);
+
+    given::<Patch>(history)
+        .when(reopen())
+        .then([reopened(), reopen_ask(None)]);
+}
+
+#[test]
+fn closed_patch_rejects_commands() {
+    // impl#1 exited in terminal 3 and was left done by the Close.
+    let history = closed_with(impl_exited(Some(session(1))), Cleanup::Keep);
+    let rejected = [
+        answer(Some("Go on"), Some(Action::Continue)),
+        report("impl", 1, Outcome::Success),
+        turn_ended("impl", 1, check("impl", 1, FILLED), true),
+        terminal_started("impl", 1, other_terminal_id()),
+        session_started("impl", 1, session(2)),
+        interrupt("impl", 1, By::Person),
+        exited_without_outcome("impl", 1, other_terminal_id()),
+        workdir_ready(),
+    ];
+
+    for command in rejected {
+        given::<Patch>(history.clone())
+            .when(command)
+            .then_err(PatchError::PatchClosed);
+    }
+    given::<Patch>(history.clone()).when(open(AGENT)).then_err(PatchError::AlreadyOpened);
+    // A late exit from the terminal impl#1 had before changes nothing.
+    given::<Patch>(history)
+        .when(exited_without_outcome("impl", 1, terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn close_by_patchbay_is_allowed() {
+    let when = given::<Patch>(plan_failed())
+        .when(answer_by(None, close(Resolution::Dropped, Cleanup::Delete), By::Patchbay));
+
+    when.then([
+        answered_by(None, close(Resolution::Dropped, Cleanup::Delete), By::Patchbay),
+        sweep_ended(1),
+        PatchEvent::PatchClosed {
+            resolution: Resolution::Dropped,
+            cleanup: Cleanup::Delete,
+            by: By::Patchbay,
+            at: at(6),
+        },
+    ])
+    .then_wants([PatchWant::Cleanup {
+        after: week_after(6),
+    }]);
+}
+
+#[test]
+fn close_and_follow_up_fit_only_a_next_ask() {
+    let mut question = start_live(AGENT, "impl");
+    question.push(PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Question,
+        run: Some(key("impl", 1)),
+        why: None,
+        text: "Which database?".to_string(),
+        choices: vec![],
+        at: at(2),
+    });
+
+    for action in [follow_up("ship", AGENT), close(Resolution::Done, Cleanup::Keep)] {
+        given::<Patch>(question.clone())
+            .when(answer(Some("SQLite"), action))
+            .then_err(PatchError::AnswerDoesntFit(ask_id()));
+    }
+}
+
+#[test]
+fn replay_of_follow_up_close_and_reopen_equals_live_state() {
+    let mut log = capped_with_handoffs();
+    let mut live = fold(&log);
+    let commands = [
+        answer(Some("t"), follow_up("agent", AGENT)),
+        terminal_started_in(2, "impl"),
+        PatchCommand::TerminalExited {
+            key: key_in(2, "impl", 1),
+            terminal: terminal_id(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            ask: ask_id(),
+            now: at(3),
+        },
+        answer(None, close(Resolution::Done, Cleanup::Delete)),
+        reopen(),
+        answer(None, close(Resolution::Dropped, Cleanup::Delete)),
+        workdir_removed(),
+    ];
+    for command in commands {
+        let events = Patch::decide(&live, &command).unwrap();
+        live = events.iter().fold(live, Patch::evolve);
+        log.extend(events);
+    }
+
+    let replayed = fold(&log);
+
+    assert_eq!(replayed, live);
+    assert_eq!(replayed.status(), Some(PatchStatus::Closed));
+    assert_eq!(Patch::wants(&replayed), []);
+}
+
+fn terminal_started_in(s: u32, id: &str) -> PatchCommand {
+    PatchCommand::TerminalStarted {
+        key: key_in(s, id, 1),
+        terminal: terminal_id(),
+        restore_point: None,
+        now: at(2),
+    }
 }

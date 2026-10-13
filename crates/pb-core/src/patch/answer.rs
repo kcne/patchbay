@@ -5,7 +5,7 @@
 use jiff::Timestamp;
 
 use super::{By, Fresh, PatchError, PatchEvent, PatchState, Run, RunState, SpawnedBy};
-use crate::{AskId, AskKind, CommitSha, RunKey, StepId};
+use crate::{AskId, AskKind, CommitSha, RunKey, StepId, ValidWorkflow, WorkflowId};
 
 /// What a `next` ask's answer does (D38). Every one is legal on every `next` ask.
 #[non_exhaustive]
@@ -18,21 +18,75 @@ pub enum Action {
     Rerun { from_start: bool },
     /// The next run of `step`, picked by hand, the text as its note.
     GoToStep { step: StepId },
-    /// Another workflow in a new sweep (#163).
-    FollowUp,
-    /// The patch ends (#163).
-    Close,
+    /// `workflow` in a new sweep, from the patch's newest handoff, the text
+    /// as its first run's first message.
+    FollowUp { workflow: Box<ValidWorkflow> },
+    /// The patch ends.
+    Close {
+        resolution: Resolution,
+        cleanup: Cleanup,
+    },
 }
 
-impl Action {
-    /// The action's name, as VOCABULARY spells it.
-    pub(super) fn name(&self) -> &'static str {
-        match self {
-            Self::Continue => "Continue",
-            Self::Rerun { .. } => "Rerun",
-            Self::GoToStep { .. } => "Go to step",
-            Self::FollowUp => "Follow up",
-            Self::Close => "Close",
+/// What `Answered` records of a `next` ask's action: a Follow up by its
+/// workflow's id, since `SweepStarted` pins the workflow in full.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionTaken {
+    Continue,
+    Rerun {
+        from_start: bool,
+    },
+    GoToStep {
+        step: StepId,
+    },
+    FollowUp {
+        workflow: WorkflowId,
+    },
+    Close {
+        resolution: Resolution,
+        cleanup: Cleanup,
+    },
+}
+
+/// How a closed patch ended (D39).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// Its work is done.
+    Done,
+    /// Its work was given up.
+    Dropped,
+}
+
+/// What happens to a closed patch's workdir (D39).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    /// It stays, and the patch can be reopened.
+    Keep,
+    /// It is torn down and removed 7 days after the close.
+    Delete,
+}
+
+impl From<&Action> for ActionTaken {
+    fn from(action: &Action) -> Self {
+        match action {
+            Action::Continue => Self::Continue,
+            Action::Rerun { from_start } => Self::Rerun {
+                from_start: *from_start,
+            },
+            Action::GoToStep { step } => Self::GoToStep { step: step.clone() },
+            Action::FollowUp { workflow } => Self::FollowUp {
+                workflow: workflow.workflow().id.clone(),
+            },
+            Action::Close {
+                resolution,
+                cleanup,
+            } => Self::Close {
+                resolution: *resolution,
+                cleanup: *cleanup,
+            },
         }
     }
 }
@@ -122,9 +176,7 @@ impl PatchState {
                 }
                 then.push(self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?);
             }
-            Action::FollowUp | Action::Close => {
-                return Err(PatchError::ActionNotSupported(action));
-            }
+            Action::FollowUp { .. } | Action::Close { .. } => todo!(),
         }
         let mut events = vec![answered(ask, reply, now)];
         events.extend(then);
@@ -214,14 +266,19 @@ impl PatchState {
 
     /// Folds `Answered`: the ask closes, and what the action spawns next
     /// takes the text and, for a Rerun from start, the restore point.
-    pub(super) fn answered(&mut self, ask: AskId, text: &Option<String>, action: &Option<Action>) {
+    pub(super) fn answered(
+        &mut self,
+        ask: AskId,
+        text: &Option<String>,
+        action: &Option<ActionTaken>,
+    ) {
         let run = self
             .asks
             .iter()
             .find(|open| open.ask == ask)
             .and_then(|open| open.run.clone());
         let restore_to = match (action, run) {
-            (Some(Action::Rerun { from_start: true }), Some(key)) => self
+            (Some(ActionTaken::Rerun { from_start: true }), Some(key)) => self
                 .runs
                 .get(&key)
                 .and_then(|run| self.restore_point(&run.step).ok()),
@@ -250,7 +307,7 @@ fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
         ask,
         choice: reply.choice,
         text: reply.text,
-        action: reply.action,
+        action: reply.action.as_ref().map(ActionTaken::from),
         by: reply.by,
         via: reply.via,
         at: now,

@@ -3,6 +3,7 @@
 name = "Every field"
 start = "plan"
 max_runs = 5
+max_sweeps = 4
 
 [[step]]
 id = "plan"

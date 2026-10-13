@@ -13,8 +13,11 @@ use thiserror::Error;
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
     ParseError, PatchId, PatchStatus, RunKey, RunNumber, SessionId, Step, StepId, StepKind,
-    SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint,
+    SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
 };
+
+/// How many sweeps a patch has before only a person starts another (D43).
+const MAX_SWEEPS_PER_PATCH: u32 = 10;
 
 mod answer;
 mod gate;
@@ -23,7 +26,7 @@ mod json;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{Action, Via};
+pub use answer::{Action, ActionTaken, Cleanup, Resolution, Via};
 pub use handoff::{HandoffCheck, HandoffRef, handoff_path};
 pub use json::EventReadError;
 
@@ -49,6 +52,17 @@ pub struct PatchState {
     seq: u32,
     /// What the latest answer hands the run it spawns.
     answering: Option<Answering>,
+    /// Set while the patch is closed.
+    closed: Option<Closed>,
+    /// True once the daemon removed a deleted patch's workdir.
+    workdir_removed: bool,
+}
+
+/// How a closed patch was closed: what happens to its workdir, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Closed {
+    cleanup: Cleanup,
+    at: Timestamp,
 }
 
 /// The sweep under way: its pinned workflow and the runs each step has had.
@@ -188,6 +202,11 @@ pub enum PatchCommand {
         cwd: PathBuf,
         now: Timestamp,
     },
+    /// `by` reopens a closed patch whose workdir still exists; `ask` is the
+    /// `next` ask it opens.
+    Reopen { by: By, ask: AskId, now: Timestamp },
+    /// The daemon removed a deleted patch's workdir.
+    WorkdirRemoved { now: Timestamp },
 }
 
 /// What happened to a patch; the log of these is the patch (D8). Never an
@@ -212,8 +231,27 @@ pub enum PatchEvent {
         workflow: Box<ValidWorkflow>,
         workflow_fingerprint: WorkflowFingerprint,
         origin: Origin,
+        /// A Follow up's text, which its first run takes as its first message.
+        input: Option<String>,
         at: Timestamp,
     },
+    /// The sweep ended, by the answer to `answer` (Follow up or Close).
+    SweepEnded {
+        sweep: SweepNumber,
+        answer: AskId,
+        at: Timestamp,
+    },
+    /// `by` closed the patch.
+    PatchClosed {
+        resolution: Resolution,
+        cleanup: Cleanup,
+        by: By,
+        at: Timestamp,
+    },
+    /// `by` reopened the closed patch; a pending cleanup is off.
+    PatchReopened { by: By, at: Timestamp },
+    /// The daemon removed the deleted patch's workdir; it can't be reopened.
+    WorkdirRemoved { at: Timestamp },
     /// The patch's workdir exists at `path`.
     WorkdirReady {
         path: PathBuf,
@@ -319,7 +357,7 @@ pub enum PatchEvent {
         ask: AskId,
         choice: Option<String>,
         text: Option<String>,
-        action: Option<Action>,
+        action: Option<ActionTaken>,
         by: By,
         via: Via,
         at: Timestamp,
@@ -345,6 +383,8 @@ pub enum PatchWant {
     Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
+    /// The closed patch's workdir is torn down and removed, from `after` on.
+    Cleanup { after: Timestamp },
 }
 
 /// How a run's next terminal continues it.
@@ -382,12 +422,14 @@ pub enum Driver {
     Graph,
 }
 
-/// What a sweep starts from. A Follow up's handoff comes with #163.
+/// What a sweep starts from.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// The patch's brief.
     Brief,
+    /// The patch's newest valid handoff, on run `run`'s `RunDone`.
+    Handoff { run: RunKey },
 }
 
 /// Who spawned a run.
@@ -417,6 +459,8 @@ pub enum Why {
     /// The daemon couldn't make a want of this kind true. Named by its kind,
     /// never by the error's text.
     Failed(WantKind),
+    /// Someone reopened the closed patch.
+    Reopened,
 }
 
 /// The kind of a [`PatchWant`], without its data.
@@ -497,9 +541,25 @@ pub enum PatchError {
     /// The step's latest run started with no restore point to go back to.
     #[error("run `{0}` started with no restore point")]
     NoRestorePoint(RunKey),
-    /// Follow up and Close come with #163.
-    #[error("{} isn't supported yet", .0.name())]
-    ActionNotSupported(Action),
+    /// Only a person starts one more sweep of the workflow than its
+    /// `max_sweeps` allows (D22, D43).
+    #[error("only a person starts another sweep of `{0}` past its max_sweeps")]
+    SweepCapNeedsPerson(WorkflowId),
+    /// Only a person starts a sweep past the patch's 10.
+    #[error("only a person starts a sweep past the patch's {MAX_SWEEPS_PER_PATCH}")]
+    PatchSweepCapNeedsPerson,
+    /// The patch is closed: only Reopen and WorkdirRemoved act on it.
+    #[error("the patch is closed")]
+    PatchClosed,
+    /// Only a closed patch is reopened or has its workdir removed.
+    #[error("the patch isn't closed")]
+    PatchNotClosed,
+    /// The closed patch keeps its workdir, so the daemon removes none.
+    #[error("the closed patch keeps its workdir")]
+    WorkdirKept,
+    /// The patch's workdir was removed, so it can't be reopened.
+    #[error("the patch's workdir was removed")]
+    WorkdirRemoved,
     /// The run's step has no edge or kind that ends with this outcome.
     #[error("`{step}` can't end with `{outcome}`; report one of: {}", gate::listed(.legal))]
     OutcomeNotLegal {
@@ -636,6 +696,7 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
+            PatchCommand::Reopen { .. } | PatchCommand::WorkdirRemoved { .. } => todo!(),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
             PatchCommand::TurnEnded {
@@ -1091,6 +1152,10 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
+            PatchEvent::SweepEnded { .. }
+            | PatchEvent::PatchClosed { .. }
+            | PatchEvent::PatchReopened { .. }
+            | PatchEvent::WorkdirRemoved { .. } => todo!(),
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
             PatchEvent::RunExited { key, .. } => {
@@ -1307,6 +1372,7 @@ fn open(
             workflow: Box::new(workflow.clone()),
             workflow_fingerprint: workflow.workflow().fingerprint(),
             origin: Origin::Brief,
+            input: None,
             at: now,
         },
     ])

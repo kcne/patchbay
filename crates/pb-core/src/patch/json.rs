@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    Action, Branch, Brief, By, Driver, HandoffRef, Origin, PatchEvent, SpawnedBy, Via, WantKind,
+    ActionTaken, Branch, Brief, By, Driver, HandoffRef, Origin, PatchEvent, SpawnedBy, Via, WantKind,
     Why, WorkdirSpec,
 };
 use crate::{
@@ -438,25 +438,23 @@ fn handoff(handoff: StoredHandoff) -> HandoffRef {
     }
 }
 
-fn stored_action(action: &Action) -> StoredAction {
+fn stored_action(action: &ActionTaken) -> StoredAction {
     match action {
-        Action::Continue => StoredAction::Continue {},
-        Action::Rerun { from_start } => StoredAction::Rerun {
+        ActionTaken::Continue => StoredAction::Continue {},
+        ActionTaken::Rerun { from_start } => StoredAction::Rerun {
             from_start: *from_start,
         },
-        Action::GoToStep { step } => StoredAction::GoToStep { step: step.clone() },
-        Action::FollowUp => StoredAction::FollowUp {},
-        Action::Close => StoredAction::Close {},
+        ActionTaken::GoToStep { step } => StoredAction::GoToStep { step: step.clone() },
+        ActionTaken::FollowUp { .. } | ActionTaken::Close { .. } => todo!(),
     }
 }
 
-fn action(action: StoredAction) -> Action {
+fn action(action: StoredAction) -> ActionTaken {
     match action {
-        StoredAction::Continue {} => Action::Continue,
-        StoredAction::Rerun { from_start } => Action::Rerun { from_start },
-        StoredAction::GoToStep { step } => Action::GoToStep { step },
-        StoredAction::FollowUp {} => Action::FollowUp,
-        StoredAction::Close {} => Action::Close,
+        StoredAction::Continue {} => ActionTaken::Continue,
+        StoredAction::Rerun { from_start } => ActionTaken::Rerun { from_start },
+        StoredAction::GoToStep { step } => ActionTaken::GoToStep { step },
+        StoredAction::FollowUp {} | StoredAction::Close {} => todo!(),
     }
 }
 
@@ -503,6 +501,7 @@ fn stored_why(why: &Why) -> StoredWhy {
             resets_at: *resets_at,
         },
         Why::NoReport => StoredWhy::NoReport {},
+        Why::Reopened => todo!(),
         Why::Failed(want) => StoredWhy::Failed {
             want: match want {
                 WantKind::Workdir => StoredWantKind::Workdir,
@@ -554,6 +553,7 @@ impl From<&PatchEvent> for StoredEvent {
                 workflow,
                 workflow_fingerprint,
                 origin,
+                input: _,
                 at,
             } => Self::SweepStarted {
                 sweep: sweep.as_non_zero(),
@@ -564,6 +564,7 @@ impl From<&PatchEvent> for StoredEvent {
                 workflow_fingerprint: workflow_fingerprint.clone(),
                 origin: match origin {
                     Origin::Brief => StoredOrigin::Brief {},
+                    Origin::Handoff { .. } => todo!(),
                 },
                 at: *at,
             },
@@ -715,6 +716,10 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
+            PatchEvent::SweepEnded { .. }
+            | PatchEvent::PatchClosed { .. }
+            | PatchEvent::PatchReopened { .. }
+            | PatchEvent::WorkdirRemoved { .. } => todo!(),
         }
     }
 }
@@ -757,6 +762,7 @@ impl StoredEvent {
                 origin: match origin {
                     StoredOrigin::Brief {} => Origin::Brief,
                 },
+                input: None,
                 at,
             },
             Self::WorkdirReady {

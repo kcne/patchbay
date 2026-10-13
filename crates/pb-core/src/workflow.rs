@@ -38,6 +38,9 @@ pub struct Workflow {
     pub start: StepId,
     /// How many runs each step may have, unless it sets its own; 3 when absent.
     pub max_runs: Option<NonZeroU32>,
+    /// How many sweeps of this workflow a patch may have before only a
+    /// person follows up into it; 1 when absent (D43).
+    pub max_sweeps: Option<NonZeroU32>,
     /// The `[[step]]` entries, in file order.
     pub steps: Vec<Step>,
     /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
@@ -127,6 +130,7 @@ impl Workflow {
             name: file.name,
             start: file.start,
             max_runs: file.max_runs,
+            max_sweeps: None,
             steps: file.steps,
             edges: file.edges,
             workdir: file.workdir,
