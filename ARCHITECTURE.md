@@ -180,8 +180,8 @@ pub trait Decider {
 | --- | --- |
 | Patch | `PatchOpened{brief, workdir, branch?, autonomy}`, `WorkdirReady{path, branch, base?}`, `PatchClosed{resolution, cleanup, by}`, `PatchReopened{by}` |
 | Sweeps | `SweepStarted{sweep, driver, workflow or script (in full), fingerprint, origin, input}`, `SweepEnded{sweep, answer}` |
-| Runs | `RunSpawned{key, parent?, spec, by, seq, note?, session?}` (`by` the graph or an answer; `session` when it forks an earlier run's), `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `Interrupted{key, by}`, `RunExited{key, restore_point}`, `RunContinued{key, text?, by}`, `RunDone{key, outcome, handoff, restore_point}` |
-| Handoffs | `HandoffWritten{key, path, sha}` |
+| Runs | `RunSpawned{key, parent?, spec, by, seq, note?, session?}` (`by` the graph or an answer; `session` when it forks an earlier run's), `TerminalStarted{key, terminal, restore_point}`, `SessionBound{key, session, harness, version, cwd}`, `Interrupted{key, by}`, `RunExited{key, restore_point}`, `RunContinued{key, text?, by}`, `RunDone{key, outcome?, handoff?, restore_point}` (`handoff` only when valid, so no next step takes an incomplete one) |
+| Handoffs | `OutcomeReported{key, outcome}` (latest wins), `StopBlocked{key, reason}` (the handoff gate refused a stop), `HandoffWritten{key, path, sha}` (any file at a stop, valid or not, so the log keeps a copy) |
 | Routing | `EdgeTaken{from, edge, outcome}`: the graph followed a real edge. Go to step is recorded by its `Answered` and the `RunSpawned{by: answer}` that follows |
 | Asks | `AskOpened{ask, kind, run, text, choices?, why?}`, `Answered{ask, choice?, text?, action?, by, via}` |
 | Messages | `MessageSent{from, to, body}` |
@@ -193,7 +193,7 @@ pub trait Decider {
 
 **Wants** (computed, never stored): `Workdir` (runs its setup), `Run{key, resume?, message?}`, `Restore{key, to}` (Rerun from start, until the run's first terminal), `Service{name}`, `Ask{ask}`, `Deliver{to, msg}`, `WakeAt{t}` (continue after a reset), `Cleanup{what}` (runs teardown).
 
-**Commands:** `Open`, `WorkdirReady`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TurnEnded{handoff?}`, `TurnStarted` (closes an ask answered in the terminal), `Report{outcome}`, `HarnessAsked{kind, text, choices?}`, `Interrupted{by}`, `TerminalExited{outcome?}`, `Answer{ask, choice?, text?, action?, by, via}` (the only way to continue a run; no `Continue` command), `Spawn{spec}`, `Send{to, body}`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs. Interrupt itself goes from the client to the harness adapter, not through the decider; the daemon records it afterwards.
+**Commands:** `Open`, `WorkdirReady`, `TerminalStarted`, `SessionStarted{key, session, harness, version, cwd}`, `TurnEnded{terminal, handoff?, can_block}` (the handoff gate: `handoff` is the file and its text, `can_block` false when the harness can't refuse a stop or the run is headless, so the gate checks once), `TurnStarted` (closes an ask answered in the terminal), `Report{outcome}` (rejected with the step's legal outcomes when it has none such, nothing stored), `HarnessAsked{kind, text, choices?}`, `Interrupted{by}`, `TerminalExited{outcome?, handoff?}` (`handoff` the one Patchbay wrote), `Answer{ask, choice?, text?, action?, by, via}` (the only way to continue a run; no `Continue` command), `Spawn{spec}`, `Send{to, body}`, `Tick{now}`, `EffectFailed`. Each carries `now` and any new IDs. Interrupt itself goes from the client to the harness adapter, not through the decider; the daemon records it afterwards.
 
 ## Workflows
 
@@ -345,7 +345,8 @@ Every run that's done with an outcome leaves a handoff, so the next step always 
 | any reviewed step (D46) | As above, and then approved | Its own; `changes` continues the run | As above, plus the review comments |
 
 - **Path:** `$PATCHBAY_HANDOFF` = `<workdir>/.patchbay/handoffs/<seq>-<step>-r<n>.md`, with lanes as `<seq>-<step>.l<lane>-r<n>.md`. `seq` is the two-digit order of `RunSpawned` in the patch, across its sweeps (`03-impl-r2.md`). The folder is git-excluded (D24), and every handoff is copied into the log.
-- Patchbay writes the frontmatter, including the outcome; the agent writes the sections. Valid = every required section exists and isn't empty, and a route step reported one of its outcomes.
+- Patchbay writes the frontmatter, including the outcome; the agent writes the sections. Valid = the file exists, every required section (a `##` heading, outside the frontmatter and code fences) exists and isn't only whitespace, and a route step reported one of its outcomes: the `on` values of the edges leaving it. Every file found at a stop goes into the log (`HandoffWritten`), valid or not.
+- After the last block, or the one check of a harness that can't block, the run is done with no outcome and no handoff, and the `no report` ask names what was still missing and where the incomplete handoff is. Continue forks the run's session; Rerun starts fresh from the previous step's handoff.
 - A fresh session's first message is the step's skill or prompt, with the previous handoff and the note. An edge with `session = "continue"` spawns the next run on a fork of the previous run's session instead, with the new handoff as its message; a run's own terminals always share its session (D37).
 
 ```markdown
