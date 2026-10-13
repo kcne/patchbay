@@ -3992,12 +3992,7 @@ fn exit_while_reviewing_keeps_the_review() {
             changes_asked(false, "rename X"),
             continued("impl", 1, Some("rename X")),
         ])
-        .then_wants([resume_want(
-            "impl",
-            1,
-            Some(session(1)),
-            Some("rename X"),
-        )]);
+        .then_wants([resume_want("impl", 1, Some(session(1)), Some("rename X"))]);
 }
 
 #[test]
@@ -4058,7 +4053,8 @@ fn late_stop_refreshes_the_review() {
 
 #[test]
 fn automatic_changes_past_three_need_a_person() {
-    let by_patchbay = |text: &str| review_answer(changes(false), Some(text), By::Patchbay, Via::Mcp);
+    let by_patchbay =
+        |text: &str| review_answer(changes(false), Some(text), By::Patchbay, Via::Mcp);
     let mut history = impl_reviewing(REVIEWED);
     for round in 0..3 {
         act(&mut history, by_patchbay(&format!("round {round}")));

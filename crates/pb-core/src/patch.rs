@@ -43,6 +43,7 @@ pub use json::EventReadError;
 pub use review::ReviewAnswer;
 
 use answer::Answering;
+use review::PendingReview;
 
 /// The Patch aggregate (D11): carries one brief through its sweeps.
 pub struct Patch;
@@ -130,13 +131,24 @@ struct Run {
     seq: u32,
     /// It was done with a valid handoff, which a Follow up can start from.
     handed_off: bool,
+    /// The ending its open review ask waits on (D46).
+    review: Option<PendingReview>,
+    /// The Changes that continued it in its session so far (D46).
+    rounds: u32,
+    /// The ones of those not by a person (D43).
+    automatic_changes: u32,
 }
 
 /// Where a run is (D37): pending → live ⇄ exited → done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunState {
-    /// Waiting for a terminal: spawned, or continued with an optional message.
-    Pending { message: Option<String> },
+    /// Waiting for a terminal: spawned, or continued with an optional
+    /// message. `open` is the terminal a reviewed run was live in when it
+    /// continued, still open: the daemon may type the message into it.
+    Pending {
+        message: Option<String>,
+        open: Option<TerminalId>,
+    },
     /// Its terminal is running.
     Live { terminal: TerminalId },
     /// Its terminal ended before it was done; Continue brings it back (D37).
@@ -630,7 +642,9 @@ pub enum PatchError {
     HandoffWithoutOutcome(RunKey),
     /// Past the automatic Changes limit of a review without `rounds`, only
     /// a person asks for changes (D43).
-    #[error("only a person asks run `{0}` for changes after {MAX_AUTOMATIC_CHANGES} automatic ones")]
+    #[error(
+        "only a person asks run `{0}` for changes after {MAX_AUTOMATIC_CHANGES} automatic ones"
+    )]
     ReviewNeedsPerson(RunKey),
 }
 
@@ -745,6 +759,7 @@ impl Decider for Patch {
                 Ending {
                     handoff: handoff.clone(),
                     restore_point: restore_point.clone(),
+                    exited: false,
                 },
                 *ask,
                 *now,
@@ -1062,6 +1077,10 @@ impl PatchState {
             return Ok(vec![]);
         }
         if let Some(outcome) = outcome {
+            let ending = Ending {
+                exited: true,
+                ..ending
+            };
             return self.finish(key, run, outcome, ending, ask, now);
         }
         let mut events = vec![PatchEvent::RunExited {
@@ -1069,7 +1088,10 @@ impl PatchState {
             restore_point: ending.restore_point,
             at: now,
         }];
-        events.extend(self.exited_ask(ask, key, now));
+        // A run waiting for review isn't stuck: its review ask stands.
+        if run.review.is_none() {
+            events.extend(self.exited_ask(ask, key, now));
+        }
         Ok(events)
     }
 
@@ -1086,6 +1108,9 @@ impl PatchState {
             return Ok(false);
         }
         match run.state {
+            RunState::Pending {
+                open: Some(open), ..
+            } if open == terminal => Ok(false),
             RunState::Pending { .. } | RunState::Exited => Err(PatchError::RunNotLive(key.clone())),
             RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
             RunState::Live { terminal: live } if live != terminal => {
@@ -1111,7 +1136,8 @@ impl PatchState {
     }
 
     /// Run `key` ended with `outcome`: its handoff goes into the log, it is
-    /// done, and the sweep routes on it.
+    /// done, and the sweep routes on it. A reviewed run waits for review
+    /// instead (D46).
     fn finish(
         &self,
         key: &RunKey,
@@ -1132,6 +1158,10 @@ impl PatchState {
         let mut events = Vec::new();
         if let Some(handoff) = &ending.handoff {
             events.push(gate::handoff_written(key, handoff, now)?);
+        }
+        if let Some(review) = step.review() {
+            events.extend(self.request_review(key, run, outcome, review.scope, ending, ask, now));
+            return Ok(events);
         }
         events.push(PatchEvent::RunDone {
             key: key.clone(),
@@ -1291,6 +1321,7 @@ impl PatchState {
                     run.leave_terminal();
                     run.state = RunState::Done;
                     run.handed_off = handoff.is_some();
+                    run.review = None;
                 }
             }
             PatchEvent::AskOpened { ask, kind, run, .. } => {
@@ -1304,7 +1335,21 @@ impl PatchState {
                 ask, text, action, ..
             } => self.answered(*ask, text, action),
             PatchEvent::EdgeTaken { .. } => {}
-            PatchEvent::ReviewRequested { .. } => {}
+            PatchEvent::ReviewRequested {
+                key,
+                outcome,
+                handoff,
+                restore_point,
+                ..
+            } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.review = Some(PendingReview {
+                        outcome: outcome.clone(),
+                        handoff: handoff.clone(),
+                        restore_point: restore_point.clone(),
+                    });
+                }
+            }
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.reported = Some(outcome.clone());
@@ -1330,14 +1375,11 @@ impl PatchState {
                     run.state = RunState::Exited;
                 }
             }
-            PatchEvent::RunContinued { key, text, .. } => {
+            PatchEvent::RunContinued { key, text, by, .. } => {
                 self.answering = None;
-                self.set_run_state(
-                    key,
-                    RunState::Pending {
-                        message: text.clone(),
-                    },
-                );
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.continued(text, *by);
+                }
             }
         }
     }
@@ -1368,6 +1410,7 @@ impl PatchState {
                 step: segment.step.clone(),
                 state: RunState::Pending {
                     message: note.clone().or(answering.text),
+                    open: None,
                 },
                 session: None,
                 fork: fork.clone(),
@@ -1378,16 +1421,13 @@ impl PatchState {
                 reported: None,
                 seq,
                 handed_off: false,
+                review: None,
+                rounds: 0,
+                automatic_changes: 0,
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
             sweep.runs_per_step.insert(segment.step.clone(), segment.n);
-        }
-    }
-
-    fn set_run_state(&mut self, key: &RunKey, state: RunState) {
-        if let Some(run) = self.runs.get_mut(key) {
-            run.state = state;
         }
     }
 
@@ -1417,25 +1457,59 @@ impl PatchState {
 }
 
 impl Run {
-    /// Remembers its live terminal as one it had, whose exit changes nothing.
+    /// Remembers its live or still open terminal as one it had, whose exit
+    /// changes nothing.
     fn leave_terminal(&mut self) {
-        if let RunState::Live { terminal, .. } = self.state {
-            self.left.push(terminal);
+        match self.state {
+            RunState::Live { terminal }
+            | RunState::Pending {
+                open: Some(terminal),
+                ..
+            } => self.left.push(terminal),
+            RunState::Pending { open: None, .. } | RunState::Exited | RunState::Done => {}
         }
     }
 
     /// Its live terminal, or the record of where it began: the first one
-    /// starts with the workdir it found.
+    /// starts with the workdir it found. A new terminal leaves the one it
+    /// kept open.
     fn start(&mut self, terminal: TerminalId, restore_point: &Option<CommitSha>) {
         if self.never_started() {
             self.started_at = restore_point.clone();
+        }
+        if !matches!(self.state, RunState::Pending { open: Some(open), .. } if open == terminal) {
+            self.leave_terminal();
         }
         self.state = RunState::Live { terminal };
     }
 
     /// Pending, and has never had a terminal.
     fn never_started(&self) -> bool {
-        matches!(self.state, RunState::Pending { .. }) && self.left.is_empty()
+        matches!(self.state, RunState::Pending { open: None, .. }) && self.left.is_empty()
+    }
+
+    /// Folds `RunContinued`: it waits for a terminal with `text` as its next
+    /// message, keeping a live one open for the daemon to type it into. Typed
+    /// straight into its live terminal (no text), it stays live. Continuing
+    /// from a review uses one of its rounds.
+    fn continued(&mut self, text: &Option<String>, by: By) {
+        if self.review.take().is_some() {
+            self.rounds = self.rounds.saturating_add(1);
+            if by != By::Person {
+                self.automatic_changes = self.automatic_changes.saturating_add(1);
+            }
+        }
+        self.state = match self.state {
+            RunState::Live { terminal } if text.is_none() => RunState::Live { terminal },
+            RunState::Live { terminal } => RunState::Pending {
+                message: text.clone(),
+                open: Some(terminal),
+            },
+            RunState::Pending { .. } | RunState::Exited | RunState::Done => RunState::Pending {
+                message: text.clone(),
+                open: None,
+            },
+        };
     }
 
     /// A terminal while the run is pending or live, after a restore if it
@@ -1444,7 +1518,7 @@ impl Run {
     /// spawned on; a live one already has its terminal.
     fn wants(&self, key: &RunKey) -> Vec<PatchWant> {
         let (resume, message) = match &self.state {
-            RunState::Pending { message } => {
+            RunState::Pending { message, .. } => {
                 let resume = match (&self.session, &self.fork) {
                     (Some(session), _) => Some(Resume::Session(session.clone())),
                     (None, Some(fork)) => Some(Resume::Fork(fork.clone())),
@@ -1505,6 +1579,8 @@ impl OpenSweep {
 struct Ending {
     handoff: Option<HandoffRef>,
     restore_point: Option<CommitSha>,
+    /// Its terminal is gone: it ended on its exit.
+    exited: bool,
 }
 
 /// What a fresh run starts with beyond its step: a note, or a session to fork.

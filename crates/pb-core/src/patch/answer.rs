@@ -145,6 +145,9 @@ impl PatchState {
         if open.kind == AskKind::Review {
             return self.answer_review(open, reply, next, now);
         }
+        if reply.review.is_some() {
+            return Err(PatchError::AnswerDoesntFit(ask));
+        }
         if open.kind != AskKind::Next {
             if reply.action.is_some() || said_nothing {
                 return Err(PatchError::AnswerDoesntFit(ask));
@@ -252,7 +255,7 @@ impl PatchState {
     /// The next run of `step`, spawned by the answer to `ask`. Past the
     /// step's cap only a person spawns it (D22). A shell step has no use
     /// for a note.
-    fn spawn_answered(
+    pub(super) fn spawn_answered(
         &self,
         step: &StepId,
         ask: AskId,
@@ -410,7 +413,7 @@ impl PatchState {
 
 impl Fresh {
     /// A fresh session, the answer's text as the run's note.
-    fn noting(reply: &Reply) -> Self {
+    pub(super) fn noting(reply: &Reply) -> Self {
         Self {
             note: reply.text.clone(),
             session: None,
@@ -418,7 +421,7 @@ impl Fresh {
     }
 }
 
-fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
+pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
     PatchEvent::Answered {
         ask,
         choice: reply.choice,
