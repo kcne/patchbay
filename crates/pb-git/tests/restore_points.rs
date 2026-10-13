@@ -1632,3 +1632,205 @@ fn crlf_files_restore_byte_exact_under_autocrlf() {
     assert_eq!(fs::read(wt.join("tracked.txt")).unwrap(), b"a\r\nb\r\n");
     assert_eq!(fs::read(wt.join("untracked.txt")).unwrap(), b"x\r\ny\r\n");
 }
+
+#[test]
+fn qa4_workdir_deep_in_an_ignored_folder_uses_the_private_repo() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::create_dir_all(repo.join("tools")).unwrap();
+    fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+    // A pattern without a slash, from a nested `.gitignore`.
+    fs::write(repo.join("tools/.gitignore"), "cache\n").unwrap();
+    git(&repo, &["add", ".gitignore", "tools/.gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignores"]).unwrap();
+
+    for (n, sub) in ["build/out/app", "tools/cache/x"].into_iter().enumerate() {
+        let workdir = repo.join(sub);
+        fs::create_dir_all(&workdir).unwrap();
+        fs::write(workdir.join("f.txt"), "first\n").unwrap();
+        let private = root.join(format!("patches/p{n}/restore.git"));
+
+        let points = RestoreRepo::open(&workdir, &private).unwrap();
+        let a = points.take(&start()).unwrap();
+        fs::write(workdir.join("f.txt"), "changed\n").unwrap();
+        points.restore(&a, &replaced()).unwrap();
+
+        assert_eq!(points.git_dir(), private, "{sub}");
+        assert_eq!(tree_paths(&private, &a).unwrap(), vec!["f.txt"], "{sub}");
+        assert_eq!(read(workdir.join("f.txt")), "first\n", "{sub}");
+    }
+    assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
+}
+
+#[test]
+fn qa4_reopened_ignored_folder_workdir_keeps_its_points() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join(".gitignore"), "scratch/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignore scratch"]).unwrap();
+    let scratch = repo.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("notes.txt"), "first\n").unwrap();
+    let private = private(&root);
+    let a = RestoreRepo::open(&scratch, &private)
+        .unwrap()
+        .take(&start())
+        .unwrap();
+    fs::write(scratch.join("notes.txt"), "changed\n").unwrap();
+
+    let reopened = RestoreRepo::open(&scratch, &private).unwrap();
+    reopened.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(reopened.git_dir(), private);
+    assert_eq!(read(scratch.join("notes.txt")), "first\n");
+}
+
+#[test]
+fn qa4_subfolder_workdir_keeps_a_tracked_file_that_is_now_ignored() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::create_dir_all(repo.join("app dir")).unwrap();
+    fs::write(repo.join("app dir/settings.env"), "debug=false\n").unwrap();
+    fs::write(repo.join("app dir/main.rs"), "fn main() {}\n").unwrap();
+    git(&repo, &["add", "app dir"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "app"]).unwrap();
+    fs::write(repo.join(".gitignore"), "settings.env\n").unwrap();
+    git(&repo, &["add", ".gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignore settings"]).unwrap();
+    let workdir = repo.join("app dir");
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("settings.env"), "debug=true\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &a).unwrap(),
+        vec!["main.rs", "settings.env"]
+    );
+    assert_eq!(
+        diff.files,
+        vec![FileStat {
+            path: PathBuf::from("settings.env"),
+            added: Some(1),
+            removed: Some(1),
+        }]
+    );
+    assert_eq!(read(workdir.join("settings.env")), "debug=false\n");
+    assert_eq!(read(repo.join("README.md")), "hello\n");
+}
+
+#[test]
+fn qa4_tracked_file_deleted_before_the_first_point_stays_gone() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    fs::remove_file(wt.join("README.md")).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("src/lib.rs"), "changed\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(
+        tree_paths(points.git_dir(), &a).unwrap(),
+        vec!["src/lib.rs"]
+    );
+    assert!(!wt.join("README.md").exists());
+    assert_eq!(read(wt.join("src/lib.rs")), "pub fn a() {}\n");
+}
+
+#[test]
+fn qa4_index_hooks_do_not_run() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let marker = root.join("hook-ran");
+    let hook = repo.join(".git/hooks/post-index-change");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "changed\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert!(!marker.exists());
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+}
+
+#[test]
+fn qa4_split_index_in_the_user_config_leaves_the_user_index_alone() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    git(&repo, &["config", "core.splitIndex", "true"]).unwrap();
+    git(&repo, &["config", "core.untrackedCache", "true"]).unwrap();
+    fs::write(wt.join("new.txt"), "new\n").unwrap();
+    git(&wt, &["add", "new.txt"]).unwrap();
+    let before = user_repo_state(&repo, &wt).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "changed\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_ne!(a, b);
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+    assert_eq!(user_repo_state(&repo, &wt).unwrap(), before);
+}
+
+#[test]
+fn qa4_empty_private_folder_made_ahead_is_used() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let private = private(&root);
+    fs::create_dir_all(&private).unwrap();
+
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+
+    assert_eq!(points.git_dir(), private);
+    assert_eq!(ref_target(&private, &start()).as_deref(), Some(a.as_str()));
+}
+
+#[test]
+fn qa4_leftover_temp_repo_from_a_crash_is_ignored() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let private = private(&root);
+    let leftover = private.with_file_name("restore.git.tmp-1-2");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+    let reopened = RestoreRepo::open(&workdir, &private).unwrap();
+    fs::write(workdir.join("README.md"), "changed\n").unwrap();
+    reopened.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    assert!(!workdir.join(".git").exists());
+}
+
+#[test]
+fn qa4_subfolder_workdir_where_head_has_a_file() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    // `notes` was a committed file; the user made it a folder and opens it as a workdir.
+    fs::write(repo.join("notes"), "old\n").unwrap();
+    git(&repo, &["add", "notes"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "notes"]).unwrap();
+    fs::remove_file(repo.join("notes")).unwrap();
+    fs::create_dir_all(repo.join("notes")).unwrap();
+    fs::write(repo.join("notes/a.md"), "a\n").unwrap();
+    let workdir = repo.join("notes");
+
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start());
+
+    let a = a.unwrap();
+    assert_eq!(tree_paths(points.git_dir(), &a).unwrap(), vec!["a.md"]);
+}
