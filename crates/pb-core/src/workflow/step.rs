@@ -264,8 +264,9 @@ pub struct FanoutStep {
 pub struct Review {
     /// Who approves.
     pub by: Reviewer,
-    /// How many times `changes` resumes the run before a `next` ask.
-    pub rounds: NonZeroU32,
+    /// How many times Changes continues the run before it ends with
+    /// `changes`; None: until approved.
+    pub rounds: Option<NonZeroU32>,
     /// What is reviewed: the run's diff or the whole sweep's.
     pub scope: ReviewScope,
 }
@@ -395,7 +396,7 @@ impl TryFrom<ReviewFile> for Review {
         };
         Ok(Self {
             by,
-            rounds: file.rounds.unwrap_or(DEFAULT_ROUNDS),
+            rounds: Some(file.rounds.unwrap_or(DEFAULT_ROUNDS)),
             scope: file.scope.unwrap_or_default(),
         })
     }
@@ -411,7 +412,7 @@ impl From<Review> for ReviewFile {
         Self {
             by,
             judge,
-            rounds: (review.rounds != DEFAULT_ROUNDS).then_some(review.rounds),
+            rounds: review.rounds.filter(|rounds| *rounds != DEFAULT_ROUNDS),
             scope: (review.scope != ReviewScope::default()).then_some(review.scope),
         }
     }

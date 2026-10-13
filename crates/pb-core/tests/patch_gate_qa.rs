@@ -192,6 +192,8 @@ fn continue_run(a: u128) -> PatchCommand {
         choice: None,
         text: Some("Go on".to_string()),
         action: Some(Action::Continue),
+        review: None,
+        next: ask(a),
         by: By::Person,
         via: Via::App,
         now: at(6),

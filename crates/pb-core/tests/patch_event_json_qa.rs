@@ -116,6 +116,7 @@ fn answered(action: Option<ActionTaken>) -> PatchEvent {
         choice: Some("yes".to_string()),
         text: Some("Go on".to_string()),
         action,
+        review: None,
         by: By::Person,
         via: Via::App,
         at: at(2),

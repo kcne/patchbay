@@ -937,7 +937,7 @@ fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> S
             } else {
                 Reviewer::Judge(lane())
             },
-            rounds: NonZeroU32::MIN,
+            rounds: Some(NonZeroU32::MIN),
             scope: ReviewScope::Run,
         }),
     };
