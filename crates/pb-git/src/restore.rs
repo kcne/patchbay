@@ -213,7 +213,7 @@ impl RestoreRepo {
 
     fn in_private_repo(workdir: &Path, git_dir: &Path) -> Result<Self, GitError> {
         // No templates: no sample hooks, and `info/exclude` holds only our line.
-        let mut init = caller_free_git();
+        let mut init = isolated_git();
         init.args(["init", "--quiet", "--bare", "--template="])
             .arg(git_dir);
         checked(&mut init, "init --bare", &[])?;
@@ -245,7 +245,7 @@ impl RestoreRepo {
     /// `git` on the workdir with the private index, a fixed identity and date, and the
     /// workdir as cwd: pathspecs and listed paths are relative to it.
     fn git(&self) -> Command {
-        let mut git = caller_free_git();
+        let mut git = isolated_git();
         if let Place::Private = self.place {
             git.env("GIT_DIR", &self.git_dir)
                 .env("GIT_WORK_TREE", &self.workdir);
@@ -519,7 +519,7 @@ impl RestoreRepo {
         if fs::symlink_metadata(repo.join(".git")).is_err() {
             return false;
         }
-        let mut head = caller_free_git();
+        let mut head = isolated_git();
         head.current_dir(&repo)
             .args(["rev-parse", "--verify", "--quiet", "HEAD"]);
         run(&mut head, &[]).is_ok_and(|output| !output.status.success())
@@ -641,9 +641,19 @@ fn ensure_workdir(workdir: &Path) -> Result<(), GitError> {
     }
 }
 
-/// `git`, cleared of the caller's [`CALLER_GIT_ENV`].
-fn caller_free_git() -> Command {
+/// `git`, cleared of the caller's [`CALLER_GIT_ENV`] and of the user's hooks and
+/// line-ending config: writing a ref runs no `reference-transaction` hook, and blobs
+/// are the files' exact bytes, so a CRLF file comes back as CRLF.
+fn isolated_git() -> Command {
     let mut git = Command::new("git");
+    git.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.safecrlf=false",
+    ]);
     for var in CALLER_GIT_ENV {
         git.env_remove(var);
     }
@@ -653,14 +663,14 @@ fn caller_free_git() -> Command {
 /// `git` on the user's repo around `workdir`, read-only: optional locks are off, so
 /// git doesn't refresh the user's index.
 fn user_git(workdir: &Path) -> Command {
-    let mut git = caller_free_git();
+    let mut git = isolated_git();
     git.env("GIT_OPTIONAL_LOCKS", "0").current_dir(workdir);
     git
 }
 
 /// `git` on the repo at `git_dir` alone: its objects and refs, no work tree.
 fn repo_git(git_dir: &Path) -> Command {
-    let mut git = caller_free_git();
+    let mut git = isolated_git();
     git.env("GIT_DIR", git_dir).current_dir(git_dir);
     git
 }
