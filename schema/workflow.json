@@ -297,7 +297,7 @@
           "description": "The judge's harness and model; only with `by = \"judge\"`."
         },
         "rounds": {
-          "description": "How many times `changes` resumes the run; 3 when absent.",
+          "description": "How many times Changes continues the run before it ends with\n`changes`; until approved when absent.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
