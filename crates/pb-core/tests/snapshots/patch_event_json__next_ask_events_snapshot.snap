@@ -204,7 +204,8 @@ expression: log
   },
   {
     "action": {
-      "kind": "follow-up"
+      "kind": "follow-up",
+      "workflow": "ship"
     },
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:14Z",
@@ -219,7 +220,26 @@ expression: log
   },
   {
     "action": {
-      "kind": "close"
+      "cleanup": "delete",
+      "kind": "close",
+      "resolution": "done"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "app"
+  },
+  {
+    "action": {
+      "cleanup": "keep",
+      "kind": "close",
+      "resolution": "dropped"
     },
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:14Z",
