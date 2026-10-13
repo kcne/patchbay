@@ -59,7 +59,10 @@ fn qa_fake_base_is_a_full_sha() {
 fn name(patch: u128, run: &str, at: RunBoundary) -> RestorePointName {
     RestorePointName {
         patch: PatchId::from_uuid(Uuid::from_u128(patch)),
-        run: run.parse().unwrap(),
+        run: match run.parse() {
+            Ok(run) => run,
+            Err(error) => panic!("run key {run}: {error}"),
+        },
         at,
     }
 }

@@ -118,7 +118,10 @@ fn point_name(run: &str, at: RunBoundary) -> RestorePointName {
 fn point_of(patch: PatchId, run: &str, at: RunBoundary) -> RestorePointName {
     RestorePointName {
         patch,
-        run: run.parse::<RunKey>().unwrap(),
+        run: match run.parse::<RunKey>() {
+            Ok(run) => run,
+            Err(error) => panic!("run key {run}: {error}"),
+        },
         at,
     }
 }
@@ -182,7 +185,11 @@ fn listing(dir: &Path) -> Setup<Vec<PathBuf>> {
 }
 
 fn read(path: impl AsRef<Path>) -> String {
-    fs::read_to_string(path).unwrap()
+    let path = path.as_ref();
+    match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => panic!("read {}: {error}", path.display()),
+    }
 }
 
 #[test]
