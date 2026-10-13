@@ -2792,8 +2792,10 @@ fn reopen() -> PatchCommand {
     }
 }
 
+/// Reopened, carrying on in sweep 1.
 fn reopened() -> PatchEvent {
     PatchEvent::PatchReopened {
+        sweep: sweep(1),
         by: By::Person,
         at: at(7),
     }
@@ -2964,6 +2966,20 @@ fn close_delete_wants_cleanup_after_seven_days() {
     }]);
     let state = fold(&closed_with(plan_failed(), Cleanup::Delete));
     assert_eq!(state.status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+fn reopen_then_close_ends_the_resumed_sweep_again() {
+    let mut history = closed_with(impl_ended(), Cleanup::Keep);
+    history.extend([reopened(), reopen_ask(Some(key("impl", 1)))]);
+
+    given::<Patch>(history)
+        .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
+        .then([
+            answered(None, close(Resolution::Done, Cleanup::Keep)),
+            sweep_ended(1),
+            closed(Resolution::Done, Cleanup::Keep),
+        ]);
 }
 
 #[test]

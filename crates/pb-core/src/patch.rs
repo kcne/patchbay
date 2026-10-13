@@ -261,8 +261,14 @@ pub enum PatchEvent {
         by: By,
         at: Timestamp,
     },
-    /// `by` reopened the closed patch; a pending cleanup is off.
-    PatchReopened { by: By, at: Timestamp },
+    /// `by` reopened the closed patch; a pending cleanup is off. The patch
+    /// carries on in `sweep`, its last one, which ended on the Close; the
+    /// next Close or Follow up ends it again with another `SweepEnded`.
+    PatchReopened {
+        sweep: SweepNumber,
+        by: By,
+        at: Timestamp,
+    },
     /// The daemon removed the deleted patch's workdir; it can't be reopened.
     WorkdirRemoved { at: Timestamp },
     /// The patch's workdir exists at `path`.
@@ -816,14 +822,19 @@ impl PatchState {
     }
 
     /// `by` reopens the closed patch while its workdir exists: a `next` ask
-    /// about its last run, why `reopened` (D39). A pending cleanup is off.
+    /// about its last run, why `reopened` (D39), in its last sweep. A pending
+    /// cleanup is off.
     fn reopen(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         self.closed()?;
         if self.workdir_removed {
             return Err(PatchError::WorkdirRemoved);
         }
         Ok(vec![
-            PatchEvent::PatchReopened { by, at: now },
+            PatchEvent::PatchReopened {
+                sweep: self.sweep()?.number,
+                by,
+                at: now,
+            },
             PatchEvent::AskOpened {
                 ask,
                 kind: AskKind::Next,

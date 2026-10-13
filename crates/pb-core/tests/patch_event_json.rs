@@ -359,6 +359,7 @@ fn close_events() -> Vec<PatchEvent> {
             at: at(17),
         },
         PatchEvent::PatchReopened {
+            sweep: SweepNumber::FIRST,
             by: By::Person,
             at: at(18),
         },
