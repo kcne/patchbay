@@ -612,7 +612,17 @@ impl Decider for Patch {
                 restore_point,
                 ask,
                 now,
-            } => state.exit_terminal(key, *terminal, outcome, handoff, restore_point, *ask, *now),
+            } => state.exit_terminal(
+                key,
+                *terminal,
+                outcome,
+                Ending {
+                    handoff: handoff.clone(),
+                    restore_point: restore_point.clone(),
+                },
+                *ask,
+                *now,
+            ),
             PatchCommand::SessionStarted {
                 key,
                 session,
@@ -820,14 +830,12 @@ impl PatchState {
     /// Run `key`'s terminal exited. One it had before changes nothing. With
     /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
     /// the sweep routes on it; without one it is exited.
-    #[allow(clippy::too_many_arguments)]
     fn exit_terminal(
         &self,
         key: &RunKey,
         terminal: TerminalId,
         outcome: &Option<Outcome>,
-        handoff: &Option<HandoffRef>,
-        restore_point: &Option<CommitSha>,
+        ending: Ending,
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
@@ -836,11 +844,11 @@ impl PatchState {
             return Ok(vec![]);
         }
         if let Some(outcome) = outcome {
-            return self.finish(key, run, outcome, handoff, restore_point, ask, now);
+            return self.finish(key, run, outcome, ending, ask, now);
         }
         let mut events = vec![PatchEvent::RunExited {
             key: key.clone(),
-            restore_point: restore_point.clone(),
+            restore_point: ending.restore_point,
             at: now,
         }];
         events.extend(self.exited_ask(ask, key, now));
@@ -886,14 +894,12 @@ impl PatchState {
 
     /// Run `key` ended with `outcome`: its handoff goes into the log, it is
     /// done, and the sweep routes on it.
-    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         key: &RunKey,
         run: &Run,
         outcome: &Outcome,
-        handoff: &Option<HandoffRef>,
-        restore_point: &Option<CommitSha>,
+        ending: Ending,
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
@@ -906,14 +912,14 @@ impl PatchState {
             });
         }
         let mut events = Vec::new();
-        if let Some(handoff) = handoff {
+        if let Some(handoff) = &ending.handoff {
             events.push(gate::handoff_written(key, handoff, now)?);
         }
         events.push(PatchEvent::RunDone {
             key: key.clone(),
             outcome: Some(outcome.clone()),
-            handoff: handoff.clone(),
-            restore_point: restore_point.clone(),
+            handoff: ending.handoff,
+            restore_point: ending.restore_point,
             at: now,
         });
         let routed = self.route(key, &run.step, outcome, ask, now)?;
@@ -1225,6 +1231,13 @@ impl OpenSweep {
             .get(step)
             .map_or(RunNumber::FIRST, |latest| latest.next())
     }
+}
+
+/// What a run that ends leaves: the handoff the next step takes, and where
+/// its workdir was.
+struct Ending {
+    handoff: Option<HandoffRef>,
+    restore_point: Option<CommitSha>,
 }
 
 /// What a fresh run starts with beyond its step: a note, or a session to fork.
