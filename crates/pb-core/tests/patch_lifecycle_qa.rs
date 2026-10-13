@@ -158,6 +158,7 @@ fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchComma
         key,
         terminal: terminal(t),
         outcome,
+        handoff: None,
         restore_point: None,
         ask: ask(a),
         now: at(3),
@@ -528,6 +529,7 @@ proptest! {
                         key,
                         terminal: t,
                         outcome: None,
+                        handoff: None,
                         restore_point: None,
                         ask: ask(id),
                         now: at(3),
@@ -537,6 +539,7 @@ proptest! {
                     }
                     Some(t) => PatchCommand::TerminalExited {
                         outcome: Some(outcome_for(kind_of(&key), *pick)),
+                        handoff: None,
                         key,
                         terminal: t,
                         restore_point: None,

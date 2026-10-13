@@ -157,6 +157,7 @@ fn one_of_each() -> Vec<PatchEvent> {
         PatchEvent::RunDone {
             key: key("impl", 1),
             outcome: Some(Outcome::Success),
+            handoff: None,
             restore_point: None,
             at: at(1),
         },
@@ -412,6 +413,7 @@ fn custom_outcomes_round_trip_in_every_event_that_holds_one() {
         PatchEvent::RunDone {
             key: key("route", 1),
             outcome: Some(custom("small")),
+            handoff: None,
             restore_point: None,
             at: at(1),
         },
@@ -617,6 +619,7 @@ proptest! {
                         key,
                         terminal: terminal(1),
                         outcome: Some(outcome_for(kind, *pick)),
+                        handoff: None,
                         restore_point: None,
                         ask: ask(n),
                         now: at(3),

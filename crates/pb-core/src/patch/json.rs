@@ -10,13 +10,13 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    Action, Branch, Brief, By, Driver, Origin, PatchEvent, SpawnedBy, Via, WantKind, Why,
-    WorkdirSpec,
+    Action, Branch, Brief, By, Driver, HandoffRef, Origin, PatchEvent, SpawnedBy, Via, WantKind,
+    Why, WorkdirSpec,
 };
 use crate::{
-    AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HarnessId, Outcome, ParseError,
-    PatchId, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow, Workflow,
-    WorkflowError, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
+    ParseError, PatchId, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow,
+    Workflow, WorkflowError, WorkflowFingerprint,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -25,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 13] = [
+const TYPES: [&str; 16] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -35,6 +35,9 @@ const TYPES: [&str; 13] = [
     "Interrupted",
     "RunExited",
     "RunContinued",
+    "OutcomeReported",
+    "StopBlocked",
+    "HandoffWritten",
     "RunDone",
     "EdgeTaken",
     "AskOpened",
@@ -232,10 +235,28 @@ enum StoredEvent {
         by: StoredBy,
         at: Timestamp,
     },
+    OutcomeReported {
+        key: StoredKey,
+        outcome: Outcome,
+        at: Timestamp,
+    },
+    StopBlocked {
+        key: StoredKey,
+        reason: String,
+        at: Timestamp,
+    },
+    HandoffWritten {
+        key: StoredKey,
+        path: PathBuf,
+        sha: String,
+        at: Timestamp,
+    },
     RunDone {
         key: StoredKey,
         #[serde(deserialize_with = "Option::deserialize")]
         outcome: Option<Outcome>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        handoff: Option<StoredHandoff>,
         #[serde(deserialize_with = "Option::deserialize")]
         restore_point: Option<String>,
         at: Timestamp,
@@ -288,6 +309,14 @@ impl From<StoredKey> for String {
     fn from(key: StoredKey) -> Self {
         key.0.to_string()
     }
+}
+
+/// A handoff in the log: its file and the hash of its content.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredHandoff {
+    path: PathBuf,
+    sha: String,
 }
 
 // The enum fields are objects tagged by `kind`, so a variant can gain fields
@@ -393,6 +422,20 @@ fn stored_sha(sha: &Option<CommitSha>) -> Option<String> {
 
 fn commit_sha(sha: Option<String>) -> Option<CommitSha> {
     sha.map(CommitSha::new)
+}
+
+fn stored_handoff(handoff: &HandoffRef) -> StoredHandoff {
+    StoredHandoff {
+        path: handoff.path.clone(),
+        sha: handoff.sha.as_str().to_string(),
+    }
+}
+
+fn handoff(handoff: StoredHandoff) -> HandoffRef {
+    HandoffRef {
+        path: handoff.path,
+        sha: HandoffSha::new(handoff.sha),
+    }
 }
 
 fn stored_action(action: &Action) -> StoredAction {
@@ -566,14 +609,19 @@ impl From<&PatchEvent> for StoredEvent {
             PatchEvent::RunDone {
                 key,
                 outcome,
+                handoff,
                 restore_point,
                 at,
             } => Self::RunDone {
                 key: stored_key(key),
                 outcome: outcome.clone(),
+                handoff: handoff.as_ref().map(stored_handoff),
                 restore_point: stored_sha(restore_point),
                 at: *at,
             },
+            PatchEvent::OutcomeReported { .. }
+            | PatchEvent::StopBlocked { .. }
+            | PatchEvent::HandoffWritten { .. } => todo!(),
             PatchEvent::EdgeTaken {
                 from,
                 edge,
@@ -775,14 +823,21 @@ impl StoredEvent {
             Self::RunDone {
                 key,
                 outcome,
+                handoff,
                 restore_point,
                 at,
             } => PatchEvent::RunDone {
                 key: key.0,
                 outcome,
+                handoff: handoff.map(self::handoff),
                 restore_point: commit_sha(restore_point),
                 at,
             },
+            Self::OutcomeReported { .. }
+            | Self::StopBlocked { .. }
+            | Self::HandoffWritten { .. } => {
+                todo!()
+            }
             Self::EdgeTaken {
                 from,
                 edge,
@@ -933,5 +988,84 @@ mod tests {
         for retired in ["StopRequested", "RunStopped", "RunResumed"] {
             assert!(!TYPES.contains(&retired), "{retired} still in TYPES");
         }
+    }
+
+    #[test]
+    fn handoff_gate_events_round_trip() {
+        let key = RunKey::graph(
+            SweepNumber::FIRST,
+            crate::StepId::new("triage").unwrap(),
+            crate::RunNumber::FIRST,
+        );
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let path = PathBuf::from("/worktrees/rate-limit/.patchbay/handoffs/01-triage-r1.md");
+        let sha = HandoffSha::new("5d41402abc4b2a76b9719d911017c592");
+        let small = Outcome::Custom(crate::CustomOutcome::new("small").unwrap());
+        let events = [
+            (
+                "OutcomeReported",
+                PatchEvent::OutcomeReported {
+                    key: key.clone(),
+                    outcome: small.clone(),
+                    at,
+                },
+            ),
+            (
+                "StopBlocked",
+                PatchEvent::StopBlocked {
+                    key: key.clone(),
+                    reason: "report one of: small, big".to_string(),
+                    at,
+                },
+            ),
+            (
+                "HandoffWritten",
+                PatchEvent::HandoffWritten {
+                    key: key.clone(),
+                    path: path.clone(),
+                    sha: sha.clone(),
+                    at,
+                },
+            ),
+            (
+                "RunDone",
+                PatchEvent::RunDone {
+                    key,
+                    outcome: Some(small),
+                    handoff: Some(HandoffRef { path, sha }),
+                    restore_point: None,
+                    at,
+                },
+            ),
+        ];
+
+        for (event_type, event) in events {
+            let json = event.to_json();
+
+            assert!(TYPES.contains(&event_type), "{event_type} not in TYPES");
+            assert_eq!(json["type"], event_type);
+            assert_eq!(json["v"], 1);
+            assert_eq!(PatchEvent::from_json(json), Ok(event));
+        }
+    }
+
+    #[test]
+    fn run_done_stores_its_handoff_as_path_and_sha() {
+        let json = PatchEvent::RunDone {
+            key: "s1/impl#1".parse().unwrap(),
+            outcome: Some(Outcome::Success),
+            handoff: Some(HandoffRef {
+                path: PathBuf::from("/w/.patchbay/handoffs/01-impl-r1.md"),
+                sha: HandoffSha::new("abc"),
+            }),
+            restore_point: None,
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+        }
+        .to_json();
+
+        assert_eq!(
+            json["handoff"],
+            json!({"path": "/w/.patchbay/handoffs/01-impl-r1.md", "sha": "abc"})
+        );
     }
 }

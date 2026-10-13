@@ -264,6 +264,7 @@ fn left_behind(key: &RunKey, run: &Run, now: Timestamp) -> Result<Option<PatchEv
         RunState::Exited => Ok(Some(PatchEvent::RunDone {
             key: key.clone(),
             outcome: None,
+            handoff: None,
             restore_point: None,
             at: now,
         })),

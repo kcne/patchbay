@@ -11,17 +11,20 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HarnessId, Outcome, ParseError, PatchId,
-    PatchStatus, RunKey, RunNumber, SessionId, Step, StepId, StepKind, SweepNumber, TerminalId,
-    ValidWorkflow, WorkflowFingerprint,
+    AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
+    ParseError, PatchId, PatchStatus, RunKey, RunNumber, SessionId, Step, StepId, StepKind,
+    SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint,
 };
 
 mod answer;
+mod gate;
+mod handoff;
 mod json;
 #[cfg(test)]
 mod tests;
 
 pub use answer::{Action, Via};
+pub use handoff::{HandoffCheck, HandoffRef, handoff_path};
 pub use json::EventReadError;
 
 use answer::Answering;
@@ -81,6 +84,10 @@ struct Run {
     started_at: Option<CommitSha>,
     /// Where the workdir goes back to before its first terminal (Rerun from start).
     restore_to: Option<CommitSha>,
+    /// The stops the handoff gate refused, across its terminals (D23).
+    blocks: u8,
+    /// The outcome its agent reported last.
+    reported: Option<Outcome>,
 }
 
 /// Where a run is (D37): pending → live ⇄ exited → done.
@@ -126,12 +133,14 @@ pub enum PatchCommand {
     },
     /// Run `key`'s terminal exited or is gone (a closed window, a daemon
     /// restart), with `outcome` when its run reported one (a shell step's
-    /// exit code); `None` makes the run exited. `ask` is used if a `next`
-    /// ask opens.
+    /// exit code); `None` makes the run exited. `handoff` is the one
+    /// Patchbay wrote for a run that ends with an outcome (a shell step's).
+    /// `ask` is used if a `next` ask opens.
     TerminalExited {
         key: RunKey,
         terminal: TerminalId,
         outcome: Option<Outcome>,
+        handoff: Option<HandoffRef>,
         restore_point: Option<CommitSha>,
         ask: AskId,
         now: Timestamp,
@@ -139,6 +148,25 @@ pub enum PatchCommand {
     /// `by` interrupted live run `key`'s turn through the harness; the run
     /// stays live (D37).
     Interrupted { key: RunKey, by: By, now: Timestamp },
+    /// Run `key`'s agent reported `outcome` (MCP `report` or `patchbay report`).
+    Report {
+        key: RunKey,
+        outcome: Outcome,
+        now: Timestamp,
+    },
+    /// Run `key`'s turn ended in `terminal`; `handoff` is its file, if one
+    /// exists. `can_block` is false when the harness can't refuse a stop or
+    /// the run is headless: the handoff gate then checks once. `ask` is used
+    /// if a `next` ask opens.
+    TurnEnded {
+        key: RunKey,
+        terminal: TerminalId,
+        handoff: Option<HandoffCheck>,
+        can_block: bool,
+        restore_point: Option<CommitSha>,
+        ask: AskId,
+        now: Timestamp,
+    },
     /// `by` answered open ask `ask` through `via`: a choice, text or both,
     /// and on a `next` ask an action; text alone on a `next` ask continues.
     Answer {
@@ -235,10 +263,32 @@ pub enum PatchEvent {
         by: By,
         at: Timestamp,
     },
-    /// Run `key` is done. Its handoff comes with the handoff gate (#49).
+    /// Run `key`'s agent reported `outcome`; the latest one counts.
+    OutcomeReported {
+        key: RunKey,
+        outcome: Outcome,
+        at: Timestamp,
+    },
+    /// The handoff gate refused run `key`'s stop; `reason` goes back to its agent.
+    StopBlocked {
+        key: RunKey,
+        reason: String,
+        at: Timestamp,
+    },
+    /// Run `key`'s handoff file at `path` had content `sha`; the store copies
+    /// it into the log (D8), valid or not.
+    HandoffWritten {
+        key: RunKey,
+        path: PathBuf,
+        sha: HandoffSha,
+        at: Timestamp,
+    },
+    /// Run `key` is done, with the handoff the next step takes when it left
+    /// a valid one.
     RunDone {
         key: RunKey,
         outcome: Option<Outcome>,
+        handoff: Option<HandoffRef>,
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
@@ -449,6 +499,16 @@ pub enum PatchError {
     /// Follow up and Close come with #163.
     #[error("{} isn't supported yet", .0.name())]
     ActionNotSupported(Action),
+    /// The run's step has no edge or kind that ends with this outcome.
+    #[error("`{step}` can't end with `{outcome}`; report one of: {}", gate::listed(.legal))]
+    OutcomeNotLegal {
+        step: StepId,
+        outcome: Outcome,
+        legal: Vec<Outcome>,
+    },
+    /// The handoff's path isn't UTF-8, so its event couldn't be stored.
+    #[error("handoff path `{}` isn't UTF-8", .0.display())]
+    HandoffPathNotUtf8(PathBuf),
 }
 
 /// The issue or note a patch carries out.
@@ -548,10 +608,11 @@ impl Decider for Patch {
                 key,
                 terminal,
                 outcome,
+                handoff,
                 restore_point,
                 ask,
                 now,
-            } => state.exit_terminal(key, *terminal, outcome, restore_point, *ask, *now),
+            } => state.exit_terminal(key, *terminal, outcome, handoff, restore_point, *ask, *now),
             PatchCommand::SessionStarted {
                 key,
                 session,
@@ -561,6 +622,26 @@ impl Decider for Patch {
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
+            PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
+            PatchCommand::TurnEnded {
+                key,
+                terminal,
+                handoff,
+                can_block,
+                restore_point,
+                ask,
+                now,
+            } => state.end_turn(
+                key,
+                *terminal,
+                gate::Stop {
+                    handoff: handoff.clone(),
+                    can_block: *can_block,
+                    restore_point: restore_point.clone(),
+                },
+                *ask,
+                *now,
+            ),
             PatchCommand::Answer {
                 ask,
                 choice,
@@ -744,10 +825,12 @@ impl PatchState {
         key: &RunKey,
         terminal: TerminalId,
         outcome: &Option<Outcome>,
+        handoff: &Option<HandoffRef>,
         restore_point: &Option<CommitSha>,
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        let _ = handoff;
         let run = self.run(key)?;
         if run.left.contains(&terminal) {
             return Ok(vec![]);
@@ -810,6 +893,7 @@ impl PatchState {
         let mut events = vec![PatchEvent::RunDone {
             key: key.clone(),
             outcome: Some(outcome.clone()),
+            handoff: None,
             restore_point: restore_point.clone(),
             at: now,
         }];
@@ -948,6 +1032,9 @@ impl PatchState {
                 ask, text, action, ..
             } => self.answered(*ask, text, action),
             PatchEvent::EdgeTaken { .. } => {}
+            PatchEvent::OutcomeReported { .. }
+            | PatchEvent::StopBlocked { .. }
+            | PatchEvent::HandoffWritten { .. } => {}
             PatchEvent::SessionBound { key, session, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.session = Some(session.clone());
@@ -1004,6 +1091,8 @@ impl PatchState {
                 left: Vec::new(),
                 started_at: None,
                 restore_to: answering.restore_to,
+                blocks: 0,
+                reported: None,
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
