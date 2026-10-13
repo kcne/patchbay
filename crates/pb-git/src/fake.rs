@@ -103,30 +103,42 @@ struct FakeRepo {
     refs: HashMap<RestorePointName, CommitSha>,
 }
 
+impl FakeRepo {
+    /// The commit of the workdir now: the same tree gives the same commit.
+    fn record(&mut self, name: &RestorePointName) -> CommitSha {
+        let commit = CommitSha::new(format!("{:040x}", self.workdir + 1));
+        self.trees.insert(commit.clone(), self.workdir);
+        self.refs.insert(name.clone(), commit.clone());
+        commit
+    }
+}
+
 impl FakeRestorePoints {
     /// A fake with no restore points.
     pub fn new() -> Self {
-        todo!()
+        Self::default()
     }
 
     /// Makes the workdir differ from every restore point so far.
     pub fn change_workdir(&self) {
-        todo!()
+        let mut state = self.lock();
+        state.changes += 1;
+        state.workdir = state.changes;
     }
 
     /// The calls so far, oldest first.
     pub fn calls(&self) -> Vec<RestorePointCall> {
-        todo!()
+        self.lock().calls.clone()
     }
 
     /// The commit stored under `name`, if any.
     pub fn point(&self, name: &RestorePointName) -> Option<CommitSha> {
-        todo!()
+        self.lock().refs.get(name).cloned()
     }
 
     /// Like [`crate::remove_restore_points`]: forgets every name of `patch`; not a recorded call.
     pub fn remove_restore_points(&self, patch: &PatchId) {
-        todo!()
+        self.lock().refs.retain(|name, _| name.patch != *patch);
     }
 
     fn lock(&self) -> MutexGuard<'_, FakeRepo> {
@@ -136,7 +148,11 @@ impl FakeRestorePoints {
 
 impl RestorePoints for FakeRestorePoints {
     fn take(&self, name: &RestorePointName) -> Result<CommitSha, GitError> {
-        todo!()
+        let mut state = self.lock();
+        state
+            .calls
+            .push(RestorePointCall::Take { name: name.clone() });
+        Ok(state.record(name))
     }
 
     fn restore(
@@ -144,10 +160,30 @@ impl RestorePoints for FakeRestorePoints {
         point: &CommitSha,
         save_as: &RestorePointName,
     ) -> Result<CommitSha, GitError> {
-        todo!()
+        let mut state = self.lock();
+        state.calls.push(RestorePointCall::Restore {
+            point: point.clone(),
+            save_as: save_as.clone(),
+        });
+        let saved = state.record(save_as);
+        let tree =
+            state
+                .trees
+                .get(point)
+                .copied()
+                .ok_or_else(|| GitError::RestorePointIncomplete {
+                    commit: point.as_str().to_owned(),
+                    missing: "no such commit".to_owned(),
+                })?;
+        state.workdir = tree;
+        Ok(saved)
     }
 
     fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
-        todo!()
+        self.lock().calls.push(RestorePointCall::Diff {
+            from: from.clone(),
+            to: to.clone(),
+        });
+        Ok(Diff::default())
     }
 }
