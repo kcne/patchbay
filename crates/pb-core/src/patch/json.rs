@@ -15,8 +15,8 @@ use super::{
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, ReviewScope, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow,
-    Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
+    ParseError, PatchId, ReviewScope, RunKey, SessionId, StepId, SweepNumber, TerminalId,
+    ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);

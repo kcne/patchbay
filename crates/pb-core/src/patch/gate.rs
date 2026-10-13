@@ -93,6 +93,7 @@ impl PatchState {
             let ending = Ending {
                 handoff,
                 restore_point: stop.restore_point,
+                exited: false,
             };
             return self.finish(key, run, &outcome, ending, ask, now);
         }
@@ -106,6 +107,10 @@ impl PatchState {
                 reason: missing.reason(),
                 at: now,
             });
+            return Ok(events);
+        }
+        // The run already passed a stop: its review stands.
+        if run.review.is_some() {
             return Ok(events);
         }
         events.push(PatchEvent::RunDone {
