@@ -136,6 +136,7 @@ fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchComma
         key,
         terminal: terminal(t),
         outcome,
+        handoff: None,
         restore_point: None,
         ask: ask(a),
         now: at(3),
@@ -462,6 +463,7 @@ fn qa_one_spawn_per_answer_keeps_seq_and_run_numbers_in_order() {
     assert!(log.contains(&PatchEvent::RunDone {
         key: key("impl", 1),
         outcome: None,
+        handoff: None,
         restore_point: None,
         at: at(4),
     }));
@@ -528,6 +530,7 @@ proptest! {
                         bound(key, u32::try_from(counter).unwrap_or(0))
                     }
                     Some(t) => PatchCommand::TerminalExited {
+                        handoff: None,
                         outcome: match pick % 4 {
                             1 => None,
                             2 => Some(Outcome::Fail),

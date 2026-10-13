@@ -419,6 +419,23 @@ impl CommitSha {
     }
 }
 
+/// The hash of a handoff file's content, as the daemon read it; the store
+/// keeps the content under it (D8).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HandoffSha(String);
+
+impl HandoffSha {
+    /// Wraps the hash the daemon computed.
+    pub fn new(sha: impl Into<String>) -> Self {
+        Self(sha.into())
+    }
+
+    /// The hash in hex.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

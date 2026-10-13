@@ -1,6 +1,6 @@
 //! Acceptance tests for the Patch decider as decide / evolve / wants (#140):
 //! opening a patch, spawning and routing runs, and `next` asks; the v4 run
-//! lifecycle (#166); answering the `next` ask (#167).
+//! lifecycle (#166); answering the `next` ask (#167); the handoff gate (#49).
 
 use std::path::PathBuf;
 
@@ -234,6 +234,7 @@ fn terminal_exited(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
         key: key(id, n),
         terminal: terminal_id(),
         outcome: Some(outcome),
+        handoff: None,
         restore_point: Some(restore_point()),
         ask: ask_id(),
         now: at(3),
@@ -245,6 +246,7 @@ fn exited_without_outcome(id: &str, n: u32, terminal: TerminalId) -> PatchComman
         key: key(id, n),
         terminal,
         outcome: None,
+        handoff: None,
         restore_point: Some(restore_point()),
         ask: ask_id(),
         now: at(5),
@@ -320,6 +322,7 @@ fn done(id: &str, n: u32, outcome: Outcome) -> PatchEvent {
     PatchEvent::RunDone {
         key: key(id, n),
         outcome: Some(outcome),
+        handoff: None,
         restore_point: Some(restore_point()),
         at: at(3),
     }
@@ -712,6 +715,7 @@ fn terminal_exited_from_another_terminal_is_rejected() {
         key: key("impl", 1),
         terminal: other_terminal_id(),
         outcome: Some(Outcome::Success),
+        handoff: None,
         restore_point: None,
         ask: ask_id(),
         now: at(3),
@@ -891,6 +895,7 @@ proptest! {
                     // Exits without an outcome come often, so Continue does too.
                     Some(terminal) if pick % 5 == 1 => PatchCommand::TerminalExited {
                         outcome: None,
+                        handoff: None,
                         key,
                         terminal: *terminal,
                         restore_point: None,
@@ -909,6 +914,7 @@ proptest! {
                     }
                     Some(terminal) => PatchCommand::TerminalExited {
                         outcome: Some(outcome_for(kind_of(&key), *pick)),
+                        handoff: None,
                         key,
                         terminal: *terminal,
                         restore_point: None,
@@ -1148,6 +1154,7 @@ fn continued_run_that_finishes_routes_as_usual() {
         key: key("plan", 1),
         terminal: other_terminal_id(),
         outcome: Some(Outcome::Success),
+        handoff: None,
         restore_point: Some(restore_point()),
         ask: ask_id(),
         now: at(3),
@@ -1184,6 +1191,7 @@ fn continuing_an_exited_shell_step_runs_it_again_in_the_same_run() {
         key: key("tc", 1),
         terminal: other_terminal_id(),
         outcome: Some(Outcome::Fail),
+        handoff: None,
         restore_point: Some(restore_point()),
         ask: AskId::from_uuid(Uuid::from_u128(9)),
         now: at(3),
@@ -1206,6 +1214,7 @@ fn exit_reported_again_after_the_run_exited_changes_nothing() {
             key: key("impl", 1),
             terminal: terminal_id(),
             outcome: Some(Outcome::Success),
+            handoff: None,
             restore_point: None,
             ask: ask_id(),
             now: at(7),
@@ -1236,6 +1245,7 @@ fn exit_from_left_terminal_changes_nothing() {
         key: key("impl", 1),
         terminal: terminal_id(),
         outcome,
+        handoff: None,
         restore_point: None,
         ask: ask_id(),
         now: at(7),
@@ -1459,6 +1469,7 @@ fn left_done(id: &str, n: u32) -> PatchEvent {
     PatchEvent::RunDone {
         key: key(id, n),
         outcome: None,
+        handoff: None,
         restore_point: None,
         at: at(6),
     }
@@ -1686,6 +1697,7 @@ proptest! {
                             key,
                             terminal,
                             outcome: None,
+                            handoff: None,
                             restore_point: None,
                             ask: AskId::from_uuid(Uuid::from_u128(id)),
                             now: at(5),
@@ -1702,6 +1714,7 @@ proptest! {
                             key,
                             terminal,
                             outcome: Some(if how % 2 == 0 { Outcome::Success } else { Outcome::Fail }),
+                            handoff: None,
                             restore_point: None,
                             ask: AskId::from_uuid(Uuid::from_u128(id)),
                             now: at(3),
@@ -1923,4 +1936,669 @@ fn an_answer_with_nothing_in_it_is_rejected() {
     let when = given::<Patch>(plan_failed()).when(answer(None, None));
 
     when.then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+// The handoff gate (#49).
+
+/// impl must write two sections; it goes to tc on success, to fix on fail.
+/// Edges by `EdgeId`: 0 impl→tc, 1 impl→fix on fail.
+const GATED: &str = r#"
+name = "gated"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+handoff.required = ["What I did", "Known gaps"]
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "fix"
+kind = "agent"
+harness = "claude-code"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "impl"
+to = "fix"
+on = "fail"
+"#;
+
+const FILLED: &str = "## What I did\nAdded the limiter.\n\n## Known gaps\nNone.\n";
+
+fn custom(name: &str) -> Outcome {
+    Outcome::Custom(CustomOutcome::new(name).unwrap())
+}
+
+fn big() -> Outcome {
+    custom("big")
+}
+
+/// Where run `id#n`, spawned first in the patch, writes its handoff.
+fn handoff_file(id: &str, n: u32) -> PathBuf {
+    PathBuf::from(format!(
+        "/worktrees/rate-limit/.patchbay/handoffs/01-{id}-r{n}.md"
+    ))
+}
+
+fn handoff_sha() -> HandoffSha {
+    HandoffSha::new("5d41402abc4b2a76b9719d911017c592")
+}
+
+/// Run `id#n`'s handoff file, read with `text`.
+fn check(id: &str, n: u32, text: &str) -> Option<HandoffCheck> {
+    Some(HandoffCheck {
+        path: handoff_file(id, n),
+        sha: handoff_sha(),
+        text: text.to_string(),
+    })
+}
+
+fn handoff_ref(id: &str, n: u32) -> HandoffRef {
+    HandoffRef {
+        path: handoff_file(id, n),
+        sha: handoff_sha(),
+    }
+}
+
+fn report(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
+    PatchCommand::Report {
+        key: key(id, n),
+        outcome,
+        now: at(3),
+    }
+}
+
+/// Run `id#n`'s turn ended in `terminal_id()`, at second 4.
+fn turn_ended(id: &str, n: u32, handoff: Option<HandoffCheck>, can_block: bool) -> PatchCommand {
+    turn_ended_in(id, n, terminal_id(), handoff, can_block)
+}
+
+fn turn_ended_in(
+    id: &str,
+    n: u32,
+    terminal: TerminalId,
+    handoff: Option<HandoffCheck>,
+    can_block: bool,
+) -> PatchCommand {
+    PatchCommand::TurnEnded {
+        key: key(id, n),
+        terminal,
+        handoff,
+        can_block,
+        restore_point: Some(restore_point()),
+        ask: ask_id(),
+        now: at(4),
+    }
+}
+
+fn reported(id: &str, n: u32, outcome: Outcome) -> PatchEvent {
+    PatchEvent::OutcomeReported {
+        key: key(id, n),
+        outcome,
+        at: at(3),
+    }
+}
+
+fn blocked(id: &str, n: u32, reason: &str) -> PatchEvent {
+    PatchEvent::StopBlocked {
+        key: key(id, n),
+        reason: reason.to_string(),
+        at: at(4),
+    }
+}
+
+fn written(id: &str, n: u32) -> PatchEvent {
+    PatchEvent::HandoffWritten {
+        key: key(id, n),
+        path: handoff_file(id, n),
+        sha: handoff_sha(),
+        at: at(4),
+    }
+}
+
+/// Run `id#n` done at second 4, with its handoff when it left a valid one.
+fn done_at_stop(
+    id: &str,
+    n: u32,
+    outcome: Option<Outcome>,
+    handoff: Option<HandoffRef>,
+) -> PatchEvent {
+    PatchEvent::RunDone {
+        key: key(id, n),
+        outcome,
+        handoff,
+        restore_point: Some(restore_point()),
+        at: at(4),
+    }
+}
+
+fn taken_at_stop(id: &str, n: u32, edge: u32, outcome: Outcome) -> PatchEvent {
+    PatchEvent::EdgeTaken {
+        from: key(id, n),
+        edge: EdgeId::new(edge),
+        outcome,
+        at: at(4),
+    }
+}
+
+fn no_report_ask(id: &str, n: u32, text: &str) -> PatchEvent {
+    ask_about(id, n, Why::NoReport, text, 4)
+}
+
+const SECTIONS_REASON: &str =
+    "Write your handoff to $PATCHBAY_HANDOFF with sections: What I did, Known gaps";
+
+#[test]
+fn valid_handoff_finishes_agent_run_with_success() {
+    let when = given::<Patch>(start_live(GATED, "impl")).when(turn_ended(
+        "impl",
+        1,
+        check("impl", 1, FILLED),
+        true,
+    ));
+
+    when.then([
+        written("impl", 1),
+        done_at_stop(
+            "impl",
+            1,
+            Some(Outcome::Success),
+            Some(handoff_ref("impl", 1)),
+        ),
+        taken_at_stop("impl", 1, 0, Outcome::Success),
+        spawned("tc", 1, 2, 4),
+    ])
+    .then_wants([run_want("tc", 1)]);
+}
+
+#[test]
+fn reported_fail_finishes_agent_run_with_fail() {
+    let mut history = start_live(GATED, "impl");
+    history.push(reported("impl", 1, Outcome::Fail));
+
+    let when = given::<Patch>(history).when(turn_ended("impl", 1, check("impl", 1, FILLED), true));
+
+    when.then([
+        written("impl", 1),
+        done_at_stop("impl", 1, Some(Outcome::Fail), Some(handoff_ref("impl", 1))),
+        taken_at_stop("impl", 1, 1, Outcome::Fail),
+        spawned("fix", 1, 2, 4),
+    ]);
+}
+
+#[test]
+fn route_step_without_outcome_blocks_stop() {
+    let when = given::<Patch>(start_live(ROUTE, "triage")).when(turn_ended(
+        "triage",
+        1,
+        check("triage", 1, "## Notes\nSmall.\n"),
+        true,
+    ));
+
+    when.then([
+        written("triage", 1),
+        blocked("triage", 1, "report one of: small, big"),
+    ])
+    .then_wants([run_want("triage", 1)]);
+}
+
+#[test]
+fn outcome_outside_route_step_blocks_stop() {
+    given::<Patch>(start_live(ROUTE, "triage"))
+        .when(report("triage", 1, custom("huge")))
+        .then_err(PatchError::OutcomeNotLegal {
+            step: step("triage"),
+            outcome: custom("huge"),
+            legal: vec![small(), big()],
+        });
+    given::<Patch>(start_live(GATED, "impl"))
+        .when(report("impl", 1, small()))
+        .then_err(PatchError::OutcomeNotLegal {
+            step: step("impl"),
+            outcome: small(),
+            legal: vec![Outcome::Success, Outcome::Fail],
+        });
+
+    // Nothing was stored, so at the stop there is no outcome.
+    let when = given::<Patch>(start_live(ROUTE, "triage")).when(turn_ended(
+        "triage",
+        1,
+        check("triage", 1, "## Notes\nHuge.\n"),
+        true,
+    ));
+
+    when.then([
+        written("triage", 1),
+        blocked("triage", 1, "report one of: small, big"),
+    ]);
+}
+
+#[test]
+fn missing_section_blocks_stop_with_reason() {
+    // "What I did" is there but empty; "Known gaps" isn't there at all.
+    let text = "## What I did\n   \n\n## Notes\nSee the diff.\n";
+
+    let when = given::<Patch>(start_live(GATED, "impl")).when(turn_ended(
+        "impl",
+        1,
+        check("impl", 1, text),
+        true,
+    ));
+
+    when.then([written("impl", 1), blocked("impl", 1, SECTIONS_REASON)]);
+}
+
+#[test]
+fn third_stop_opens_next_ask_no_report() {
+    let mut history = start_live(GATED, "impl");
+    history.extend([
+        blocked("impl", 1, SECTIONS_REASON),
+        blocked("impl", 1, SECTIONS_REASON),
+    ]);
+    let partial = "## What I did\nAdded the limiter.\n";
+
+    let when = given::<Patch>(history).when(turn_ended("impl", 1, check("impl", 1, partial), true));
+
+    when.then([
+        written("impl", 1),
+        done_at_stop("impl", 1, None, None),
+        no_report_ask(
+            "impl",
+            1,
+            "run `s1/impl#1` stopped without a valid handoff: sections missing or empty: \
+             Known gaps; the incomplete handoff is at \
+             `/worktrees/rate-limit/.patchbay/handoffs/01-impl-r1.md`",
+        ),
+    ])
+    .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn block_count_spans_terminals_of_a_run() {
+    // One block in the first terminal; the run exited, was continued and is
+    // live in another.
+    let mut live_again = start_live(GATED, "impl");
+    live_again.extend([
+        session_bound("impl", 1, session(1)),
+        blocked("impl", 1, SECTIONS_REASON),
+        run_exited("impl", 1),
+        exited_ask("impl", 1),
+        answered(Some("Go on"), Some(Action::Continue)),
+        continued("impl", 1, Some("Go on")),
+        live_in("impl", 1, other_terminal_id()),
+    ]);
+    let mut blocked_twice = live_again.clone();
+    blocked_twice.push(blocked("impl", 1, SECTIONS_REASON));
+
+    given::<Patch>(live_again)
+        .when(turn_ended_in("impl", 1, other_terminal_id(), None, true))
+        .then([blocked("impl", 1, SECTIONS_REASON)]);
+    given::<Patch>(blocked_twice)
+        .when(turn_ended_in("impl", 1, other_terminal_id(), None, true))
+        .then([
+            done_at_stop("impl", 1, None, None),
+            no_report_ask(
+                "impl",
+                1,
+                "run `s1/impl#1` stopped without a valid handoff: no handoff",
+            ),
+        ]);
+}
+
+#[test]
+fn shell_run_done_carries_patchbay_handoff() {
+    let when = given::<Patch>(start_live(SHELL, "tc")).when(PatchCommand::TerminalExited {
+        key: key("tc", 1),
+        terminal: terminal_id(),
+        outcome: Some(Outcome::Success),
+        handoff: Some(handoff_ref("tc", 1)),
+        restore_point: Some(restore_point()),
+        ask: ask_id(),
+        now: at(3),
+    });
+
+    when.then([
+        PatchEvent::HandoffWritten {
+            key: key("tc", 1),
+            path: handoff_file("tc", 1),
+            sha: handoff_sha(),
+            at: at(3),
+        },
+        PatchEvent::RunDone {
+            key: key("tc", 1),
+            outcome: Some(Outcome::Success),
+            handoff: Some(handoff_ref("tc", 1)),
+            restore_point: Some(restore_point()),
+            at: at(3),
+        },
+        next_ask(
+            "tc",
+            1,
+            Why::Ended(Outcome::Success),
+            "run `s1/tc#1` ended with `success`, and no edge leaves `tc` on it",
+        ),
+    ]);
+}
+
+#[test]
+fn below_l3_checks_once_after_the_turn() {
+    given::<Patch>(start_live(GATED, "impl"))
+        .when(turn_ended("impl", 1, None, false))
+        .then([
+            done_at_stop("impl", 1, None, None),
+            no_report_ask(
+                "impl",
+                1,
+                "run `s1/impl#1` stopped without a valid handoff: no handoff",
+            ),
+        ]);
+    given::<Patch>(start_live(GATED, "impl"))
+        .when(turn_ended("impl", 1, check("impl", 1, FILLED), false))
+        .then([
+            written("impl", 1),
+            done_at_stop(
+                "impl",
+                1,
+                Some(Outcome::Success),
+                Some(handoff_ref("impl", 1)),
+            ),
+            taken_at_stop("impl", 1, 0, Outcome::Success),
+            spawned("tc", 1, 2, 4),
+        ]);
+}
+
+#[test]
+fn illegal_report_is_rejected_with_legal_outcomes() {
+    let error = PatchError::OutcomeNotLegal {
+        step: step("triage"),
+        outcome: custom("huge"),
+        legal: vec![small(), big()],
+    };
+
+    let when =
+        given::<Patch>(start_live(ROUTE, "triage")).when(report("triage", 1, custom("huge")));
+
+    assert_eq!(
+        error.to_string(),
+        "`triage` can't end with `huge`; report one of: small, big"
+    );
+    when.then_err(error);
+}
+
+#[test]
+fn latest_report_wins() {
+    let mut history = start_live(ROUTE, "triage");
+    history.push(reported("triage", 1, small()));
+
+    given::<Patch>(history.clone())
+        .when(report("triage", 1, big()))
+        .then([reported("triage", 1, big())]);
+    history.push(reported("triage", 1, big()));
+    given::<Patch>(history)
+        .when(turn_ended(
+            "triage",
+            1,
+            check("triage", 1, "## Notes\nBig.\n"),
+            true,
+        ))
+        .then([
+            written("triage", 1),
+            done_at_stop("triage", 1, Some(big()), Some(handoff_ref("triage", 1))),
+            taken_at_stop("triage", 1, 1, big()),
+            spawned("big", 1, 2, 4),
+        ]);
+}
+
+#[test]
+fn same_report_again_changes_nothing() {
+    let mut history = start_live(ROUTE, "triage");
+    history.push(reported("triage", 1, small()));
+
+    let when = given::<Patch>(history).when(report("triage", 1, small()));
+
+    when.then([]);
+}
+
+#[test]
+fn no_report_ask_names_what_is_missing() {
+    let when = given::<Patch>(start_live(ROUTE, "triage")).when(turn_ended(
+        "triage",
+        1,
+        check("triage", 1, ""),
+        false,
+    ));
+
+    when.then([
+        written("triage", 1),
+        done_at_stop("triage", 1, None, None),
+        no_report_ask(
+            "triage",
+            1,
+            "run `s1/triage#1` stopped without a valid handoff: no outcome reported \
+             (one of: small, big); the incomplete handoff is at \
+             `/worktrees/rate-limit/.patchbay/handoffs/01-triage-r1.md`",
+        ),
+    ]);
+}
+
+#[test]
+fn agent_step_without_required_sections_needs_only_the_file() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(turn_ended("impl", 1, None, true))
+        .then([blocked(
+            "impl",
+            1,
+            "Write your handoff to $PATCHBAY_HANDOFF",
+        )]);
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(turn_ended("impl", 1, check("impl", 1, "Done."), true))
+        .then([
+            written("impl", 1),
+            done_at_stop(
+                "impl",
+                1,
+                Some(Outcome::Success),
+                Some(handoff_ref("impl", 1)),
+            ),
+            no_report_ask_ended(),
+        ]);
+}
+
+/// AGENT's impl#1 ended with `success` at second 4, and no edge leaves impl.
+fn no_report_ask_ended() -> PatchEvent {
+    ask_about(
+        "impl",
+        1,
+        Why::Ended(Outcome::Success),
+        "run `s1/impl#1` ended with `success`, and no edge leaves `impl` on it",
+        4,
+    )
+}
+
+#[test]
+fn route_reason_lists_both_sections_and_outcomes() {
+    let when =
+        given::<Patch>(start_live(ROUTE, "triage")).when(turn_ended("triage", 1, None, true));
+
+    when.then([blocked(
+        "triage",
+        1,
+        "Write your handoff to $PATCHBAY_HANDOFF; report one of: small, big",
+    )]);
+}
+
+#[test]
+fn invalid_handoff_is_still_written_to_the_log() {
+    let when = given::<Patch>(start_live(GATED, "impl")).when(turn_ended(
+        "impl",
+        1,
+        check("impl", 1, "# Title\nNo sections.\n"),
+        false,
+    ));
+
+    // Logged so the person can read it, but no next step takes it.
+    when.then([
+        written("impl", 1),
+        done_at_stop("impl", 1, None, None),
+        no_report_ask(
+            "impl",
+            1,
+            "run `s1/impl#1` stopped without a valid handoff: sections missing or empty: \
+             What I did, Known gaps; the incomplete handoff is at \
+             `/worktrees/rate-limit/.patchbay/handoffs/01-impl-r1.md`",
+        ),
+    ]);
+}
+
+#[test]
+fn continue_after_no_report_forks_the_run() {
+    let mut no_report = start_live(GATED, "impl");
+    no_report.extend([
+        session_bound("impl", 1, session(1)),
+        done_at_stop("impl", 1, None, None),
+        no_report_ask("impl", 1, "no report"),
+    ]);
+
+    let when =
+        given::<Patch>(no_report).when(answer(Some("Write the handoff"), Some(Action::Continue)));
+
+    when.then([
+        answered(Some("Write the handoff"), Some(Action::Continue)),
+        answer_spawned("impl", 2, 2, None, Some(session(1))),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key("impl", 2),
+        resume: Some(Resume::Fork(session(1))),
+        message: Some("Write the handoff".to_string()),
+    }]);
+}
+
+#[test]
+fn report_on_a_run_that_isnt_live_is_rejected() {
+    given::<Patch>(impl_pending())
+        .when(report("impl", 1, Outcome::Fail))
+        .then_err(PatchError::RunNotLive(key("impl", 1)));
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(report("impl", 1, Outcome::Fail))
+        .then_err(PatchError::RunNotLive(key("impl", 1)));
+    given::<Patch>(plan_done())
+        .when(report("plan", 1, Outcome::Fail))
+        .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(report("impl", 2, Outcome::Fail))
+        .then_err(PatchError::UnknownRun(key("impl", 2)));
+    given::<Patch>([])
+        .when(report("impl", 1, Outcome::Fail))
+        .then_err(PatchError::NotOpened);
+}
+
+#[test]
+fn turn_ended_on_a_left_terminal_changes_nothing() {
+    given::<Patch>(impl_live_again())
+        .when(turn_ended_in("impl", 1, terminal_id(), None, true))
+        .then([]);
+    given::<Patch>(impl_live_again())
+        .when(turn_ended_in("impl", 1, third_terminal_id(), None, true))
+        .then_err(PatchError::WrongTerminal(third_terminal_id()));
+}
+
+#[test]
+fn turn_ended_on_a_run_that_isnt_live_is_rejected() {
+    given::<Patch>(impl_pending())
+        .when(turn_ended("impl", 1, None, true))
+        .then_err(PatchError::RunNotLive(key("impl", 1)));
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(turn_ended_in("impl", 1, other_terminal_id(), None, true))
+        .then_err(PatchError::RunNotLive(key("impl", 1)));
+    given::<Patch>(plan_done())
+        .when(turn_ended("plan", 1, None, true))
+        .then_err(PatchError::RunAlreadyDone(key("plan", 1)));
+}
+
+#[test]
+fn an_interactive_terminal_stays_live_after_its_run_is_done() {
+    // The run is done; its terminal is still open, and its exit changes nothing.
+    let mut done_in_terminal = start_live(GATED, "impl");
+    done_in_terminal.extend([
+        written("impl", 1),
+        done_at_stop(
+            "impl",
+            1,
+            Some(Outcome::Success),
+            Some(handoff_ref("impl", 1)),
+        ),
+    ]);
+
+    given::<Patch>(done_in_terminal)
+        .when(turn_ended("impl", 1, check("impl", 1, FILLED), true))
+        .then_err(PatchError::RunAlreadyDone(key("impl", 1)));
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_path_that_isnt_utf8_is_rejected() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = PathBuf::from(OsStr::from_bytes(b"/worktrees/\xff.md"));
+    let check = HandoffCheck {
+        path: path.clone(),
+        sha: handoff_sha(),
+        text: FILLED.to_string(),
+    };
+
+    given::<Patch>(start_live(GATED, "impl"))
+        .when(turn_ended("impl", 1, Some(check), true))
+        .then_err(PatchError::HandoffPathNotUtf8(path.clone()));
+    given::<Patch>(start_live(SHELL, "tc"))
+        .when(PatchCommand::TerminalExited {
+            key: key("tc", 1),
+            terminal: terminal_id(),
+            outcome: Some(Outcome::Success),
+            handoff: Some(HandoffRef {
+                path: path.clone(),
+                sha: handoff_sha(),
+            }),
+            restore_point: None,
+            ask: ask_id(),
+            now: at(3),
+        })
+        .then_err(PatchError::HandoffPathNotUtf8(path));
+}
+
+#[test]
+fn replay_of_the_handoff_gate_equals_live_state() {
+    let commands = [
+        open(ROUTE),
+        workdir_ready(),
+        terminal_started("triage", 1, terminal_id()),
+        turn_ended("triage", 1, None, true),
+        report("triage", 1, small()),
+        turn_ended("triage", 1, None, true),
+        turn_ended("triage", 1, check("triage", 1, "## Notes\nSmall.\n"), true),
+    ];
+    let mut live = Patch::initial();
+    let mut log = Vec::new();
+    for command in &commands {
+        let events = Patch::decide(&live, command).unwrap();
+        for event in &events {
+            live = Patch::evolve(live, event);
+        }
+        log.extend(events);
+    }
+
+    let replayed = fold(&log);
+
+    assert_eq!(replayed, live);
+    assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
+    assert_eq!(Patch::wants(&live), [run_want("small", 1)]);
 }
