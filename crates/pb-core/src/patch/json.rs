@@ -413,8 +413,12 @@ impl From<StoredBy> for By {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredAction {
     Continue {},
-    Rerun { from_start: bool },
-    GoToStep { step: StepId },
+    Rerun {
+        from_start: bool,
+    },
+    GoToStep {
+        step: StepId,
+    },
     FollowUp {
         workflow: WorkflowId,
     },

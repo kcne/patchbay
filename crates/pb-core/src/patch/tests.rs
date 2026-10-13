@@ -2905,7 +2905,8 @@ fn followed_up_into(mut history: Vec<PatchEvent>, ids: &[&str]) -> Vec<PatchEven
 
 #[test]
 fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
-    let when = given::<Patch>(capped_with_handoffs()).when(answer(Some("t"), follow_up("agent", AGENT)));
+    let when =
+        given::<Patch>(capped_with_handoffs()).when(answer(Some("t"), follow_up("agent", AGENT)));
 
     // impl had both its runs in s1; in s2 it gets #1 again.
     when.then([
@@ -2931,7 +2932,11 @@ fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
 
 #[test]
 fn follow_up_records_the_workflows_id_in_its_answer() {
-    let events = Patch::decide(&fold(&plan_failed()), &answer(None, follow_up("ship", AGENT))).unwrap();
+    let events = Patch::decide(
+        &fold(&plan_failed()),
+        &answer(None, follow_up("ship", AGENT)),
+    )
+    .unwrap();
 
     let PatchEvent::Answered { action, .. } = &events[0] else {
         panic!("expected Answered first, got {events:?}");
@@ -2946,7 +2951,8 @@ fn follow_up_records_the_workflows_id_in_its_answer() {
 
 #[test]
 fn close_delete_wants_cleanup_after_seven_days() {
-    let when = given::<Patch>(plan_failed()).when(answer(None, close(Resolution::Done, Cleanup::Delete)));
+    let when =
+        given::<Patch>(plan_failed()).when(answer(None, close(Resolution::Done, Cleanup::Delete)));
 
     when.then([
         answered(None, close(Resolution::Done, Cleanup::Delete)),
@@ -3028,7 +3034,8 @@ fn follow_up_leaves_an_exited_run_done() {
 
 #[test]
 fn follow_up_into_a_shell_start_step_with_text_is_rejected() {
-    let when = given::<Patch>(plan_failed()).when(answer(Some("Faster"), follow_up("checks", SHELL)));
+    let when =
+        given::<Patch>(plan_failed()).when(answer(Some("Faster"), follow_up("checks", SHELL)));
 
     when.then_err(PatchError::TextOnShellStep(key_in(2, "tc", 1)));
 }
@@ -3048,8 +3055,9 @@ fn automatic_follow_up_refused_past_max_sweeps() {
     };
     let twice = format!("max_sweeps = 2\n{AGENT}");
 
-    by_patchbay(plan_failed(), AGENT)
-        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+    by_patchbay(plan_failed(), AGENT).then_err(PatchError::SweepCapNeedsPerson(
+        WorkflowId::new("test").unwrap(),
+    ));
     given::<Patch>(plan_failed())
         .when(answer(None, follow_up("test", AGENT)))
         .then([
@@ -3068,8 +3076,9 @@ fn automatic_follow_up_refused_past_max_sweeps() {
     };
     assert_eq!(*started, sweep(2));
     let second = followed_up_into(plan_failed(), &["test"]);
-    by_patchbay(second, &twice)
-        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+    by_patchbay(second, &twice).then_err(PatchError::SweepCapNeedsPerson(
+        WorkflowId::new("test").unwrap(),
+    ));
 }
 
 #[test]
@@ -3100,7 +3109,9 @@ fn sweep_counts_survive_reopen() {
 
     given::<Patch>(history)
         .when(answer_by(None, follow_up("test", AGENT), By::Patchbay))
-        .then_err(PatchError::SweepCapNeedsPerson(WorkflowId::new("test").unwrap()));
+        .then_err(PatchError::SweepCapNeedsPerson(
+            WorkflowId::new("test").unwrap(),
+        ));
 }
 
 #[test]
@@ -3157,7 +3168,9 @@ fn reopen_on_an_open_patch_is_rejected() {
     given::<Patch>(plan_failed())
         .when(reopen())
         .then_err(PatchError::PatchNotClosed);
-    given::<Patch>([]).when(reopen()).then_err(PatchError::NotOpened);
+    given::<Patch>([])
+        .when(reopen())
+        .then_err(PatchError::NotOpened);
 }
 
 #[test]
@@ -3200,7 +3213,9 @@ fn closed_patch_rejects_commands() {
             .when(command)
             .then_err(PatchError::PatchClosed);
     }
-    given::<Patch>(history.clone()).when(open(AGENT)).then_err(PatchError::AlreadyOpened);
+    given::<Patch>(history.clone())
+        .when(open(AGENT))
+        .then_err(PatchError::AlreadyOpened);
     // A late exit from the terminal impl#1 had before changes nothing.
     given::<Patch>(history)
         .when(exited_without_outcome("impl", 1, terminal_id()))
@@ -3209,11 +3224,18 @@ fn closed_patch_rejects_commands() {
 
 #[test]
 fn close_by_patchbay_is_allowed() {
-    let when = given::<Patch>(plan_failed())
-        .when(answer_by(None, close(Resolution::Dropped, Cleanup::Delete), By::Patchbay));
+    let when = given::<Patch>(plan_failed()).when(answer_by(
+        None,
+        close(Resolution::Dropped, Cleanup::Delete),
+        By::Patchbay,
+    ));
 
     when.then([
-        answered_by(None, close(Resolution::Dropped, Cleanup::Delete), By::Patchbay),
+        answered_by(
+            None,
+            close(Resolution::Dropped, Cleanup::Delete),
+            By::Patchbay,
+        ),
         sweep_ended(1),
         PatchEvent::PatchClosed {
             resolution: Resolution::Dropped,
@@ -3240,7 +3262,10 @@ fn close_and_follow_up_fit_only_a_next_ask() {
         at: at(2),
     });
 
-    for action in [follow_up("ship", AGENT), close(Resolution::Done, Cleanup::Keep)] {
+    for action in [
+        follow_up("ship", AGENT),
+        close(Resolution::Done, Cleanup::Keep),
+    ] {
         given::<Patch>(question.clone())
             .when(answer(Some("SQLite"), action))
             .then_err(PatchError::AnswerDoesntFit(ask_id()));
