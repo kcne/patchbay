@@ -52,15 +52,16 @@ struct Canonical<'a> {
     // fingerprint.
     #[serde(skip_serializing_if = "Option::is_none")]
     max_runs: Option<NonZeroU32>,
-    steps: &'a [Step],
+    steps: Vec<Step>,
     edges: Vec<Edge>,
     // Absent stays absent too, for workflows written before `[workdir]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     workdir: Option<&'a WorkdirEnv>,
 }
 
-/// The JSON the fingerprint hashes: the model without layout or id, and
-/// every edge's `on` filled in.
+/// The JSON the fingerprint hashes: the model without layout or id, every
+/// edge's `on` filled in, and an empty `permissions` or `[workdir]` dropped,
+/// since writing one out changes nothing the workflow does.
 fn canonical(workflow: &Workflow) -> Value {
     // Exhaustive, so a new workflow field doesn't compile until someone
     // decides whether it changes what the workflow does.
@@ -81,13 +82,14 @@ fn canonical(workflow: &Workflow) -> Value {
             ..edge.clone()
         })
         .collect();
+    let steps = steps.iter().map(Step::without_empty_permissions).collect();
     let canonical = Canonical {
         name,
         start,
         max_runs: *max_runs,
         steps,
         edges,
-        workdir: workdir.as_ref(),
+        workdir: workdir.as_ref().filter(|workdir| !workdir.is_empty()),
     };
     // serde_json fails only on a map with non-string keys or a custom
     // `Serialize` that errors; steps and edges hold strings, numbers and

@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::file::{StepTable, join_path, read_step};
+use super::file::{StepTable, join_path, read_step, table};
 use super::{Edge, Layout, Step, WorkdirEnv, Workflow, WorkflowError};
 use crate::{StepId, WorkflowId};
 
@@ -39,7 +39,7 @@ struct RawWorkflowJson {
     max_runs: Option<NonZeroU32>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table")]
     workdir: Option<WorkdirEnv>,
     layout: Layout,
 }
@@ -49,6 +49,12 @@ impl StepTable for Map<String, Value> {
 
     fn take_kind(&mut self) -> Option<Value> {
         self.remove("kind")
+    }
+
+    fn has_permissions_device(&self) -> bool {
+        self.get("devices")
+            .and_then(Value::as_object)
+            .is_some_and(|devices| devices.contains_key("permissions"))
     }
 
     fn into_value(self) -> Value {

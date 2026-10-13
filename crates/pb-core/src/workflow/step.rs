@@ -3,10 +3,11 @@
 use std::borrow::Cow;
 use std::num::NonZeroU32;
 
-use schemars::{JsonSchema, Schema, SchemaGenerator};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::{HarnessId, Outcome, SkillName, StepId, StepKind};
+use super::file::table;
+use crate::{HarnessId, Outcome, ParseError, SkillName, StepId, StepKind};
 
 /// One step, per kind (`kind = "agent"` …), with that kind's settings.
 // Written with its `kind` tag, but read by `Workflow::from_toml`, which picks
@@ -78,6 +79,21 @@ impl Step {
         review.as_ref()
     }
 
+    /// The step with an empty `permissions` table dropped, since it allows,
+    /// asks and denies nothing: what the fingerprint hashes.
+    pub(super) fn without_empty_permissions(&self) -> Self {
+        let mut step = self.clone();
+        let permissions = match &mut step {
+            Self::Agent(step) => &mut step.permissions,
+            Self::Route(step) => &mut step.permissions,
+            Self::Shell(_) | Self::Fanout(_) => return step,
+        };
+        if permissions.as_ref().is_some_and(Permissions::is_empty) {
+            *permissions = None;
+        }
+        step
+    }
+
     /// True when a run of this step can end with `outcome`: its kind's
     /// outcomes, plus `changes` when it is reviewed.
     pub fn can_end_with(&self, outcome: &Outcome) -> bool {
@@ -122,7 +138,11 @@ pub struct AgentStep {
     pub devices: Option<Devices>,
     /// What the agent may do, must ask about and may never do, in the
     /// harness's rule syntax (D15).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "table",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,7 +197,11 @@ pub struct RouteStep {
     pub prompt: Option<String>,
     /// What the agent may do, must ask about and may never do, in the
     /// harness's rule syntax (D15).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "table",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,20 +548,61 @@ pub struct Permissions {
     pub deny: Vec<PermissionRule>,
 }
 
-/// One permission rule as written (`"Bash(cargo *)"`); opaque to Patchbay.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
+impl Permissions {
+    /// True when no list has a rule: the same as no `permissions` at all.
+    pub(super) fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.ask.is_empty() && self.deny.is_empty()
+    }
+}
+
+/// One permission rule as written (`"Bash(cargo *)"`); opaque to Patchbay,
+/// except that it is never blank.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct PermissionRule(String);
 
 impl PermissionRule {
-    /// Wraps a rule as the harness writes it.
-    pub fn new(rule: impl Into<String>) -> Self {
-        Self(rule.into())
+    /// Wraps a rule as the harness writes it; fails on a blank one, which no
+    /// harness reads as a rule.
+    pub fn new(rule: impl Into<String>) -> Result<Self, ParseError> {
+        let rule = rule.into();
+        if rule.trim().is_empty() {
+            return Err(ParseError::BlankPermissionRule);
+        }
+        Ok(Self(rule))
     }
 
     /// The rule as written.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl TryFrom<String> for PermissionRule {
+    type Error = ParseError;
+
+    fn try_from(rule: String) -> Result<Self, Self::Error> {
+        Self::new(rule)
+    }
+}
+
+impl From<PermissionRule> for String {
+    fn from(rule: PermissionRule) -> Self {
+        rule.0
+    }
+}
+
+impl JsonSchema for PermissionRule {
+    fn schema_name() -> Cow<'static, str> {
+        "PermissionRule".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "One rule in the harness's own syntax, like `Bash(cargo *)`; never blank.",
+            "type": "string",
+            "pattern": "\\S"
+        })
     }
 }
 

@@ -549,8 +549,8 @@ fn every_field_changes_fingerprint() {
 // shapes where serde might write something different from it. #139 re-pinned
 // "empty lanes" and "big numbers", whose text had to change (a fan-out needs
 // a `join`, edges lost `loop_cap`); #168 re-pinned "empty permissions", whose
-// `devices.permissions` became a step's `permissions`. The others keep their
-// fingerprints.
+// `devices.permissions` became a step's `permissions`, which hashes like no
+// permissions at all ("minimal"). The others keep their fingerprints.
 const SHAPES: [(&str, &str); 8] = [
     (
         "minimal",
@@ -591,7 +591,7 @@ const SHAPE_FINGERPRINTS_ON_MAIN: [&str; 8] = [
     "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
     "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
     "e18028c975752f8b5db7fc2ce208226fb0a0f3a0054d4c512be7f9851f2f1f69",
-    "7792d40309f9c30bd1ffaadf3eefbde3bd11262ba01eb45bc3b166420df358f7",
+    "51280ab84ff0b72222e67332fc1168a432f815c254ef606c1884b44b721d434d",
     "a984ab8720789964a633800db4f279747fe9287d28d4fd7ba289b393e1fdf841",
     "341cead818e4b0807e6148d2708de552ca6b97a0f578c9dd0c1753a006a23225",
     "f03675464c438e566ec21d45c2695c0bd025d0077d09cf44ceb0a72f422665b7",

@@ -339,7 +339,7 @@ on = "big"
         work.permissions,
         Some(Permissions {
             allow: vec![],
-            ask: vec![PermissionRule::new("WebFetch")],
+            ask: vec![PermissionRule::new("WebFetch").unwrap()],
             deny: vec![],
         })
     );
@@ -858,8 +858,7 @@ fn permission_rule_of_the_wrong_type_reports_its_path() {
             "permissions = { ask = \"Edit\" }",
             "step[0].permissions.ask",
         ),
-        // serde reads a struct from a sequence too, so the path ends in `[0]`.
-        ("permissions = [\"Edit\"]", "step[0].permissions[0]"),
+        ("permissions = [\"Edit\"]", "step[0].permissions"),
     ] {
         let text = one_step(&format!("{base}{line}"));
 
@@ -889,7 +888,7 @@ fn permission_rules_and_workdir_commands_that_need_quoting_roundtrip() {
         "Bash(printf 'a\nb')",
         "Bash(ls # not a comment)",
         "WebFetch(domain:例え.jp)",
-        "",
+        // Kept as written; only a blank rule is refused.
         "  padded  ",
     ];
     let rules = awkward
@@ -996,9 +995,17 @@ proptest::proptest! {
         proptest::prop_assert_eq!(pb_core::SkillName::new(name.clone()).is_ok(), by_pattern, "{}", name);
     }
 
-    // Rules are opaque: any string survives TOML byte for byte.
+    // Rules are opaque: any string that isn't blank survives TOML byte for
+    // byte (blank ones are refused, see `empty_permission_rule_is_an_error`).
     #[test]
-    fn any_permission_rule_roundtrips(rules in proptest::collection::vec(".{0,20}", 0..4)) {
+    fn any_permission_rule_roundtrips(
+        rules in proptest::collection::vec(
+            proptest::strategy::Strategy::prop_filter(".{1,20}", "not blank", |rule: &String| {
+                !rule.trim().is_empty()
+            }),
+            0..4,
+        )
+    ) {
         let list = rules
             .iter()
             .map(|rule| toml::Value::String(rule.clone()).to_string())
@@ -1012,4 +1019,60 @@ proptest::proptest! {
 
         proptest::prop_assert_eq!(rule_strings(&agent_permissions(&back).allow), rules);
     }
+}
+
+#[test]
+fn permissions_that_are_not_a_table_say_so() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = [\"Edit\"]",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].permissions");
+    assert!(error.to_string().contains("table"), "{error}");
+}
+
+#[test]
+fn workdir_that_is_not_a_table_is_an_error() {
+    // Read positionally, this would set `setup` and `teardown` silently.
+    let error = parse_error("name = \"W\"\nstart = \"a\"\nworkdir = [\"a.sh\", \"b.sh\"]\n");
+
+    assert_eq!(shape_path(&error), "workdir");
+}
+
+#[test]
+fn empty_permission_rule_is_an_error() {
+    for rule in ["\"\"", "\"  \""] {
+        let error = parse_error(&one_step(&format!(
+            "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {{ allow = [\"Edit\", {rule}] }}"
+        )));
+
+        assert_eq!(shape_path(&error), "step[0].permissions.allow[1]", "{rule}");
+    }
+    assert!(PermissionRule::new(" ").is_err());
+}
+
+#[test]
+fn empty_permissions_and_workdir_keep_fingerprint() {
+    let base = "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"";
+    let absent = parse(&one_step(base));
+    let empty = parse(&format!(
+        "{}\n[workdir]\n",
+        one_step(&format!("{base}\npermissions = {{}}"))
+    ));
+
+    assert_ne!(empty, absent);
+    assert_eq!(empty.fingerprint(), absent.fingerprint());
+}
+
+#[test]
+fn old_permissions_device_points_to_step_permissions() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\ndevices.permissions = { shell = \"ask\" }",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].devices.permissions");
+    assert!(
+        error.to_string().contains("permissions = { allow"),
+        "{error}"
+    );
 }
