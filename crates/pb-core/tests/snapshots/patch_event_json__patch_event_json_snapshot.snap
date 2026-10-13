@@ -43,6 +43,7 @@ expression: log
         {
           "from": "tc",
           "on": "fail",
+          "session": "continue",
           "to": "impl"
         },
         {
@@ -92,21 +93,22 @@ expression: log
           "prompt": "prompts/plan.md"
         },
         {
-          "devices": {
-            "permissions": {
-              "git_push": "deny",
-              "network": "deny",
-              "shell": "ask",
-              "write": "allow"
-            }
-          },
           "effort": "high",
           "harness": "claude-code",
           "id": "impl",
           "kind": "agent",
           "label": "Implement",
           "max_runs": 4,
-          "model": "sonnet"
+          "model": "sonnet",
+          "permissions": {
+            "allow": [
+              "Edit",
+              "Bash(pnpm *)"
+            ],
+            "deny": [
+              "Bash(git push *)"
+            ]
+          }
         },
         {
           "command": "pnpm tsc --noEmit",
@@ -124,9 +126,12 @@ expression: log
           "kind": "shell",
           "label": "Open PR"
         }
-      ]
+      ],
+      "workdir": {
+        "setup": "pnpm install"
+      }
     },
-    "workflow_fingerprint": "f07ad02e4766188a1d9ed0215000905736773022833713878ee6359f706bcf24"
+    "workflow_fingerprint": "9f5698776557a6ae40c7ee2b31ccbdefd469e853bd60c3bec48491d06b988e69"
   },
   {
     "at": "2027-01-15T08:00:01Z",

@@ -120,7 +120,8 @@ pub struct AgentStep {
     /// The step's devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Devices>,
-    /// What the agent may do without asking, in the harness's rule syntax.
+    /// What the agent may do, must ask about and may never do, in the
+    /// harness's rule syntax (D15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.
@@ -174,7 +175,8 @@ pub struct RouteStep {
     /// The prompt, or a path to a prompt file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// What the agent may do without asking, in the harness's rule syntax.
+    /// What the agent may do, must ask about and may never do, in the
+    /// harness's rule syntax (D15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Permissions>,
     /// How many runs the step may have; the workflow's `max_runs` when absent.

@@ -306,6 +306,7 @@ fn edge_keeps_its_written_on() {
     );
 }
 
+// `feature` re-pinned by #168, which changed the fixture's text.
 #[test]
 fn fingerprint_values_are_pinned() {
     let feature = fingerprint(FEATURE);
@@ -313,7 +314,7 @@ fn fingerprint_values_are_pinned() {
 
     assert_eq!(
         feature.as_str(),
-        "f07ad02e4766188a1d9ed0215000905736773022833713878ee6359f706bcf24"
+        "9f5698776557a6ae40c7ee2b31ccbdefd469e853bd60c3bec48491d06b988e69"
     );
     assert_eq!(
         fanout.as_str(),
@@ -547,7 +548,9 @@ fn every_field_changes_fingerprint() {
 // qa: fingerprints computed with origin/main's hand-built canonical JSON, for
 // shapes where serde might write something different from it. #139 re-pinned
 // "empty lanes" and "big numbers", whose text had to change (a fan-out needs
-// a `join`, edges lost `loop_cap`); the others keep their fingerprints.
+// a `join`, edges lost `loop_cap`); #168 re-pinned "empty permissions", whose
+// `devices.permissions` became a step's `permissions`. The others keep their
+// fingerprints.
 const SHAPES: [(&str, &str); 8] = [
     (
         "minimal",
@@ -588,7 +591,7 @@ const SHAPE_FINGERPRINTS_ON_MAIN: [&str; 8] = [
     "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
     "de89d6c5d71e0490b8b258a10a2af97ad28ecbcfe6325b4b38eec7d8151fbb7c",
     "e18028c975752f8b5db7fc2ce208226fb0a0f3a0054d4c512be7f9851f2f1f69",
-    "68bde64bf55c0c5d45765b1748de1db5d42aea1bbf37ddbb47b18fe55eeaaece",
+    "7792d40309f9c30bd1ffaadf3eefbde3bd11262ba01eb45bc3b166420df358f7",
     "a984ab8720789964a633800db4f279747fe9287d28d4fd7ba289b393e1fdf841",
     "341cead818e4b0807e6148d2708de552ca6b97a0f578c9dd0c1753a006a23225",
     "f03675464c438e566ec21d45c2695c0bd025d0077d09cf44ceb0a72f422665b7",
@@ -606,11 +609,13 @@ fn edge_shape_fingerprints_match_main() {
     assert!(changed.is_empty(), "fingerprint changed for {changed:?}");
 }
 
+// Re-pinned by #168: the fixture swapped `devices.permissions` for the new
+// fields.
 #[test]
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "036b4d87b316f45fd3b378a5a4dc366e5e9cc24df75d935e4e974620eca73600"
+        "d37585fbc76a79dc8e0be4b43422883a843962144cf3d68e763a7caae0219de9"
     );
 }
 
