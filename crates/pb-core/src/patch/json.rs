@@ -11,11 +11,11 @@ use thiserror::Error;
 
 use super::{
     ActionTaken, Branch, Brief, By, Cleanup, Driver, HandoffRef, Origin, PatchEvent, Resolution,
-    SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow,
+    ParseError, PatchId, ReviewScope, RunKey, SessionId, StepId, SweepNumber, TerminalId, ValidWorkflow,
     Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
@@ -25,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 20] = [
+const TYPES: [&str; 21] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -46,6 +46,7 @@ const TYPES: [&str; 20] = [
     "PatchClosed",
     "PatchReopened",
     "WorkdirRemoved",
+    "ReviewRequested",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -292,6 +293,10 @@ enum StoredEvent {
         text: Option<String>,
         #[serde(deserialize_with = "Option::deserialize")]
         action: Option<StoredAction>,
+        /// Added with review asks (#142): absent from older answers, and
+        /// left out when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<StoredReview>,
         by: StoredBy,
         via: StoredVia,
         at: Timestamp,
@@ -313,6 +318,16 @@ enum StoredEvent {
         at: Timestamp,
     },
     WorkdirRemoved {
+        at: Timestamp,
+    },
+    ReviewRequested {
+        key: StoredKey,
+        outcome: Outcome,
+        #[serde(deserialize_with = "Option::deserialize")]
+        handoff: Option<StoredHandoff>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        restore_point: Option<String>,
+        scope: ReviewScope,
         at: Timestamp,
     },
 }
@@ -427,6 +442,31 @@ enum StoredAction {
         resolution: StoredResolution,
         cleanup: StoredCleanup,
     },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredReview {
+    Approve {},
+    Changes { fresh: bool },
+}
+
+impl From<ReviewAnswer> for StoredReview {
+    fn from(review: ReviewAnswer) -> Self {
+        match review {
+            ReviewAnswer::Approve => Self::Approve {},
+            ReviewAnswer::Changes { fresh } => Self::Changes { fresh },
+        }
+    }
+}
+
+impl From<StoredReview> for ReviewAnswer {
+    fn from(review: StoredReview) -> Self {
+        match review {
+            StoredReview::Approve {} => Self::Approve,
+            StoredReview::Changes { fresh } => Self::Changes { fresh },
+        }
+    }
 }
 
 // Closed sets of names, never to carry fields: plain strings.
@@ -775,7 +815,7 @@ impl From<&PatchEvent> for StoredEvent {
                 choice,
                 text,
                 action,
-                review: _,
+                review,
                 by,
                 via,
                 at,
@@ -784,6 +824,7 @@ impl From<&PatchEvent> for StoredEvent {
                 choice: choice.clone(),
                 text: text.clone(),
                 action: action.as_ref().map(stored_action),
+                review: review.map(StoredReview::from),
                 by: (*by).into(),
                 via: stored_via(*via),
                 at: *at,
@@ -845,7 +886,21 @@ impl From<&PatchEvent> for StoredEvent {
                 at: *at,
             },
             PatchEvent::WorkdirRemoved { at } => Self::WorkdirRemoved { at: *at },
-            PatchEvent::ReviewRequested { .. } => todo!("store ReviewRequested"),
+            PatchEvent::ReviewRequested {
+                key,
+                outcome,
+                handoff,
+                restore_point,
+                scope,
+                at,
+            } => Self::ReviewRequested {
+                key: stored_key(key),
+                outcome: outcome.clone(),
+                handoff: handoff.as_ref().map(stored_handoff),
+                restore_point: stored_sha(restore_point),
+                scope: *scope,
+                at: *at,
+            },
         }
     }
 }
@@ -1029,6 +1084,7 @@ impl StoredEvent {
                 choice,
                 text,
                 action,
+                review,
                 by,
                 via,
                 at,
@@ -1037,7 +1093,7 @@ impl StoredEvent {
                 choice,
                 text,
                 action: action.map(self::action),
-                review: None,
+                review: review.map(ReviewAnswer::from),
                 by: by.into(),
                 via: self::via(via),
                 at,
@@ -1064,6 +1120,21 @@ impl StoredEvent {
                 at,
             },
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },
+            Self::ReviewRequested {
+                key,
+                outcome,
+                handoff,
+                restore_point,
+                scope,
+                at,
+            } => PatchEvent::ReviewRequested {
+                key: key.0,
+                outcome,
+                handoff: handoff.map(self::handoff),
+                restore_point: commit_sha(restore_point),
+                scope,
+                at,
+            },
         };
         Ok(event)
     }
@@ -1102,7 +1173,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{ReviewAnswer, ReviewScope};
 
     /// A `StoredEvent` variant missing from `TYPES` would read as
     /// `UnknownType`; serde's "expected one of" lists the variants.
