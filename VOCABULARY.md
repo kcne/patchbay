@@ -53,8 +53,8 @@ The shell command a shell step or a service runs.
 _Avoid:_ run, cmd, exec.
 
 **Review**
-A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). `changes` continues the same run with the comments as its next message, up to `rounds`; `scope` is the run's diff or the whole sweep's.
-Code: `review = { by, rounds, scope }`, `Review`. _Avoid:_ review step, gate.
+A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole sweep's.
+Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
 
 **Service**
 A process a workflow keeps running for the length of a sweep, such as a dev server for tests, with a readiness check, on its workdir's `$PORT`.
