@@ -206,7 +206,7 @@ A required `##` heading in a handoff. A handoff is valid when every required sec
 
 **Handoff gate**
 A run isn't done until its handoff is valid. For Claude Code it blocks the Stop hook, at most twice per run (D23); after that a `next` ask opens with `no report`.
-_Avoid:_ stop gate.
+Code: `TurnEnded`, `StopBlocked`, `MAX_BLOCKS`. _Avoid:_ stop gate.
 
 ## Topologies
 
