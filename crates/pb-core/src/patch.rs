@@ -818,8 +818,9 @@ impl PatchState {
     }
 
     /// Run `key`'s terminal exited. One it had before changes nothing. With
-    /// `outcome` the run is done and the sweep routes on it; without one it
-    /// is exited.
+    /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
+    /// the sweep routes on it; without one it is exited.
+    #[allow(clippy::too_many_arguments)]
     fn exit_terminal(
         &self,
         key: &RunKey,
@@ -830,23 +831,12 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let _ = handoff;
         let run = self.run(key)?;
-        if run.left.contains(&terminal) {
+        if !self.in_current_terminal(key, run, terminal)? {
             return Ok(vec![]);
         }
-        match run.state {
-            RunState::Pending { .. } | RunState::Exited => {
-                return Err(PatchError::RunNotLive(key.clone()));
-            }
-            RunState::Done => return Err(PatchError::RunAlreadyDone(key.clone())),
-            RunState::Live { terminal: live } if live != terminal => {
-                return Err(PatchError::WrongTerminal(terminal));
-            }
-            RunState::Live { .. } => {}
-        }
         if let Some(outcome) = outcome {
-            return self.finish(key, run, outcome, restore_point, ask, now);
+            return self.finish(key, run, outcome, handoff, restore_point, ask, now);
         }
         let mut events = vec![PatchEvent::RunExited {
             key: key.clone(),
@@ -855,6 +845,28 @@ impl PatchState {
         }];
         events.extend(self.exited_ask(ask, key, now));
         Ok(events)
+    }
+
+    /// Whether `terminal` is live run `key`'s own: false for one it had
+    /// before, whose reports change nothing; an error for any other terminal
+    /// or a run that isn't live.
+    fn in_current_terminal(
+        &self,
+        key: &RunKey,
+        run: &Run,
+        terminal: TerminalId,
+    ) -> Result<bool, PatchError> {
+        if run.left.contains(&terminal) {
+            return Ok(false);
+        }
+        match run.state {
+            RunState::Pending { .. } | RunState::Exited => Err(PatchError::RunNotLive(key.clone())),
+            RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
+            RunState::Live { terminal: live } if live != terminal => {
+                Err(PatchError::WrongTerminal(terminal))
+            }
+            RunState::Live { .. } => Ok(true),
+        }
     }
 
     /// The `next` ask for a run that exited, unless a `next` ask is open
@@ -872,12 +884,15 @@ impl PatchState {
         self.asks.iter().any(|open| open.kind == AskKind::Next)
     }
 
-    /// Run `key` ended with `outcome`: it is done, and the sweep routes on it.
+    /// Run `key` ended with `outcome`: its handoff goes into the log, it is
+    /// done, and the sweep routes on it.
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         key: &RunKey,
         run: &Run,
         outcome: &Outcome,
+        handoff: &Option<HandoffRef>,
         restore_point: &Option<CommitSha>,
         ask: AskId,
         now: Timestamp,
@@ -890,13 +905,17 @@ impl PatchState {
                 outcome: outcome.clone(),
             });
         }
-        let mut events = vec![PatchEvent::RunDone {
+        let mut events = Vec::new();
+        if let Some(handoff) = handoff {
+            events.push(gate::handoff_written(key, handoff, now)?);
+        }
+        events.push(PatchEvent::RunDone {
             key: key.clone(),
             outcome: Some(outcome.clone()),
-            handoff: None,
+            handoff: handoff.clone(),
             restore_point: restore_point.clone(),
             at: now,
-        }];
+        });
         let routed = self.route(key, &run.step, outcome, ask, now)?;
         events.extend(routed);
         Ok(events)
@@ -1032,9 +1051,18 @@ impl PatchState {
                 ask, text, action, ..
             } => self.answered(*ask, text, action),
             PatchEvent::EdgeTaken { .. } => {}
-            PatchEvent::OutcomeReported { .. }
-            | PatchEvent::StopBlocked { .. }
-            | PatchEvent::HandoffWritten { .. } => {}
+            PatchEvent::OutcomeReported { key, outcome, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.reported = Some(outcome.clone());
+                }
+            }
+            PatchEvent::StopBlocked { key, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.blocks = run.blocks.saturating_add(1);
+                }
+            }
+            // The store keeps the file; the decider needs only RunDone's copy.
+            PatchEvent::HandoffWritten { .. } => {}
             PatchEvent::SessionBound { key, session, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.session = Some(session.clone());
