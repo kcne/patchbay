@@ -766,7 +766,7 @@ fn review_setting_parses_with_defaults() {
         review(&human),
         Some(Review {
             by: Reviewer::Human,
-            rounds: NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN),
+            rounds: None,
             scope: ReviewScope::Run,
         })
     );
@@ -777,7 +777,7 @@ fn review_setting_parses_with_defaults() {
                 harness: HarnessId::ClaudeCode,
                 model: Some("opus".to_string()),
             }),
-            rounds: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+            rounds: NonZeroU32::new(5),
             scope: ReviewScope::Sweep,
         })
     );
@@ -820,12 +820,36 @@ fn fingerprint_changes_with_review_and_max_runs() {
 #[test]
 fn written_review_defaults_keep_fingerprint() {
     let bare = agent_with("", "review = { by = \"human\" }");
-    let explicit = agent_with(
-        "",
-        "review = { by = \"human\", rounds = 3, scope = \"run\" }",
-    );
+    let explicit = agent_with("", "review = { by = \"human\", scope = \"run\" }");
 
     assert_eq!(fingerprint(&explicit), fingerprint(&bare));
+}
+
+#[test]
+fn review_rounds_omitted_parses_to_none() {
+    let workflow = parse(&agent_with("", "review = { by = \"human\" }"));
+
+    let rounds = workflow.steps[0].review().map(|review| review.rounds);
+
+    assert_eq!(rounds, Some(None));
+}
+
+#[test]
+fn review_rounds_set_parses_and_round_trips() {
+    let workflow = parse(&agent_with("", "review = { by = \"human\", rounds = 3 }"));
+
+    let rounds = workflow.steps[0].review().map(|review| review.rounds);
+
+    assert_eq!(rounds, Some(NonZeroU32::new(3)));
+    assert_eq!(roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn review_rounds_unset_and_three_differ_in_fingerprint() {
+    let unset = agent_with("", "review = { by = \"human\" }");
+    let three = agent_with("", "review = { by = \"human\", rounds = 3 }");
+
+    assert_ne!(fingerprint(&unset), fingerprint(&three));
 }
 
 #[test]

@@ -451,14 +451,15 @@ fn fingerprint_ignores_comments_whitespace_and_key_order() {
 }
 
 #[test]
-fn explicit_review_default_keeps_fingerprint() {
+fn rounds_three_is_no_default_and_changes_fingerprint() {
+    // `rounds` has no default (#142): without it a review goes on until approved.
     let explicit = replace_once(
         FEATURE,
         "review = { by = \"human\", scope = \"sweep\" }",
         "review = { by = \"human\", rounds = 3, scope = \"sweep\" }",
     );
 
-    assert_eq!(parse(&explicit).fingerprint(), parse(FEATURE).fingerprint());
+    assert_ne!(parse(&explicit).fingerprint(), parse(FEATURE).fingerprint());
 }
 
 #[test]

@@ -1015,6 +1015,8 @@ proptest! {
                         choice: None,
                         text: (!shell).then(|| "Go on".to_string()),
                         action: Some(action),
+                        review: None,
+                        next: open.ask,
                         by: By::Person,
                         via: Via::App,
                         now: at(6),
@@ -1029,6 +1031,8 @@ proptest! {
                             choice: None,
                             text: (!start_is_shell).then(|| "Next".to_string()),
                             action: Some(Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                            review: None,
+                            next: open.ask,
                             by: By::Person,
                             via: Via::App,
                             now: at(6),
@@ -1511,6 +1515,8 @@ fn answer_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchCommand
         choice: None,
         text: text.map(str::to_string),
         action,
+        review: None,
+        next: ask_id(),
         by,
         via: Via::App,
         now: at(6),
@@ -1527,6 +1533,7 @@ fn answered_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchEvent
         choice: None,
         text: text.map(str::to_string),
         action: action.as_ref().map(ActionTaken::from),
+        review: None,
         by,
         via: Via::App,
         at: at(6),
@@ -1841,6 +1848,8 @@ proptest! {
                         choice: None,
                         text: (how % 3 != 0).then(|| "Go on".to_string()),
                         action,
+                        review: None,
+                        next: open.ask,
                         by: if how % 2 == 0 { By::Person } else { By::Patchbay },
                         via: Via::App,
                         now: at(6),
@@ -3421,5 +3430,770 @@ fn terminal_started_in(s: u32, id: &str) -> PatchCommand {
         terminal: terminal_id(),
         restore_point: None,
         now: at(2),
+    }
+}
+
+// Reviewing a run (#142).
+
+/// impl is reviewed by a person, then goes on to tc. Edge 0: impl→tc.
+const REVIEWED: &str = r#"
+name = "reviewed"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human" }
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[edge]]
+from = "impl"
+to = "tc"
+"#;
+
+/// REVIEWED, but Changes continues impl's run only once.
+const ONE_ROUND: &str = r#"
+name = "one-round"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human", rounds = 1 }
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[edge]]
+from = "impl"
+to = "tc"
+"#;
+
+/// REVIEWED, but impl has a single run per sweep.
+const REVIEWED_ONCE: &str = r#"
+name = "reviewed-once"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+max_runs = 1
+review = { by = "human" }
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[edge]]
+from = "impl"
+to = "tc"
+"#;
+
+/// impl, reviewed over the whole sweep, goes back to plan on `changes`.
+/// Edges: 0 impl→tc, 1 impl→plan on changes.
+const CHANGES_EDGE: &str = r#"
+name = "changes-edge"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human", scope = "sweep" }
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "plan"
+kind = "agent"
+harness = "claude-code"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "impl"
+to = "plan"
+on = "changes"
+"#;
+
+/// A reviewed shell step that sends its work to fix on `changes`. Edge 0:
+/// tc→fix on changes.
+const REVIEWED_SHELL: &str = r#"
+name = "reviewed-shell"
+start = "tc"
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+review = { by = "human" }
+
+[[step]]
+id = "fix"
+kind = "agent"
+harness = "claude-code"
+
+[[edge]]
+from = "tc"
+to = "fix"
+on = "changes"
+"#;
+
+/// The `next` ask an answer to a review opens, when its run routes into one.
+fn later_ask_id() -> AskId {
+    AskId::from_uuid(Uuid::from_u128(6))
+}
+
+fn changes(fresh: bool) -> ReviewAnswer {
+    ReviewAnswer::Changes { fresh }
+}
+
+/// `by` answers the review ask `ask_id()` through `via`, at second 6.
+fn review_answer(review: ReviewAnswer, text: Option<&str>, by: By, via: Via) -> PatchCommand {
+    PatchCommand::Answer {
+        ask: ask_id(),
+        choice: None,
+        text: text.map(str::to_string),
+        action: None,
+        review: Some(review),
+        next: later_ask_id(),
+        by,
+        via,
+        now: at(6),
+    }
+}
+
+fn review_answered(review: ReviewAnswer, text: Option<&str>, by: By, via: Via) -> PatchEvent {
+    PatchEvent::Answered {
+        ask: ask_id(),
+        choice: None,
+        text: text.map(str::to_string),
+        action: None,
+        review: Some(review),
+        by,
+        via,
+        at: at(6),
+    }
+}
+
+/// A person approves through the app.
+fn approve() -> PatchCommand {
+    review_answer(ReviewAnswer::Approve, None, By::Person, Via::App)
+}
+
+fn approved() -> PatchEvent {
+    review_answered(ReviewAnswer::Approve, None, By::Person, Via::App)
+}
+
+/// A person asks for changes through the app, with `text` as the comments.
+fn ask_changes(fresh: bool, text: &str) -> PatchCommand {
+    review_answer(changes(fresh), Some(text), By::Person, Via::App)
+}
+
+fn changes_asked(fresh: bool, text: &str) -> PatchEvent {
+    review_answered(changes(fresh), Some(text), By::Person, Via::App)
+}
+
+/// Run `id#n`'s turn ended with a valid handoff, at second 4.
+fn valid_stop(id: &str, n: u32) -> PatchCommand {
+    turn_ended(id, n, check(id, n, FILLED), true)
+}
+
+/// Run `id#n` waits for review, on `outcome` and its handoff, from second 4.
+fn review_requested(id: &str, n: u32, outcome: Outcome, scope: ReviewScope) -> PatchEvent {
+    PatchEvent::ReviewRequested {
+        key: key(id, n),
+        outcome,
+        handoff: Some(handoff_ref(id, n)),
+        restore_point: Some(restore_point()),
+        scope,
+        at: at(4),
+    }
+}
+
+/// The review ask about run `id#n`, opened at `second`.
+fn review_ask(id: &str, n: u32, text: &str, second: i64) -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Review,
+        run: Some(key(id, n)),
+        why: None,
+        text: text.to_string(),
+        choices: vec![],
+        at: at(second),
+    }
+}
+
+/// The review ask about impl#1's own diff, at second 4.
+fn impl_review_ask() -> PatchEvent {
+    review_ask("impl", 1, "review `s1/impl#1`: its diff", 4)
+}
+
+/// Run `id#n` is done at second 6 with what its review held.
+fn reviewed_done(id: &str, n: u32, outcome: Option<Outcome>) -> PatchEvent {
+    PatchEvent::RunDone {
+        key: key(id, n),
+        outcome,
+        handoff: Some(handoff_ref(id, n)),
+        restore_point: Some(restore_point()),
+        at: at(6),
+    }
+}
+
+fn taken_at_answer(id: &str, n: u32, edge: u32, outcome: Outcome) -> PatchEvent {
+    PatchEvent::EdgeTaken {
+        from: key(id, n),
+        edge: EdgeId::new(edge),
+        outcome,
+        at: at(6),
+    }
+}
+
+fn spawned_at_answer(id: &str, n: u32, seq: u32) -> PatchEvent {
+    spawned(id, n, seq, 6)
+}
+
+/// `text`'s impl#1, live in `terminal_id()` on session 1, passed its stop
+/// with `outcome` and waits for review.
+fn impl_reviewing_on(text: &str, outcome: Outcome) -> Vec<PatchEvent> {
+    let mut history = start_live(text, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+    if outcome != Outcome::Success {
+        history.push(reported("impl", 1, outcome.clone()));
+    }
+    history.extend([
+        written("impl", 1),
+        review_requested("impl", 1, outcome, ReviewScope::Run),
+        impl_review_ask(),
+    ]);
+    history
+}
+
+fn impl_reviewing(text: &str) -> Vec<PatchEvent> {
+    impl_reviewing_on(text, Outcome::Success)
+}
+
+/// Decides `cmd` on `history`, appends the events and returns them.
+fn act(history: &mut Vec<PatchEvent>, cmd: PatchCommand) -> Vec<PatchEvent> {
+    let events = match Patch::decide(&fold(history), &cmd) {
+        Ok(events) => events,
+        Err(error) => panic!("{cmd:?} was rejected: {error:?}"),
+    };
+    history.extend(events.clone());
+    events
+}
+
+/// impl#1 continued with the comments: the daemon types them into its
+/// open terminal, and its next turn ends with a valid handoff.
+fn back_to_review(history: &mut Vec<PatchEvent>) -> Vec<PatchEvent> {
+    act(history, terminal_started("impl", 1, terminal_id()));
+    act(history, valid_stop("impl", 1))
+}
+
+#[test]
+fn reviewed_run_waits_for_approval() {
+    let mut history = start_live(REVIEWED, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+
+    let when = given::<Patch>(history.clone()).when(valid_stop("impl", 1));
+
+    when.then([
+        written("impl", 1),
+        review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+        impl_review_ask(),
+    ])
+    .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+    history.extend([
+        written("impl", 1),
+        review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+        impl_review_ask(),
+    ]);
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn approve_finishes_with_the_runs_outcome() {
+    let failed = given::<Patch>(impl_reviewing_on(REVIEWED, Outcome::Fail)).when(approve());
+    let succeeded = given::<Patch>(impl_reviewing(REVIEWED)).when(approve());
+
+    failed
+        .then([
+            approved(),
+            reviewed_done("impl", 1, Some(Outcome::Fail)),
+            PatchEvent::AskOpened {
+                ask: later_ask_id(),
+                kind: AskKind::Next,
+                run: Some(key("impl", 1)),
+                why: Some(Why::Ended(Outcome::Fail)),
+                text: "run `s1/impl#1` ended with `fail`, and no edge leaves `impl` on it"
+                    .to_string(),
+                choices: vec![],
+                at: at(6),
+            },
+        ])
+        .then_wants([PatchWant::Ask {
+            ask: later_ask_id(),
+        }]);
+    succeeded
+        .then([
+            approved(),
+            reviewed_done("impl", 1, Some(Outcome::Success)),
+            taken_at_answer("impl", 1, 0, Outcome::Success),
+            spawned_at_answer("tc", 1, 2),
+        ])
+        .then_wants([run_want("tc", 1)]);
+}
+
+#[test]
+fn changes_continues_same_run_with_comments() {
+    let mut history = impl_reviewing(REVIEWED);
+
+    let events = act(&mut history, ask_changes(false, "rename X"));
+
+    assert_eq!(
+        events,
+        [
+            changes_asked(false, "rename X"),
+            continued("impl", 1, Some("rename X")),
+        ]
+    );
+    given::<Patch>(history.clone()).then_wants([resume_want(
+        "impl",
+        1,
+        Some(session(1)),
+        Some("rename X"),
+    )]);
+    assert_eq!(
+        back_to_review(&mut history),
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+            impl_review_ask(),
+        ]
+    );
+}
+
+#[test]
+fn rounds_used_up_end_the_run_with_changes() {
+    let mut history = impl_reviewing(ONE_ROUND);
+    act(&mut history, ask_changes(false, "rename X"));
+    back_to_review(&mut history);
+
+    let when = given::<Patch>(history).when(ask_changes(false, "and Y"));
+
+    when.then([
+        changes_asked(false, "and Y"),
+        reviewed_done("impl", 1, Some(Outcome::Changes)),
+        PatchEvent::AskOpened {
+            ask: later_ask_id(),
+            kind: AskKind::Next,
+            run: Some(key("impl", 1)),
+            why: Some(Why::Ended(Outcome::Changes)),
+            text: "run `s1/impl#1` ended with `changes`, and no edge leaves `impl` on it"
+                .to_string(),
+            choices: vec![],
+            at: at(6),
+        },
+    ]);
+}
+
+#[test]
+fn changes_edge_routes_instead_of_continuing() {
+    let mut history = start_live(CHANGES_EDGE, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+    let review = act(&mut history, valid_stop("impl", 1));
+
+    for fresh in [false, true] {
+        let when = given::<Patch>(history.clone()).when(ask_changes(fresh, "too big"));
+
+        when.then([
+            changes_asked(fresh, "too big"),
+            reviewed_done("impl", 1, Some(Outcome::Changes)),
+            taken_at_answer("impl", 1, 1, Outcome::Changes),
+            spawned_at_answer("plan", 1, 2),
+        ])
+        .then_wants([run_want("plan", 1)]);
+    }
+    assert_eq!(
+        review,
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Sweep),
+            review_ask("impl", 1, "review `s1/impl#1`: the sweep's diff", 4),
+        ]
+    );
+}
+
+#[test]
+fn reviewed_shell_step_changes_ends_with_changes() {
+    let mut history = start_live(REVIEWED_SHELL, "tc");
+
+    let exit = act(&mut history, terminal_exited("tc", 1, Outcome::Success));
+
+    assert_eq!(
+        exit,
+        [
+            PatchEvent::ReviewRequested {
+                key: key("tc", 1),
+                outcome: Outcome::Success,
+                handoff: None,
+                restore_point: Some(restore_point()),
+                scope: ReviewScope::Run,
+                at: at(3),
+            },
+            review_ask("tc", 1, "review `s1/tc#1`: its diff", 3),
+            PatchEvent::RunExited {
+                key: key("tc", 1),
+                restore_point: Some(restore_point()),
+                at: at(3),
+            },
+        ]
+    );
+    for fresh in [false, true] {
+        let when = given::<Patch>(history.clone()).when(ask_changes(fresh, "flaky"));
+
+        when.then([
+            changes_asked(fresh, "flaky"),
+            PatchEvent::RunDone {
+                key: key("tc", 1),
+                outcome: Some(Outcome::Changes),
+                handoff: None,
+                restore_point: Some(restore_point()),
+                at: at(6),
+            },
+            taken_at_answer("tc", 1, 0, Outcome::Changes),
+            spawned_at_answer("fix", 1, 2),
+        ])
+        .then_wants([run_want("fix", 1)]);
+    }
+}
+
+#[test]
+fn review_without_rounds_continues_until_approved() {
+    let mut history = impl_reviewing(REVIEWED);
+
+    for round in 0..5 {
+        let text = format!("round {round}");
+        let events = act(&mut history, ask_changes(false, &text));
+        let review = back_to_review(&mut history);
+
+        assert_eq!(
+            events,
+            [
+                changes_asked(false, &text),
+                continued("impl", 1, Some(&text)),
+            ]
+        );
+        assert!(
+            matches!(review[1], PatchEvent::ReviewRequested { .. }),
+            "{review:?}"
+        );
+    }
+    given::<Patch>(history).when(approve()).then([
+        approved(),
+        reviewed_done("impl", 1, Some(Outcome::Success)),
+        taken_at_answer("impl", 1, 0, Outcome::Success),
+        spawned_at_answer("tc", 1, 2),
+    ]);
+}
+
+#[test]
+fn changes_fresh_starts_a_new_run_with_the_comments() {
+    let at_cap = impl_reviewing(REVIEWED_ONCE);
+
+    let when = given::<Patch>(impl_reviewing(REVIEWED)).when(ask_changes(true, "start over"));
+
+    when.then([
+        changes_asked(true, "start over"),
+        PatchEvent::RunDone {
+            key: key("impl", 1),
+            outcome: None,
+            handoff: None,
+            restore_point: Some(restore_point()),
+            at: at(6),
+        },
+        answer_spawned("impl", 2, 2, Some("start over"), None),
+    ])
+    .then_wants([resume_want("impl", 2, None, Some("start over"))]);
+    given::<Patch>(at_cap.clone())
+        .when(review_answer(
+            changes(true),
+            Some("start over"),
+            By::Patchbay,
+            Via::Mcp,
+        ))
+        .then_err(PatchError::CapNeedsPerson(step("impl")));
+    let by_person = Patch::decide(&fold(&at_cap), &ask_changes(true, "start over"));
+    assert!(by_person.is_ok(), "{by_person:?}");
+}
+
+#[test]
+fn typed_changes_keep_the_run_live() {
+    let mut history = impl_reviewing(REVIEWED);
+
+    let typed = act(
+        &mut history,
+        review_answer(changes(false), Some("rename X"), By::Person, Via::Terminal),
+    );
+
+    assert_eq!(
+        typed,
+        [
+            review_answered(changes(false), Some("rename X"), By::Person, Via::Terminal),
+            continued("impl", 1, None),
+        ]
+    );
+    given::<Patch>(history.clone()).then_wants([run_want("impl", 1)]);
+    assert_eq!(
+        act(&mut history, valid_stop("impl", 1)),
+        [
+            written("impl", 1),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+            impl_review_ask(),
+        ]
+    );
+}
+
+#[test]
+fn exit_while_reviewing_keeps_the_review() {
+    let mut history = impl_reviewing(REVIEWED);
+
+    let exit = act(
+        &mut history,
+        exited_without_outcome("impl", 1, terminal_id()),
+    );
+
+    assert_eq!(exit, [run_exited("impl", 1)]);
+    given::<Patch>(history.clone()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(history.clone()).when(approve()).then([
+        approved(),
+        reviewed_done("impl", 1, Some(Outcome::Success)),
+        taken_at_answer("impl", 1, 0, Outcome::Success),
+        spawned_at_answer("tc", 1, 2),
+    ]);
+    given::<Patch>(history)
+        .when(ask_changes(false, "rename X"))
+        .then([
+            changes_asked(false, "rename X"),
+            continued("impl", 1, Some("rename X")),
+        ])
+        .then_wants([resume_want(
+            "impl",
+            1,
+            Some(session(1)),
+            Some("rename X"),
+        )]);
+}
+
+#[test]
+fn late_stop_refreshes_the_review() {
+    let newer = HandoffSha::new("7d793037a0760186574b0282f2f435e7");
+    let mut history = impl_reviewing(REVIEWED);
+    let blocked_late = given::<Patch>(history.clone()).when(turn_ended("impl", 1, None, true));
+    let mut late = check("impl", 1, FILLED);
+    if let Some(check) = late.as_mut() {
+        check.sha = newer.clone();
+    }
+    let newer_ref = HandoffRef {
+        path: handoff_file("impl", 1),
+        sha: newer,
+    };
+
+    let refreshed = act(&mut history, turn_ended("impl", 1, late, true));
+
+    assert_eq!(
+        refreshed,
+        [
+            PatchEvent::HandoffWritten {
+                key: key("impl", 1),
+                path: handoff_file("impl", 1),
+                sha: newer_ref.sha.clone(),
+                at: at(4),
+            },
+            PatchEvent::ReviewRequested {
+                key: key("impl", 1),
+                outcome: Outcome::Success,
+                handoff: Some(newer_ref.clone()),
+                restore_point: Some(restore_point()),
+                scope: ReviewScope::Run,
+                at: at(4),
+            },
+        ]
+    );
+    given::<Patch>(history).when(approve()).then([
+        approved(),
+        PatchEvent::RunDone {
+            key: key("impl", 1),
+            outcome: Some(Outcome::Success),
+            handoff: Some(newer_ref),
+            restore_point: Some(restore_point()),
+            at: at(6),
+        },
+        taken_at_answer("impl", 1, 0, Outcome::Success),
+        spawned_at_answer("tc", 1, 2),
+    ]);
+    blocked_late
+        .then([blocked(
+            "impl",
+            1,
+            "Write your handoff to $PATCHBAY_HANDOFF",
+        )])
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn automatic_changes_past_three_need_a_person() {
+    let by_patchbay = |text: &str| review_answer(changes(false), Some(text), By::Patchbay, Via::Mcp);
+    let mut history = impl_reviewing(REVIEWED);
+    for round in 0..3 {
+        act(&mut history, by_patchbay(&format!("round {round}")));
+        back_to_review(&mut history);
+    }
+
+    let fourth = given::<Patch>(history.clone()).when(by_patchbay("round 3"));
+
+    fourth.then_err(PatchError::ReviewNeedsPerson(key("impl", 1)));
+    given::<Patch>(history.clone())
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(history)
+        .when(ask_changes(false, "round 3"))
+        .then([
+            changes_asked(false, "round 3"),
+            continued("impl", 1, Some("round 3")),
+        ]);
+}
+
+#[test]
+fn late_stop_that_cant_block_keeps_the_review() {
+    let when = given::<Patch>(impl_reviewing(REVIEWED)).when(turn_ended("impl", 1, None, false));
+
+    when.then([])
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn review_answer_must_fit_its_ask() {
+    let reviewing = impl_reviewing(REVIEWED);
+    let with_action = PatchCommand::Answer {
+        ask: ask_id(),
+        choice: None,
+        text: Some("Go on".to_string()),
+        action: Some(Action::Continue),
+        review: None,
+        next: later_ask_id(),
+        by: By::Person,
+        via: Via::App,
+        now: at(6),
+    };
+    let text_alone = answer(Some("Looks good"), None);
+    let changes_without_text = review_answer(changes(false), None, By::Person, Via::App);
+    let review_on_next = review_answer(ReviewAnswer::Approve, Some("ok"), By::Person, Via::App);
+
+    for cmd in [with_action, text_alone, changes_without_text] {
+        given::<Patch>(reviewing.clone())
+            .when(cmd)
+            .then_err(PatchError::AnswerDoesntFit(ask_id()));
+    }
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(review_on_next)
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn replay_of_a_review_equals_live_state() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, ask_changes(false, "rename X"));
+    back_to_review(&mut history);
+    act(
+        &mut history,
+        exited_without_outcome("impl", 1, terminal_id()),
+    );
+    let mut live = fold(&history);
+    for event in act(&mut history, approve()) {
+        live = Patch::evolve(live, &event);
+    }
+
+    let replayed = fold(&history);
+
+    assert_eq!(replayed, live);
+    assert_eq!(Patch::wants(&replayed), [run_want("tc", 1)]);
+}
+
+proptest! {
+    /// With no person answering, Changes on a review are bounded (D43): at
+    /// most 3 continue a run, and fresh runs stop at the step's cap.
+    #[test]
+    fn automatic_changes_are_bounded(fresh in proptest::collection::vec(any::<bool>(), 20)) {
+        let mut history = impl_reviewing(REVIEWED);
+        let mut reviewing = key("impl", 1);
+        let mut accepted = 0;
+        let mut refused = None;
+
+        for fresh in fresh {
+            let cmd = review_answer(changes(fresh), Some("again"), By::Patchbay, Via::Mcp);
+            let events = match Patch::decide(&fold(&history), &cmd) {
+                Ok(events) => events,
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            };
+            accepted += 1;
+            history.extend(events);
+            let segment = reviewing.path.last().unwrap().clone();
+            let run_now = if fresh { segment.n.next() } else { segment.n };
+            reviewing = RunKey::graph(SweepNumber::FIRST, segment.step.clone(), run_now);
+            let state = fold(&history);
+            let started = PatchCommand::TerminalStarted {
+                key: reviewing.clone(),
+                terminal: terminal_id(),
+                restore_point: Some(restore_point()),
+                now: at(2),
+            };
+            history.extend(Patch::decide(&state, &started).unwrap());
+            let bound = PatchCommand::SessionStarted {
+                key: reviewing.clone(),
+                session: session(1),
+                harness: HarnessId::ClaudeCode,
+                version: "2.1.0".to_string(),
+                cwd: path(),
+                now: at(2),
+            };
+            history.extend(Patch::decide(&fold(&history), &bound).unwrap());
+            let stop = PatchCommand::TurnEnded {
+                key: reviewing.clone(),
+                terminal: terminal_id(),
+                handoff: check("impl", 1, FILLED),
+                can_block: true,
+                restore_point: Some(restore_point()),
+                ask: ask_id(),
+                now: at(4),
+            };
+            history.extend(Patch::decide(&fold(&history), &stop).unwrap());
+        }
+
+        prop_assert!(accepted <= 3 * 3 + 2, "{accepted} automatic Changes");
+        prop_assert!(
+            matches!(
+                refused,
+                Some(PatchError::ReviewNeedsPerson(_) | PatchError::CapNeedsPerson(_))
+            ),
+            "{refused:?}"
+        );
     }
 }

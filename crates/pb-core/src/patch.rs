@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, PatchStatus, RunKey, RunNumber, SessionId, Step, StepId, StepKind,
-    SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
+    ParseError, PatchId, PatchStatus, ReviewScope, RunKey, RunNumber, SessionId, Step, StepId,
+    StepKind, SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
 };
 
 /// How many sweeps a patch has before only a person starts another (D43).
@@ -22,6 +22,10 @@ const MAX_SWEEPS_PER_PATCH: u32 = 10;
 /// How many times anyone but a person reopens a patch (D43).
 const MAX_AUTOMATIC_REOPENS: u32 = 3;
 
+/// How many Changes a review without `rounds` takes before only a person
+/// asks for more (D43).
+const MAX_AUTOMATIC_CHANGES: u32 = 3;
+
 /// How long a patch closed with `delete` keeps its workdir (D39).
 const CLEANUP_DELAY: SignedDuration = SignedDuration::from_hours(7 * 24);
 
@@ -29,12 +33,14 @@ mod answer;
 mod gate;
 mod handoff;
 mod json;
+mod review;
 #[cfg(test)]
 mod tests;
 
 pub use answer::{Action, ActionTaken, Cleanup, Resolution, Via};
 pub use handoff::{HandoffCheck, HandoffRef, handoff_path};
 pub use json::EventReadError;
+pub use review::ReviewAnswer;
 
 use answer::Answering;
 
@@ -204,12 +210,16 @@ pub enum PatchCommand {
         now: Timestamp,
     },
     /// `by` answered open ask `ask` through `via`: a choice, text or both,
-    /// and on a `next` ask an action; text alone on a `next` ask continues.
+    /// on a `next` ask an action, and on a `review` ask its review; text
+    /// alone on a `next` ask continues. `next` is used if a `next` ask
+    /// opens (a reviewed run that ends routes).
     Answer {
         ask: AskId,
         choice: Option<String>,
         text: Option<String>,
         action: Option<Action>,
+        review: Option<ReviewAnswer>,
+        next: AskId,
         by: By,
         via: Via,
         now: Timestamp,
@@ -388,8 +398,19 @@ pub enum PatchEvent {
         choice: Option<String>,
         text: Option<String>,
         action: Option<ActionTaken>,
+        review: Option<ReviewAnswer>,
         by: By,
         via: Via,
+        at: Timestamp,
+    },
+    /// Run `key` passed its stop and waits for review; Approve finishes it
+    /// with these.
+    ReviewRequested {
+        key: RunKey,
+        outcome: Outcome,
+        handoff: Option<HandoffRef>,
+        restore_point: Option<CommitSha>,
+        scope: ReviewScope,
         at: Timestamp,
     },
 }
@@ -607,6 +628,10 @@ pub enum PatchError {
     /// with an outcome leaves one.
     #[error("run `{0}` exited with a handoff but no outcome")]
     HandoffWithoutOutcome(RunKey),
+    /// Past the automatic Changes limit of a review without `rounds`, only
+    /// a person asks for changes (D43).
+    #[error("only a person asks run `{0}` for changes after {MAX_AUTOMATIC_CHANGES} automatic ones")]
+    ReviewNeedsPerson(RunKey),
 }
 
 /// The issue or note a patch carries out.
@@ -760,6 +785,8 @@ impl Decider for Patch {
                 choice,
                 text,
                 action,
+                review,
+                next,
                 by,
                 via,
                 now,
@@ -769,9 +796,11 @@ impl Decider for Patch {
                     choice: choice.clone(),
                     text: text.clone(),
                     action: action.clone(),
+                    review: *review,
                     by: *by,
                     via: *via,
                 },
+                *next,
                 *now,
             ),
         }
@@ -1275,6 +1304,7 @@ impl PatchState {
                 ask, text, action, ..
             } => self.answered(*ask, text, action),
             PatchEvent::EdgeTaken { .. } => {}
+            PatchEvent::ReviewRequested { .. } => {}
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.reported = Some(outcome.clone());

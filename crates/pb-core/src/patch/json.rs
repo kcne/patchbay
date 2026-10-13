@@ -775,6 +775,7 @@ impl From<&PatchEvent> for StoredEvent {
                 choice,
                 text,
                 action,
+                review: _,
                 by,
                 via,
                 at,
@@ -844,6 +845,7 @@ impl From<&PatchEvent> for StoredEvent {
                 at: *at,
             },
             PatchEvent::WorkdirRemoved { at } => Self::WorkdirRemoved { at: *at },
+            PatchEvent::ReviewRequested { .. } => todo!("store ReviewRequested"),
         }
     }
 }
@@ -1035,6 +1037,7 @@ impl StoredEvent {
                 choice,
                 text,
                 action: action.map(self::action),
+                review: None,
                 by: by.into(),
                 via: self::via(via),
                 at,
@@ -1099,6 +1102,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::{ReviewAnswer, ReviewScope};
 
     /// A `StoredEvent` variant missing from `TYPES` would read as
     /// `UnknownType`; serde's "expected one of" lists the variants.
@@ -1225,6 +1229,70 @@ mod tests {
             assert_eq!(json["v"], 1);
             assert_eq!(PatchEvent::from_json(json), Ok(event));
         }
+    }
+
+    fn review_key() -> RunKey {
+        "s1/impl#1".parse().unwrap()
+    }
+
+    fn answered_with(review: Option<ReviewAnswer>) -> PatchEvent {
+        PatchEvent::Answered {
+            ask: AskId::from_uuid(uuid::Uuid::from_u128(2)),
+            choice: None,
+            text: Some("rename X".to_string()),
+            action: None,
+            review,
+            by: By::Person,
+            via: Via::App,
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+        }
+    }
+
+    #[test]
+    fn review_events_round_trip() {
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let events = [
+            PatchEvent::ReviewRequested {
+                key: review_key(),
+                outcome: Outcome::Fail,
+                handoff: Some(HandoffRef {
+                    path: PathBuf::from("/w/.patchbay/handoffs/01-impl-r1.md"),
+                    sha: HandoffSha::new("abc"),
+                }),
+                restore_point: Some(CommitSha::new("a".repeat(40))),
+                scope: ReviewScope::Sweep,
+                at,
+            },
+            PatchEvent::ReviewRequested {
+                key: review_key(),
+                outcome: Outcome::Success,
+                handoff: None,
+                restore_point: None,
+                scope: ReviewScope::Run,
+                at,
+            },
+            answered_with(Some(ReviewAnswer::Approve)),
+            answered_with(Some(ReviewAnswer::Changes { fresh: false })),
+            answered_with(Some(ReviewAnswer::Changes { fresh: true })),
+        ];
+
+        for event in events {
+            let json = event.to_json();
+
+            assert_eq!(json["v"], 1);
+            assert_eq!(PatchEvent::from_json(json), Ok(event));
+        }
+        assert!(TYPES.contains(&"ReviewRequested"));
+    }
+
+    #[test]
+    fn answered_without_review_still_reads() {
+        let mut json = answered_with(None).to_json();
+        if let Value::Object(fields) = &mut json {
+            fields.remove("review");
+        }
+
+        assert_eq!(PatchEvent::from_json(json), Ok(answered_with(None)));
     }
 
     #[test]

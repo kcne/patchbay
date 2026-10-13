@@ -6,7 +6,7 @@ use jiff::Timestamp;
 
 use super::{
     By, Driver, Fresh, MAX_SWEEPS_PER_PATCH, OpenSweep, Origin, PatchError, PatchEvent, PatchState,
-    Run, RunState, SpawnedBy, enterable_step, step_in,
+    ReviewAnswer, Run, RunState, SpawnedBy, enterable_step, step_in,
 };
 use crate::{AskId, AskKind, CommitSha, RunKey, StepId, StepKind, ValidWorkflow, WorkflowId};
 
@@ -110,6 +110,7 @@ pub(super) struct Reply {
     pub(super) choice: Option<String>,
     pub(super) text: Option<String>,
     pub(super) action: Option<Action>,
+    pub(super) review: Option<ReviewAnswer>,
     pub(super) by: By,
     pub(super) via: Via,
 }
@@ -129,6 +130,7 @@ impl PatchState {
         &self,
         ask: AskId,
         reply: Reply,
+        next: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         if !self.opened {
@@ -140,6 +142,9 @@ impl PatchState {
             .find(|open| open.ask == ask)
             .ok_or(PatchError::AskNotOpen(ask))?;
         let said_nothing = reply.choice.is_none() && reply.text.is_none();
+        if open.kind == AskKind::Review {
+            return self.answer_review(open, reply, next, now);
+        }
         if open.kind != AskKind::Next {
             if reply.action.is_some() || said_nothing {
                 return Err(PatchError::AnswerDoesntFit(ask));
@@ -419,6 +424,7 @@ fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
         choice: reply.choice,
         text: reply.text,
         action: reply.action.as_ref().map(ActionTaken::from),
+        review: reply.review,
         by: reply.by,
         via: reply.via,
         at: now,
