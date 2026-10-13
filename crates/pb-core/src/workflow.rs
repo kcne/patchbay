@@ -64,7 +64,7 @@ pub struct Edge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Whether the next run starts fresh or forks the step's latest session (D37).
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "EdgeSession::is_fresh")]
     pub session: EdgeSession,
 }
 
