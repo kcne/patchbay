@@ -70,6 +70,7 @@ fn canonical(workflow: &Workflow) -> Value {
         name,
         start,
         max_runs,
+        max_sweeps: _,
         steps,
         edges,
         workdir,

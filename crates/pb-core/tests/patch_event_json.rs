@@ -8,9 +8,9 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
-    EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId,
+    ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, Driver, EdgeId,
+    Cleanup, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
+    PatchCommand, PatchEvent, PatchId, Resolution, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId,
     SweepNumber, TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
@@ -28,6 +28,13 @@ fn feature() -> ValidWorkflow {
     match workflow.validate() {
         Ok(workflow) => workflow,
         Err(diagnostics) => panic!("feature.toml doesn't validate: {diagnostics:?}"),
+    }
+}
+
+fn workflow_id(id: &str) -> WorkflowId {
+    match WorkflowId::new(id) {
+        Ok(id) => id,
+        Err(error) => panic!("bad workflow id `{id}`: {error}"),
     }
 }
 
@@ -104,6 +111,7 @@ fn sweep_started() -> PatchEvent {
         workflow_fingerprint: workflow.workflow().fingerprint(),
         workflow: Box::new(workflow),
         origin: Origin::Brief,
+        input: None,
         at: at(0),
     }
 }
@@ -196,7 +204,7 @@ fn next_ask_events() -> Vec<PatchEvent> {
         choices: vec![],
         at: at(13),
     };
-    let answered = |action: Option<Action>, via: Via| PatchEvent::Answered {
+    let answered = |action: Option<ActionTaken>, via: Via| PatchEvent::Answered {
         ask: ask_id(5),
         choice: None,
         text: Some("Use the cache".to_string()),
@@ -226,12 +234,30 @@ fn next_ask_events() -> Vec<PatchEvent> {
             at: at(13),
         },
         answered(None, Via::App),
-        answered(Some(Action::Continue), Via::Cli),
-        answered(Some(Action::Rerun { from_start: false }), Via::Mcp),
-        answered(Some(Action::Rerun { from_start: true }), Via::Terminal),
-        answered(Some(Action::GoToStep { step: step("plan") }), Via::App),
-        answered(Some(Action::FollowUp), Via::App),
-        answered(Some(Action::Close), Via::App),
+        answered(Some(ActionTaken::Continue), Via::Cli),
+        answered(Some(ActionTaken::Rerun { from_start: false }), Via::Mcp),
+        answered(Some(ActionTaken::Rerun { from_start: true }), Via::Terminal),
+        answered(Some(ActionTaken::GoToStep { step: step("plan") }), Via::App),
+        answered(
+            Some(ActionTaken::FollowUp {
+                workflow: workflow_id("ship"),
+            }),
+            Via::App,
+        ),
+        answered(
+            Some(ActionTaken::Close {
+                resolution: Resolution::Done,
+                cleanup: Cleanup::Delete,
+            }),
+            Via::App,
+        ),
+        answered(
+            Some(ActionTaken::Close {
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Keep,
+            }),
+            Via::App,
+        ),
         PatchEvent::Answered {
             ask: ask_id(6),
             choice: Some("SQLite".to_string()),
@@ -297,12 +323,72 @@ fn handoff_events() -> Vec<PatchEvent> {
     ]
 }
 
+/// The events of Follow up, Close and Reopen (#163): a sweep that ends and
+/// one that starts from a handoff with the answer's text, a close, a reopen
+/// and the reopened ask, and a removed workdir.
+fn close_events() -> Vec<PatchEvent> {
+    let workflow = feature();
+    vec![
+        PatchEvent::SweepEnded {
+            sweep: SweepNumber::FIRST,
+            answer: ask_id(5),
+            at: at(16),
+        },
+        PatchEvent::SweepStarted {
+            sweep: graph_key_in_sweep_2().sweep,
+            driver: Driver::Graph,
+            workflow_fingerprint: workflow.workflow().fingerprint(),
+            workflow: Box::new(workflow),
+            origin: Origin::Handoff {
+                run: graph_key("impl", 2),
+            },
+            input: Some("Open the PR".to_string()),
+            at: at(16),
+        },
+        PatchEvent::PatchClosed {
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Delete,
+            by: By::Person,
+            at: at(17),
+        },
+        PatchEvent::PatchClosed {
+            resolution: Resolution::Dropped,
+            cleanup: Cleanup::Keep,
+            by: By::Patchbay,
+            at: at(17),
+        },
+        PatchEvent::PatchReopened {
+            by: By::Person,
+            at: at(18),
+        },
+        PatchEvent::AskOpened {
+            ask: ask_id(7),
+            kind: AskKind::Next,
+            run: Some(graph_key("impl", 2)),
+            why: Some(Why::Reopened),
+            text: "the patch was reopened".to_string(),
+            choices: vec![],
+            at: at(18),
+        },
+        PatchEvent::WorkdirRemoved { at: at(19) },
+    ]
+}
+
+/// `s2/impl#1`: the first run of a Follow up's sweep.
+fn graph_key_in_sweep_2() -> RunKey {
+    match "s2/impl#1".parse() {
+        Ok(key) => key,
+        Err(error) => panic!("bad run key: {error}"),
+    }
+}
+
 /// One of each event, with and without its optional fields.
 fn every_event() -> Vec<PatchEvent> {
     let mut events = first_events();
     events.extend(run_events());
     events.extend(next_ask_events());
     events.extend(handoff_events());
+    events.extend(close_events());
     events
 }
 
@@ -421,6 +507,10 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::OutcomeReported { .. } => "OutcomeReported",
         PatchEvent::StopBlocked { .. } => "StopBlocked",
         PatchEvent::HandoffWritten { .. } => "HandoffWritten",
+        PatchEvent::SweepEnded { .. } => "SweepEnded",
+        PatchEvent::PatchClosed { .. } => "PatchClosed",
+        PatchEvent::PatchReopened { .. } => "PatchReopened",
+        PatchEvent::WorkdirRemoved { .. } => "WorkdirRemoved",
         other => panic!("no type name for {other:?}"),
     }
 }
@@ -487,6 +577,13 @@ fn run_events_snapshot() {
 #[test]
 fn next_ask_events_snapshot() {
     let log: Vec<Value> = next_ask_events().iter().map(PatchEvent::to_json).collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn close_events_snapshot() {
+    let log: Vec<Value> = close_events().iter().map(PatchEvent::to_json).collect();
 
     insta::assert_json_snapshot!(log);
 }

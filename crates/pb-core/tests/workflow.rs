@@ -355,6 +355,7 @@ fn fingerprint_hashes_serialized_model() {
         "name": workflow.name,
         "start": workflow.start,
         "max_runs": workflow.max_runs,
+        "max_sweeps": workflow.max_sweeps,
         "steps": workflow.steps,
         "edges": edges,
         "workdir": workflow.workdir,
@@ -373,6 +374,7 @@ fn every_field_changes_fingerprint() {
         ("name", r#"name = "Every field""#, r#"name = "Some fields""#),
         ("start", r#"start = "plan""#, r#"start = "route""#),
         ("workflow max_runs", "max_runs = 5", "max_runs = 2"),
+        ("workflow max_sweeps", "max_sweeps = 4", "max_sweeps = 2"),
         ("step id", r#"id = "checks""#, r#"id = "tests""#),
         ("step label", r#"label = "Plan""#, r#"label = "Draft""#),
         (
@@ -610,7 +612,7 @@ fn edge_shape_fingerprints_match_main() {
 }
 
 // Re-pinned by #168: the fixture swapped `devices.permissions` for the new
-// fields.
+// fields. Re-pinned by #163: the fixture sets `max_sweeps`.
 #[test]
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
@@ -916,6 +918,7 @@ fn json_roundtrip(workflow: &Workflow) -> Workflow {
         workflow_fingerprint: valid.workflow().fingerprint(),
         workflow: Box::new(valid),
         origin: Origin::Brief,
+        input: None,
         at,
     };
     match PatchEvent::from_json(event.to_json()) {
@@ -1290,4 +1293,52 @@ fn old_permissions_device_is_an_error() {
     let error = parse_error(&text);
 
     assert_eq!(shape_path(&error), "step[0].devices.permissions");
+}
+
+// `max_sweeps` (#163): how many sweeps of a workflow a patch may have before
+// only a person follows up into it.
+
+fn valid(text: &str) -> pb_core::ValidWorkflow {
+    match parse(text).validate() {
+        Ok(valid) => valid,
+        Err(diagnostics) => panic!("expected Ok, got {diagnostics:#?}"),
+    }
+}
+
+#[test]
+fn max_sweeps_defaults_to_one() {
+    let absent = valid(&agent_with("", ""));
+    let set = valid(&agent_with("max_sweeps = 3", ""));
+
+    assert_eq!(absent.workflow().max_sweeps, None);
+    assert_eq!(absent.max_sweeps(), 1);
+    assert_eq!(set.workflow().max_sweeps, NonZeroU32::new(3));
+    assert_eq!(set.max_sweeps(), 3);
+}
+
+#[test]
+fn zero_max_sweeps_is_a_parse_error() {
+    let error = parse_error(&agent_with("max_sweeps = 0", ""));
+
+    assert_eq!(shape_path(&error), "max_sweeps");
+}
+
+#[test]
+fn max_sweeps_round_trips_through_toml() {
+    let workflow = parse(&agent_with("max_sweeps = 3", ""));
+
+    let back = roundtrip(&workflow);
+
+    assert_eq!(back.max_sweeps, NonZeroU32::new(3));
+    assert_eq!(back, workflow);
+}
+
+#[test]
+fn max_sweeps_enters_the_fingerprint_only_when_set() {
+    let absent = fingerprint(&agent_with("", ""));
+    let one = fingerprint(&agent_with("max_sweeps = 1", ""));
+    let two = fingerprint(&agent_with("max_sweeps = 2", ""));
+
+    assert_ne!(absent, one);
+    assert_ne!(one, two);
 }

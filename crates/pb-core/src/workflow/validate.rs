@@ -122,6 +122,12 @@ impl ValidWorkflow {
             .map_or(DEFAULT_MAX_RUNS, NonZeroU32::get)
     }
 
+    /// How many sweeps of this workflow a patch may have before only a
+    /// person follows up into it: its `max_sweeps`, else 1.
+    pub fn max_sweeps(&self) -> u32 {
+        todo!()
+    }
+
     /// The edge leaving `step` on `outcome`, if any.
     pub fn outgoing(&self, step: &StepId, outcome: &Outcome) -> Option<&Edge> {
         self.outgoing_edge(step, outcome).map(|(_, edge)| edge)

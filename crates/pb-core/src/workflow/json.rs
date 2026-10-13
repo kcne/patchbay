@@ -107,6 +107,7 @@ impl Workflow {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
+            max_sweeps: None,
             steps,
             edges: raw.edges,
             workdir: raw.workdir,
