@@ -310,6 +310,7 @@ impl PatchState {
             number: self.sweep()?.number.next(),
             workflow: Box::new(workflow.clone()),
             runs_per_step: Default::default(),
+            input: reply.text.clone(),
         };
         let start = &workflow.workflow().start;
         if reply.text.is_some() && step_in(workflow, start)?.kind() == StepKind::Shell {

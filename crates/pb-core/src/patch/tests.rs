@@ -3210,6 +3210,50 @@ fn reopen_at_an_ask_about_no_run_opens_one_about_no_run() {
 }
 
 #[test]
+fn follow_up_before_workdir_ready_keeps_its_text() {
+    // The workdir couldn't be made, so no run was ever spawned.
+    let mut history = opened(AGENT);
+    history.push(PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Next,
+        run: None,
+        why: Some(Why::Failed(WantKind::Workdir)),
+        text: "the workdir couldn't be made".to_string(),
+        choices: vec![],
+        at: at(1),
+    });
+    let followed_up = [
+        answered(Some("t"), follow_up("agent", AGENT)),
+        sweep_ended(1),
+        sweep_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+    ];
+
+    given::<Patch>(history.clone())
+        .when(answer(Some("t"), follow_up("agent", AGENT)))
+        .then(followed_up.clone());
+    history.extend(followed_up);
+    given::<Patch>(history)
+        .when(workdir_ready())
+        .then([
+            workdir_was_ready(),
+            PatchEvent::RunSpawned {
+                key: key_in(2, "impl", 1),
+                parent: None,
+                by: SpawnedBy::Graph,
+                seq: 1,
+                note: Some("t".to_string()),
+                session: None,
+                at: at(1),
+            },
+        ])
+        .then_wants([PatchWant::Run {
+            key: key_in(2, "impl", 1),
+            resume: None,
+            message: Some("t".to_string()),
+        }]);
+}
+
+#[test]
 fn closed_patch_rejects_commands() {
     // impl#1 exited in terminal 3 and was left done by the Close.
     let history = closed_with(impl_exited(Some(session(1))), Cleanup::Keep);
