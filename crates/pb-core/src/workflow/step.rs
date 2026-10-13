@@ -348,7 +348,8 @@ struct ReviewFile {
     /// The judge's harness and model; only with `by = "judge"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<LaneSpec>,
-    /// How many times `changes` resumes the run; 3 when absent.
+    /// How many times Changes continues the run before it ends with
+    /// `changes`; until approved when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rounds: Option<NonZeroU32>,
     /// `run` (the default) or `sweep`.
@@ -379,9 +380,6 @@ struct JoinFile {
     on_conflict: Option<OnConflict>,
 }
 
-/// `rounds` when a review leaves it out (D46): 3.
-const DEFAULT_ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(2);
-
 impl TryFrom<ReviewFile> for Review {
     type Error = String;
 
@@ -396,7 +394,7 @@ impl TryFrom<ReviewFile> for Review {
         };
         Ok(Self {
             by,
-            rounds: Some(file.rounds.unwrap_or(DEFAULT_ROUNDS)),
+            rounds: file.rounds,
             scope: file.scope.unwrap_or_default(),
         })
     }
@@ -412,7 +410,7 @@ impl From<Review> for ReviewFile {
         Self {
             by,
             judge,
-            rounds: review.rounds.filter(|rounds| *rounds != DEFAULT_ROUNDS),
+            rounds: review.rounds,
             scope: (review.scope != ReviewScope::default()).then_some(review.scope),
         }
     }
