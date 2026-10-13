@@ -71,6 +71,21 @@ pub enum GitError {
         /// The workdir.
         path: PathBuf,
     },
+    /// The private repo of a workdir outside git is not a valid repo but holds restore
+    /// points; it is left as it was, never replaced, so they can be recovered.
+    #[error("private repo `{}` is broken and holds restore points", path.display())]
+    PrivateRepoBroken {
+        /// The private repo's git dir.
+        path: PathBuf,
+    },
+    /// The private repo of a workdir outside git could not be created.
+    #[error("could not create private repo `{}`: {source}", path.display())]
+    PrivateRepo {
+        /// The private repo's git dir.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// Any other git failure.
     #[error("`git {command}` failed: {stderr}")]
     Failed {

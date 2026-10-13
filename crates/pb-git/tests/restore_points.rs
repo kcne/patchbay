@@ -1,6 +1,7 @@
 //! `RestoreRepo` restore points under private refs, against real temp folders and repos (#169).
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1473,4 +1474,164 @@ fn qa3_diff_rejects_short_and_non_hex_shas_on_either_side() {
         );
     }
     assert!(points.diff(&start, &start).unwrap().files.is_empty());
+}
+
+// Owner review of #179: qa's known gaps, fixed.
+
+#[test]
+fn dir_workdir_in_an_ignored_folder_uses_the_private_repo() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join(".gitignore"), "scratch/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignore scratch"]).unwrap();
+    let scratch = repo.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("notes.txt"), "first\n").unwrap();
+    let user_git_dir = listing(&repo.join(".git")).unwrap();
+    let private = private(&root);
+
+    let points = RestoreRepo::open(&scratch, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(scratch.join("notes.txt"), "changed\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(points.git_dir(), private);
+    assert_eq!(tree_paths(&private, &a).unwrap(), vec!["notes.txt"]);
+    assert_eq!(
+        diff.files,
+        vec![FileStat {
+            path: PathBuf::from("notes.txt"),
+            added: Some(1),
+            removed: Some(1),
+        }]
+    );
+    assert_eq!(read(scratch.join("notes.txt")), "first\n");
+    assert_eq!(listing(&repo.join(".git")).unwrap(), user_git_dir);
+    assert_eq!(
+        git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn half_made_private_repo_is_recreated() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let private = private(&root);
+    // A crash during `git init --bare`: `HEAD` written, `config` cut off mid-write.
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(private.join("config"), "[core\n\trepositoryformatver").unwrap();
+
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("README.md"), "edited\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(read(workdir.join("README.md")), "hello\n");
+    assert_eq!(ref_target(&private, &start()).as_deref(), Some(a.as_str()));
+    let exclude = read(private.join("info/exclude"));
+    assert_eq!(exclude.matches(".patchbay/handoffs/").count(), 1);
+}
+
+#[test]
+fn broken_private_repo_with_points_is_an_error() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let private = private(&root);
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    points.take(&start()).unwrap();
+    fs::remove_file(private.join("HEAD")).unwrap();
+
+    let reopened = RestoreRepo::open(&workdir, &private);
+
+    assert!(
+        matches!(reopened, Err(GitError::PrivateRepoBroken { .. })),
+        "{reopened:?}"
+    );
+    assert!(private.join(start().to_string()).is_file());
+}
+
+#[test]
+fn writing_points_runs_no_user_hook() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let marker = root.join("hook-ran");
+    let hook = repo.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let taken = points.take(&start());
+    let removed = remove_restore_points(points.git_dir(), &patch(1));
+
+    assert!(taken.is_ok(), "{taken:?}");
+    assert!(removed.is_ok(), "{removed:?}");
+    assert!(!marker.exists());
+    assert_eq!(ref_target(points.git_dir(), &start()), None);
+}
+
+#[test]
+fn tracked_file_that_is_now_ignored_is_in_points() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join("settings.env"), "debug=false\n").unwrap();
+    git(&repo, &["add", "settings.env"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "settings"]).unwrap();
+    fs::write(repo.join(".gitignore"), "settings.env\n").unwrap();
+    git(&repo, &["add", ".gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignore settings"]).unwrap();
+    let wt = root.join("wt");
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &wt)
+        .unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("settings.env"), "debug=true\n").unwrap();
+    let b = points.take(&end()).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(
+        diff.files,
+        vec![FileStat {
+            path: PathBuf::from("settings.env"),
+            added: Some(1),
+            removed: Some(1),
+        }]
+    );
+    assert_eq!(read(wt.join("settings.env")), "debug=false\n");
+}
+
+#[test]
+fn crlf_files_restore_byte_exact_under_autocrlf() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join("tracked.txt"), b"a\r\nb\r\n").unwrap();
+    git(&repo, &["add", "tracked.txt"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "crlf"]).unwrap();
+    git(&repo, &["config", "core.autocrlf", "input"]).unwrap();
+    let wt = root.join("wt");
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &wt)
+        .unwrap();
+    fs::write(wt.join("untracked.txt"), b"x\r\ny\r\n").unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("tracked.txt"), b"changed\r\n").unwrap();
+    fs::write(wt.join("untracked.txt"), b"changed\r\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(fs::read(wt.join("tracked.txt")).unwrap(), b"a\r\nb\r\n");
+    assert_eq!(fs::read(wt.join("untracked.txt")).unwrap(), b"x\r\ny\r\n");
 }
