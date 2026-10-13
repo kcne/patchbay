@@ -98,6 +98,7 @@ impl Workflow {
             max_runs: raw.max_runs,
             steps,
             edges: raw.edges,
+            workdir: None,
             layout: raw.layout,
         })
     }

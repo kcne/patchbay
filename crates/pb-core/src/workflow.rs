@@ -22,8 +22,8 @@ pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
 pub use step::{
     AgentStep, Devices, Effort, FanoutMode, FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom,
-    MergeBy, OnConflict, OnLaneFail, Permissions, Picker, Review, ReviewScope, Reviewer, RouteStep,
-    ShellStep, Step, Verdict,
+    MergeBy, OnConflict, OnLaneFail, PermissionRule, Permissions, Picker, Review, ReviewScope,
+    Reviewer, RouteStep, ShellStep, Step, Verdict,
 };
 pub use validate::{Diagnostic, DiagnosticId, Severity, ValidWorkflow};
 
@@ -42,6 +42,8 @@ pub struct Workflow {
     pub steps: Vec<Step>,
     /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
     pub edges: Vec<Edge>,
+    /// `[workdir]`: how each workdir is prepared and cleaned up (D42).
+    pub workdir: Option<WorkdirEnv>,
     /// Canvas positions; editor only.
     pub layout: Layout,
 }
@@ -61,6 +63,40 @@ pub struct Edge {
     /// Text drawn on the edge in the editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Whether the next run starts fresh or forks the step's latest session (D37).
+    #[serde(skip)]
+    pub session: EdgeSession,
+}
+
+/// `session` on an edge: how the run it spawns starts (D37).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeSession {
+    /// A new session.
+    #[default]
+    Fresh,
+    /// A fork of the session of the entered step's latest run.
+    Continue,
+}
+
+impl EdgeSession {
+    /// True for the default, which a written edge leaves out.
+    pub fn is_fresh(&self) -> bool {
+        *self == Self::Fresh
+    }
+}
+
+/// `[workdir]`: commands run when a workdir is made and removed (D42).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkdirEnv {
+    /// Run in a new workdir before the first step (copy `.env`, install dependencies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+    /// Run in a workdir before it is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown: Option<String>,
 }
 
 /// Canvas positions of steps; editor only, not part of the fingerprint.
@@ -86,6 +122,7 @@ impl Workflow {
             max_runs: file.max_runs,
             steps: file.steps,
             edges: file.edges,
+            workdir: None,
             layout: file.layout,
         })
     }

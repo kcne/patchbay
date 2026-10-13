@@ -20,7 +20,7 @@ label = "Implement"
 harness = "claude-code"
 model = "sonnet"
 effort = "high"
-devices.permissions = { write = "allow", shell = "ask", network = "deny", git_push = "deny" }
+permissions = { allow = ["Edit", "Bash(pnpm *)"], deny = ["Bash(git push *)"] }
 max_runs = 4
 
 [[step]]
@@ -52,11 +52,15 @@ to = "pr"
 from = "tc"
 to = "impl"
 on = "fail"
+session = "continue"   # impl picks up where it left off
 
 [[edge]]
 from = "tc"
 to = "impl"
 on = "changes"
+
+[workdir]
+setup = "pnpm install"
 
 [layout]            # editor only; not part of the fingerprint
 plan = [30, 190]

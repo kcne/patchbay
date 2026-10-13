@@ -140,6 +140,21 @@ text_id!(
     { "type": "string", "minLength": 1 }
 );
 
+text_id!(
+    /// A skill's name as a step names it (`skill = "plan"`): the Agent Skills
+    /// rule, 1–64 of lowercase ASCII letters, digits and `-`, never leading,
+    /// trailing or doubled (D49).
+    SkillName,
+    "skill",
+    agent_skills_name,
+    { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64 }
+);
+
+/// `name` when it follows the Agent Skills naming rule.
+fn agent_skills_name(name: String) -> Result<String, ParseError> {
+    todo!("{name}")
+}
+
 /// `id` when it is a slug: lowercase ASCII letters, digits, `-` and `_`.
 fn slug(id: String) -> Result<String, ParseError> {
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';

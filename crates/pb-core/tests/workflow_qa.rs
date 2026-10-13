@@ -1,7 +1,7 @@
 //! Edge cases for reading, writing and fingerprinting workflow files (#44, qa).
 
 use pb_core::{
-    AcpName, CustomOutcome, Devices, Effort, HarnessId, Outcome, Permissions, Step, StepId,
+    AcpName, CustomOutcome, Effort, HarnessId, Outcome, PermissionRule, Permissions, Step, StepId,
     Workflow, WorkflowError, WorkflowId, workflow_schema,
 };
 
@@ -102,12 +102,9 @@ fn unknown_judge_key_reports_judge_path() {
 
 #[test]
 fn unknown_permission_reports_its_path() {
-    let text = replace_once(FEATURE, "git_push = \"deny\"", "git_pull = \"deny\"");
+    let text = replace_once(FEATURE, "deny = [", "dney = [");
 
-    assert_eq!(
-        shape_path(&parse_error(&text)),
-        "step[1].devices.permissions.git_pull"
-    );
+    assert_eq!(shape_path(&parse_error(&text)), "step[1].permissions.dney");
 }
 
 #[test]
@@ -302,7 +299,7 @@ kind = "agent"
 harness = "codex"
 effort = "medium"
 handoff = {}
-devices = { permissions = { network = "ask" } }
+permissions = { ask = ["WebFetch"] }
 max_runs = 1
 review = { by = "judge", judge = { harness = "codex" }, scope = "sweep" }
 
@@ -339,14 +336,11 @@ on = "big"
     };
     assert_eq!(work.handoff.as_ref().map(|h| h.required.len()), Some(0));
     assert_eq!(
-        work.devices,
-        Some(Devices {
-            permissions: Some(Permissions {
-                write: None,
-                shell: None,
-                network: Some(pb_core::Verdict::Ask),
-                git_push: None,
-            })
+        work.permissions,
+        Some(Permissions {
+            allow: vec![],
+            ask: vec![PermissionRule::new("WebFetch")],
+            deny: vec![],
         })
     );
     assert_eq!(
