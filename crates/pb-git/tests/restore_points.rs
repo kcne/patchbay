@@ -1510,10 +1510,7 @@ fn dir_workdir_in_an_ignored_folder_uses_the_private_repo() {
     );
     assert_eq!(read(scratch.join("notes.txt")), "first\n");
     assert_eq!(listing(&repo.join(".git")).unwrap(), user_git_dir);
-    assert_eq!(
-        git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(),
-        ""
-    );
+    assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
 }
 
 #[test]

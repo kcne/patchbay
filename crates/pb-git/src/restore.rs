@@ -4,9 +4,11 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pb_core::{CommitSha, PatchId, RunKey};
 use sha2::{Digest, Sha256};
@@ -148,7 +150,8 @@ enum Place {
 }
 
 impl RestoreRepo {
-    /// Opens the repo `workdir` is in, or creates/opens `private_git_dir` when it is in none. Absolute paths.
+    /// Opens the repo `workdir` is in, or creates/opens `private_git_dir` when it is in
+    /// none or in a folder its repo ignores. Absolute paths.
     ///
     /// A patch's points stay in the repo where they started: once `private_git_dir` holds
     /// a repo it is used, even if the agent has since run `git init` in the workdir.
@@ -161,21 +164,25 @@ impl RestoreRepo {
             }
         }
         ensure_workdir(workdir)?;
-        if private_git_dir.join("HEAD").is_file() {
-            return Self::in_private_repo(workdir, private_git_dir);
+        if private_repo_exists(private_git_dir)? {
+            return Ok(Self::in_private_repo(workdir, private_git_dir));
         }
+        if let Some(points) = Self::in_repo(workdir)? {
+            return Ok(points);
+        }
+        create_private_repo(private_git_dir)?;
+        Ok(Self::in_private_repo(workdir, private_git_dir))
+    }
+
+    /// The user's repo around `workdir`; none when it is in no repo, or in a folder
+    /// its repo ignores, where `add` would refuse every file.
+    fn in_repo(workdir: &Path) -> Result<Option<Self>, GitError> {
         let mut inside = user_git(workdir);
         inside.args(["rev-parse", "--is-inside-work-tree"]);
         let inside = run(&mut inside, &[])?;
-        let points = if inside.status.success() && inside.stdout.trim_ascii() == b"true" {
-            Self::in_repo(workdir)?
-        } else {
-            Self::in_private_repo(workdir, private_git_dir)?
-        };
-        Ok(points)
-    }
-
-    fn in_repo(workdir: &Path) -> Result<Self, GitError> {
+        if !inside.status.success() || inside.stdout.trim_ascii() != b"true" {
+            return Ok(None);
+        }
         let ask = |args: &[&str]| -> Result<Vec<u8>, GitError> {
             let mut stdout = checked(user_git(workdir).args(args), &args.join(" "), &[])?;
             // One line; only the newline goes, a path may end in spaces.
@@ -194,6 +201,9 @@ impl RestoreRepo {
         let own_git_dir = path(ask(&["rev-parse", "--path-format=absolute", "--git-dir"])?);
         let top = path(ask(&["rev-parse", "--show-toplevel"])?);
         let prefix = OsString::from_vec(ask(&["rev-parse", "--show-prefix"])?);
+        if !prefix.is_empty() && is_ignored(&top, &prefix)? {
+            return Ok(None);
+        }
         // Per subfolder too: a restore resets the whole index it uses.
         let index = if prefix.is_empty() {
             own_git_dir.join("patchbay-index")
@@ -202,29 +212,24 @@ impl RestoreRepo {
             let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
             own_git_dir.join(format!("patchbay-index-{hash}"))
         };
-        Ok(Self {
+        Ok(Some(Self {
             workdir: workdir.to_path_buf(),
             git_dir: common_dir,
             index,
             place: Place::Repo { top, prefix },
             size_limit: DEFAULT_SIZE_LIMIT,
-        })
+        }))
     }
 
-    fn in_private_repo(workdir: &Path, git_dir: &Path) -> Result<Self, GitError> {
-        // No templates: no sample hooks, and `info/exclude` holds only our line.
-        let mut init = isolated_git();
-        init.args(["init", "--quiet", "--bare", "--template="])
-            .arg(git_dir);
-        checked(&mut init, "init --bare", &[])?;
-        exclude_handoffs(git_dir)?;
-        Ok(Self {
+    /// The private repo at `git_dir`, which exists.
+    fn in_private_repo(workdir: &Path, git_dir: &Path) -> Self {
+        Self {
             workdir: workdir.to_path_buf(),
             git_dir: git_dir.to_path_buf(),
             index: git_dir.join("index"),
             place: Place::Private,
             size_limit: DEFAULT_SIZE_LIMIT,
-        })
+        }
     }
 
     /// Overrides the limit above which a file the user's repo doesn't track is left out.
@@ -667,6 +672,116 @@ pub fn remove_restore_points(git_dir: &Path, patch: &PatchId) -> Result<(), GitE
         deletes.as_bytes(),
     )?;
     Ok(())
+}
+
+/// Whether the folder at `prefix`, from the repo's top at `top`, is one the repo ignores.
+fn is_ignored(top: &Path, prefix: &OsStr) -> Result<bool, GitError> {
+    let mut check = user_git(top);
+    check.args(["check-ignore", "--quiet", "--"]).arg(prefix);
+    let output = run(&mut check, &[])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::Failed {
+            command: "check-ignore".to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        }),
+    }
+}
+
+/// Whether a valid private repo is at `git_dir`. A half-made one, from a crash before
+/// [`create_private_repo`] was atomic, holds no points and is removed; a broken one
+/// holding points is an error, never replaced.
+fn private_repo_exists(git_dir: &Path) -> Result<bool, GitError> {
+    if fs::symlink_metadata(git_dir).is_err() {
+        return Ok(false);
+    }
+    if is_valid_repo(git_dir)? {
+        return Ok(true);
+    }
+    if holds_refs(git_dir) {
+        return Err(GitError::PrivateRepoBroken {
+            path: git_dir.to_path_buf(),
+        });
+    }
+    fs::remove_dir_all(git_dir).map_err(|source| GitError::PrivateRepo {
+        path: git_dir.to_path_buf(),
+        source,
+    })?;
+    Ok(false)
+}
+
+/// Whether `git_dir` has what a repo needs and git reads it as one.
+fn is_valid_repo(git_dir: &Path) -> Result<bool, GitError> {
+    if !(git_dir.join("HEAD").is_file()
+        && git_dir.join("objects").is_dir()
+        && git_dir.join("refs").is_dir())
+    {
+        return Ok(false);
+    }
+    let output = run(repo_git(git_dir).args(["rev-parse", "--git-dir"]), &[])?;
+    Ok(output.status.success())
+}
+
+/// Whether `git_dir` holds any ref, loose or packed; one that can't be read counts.
+fn holds_refs(git_dir: &Path) -> bool {
+    let packed = fs::metadata(git_dir.join("packed-refs")).is_ok_and(|meta| meta.len() > 0);
+    packed || holds_files(&git_dir.join("refs"))
+}
+
+/// Whether there is a file anywhere under `dir`; one that can't be read counts.
+fn holds_files(dir: &Path) -> bool {
+    match fs::read_dir(dir) {
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+        Ok(entries) => entries.into_iter().any(|entry| match entry {
+            Err(_) => true,
+            Ok(entry) => {
+                let path = entry.path();
+                !path.is_dir() || holds_files(&path)
+            }
+        }),
+    }
+}
+
+/// Creates the private bare repo at `git_dir` whole: made beside it, then renamed into
+/// place, so a crash never leaves a half-made one there. If another open won the race,
+/// its repo is used.
+fn create_private_repo(git_dir: &Path) -> Result<(), GitError> {
+    let failed = |source| GitError::PrivateRepo {
+        path: git_dir.to_path_buf(),
+        source,
+    };
+    let (Some(parent), Some(name)) = (git_dir.parent(), git_dir.file_name()) else {
+        return Err(failed(io::Error::other("no parent folder")));
+    };
+    fs::create_dir_all(parent).map_err(failed)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let mut temp = name.to_os_string();
+    temp.push(format!(".tmp-{}-{nanos}", std::process::id()));
+    let temp = parent.join(temp);
+    if let Err(error) = init_private_repo(&temp) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(error);
+    }
+    if let Err(source) = fs::rename(&temp, git_dir) {
+        let _ = fs::remove_dir_all(&temp);
+        if !is_valid_repo(git_dir)? {
+            return Err(failed(source));
+        }
+    }
+    Ok(())
+}
+
+/// `git init --bare` at `git_dir`, with the handoffs excluded.
+fn init_private_repo(git_dir: &Path) -> Result<(), GitError> {
+    // No templates: no sample hooks, and `info/exclude` holds only our line.
+    let mut init = isolated_git();
+    init.args(["init", "--quiet", "--bare", "--template="])
+        .arg(git_dir);
+    checked(&mut init, "init --bare", &[])?;
+    exclude_handoffs(git_dir)
 }
 
 /// Fails with [`GitError::WorkdirMissing`] unless `workdir` is a folder; else git
