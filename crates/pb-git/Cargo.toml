@@ -20,6 +20,7 @@ thiserror.workspace = true
 # Itself with `fake` on, so `tests/fake.rs` runs under a plain `cargo test`.
 pb-git = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

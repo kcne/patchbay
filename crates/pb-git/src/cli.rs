@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
-use pb_core::Branch;
+use pb_core::{Branch, CommitSha};
 
-use crate::{CommitSha, Git, GitError, HANDOFFS_EXCLUDE, Worktree};
+use crate::{Git, GitError, HANDOFFS_EXCLUDE, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
 #[derive(Debug, Clone, Copy, Default)]

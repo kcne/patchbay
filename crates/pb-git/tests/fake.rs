@@ -1,9 +1,13 @@
-//! `FakeGit` and `FakeRestorePoints` (feature `fake`) record calls like the real ones (#126, #143).
+//! `FakeGit` and `FakeRestorePoints` (feature `fake`) record calls like the real ones (#126, #169).
 
 use std::path::Path;
 
-use pb_core::Branch;
-use pb_git::{FakeGit, FakeRestorePoints, Git, GitError, RestorePointCall, RestorePoints};
+use pb_core::{Branch, CommitSha, PatchId};
+use pb_git::{
+    Diff, FakeGit, FakeRestorePoints, Git, GitError, RestorePointCall, RestorePointName,
+    RestorePoints, RunBoundary,
+};
+use uuid::Uuid;
 
 #[test]
 fn fake_records_created_worktrees() {
@@ -52,79 +56,123 @@ fn qa_fake_base_is_a_full_sha() {
     assert!(w.base.as_str().chars().all(|c| c.is_ascii_hexdigit()));
 }
 
+fn name(patch: u128, run: &str, at: RunBoundary) -> RestorePointName {
+    RestorePointName {
+        patch: PatchId::from_uuid(Uuid::from_u128(patch)),
+        run: run.parse().unwrap(),
+        at,
+    }
+}
+
 #[test]
 fn fake_restore_points_record_calls() {
     let points = FakeRestorePoints::new();
+    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let end = name(1, "s1/impl#1", RunBoundary::End);
+    let replaced = name(1, "s1/impl#1", RunBoundary::Replaced);
 
-    let a = points.snapshot().unwrap();
-    let again = points.snapshot().unwrap();
+    let a = points.take(&start).unwrap();
     points.change_workdir();
-    let b = points.snapshot().unwrap();
-    let replaced = points.restore(&a).unwrap();
-    let stats = points.diff_stat(&a, &b).unwrap();
+    let b = points.take(&end).unwrap();
+    points.restore(&a, &replaced).unwrap();
+    let diff = points.diff(&a, &b).unwrap();
 
-    assert_eq!(again, a);
-    assert_ne!(b, a);
-    assert_eq!(replaced, b);
-    assert!(stats.is_empty());
+    assert_eq!(diff, Diff::default());
     assert_eq!(
         points.calls(),
         vec![
-            RestorePointCall::Snapshot,
-            RestorePointCall::Snapshot,
-            RestorePointCall::Snapshot,
-            RestorePointCall::Restore { to: a.clone() },
-            RestorePointCall::DiffStat { a, b },
+            RestorePointCall::Take { name: start },
+            RestorePointCall::Take { name: end },
+            RestorePointCall::Restore {
+                point: a.clone(),
+                save_as: replaced,
+            },
+            RestorePointCall::Diff { from: a, to: b },
         ]
     );
 }
 
 #[test]
-fn qa_fake_restore_points_mirror_the_real_sequences() {
+fn fake_same_tree_gives_the_same_commit() {
     let points = FakeRestorePoints::new();
-    let a = points.snapshot().unwrap();
+    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let end = name(1, "s1/impl#1", RunBoundary::End);
 
-    // Restoring to the current point records nothing new, like the real one.
-    assert_eq!(points.restore(&a).unwrap(), a);
+    let a = points.take(&start).unwrap();
+    let again = points.take(&end).unwrap();
     points.change_workdir();
-    let b = points.snapshot().unwrap();
-    let replaced = points.restore(&a).unwrap();
-    // Back at A's tree after a restore: a new point, since only the latest is reused.
-    let after = points.snapshot().unwrap();
+    let changed = points.take(&end).unwrap();
 
-    assert_eq!(replaced, b);
-    assert_eq!(after.tree, a.tree);
-    assert_ne!(after.commit, a.commit);
-    assert_eq!(points.snapshot().unwrap(), after);
+    assert_eq!(again, a);
+    assert_ne!(changed, a);
+    assert_eq!(a.as_str().len(), 40);
+    assert_eq!(points.point(&start), Some(a));
+    assert_eq!(points.point(&end), Some(changed));
 }
 
 #[test]
-fn fake_restore_point_from_its_commit() {
+fn fake_restore_saves_the_replaced_state_and_goes_back() {
     let points = FakeRestorePoints::new();
-    let a = points.snapshot().unwrap();
+    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let replaced = name(1, "s1/impl#1", RunBoundary::Replaced);
+    let a = points.take(&start).unwrap();
     points.change_workdir();
-    points.snapshot().unwrap();
 
-    let found = points.restore_point(a.commit.as_str()).unwrap();
-    let unknown = points.restore_point(&"f".repeat(40));
+    let saved = points.restore(&a, &replaced).unwrap();
+    let after = points
+        .take(&name(1, "s1/impl#2", RunBoundary::Start))
+        .unwrap();
 
-    assert_eq!(found, a);
-    assert!(
-        matches!(&unknown, Err(GitError::UnknownRestorePoint { .. })),
-        "{unknown:?}"
+    assert_ne!(saved, a);
+    assert_eq!(points.point(&replaced), Some(saved.clone()));
+    assert_eq!(after, a);
+    points
+        .restore(&saved, &name(1, "s1/impl#2", RunBoundary::Replaced))
+        .unwrap();
+    assert_eq!(
+        points
+            .take(&name(1, "s1/impl#2", RunBoundary::End))
+            .unwrap(),
+        saved
     );
 }
 
 #[test]
-fn qa_fake_restore_point_finds_the_replaced_point_and_records_no_call() {
+fn fake_restore_to_an_unknown_point_fails_and_changes_nothing() {
     let points = FakeRestorePoints::new();
-    let a = points.snapshot().unwrap();
+    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let a = points.take(&start).unwrap();
     points.change_workdir();
-    let replaced = points.restore(&a).unwrap();
+    let b = points.take(&start).unwrap();
+
+    let result = points.restore(
+        &CommitSha::new("f".repeat(40)),
+        &name(1, "s1/impl#1", RunBoundary::Replaced),
+    );
+
+    assert!(
+        matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
+        "{result:?}"
+    );
+    assert_eq!(points.take(&start).unwrap(), b);
+    assert_ne!(b, a);
+}
+
+#[test]
+fn fake_removal_drops_only_that_patchs_points() {
+    let points = FakeRestorePoints::new();
+    let a_start = name(1, "s1/impl#1", RunBoundary::Start);
+    let a_child = name(1, "s1/research#1/reader.2#1", RunBoundary::End);
+    let b_start = name(2, "s1/impl#1", RunBoundary::Start);
+    for point in [&a_start, &a_child, &b_start] {
+        points.take(point).unwrap();
+    }
     let calls = points.calls();
 
-    let found = points.restore_point(replaced.commit.as_str()).unwrap();
+    points.remove_restore_points(&a_start.patch);
 
-    assert_eq!(found, replaced);
+    assert_eq!(points.point(&a_start), None);
+    assert_eq!(points.point(&a_child), None);
+    assert!(points.point(&b_start).is_some());
     assert_eq!(points.calls(), calls);
 }
