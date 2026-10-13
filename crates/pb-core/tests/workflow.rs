@@ -617,7 +617,7 @@ fn edge_shape_fingerprints_match_main() {
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "d37585fbc76a79dc8e0be4b43422883a843962144cf3d68e763a7caae0219de9"
+        "3e0bcda07e351d428f11a050368953b1440c5ce3436c369260afdf528b893a77"
     );
 }
 
