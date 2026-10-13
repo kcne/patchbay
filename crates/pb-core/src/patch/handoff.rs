@@ -27,15 +27,58 @@ pub struct HandoffRef {
 /// `<workdir>/.patchbay/handoffs/<seq>-<step>[.l<lane>]-r<n>.md`, with `seq`
 /// the run's `RunSpawned` order in the patch, two digits at least (D24).
 pub fn handoff_path(workdir: &Path, seq: u32, key: &RunKey) -> PathBuf {
-    let _ = (workdir, seq, key);
-    todo!()
+    let mut name = format!("{seq:02}");
+    // A run under another is named by its own segment, the last one.
+    if let Some(run) = key.path.last() {
+        name.push_str(&format!("-{}", run.step));
+        if let Some(lane) = run.lane {
+            name.push_str(&format!(".l{lane}"));
+        }
+        name.push_str(&format!("-r{}", run.n));
+    }
+    name.push_str(".md");
+    workdir.join(".patchbay").join("handoffs").join(name)
 }
 
 /// The `##` sections of a handoff: each heading, trimmed, and whether its
 /// body has more than whitespace.
+/// Frontmatter between `---` lines at the top is skipped, `#` and `###`
+/// lines are body, and so is anything inside a code fence.
 pub(crate) fn sections(text: &str) -> Vec<(String, bool)> {
-    let _ = text;
-    todo!()
+    let mut sections: Vec<(String, bool)> = Vec::new();
+    let mut fenced = false;
+    for line in without_frontmatter(text) {
+        let heading = line
+            .strip_prefix("##")
+            .filter(|rest| !fenced && (rest.is_empty() || rest.starts_with([' ', '\t'])));
+        if let Some(heading) = heading {
+            sections.push((heading.trim().to_string(), false));
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        if let Some((_, filled)) = sections.last_mut()
+            && !line.trim().is_empty()
+        {
+            *filled = true;
+        }
+    }
+    sections
+}
+
+/// The lines after the frontmatter, when the text opens with one.
+fn without_frontmatter(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let fence = |line: &&str| line.trim_end() == "---";
+    if lines.first().is_some_and(fence)
+        && let Some(close) = lines.iter().skip(1).position(fence)
+    {
+        // `close` counts from the line after the opening `---`.
+        return lines[close + 2..].to_vec();
+    }
+    lines
 }
 
 #[cfg(test)]
