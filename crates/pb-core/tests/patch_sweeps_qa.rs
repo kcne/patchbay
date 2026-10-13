@@ -495,7 +495,7 @@ proptest! {
     /// patch wants at most its cleanup; runs are spawned only in the
     /// newest sweep; sweeps count up by one and end the newest; Patchbay
     /// never starts a sweep past `max_sweeps` (1) of a workflow or the
-    /// patch's 10.
+    /// patch's 10, nor reopens the patch a fourth time.
     #[test]
     fn qa_sweeps_stay_consistent_and_bounded(
         picks in prop::collection::vec(any::<(u8, u8, u8)>(), 1..120),
@@ -548,6 +548,13 @@ proptest! {
                 }).collect();
                 prop_assert!(!swept.contains(&id), "Patchbay swept {id} again");
                 prop_assert!(swept.len() < 10, "Patchbay started sweep {}", swept.len() + 1);
+            }
+            if let PatchCommand::Reopen { by: By::Patchbay, .. } = &command {
+                let automatic = log.iter().filter(|event| matches!(
+                    event,
+                    PatchEvent::PatchReopened { by: By::Patchbay, .. },
+                )).count();
+                prop_assert!(automatic < 3, "Patchbay reopened {} times", automatic + 1);
             }
 
             for event in &events {
