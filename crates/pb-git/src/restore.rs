@@ -149,6 +149,9 @@ enum Place {
 
 impl RestoreRepo {
     /// Opens the repo `workdir` is in, or creates/opens `private_git_dir` when it is in none. Absolute paths.
+    ///
+    /// A patch's points stay in the repo where they started: once `private_git_dir` holds
+    /// a repo it is used, even if the agent has since run `git init` in the workdir.
     pub fn open(workdir: &Path, private_git_dir: &Path) -> Result<Self, GitError> {
         for path in [workdir, private_git_dir] {
             if path.is_relative() {
@@ -158,6 +161,9 @@ impl RestoreRepo {
             }
         }
         ensure_workdir(workdir)?;
+        if private_git_dir.join("HEAD").is_file() {
+            return Self::in_private_repo(workdir, private_git_dir);
+        }
         let mut inside = user_git(workdir);
         inside.args(["rev-parse", "--is-inside-work-tree"]);
         let inside = run(&mut inside, &[])?;
