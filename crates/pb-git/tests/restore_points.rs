@@ -1202,7 +1202,6 @@ fn missing_workdir_is_named() {
 // qa (#169): attacks on the restore point invariants.
 
 #[test]
-#[ignore = "qa: reopening a dir workdir the agent git-inited loses its private repo's points"]
 fn qa2_restore_after_the_agent_git_inits_a_dir_workdir_and_the_daemon_restarts() {
     let (_tmp, root) = temp().unwrap();
     let workdir = plain_workdir(&root).unwrap();
@@ -1344,4 +1343,24 @@ fn qa2_staged_user_changes_survive_a_restore_in_the_user_index() {
     let after = user_repo_state(&repo, &wt).unwrap();
     assert_eq!(before[6..11], after[6..11]);
     assert_eq!(before[12..], after[12..]);
+}
+
+#[test]
+fn diff_rejects_a_sha_that_is_not_a_full_hex_sha() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let start = points.take(&start()).unwrap();
+    let written = root.join("written-by-git");
+    let option = CommitSha::new(format!("--output={}", written.display()));
+
+    for bad in [option, CommitSha::new("HEAD")] {
+        let result = points.diff(&bad, &start);
+
+        assert!(
+            matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
+            "{bad:?}: {result:?}"
+        );
+    }
+    assert!(!written.exists());
 }
