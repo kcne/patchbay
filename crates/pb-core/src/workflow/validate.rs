@@ -127,6 +127,34 @@ impl ValidWorkflow {
         self.outgoing_edge(step, outcome).map(|(_, edge)| edge)
     }
 
+    /// The outcomes a run of `step` can end with, in the order a reason
+    /// lists them: a route step's are the `on` values of the edges leaving
+    /// it, in file order; every other kind's are `success` and `fail`. A
+    /// reviewed step adds `changes` (D46). None for a step it doesn't have.
+    pub(crate) fn legal_outcomes(&self, step: &StepId) -> Vec<Outcome> {
+        let Some(found) = self.workflow.step(step) else {
+            return Vec::new();
+        };
+        let mut legal = match found {
+            Step::Route(_) => {
+                let mut on: Vec<Outcome> = Vec::new();
+                for edge in self.workflow.edges.iter().filter(|edge| &edge.from == step) {
+                    if let Some(outcome) = self.workflow.edge_outcome(edge)
+                        && !on.contains(&outcome)
+                    {
+                        on.push(outcome);
+                    }
+                }
+                on
+            }
+            _ => vec![Outcome::Success, Outcome::Fail],
+        };
+        if found.review().is_some() && !legal.contains(&Outcome::Changes) {
+            legal.push(Outcome::Changes);
+        }
+        legal
+    }
+
     /// The edge leaving `step` on `outcome` and its id, if any.
     pub(crate) fn outgoing_edge(
         &self,

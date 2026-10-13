@@ -68,6 +68,18 @@ impl Step {
         }
     }
 
+    /// The handoff sections a run of the step must write; only agent steps
+    /// name any.
+    pub(crate) fn required_sections(&self) -> &[String] {
+        match self {
+            Self::Agent(step) => step
+                .handoff
+                .as_ref()
+                .map_or(&[], |handoff| handoff.required.as_slice()),
+            Self::Shell(_) | Self::Route(_) | Self::Fanout(_) => &[],
+        }
+    }
+
     /// The step's review, if it has one.
     pub fn review(&self) -> Option<&Review> {
         let review = match self {
