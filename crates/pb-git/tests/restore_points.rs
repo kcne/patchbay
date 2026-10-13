@@ -1834,3 +1834,26 @@ fn qa4_subfolder_workdir_where_head_has_a_file() {
     let a = a.unwrap();
     assert_eq!(tree_paths(points.git_dir(), &a).unwrap(), vec!["a.md"]);
 }
+
+#[test]
+fn ignored_folder_named_like_pathspec_magic_uses_the_private_repo() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    fs::write(repo.join(".gitignore"), ":scratch/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "ignore :scratch"]).unwrap();
+    let workdir = repo.join(":scratch/n");
+    fs::create_dir_all(&workdir).unwrap();
+    fs::write(workdir.join("notes.txt"), "first\n").unwrap();
+    let private = private(&root);
+
+    let points = RestoreRepo::open(&workdir, &private).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(workdir.join("notes.txt"), "changed\n").unwrap();
+    points.restore(&a, &replaced()).unwrap();
+
+    assert_eq!(points.git_dir(), private);
+    assert_eq!(tree_paths(&private, &a).unwrap(), vec!["notes.txt"]);
+    assert_eq!(read(workdir.join("notes.txt")), "first\n");
+    assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
+}
