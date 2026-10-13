@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::file::{StepTable, join_path, read_step};
-use super::{Edge, Layout, Step, Workflow, WorkflowError};
+use super::{Edge, Layout, Step, WorkdirEnv, Workflow, WorkflowError};
 use crate::{StepId, WorkflowId};
 
 /// What `Workflow::to_json` writes.
@@ -22,6 +22,8 @@ struct WorkflowJson<'a> {
     max_runs: Option<NonZeroU32>,
     steps: &'a [Step],
     edges: &'a [Edge],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workdir: Option<&'a WorkdirEnv>,
     layout: &'a Layout,
 }
 
@@ -37,6 +39,8 @@ struct RawWorkflowJson {
     max_runs: Option<NonZeroU32>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
+    #[serde(default)]
+    workdir: Option<WorkdirEnv>,
     layout: Layout,
 }
 
@@ -58,7 +62,7 @@ impl StepTable for Map<String, Value> {
 
 impl Workflow {
     /// The workflow as one JSON object: `id`, `name`, `start`, `max_runs`
-    /// (when set), `steps`, `edges`, `layout`.
+    /// (when set), `steps`, `edges`, `workdir` (when set), `layout`.
     pub(crate) fn to_json(&self) -> Value {
         let json = WorkflowJson {
             id: &self.id,
@@ -67,6 +71,7 @@ impl Workflow {
             max_runs: self.max_runs,
             steps: &self.steps,
             edges: &self.edges,
+            workdir: self.workdir.as_ref(),
             layout: &self.layout,
         };
         // Steps, edges and layout serialize to strings, numbers and
@@ -98,7 +103,7 @@ impl Workflow {
             max_runs: raw.max_runs,
             steps,
             edges: raw.edges,
-            workdir: None,
+            workdir: raw.workdir,
             layout: raw.layout,
         })
     }
