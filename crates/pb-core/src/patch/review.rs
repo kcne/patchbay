@@ -36,17 +36,19 @@ impl PatchState {
     /// review ask opens unless one is open for it already (a later stop
     /// refreshes what it waits on). A run that ended on its terminal's exit
     /// is exited meanwhile.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn request_review(
         &self,
         key: &RunKey,
         run: &Run,
         outcome: &Outcome,
-        scope: ReviewScope,
         ending: Ending,
         ask: AskId,
         now: Timestamp,
-    ) -> Vec<PatchEvent> {
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let scope = step_in(&self.sweep()?.workflow, &run.step)?
+            .review()
+            .map(|review| review.scope)
+            .unwrap_or_default();
         let mut events = vec![PatchEvent::ReviewRequested {
             key: key.clone(),
             outcome: outcome.clone(),
@@ -73,7 +75,7 @@ impl PatchState {
                 at: now,
             });
         }
-        events
+        Ok(events)
     }
 
     /// `reply` answers review ask `open`: `Answered` closes it, then Approve
@@ -98,9 +100,7 @@ impl PatchState {
                 self.end_reviewed(key, run, outcome, pending, next, now)?
             }
             ReviewAnswer::Changes { .. } if reply.text.is_none() => return Err(doesnt_fit),
-            ReviewAnswer::Changes { fresh } => {
-                self.changes(key, run, pending, fresh, &reply, open.ask, next, now)?
-            }
+            ReviewAnswer::Changes { .. } => self.changes(key, run, &reply, open.ask, next, now)?,
         };
         let mut events = vec![answered(open.ask, reply, now)];
         events.extend(then);
@@ -112,18 +112,21 @@ impl PatchState {
     /// used-up rounds end the run with `changes`; else the run continues in
     /// its session with the comments. Without rounds, only a person asks
     /// past 3 automatic Changes (D43).
-    #[allow(clippy::too_many_arguments)]
     fn changes(
         &self,
         key: &RunKey,
         run: &Run,
-        pending: PendingReview,
-        fresh: bool,
         reply: &Reply,
         ask: AskId,
         next: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        let doesnt_fit = PatchError::AnswerDoesntFit(ask);
+        let pending = run.review.clone().ok_or(doesnt_fit.clone())?;
+        let fresh = match reply.review {
+            Some(ReviewAnswer::Changes { fresh }) => fresh,
+            _ => return Err(doesnt_fit),
+        };
         let sweep = self.sweep()?;
         let has_edge = sweep
             .workflow

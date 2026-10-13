@@ -1159,8 +1159,8 @@ impl PatchState {
         if let Some(handoff) = &ending.handoff {
             events.push(gate::handoff_written(key, handoff, now)?);
         }
-        if let Some(review) = step.review() {
-            events.extend(self.request_review(key, run, outcome, review.scope, ending, ask, now));
+        if step.review().is_some() {
+            events.extend(self.request_review(key, run, outcome, ending, ask, now)?);
             return Ok(events);
         }
         events.push(PatchEvent::RunDone {
