@@ -802,3 +802,102 @@ fn port() -> pb_core::Port {
         None => panic!("41007 is a port"),
     }
 }
+
+// The workdir environment (#170, qa).
+
+fn opened_with_env() -> PatchEvent {
+    PatchEvent::PatchOpened {
+        patch: PatchId::from_uuid(Uuid::from_u128(1)),
+        brief: Brief::new("brief"),
+        workdir: WorkdirSpec::Worktree,
+        env: pb_core::WorkdirEnv {
+            setup: Some("pnpm install".to_string()),
+            teardown: None,
+            timeout: ok("1h30m".parse()),
+        },
+        branch: Branch::new("pb/qa"),
+        autonomy: Autonomy::Manual,
+        at: at(0),
+    }
+}
+
+fn setup_events() -> Vec<PatchEvent> {
+    vec![
+        opened_with_env(),
+        PatchEvent::SetupDone { at: at(2) },
+        PatchEvent::EffectFailed {
+            want: pb_core::WantKind::Setup,
+            error: "exit 1\nlast line".to_string(),
+            at: at(2),
+        },
+        PatchEvent::EffectFailed {
+            want: pb_core::WantKind::Workdir,
+            error: String::new(),
+            at: at(2),
+        },
+    ]
+}
+
+#[test]
+fn qa_setup_events_round_trip_through_a_line() {
+    for event in setup_events() {
+        assert_eq!(through_a_line(&event), event);
+    }
+}
+
+#[test]
+fn qa_setup_events_reject_an_unknown_field_and_a_missing_at() {
+    for event in setup_events() {
+        let mut extra = event.to_json();
+        object(&mut extra).insert("extra".to_string(), json!(1));
+        let mut missing = event.to_json();
+        object(&mut missing).remove("at");
+
+        assert!(malformed_message(read_error(extra)).contains("extra"));
+        assert!(malformed_message(read_error(missing)).contains("at"));
+    }
+}
+
+#[test]
+fn qa_stored_env_rejects_a_non_positive_timeout_and_unknown_keys() {
+    for env in [
+        json!({"setup": null, "teardown": null, "timeout": "PT0S"}),
+        json!({"setup": null, "teardown": null, "timeout": "-PT5M"}),
+        json!({"setup": null, "teardown": null, "timeout": "PT5M", "services": []}),
+        json!({"setup": null, "teardown": null}),
+        json!({"timeout": "PT5M"}),
+    ] {
+        let mut json = opened_with_env().to_json();
+        object(&mut json).insert("env".to_string(), env.clone());
+
+        let message = malformed_message(read_error(json));
+
+        assert!(message.contains("env"), "{env}: {message}");
+    }
+}
+
+#[test]
+fn qa_stored_port_zero_or_out_of_range_is_malformed() {
+    let ready = PatchEvent::WorkdirReady {
+        path: PathBuf::from("/w"),
+        branch: Branch::new("pb/qa"),
+        base: None,
+        port: ok(pb_core::Port::new(41007).ok_or("no port")),
+        at: at(1),
+    };
+    assert_eq!(through_a_line(&ready), ready);
+    for port in [
+        json!(0),
+        json!(65536),
+        json!(-1),
+        json!("41007"),
+        Value::Null,
+    ] {
+        let mut json = ready.to_json();
+        object(&mut json).insert("port".to_string(), port.clone());
+
+        let message = malformed_message(read_error(json));
+
+        assert!(message.contains("port"), "{port}: {message}");
+    }
+}
