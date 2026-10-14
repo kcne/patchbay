@@ -4936,13 +4936,21 @@ fn a_failed_run_or_ask_is_rejected_for_now() {
 }
 
 #[test]
-fn reopen_before_setup_succeeded_wants_setup_again() {
+fn reopen_before_setup_succeeded_holds_the_setup_until_answered() {
+    // The `reopened` ask holds the setup back, so a failure can't open a
+    // second `next` ask (D38); Continue on it retries the setup.
     let history = closed_with(setup_failed(), Cleanup::Keep);
-
-    given::<Patch>(history)
+    given::<Patch>(history.clone())
         .when(reopen())
         .then([reopened(), reopen_ask(None)])
-        .then_wants([setup_want(), PatchWant::Ask { ask: ask_id() }]);
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+
+    let mut reopened_history = history;
+    reopened_history.extend([reopened(), reopen_ask(None)]);
+    given::<Patch>(reopened_history)
+        .when(answer(None, continue_()))
+        .then([answered(None, continue_())])
+        .then_wants([setup_want()]);
 }
 
 #[test]
@@ -4977,7 +4985,6 @@ fn qa_next_asks(state: &PatchState) -> usize {
 }
 
 #[test]
-#[ignore = "qa: a failed setup after a reopen opens a second next ask (D38: at most one)"]
 fn qa_a_failed_setup_after_a_reopen_opens_no_second_next_ask() {
     // Setup failed, the person closed the patch, then reopened it: the
     // `reopened` ask is open and the Setup want is back.
@@ -5124,7 +5131,6 @@ proptest! {
     /// wants something (D43), no run starts before setup is done, and at
     /// most 3 automatic retries are accepted.
     #[test]
-    #[ignore = "qa: a failed setup after a reopen opens a second next ask (D38: at most one)"]
     fn qa_setup_walk_keeps_its_invariants(picks in prop::collection::vec(any::<(u8, u8)>(), 1..60)) {
         let mut state = fold(&opened_with(AGENT, env_with_setup()));
         for (i, (pick, how)) in picks.iter().enumerate() {

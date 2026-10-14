@@ -115,8 +115,10 @@ struct OpenAsk {
     ask: AskId,
     kind: AskKind,
     run: Option<RunKey>,
-    /// The want a `failed(...)` ask holds back until it is answered.
-    failed: Option<WantKind>,
+    /// The want this ask holds back until it is answered: a `failed(...)`
+    /// ask's, or the pending workdir or setup of a patch reopened before it
+    /// was ready, so at most one `next` ask is open (D38).
+    holds: Option<WantKind>,
 }
 
 /// One run: the step it carries out and where it is (D37).
@@ -1128,13 +1130,24 @@ impl PatchState {
     /// Whether the open patch wants its workdir or its setup now: until it
     /// is done, unless a `failed(...)` ask about it is open.
     fn wants_effect(&self, want: WantKind) -> bool {
-        let held_back = self.asks.iter().any(|open| open.failed == Some(want));
+        let held_back = self.asks.iter().any(|open| open.holds == Some(want));
         let wanted = match want {
             WantKind::Workdir => !self.workdir_ready,
             WantKind::Setup => self.workdir_ready && self.setup_pending().is_some(),
             WantKind::Run | WantKind::Ask => false,
         };
         wanted && !held_back
+    }
+
+    /// The workdir or setup the patch still waits for before runs can start.
+    fn pending_effect(&self) -> Option<WantKind> {
+        if !self.workdir_ready {
+            Some(WantKind::Workdir)
+        } else if self.setup_pending().is_some() {
+            Some(WantKind::Setup)
+        } else {
+            None
+        }
     }
 
     /// The setup script, until it succeeds.
@@ -1515,15 +1528,16 @@ impl PatchState {
                 why,
                 ..
             } => {
-                let failed = match why {
+                let holds = match why {
                     Some(Why::Failed(want)) => Some(*want),
+                    Some(Why::Reopened) => self.pending_effect(),
                     _ => None,
                 };
                 self.asks.push(OpenAsk {
                     ask: *ask,
                     kind: *kind,
                     run: run.clone(),
-                    failed,
+                    holds,
                 });
             }
             PatchEvent::Answered {
@@ -1755,8 +1769,8 @@ impl Run {
 }
 
 impl Closed {
-    /// Cleanup from 7 days after the close, until the workdir is removed.
-    /// with the patch's teardown.
+    /// Cleanup from 7 days after the close, with the patch's teardown, until
+    /// the workdir is removed.
     fn wants(&self, workdir_removed: bool, env: &WorkdirEnv) -> Vec<PatchWant> {
         if self.cleanup == Cleanup::Keep || workdir_removed {
             return vec![];

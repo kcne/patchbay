@@ -160,7 +160,7 @@ impl PatchState {
             None if reply.text.is_some() => Action::Continue,
             None => return Err(PatchError::AnswerDoesntFit(ask)),
         };
-        if open.failed.is_some() && matches!(action, Action::Continue | Action::Rerun { .. }) {
+        if open.holds.is_some() && matches!(action, Action::Continue | Action::Rerun { .. }) {
             return self.retry(ask, reply, now);
         }
         let mut then = Vec::new();
@@ -215,8 +215,9 @@ impl PatchState {
         Ok(events)
     }
 
-    /// Continue or Rerun on a `failed(...)` ask: it closes, and the want it
-    /// held back returns. Past 3 automatic retries, only a person retries (D43).
+    /// Continue or Rerun on an ask that holds a want back (a `failed(...)`
+    /// ask, or a `reopened` one before setup is done): it closes, and the
+    /// want returns. Past 3 automatic retries, only a person retries (D43).
     fn retry(
         &self,
         ask: AskId,
@@ -415,8 +416,8 @@ impl PatchState {
         by: By,
     ) {
         let open = self.asks.iter().find(|open| open.ask == ask);
-        let failed = open.is_some_and(|open| open.failed.is_some());
-        if failed && is_retry(action.as_ref()) && by != By::Person {
+        let holds = open.is_some_and(|open| open.holds.is_some());
+        if holds && is_retry(action.as_ref()) && by != By::Person {
             self.automatic_retries = self.automatic_retries.saturating_add(1);
         }
         let run = open.and_then(|open| open.run.clone());
