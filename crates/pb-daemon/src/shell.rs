@@ -96,12 +96,15 @@ fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Vec<u8>)>) {
     }
 }
 
-/// Echoes a line as the process printed it, to the same stream.
+/// Echoes a line as the process printed it, to the same stream. An
+/// unterminated last line gets a newline, so the next human line starts its
+/// own line.
 fn show(stream: Stream, line: &[u8]) {
+    let end: &[u8] = if line.ends_with(b"\n") { b"" } else { b"\n" };
     // A closed terminal doesn't stop the run.
     let _ = match stream {
-        Stream::Out => io::stdout().lock().write_all(line),
-        Stream::Err => io::stderr().lock().write_all(line),
+        Stream::Out => io::stdout().lock().write_all(&[line, end].concat()),
+        Stream::Err => io::stderr().lock().write_all(&[line, end].concat()),
     };
 }
 
