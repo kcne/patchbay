@@ -1,7 +1,8 @@
 //! A patch's event log: one JSON event per line in `<data>/patches/<id>/log.jsonl`
 //! (D34), appended before anything acts on an event.
 
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pb_core::{PatchEvent, PatchId};
@@ -30,8 +31,15 @@ pub(crate) enum LogError {
 impl PatchLog {
     /// Creates `<data>/patches/<id>/log.jsonl`; fails if it exists.
     pub(crate) fn create(data: &Path, patch: PatchId) -> Result<Self, LogError> {
-        let _ = (data, patch);
-        todo!()
+        let dir = data.join("patches").join(patch.to_string());
+        fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+        let path = dir.join("log.jsonl");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|source| io_error(&path, source))?;
+        Ok(Self { path })
     }
 
     /// The log's file.
@@ -39,15 +47,74 @@ impl PatchLog {
         &self.path
     }
 
-    /// Appends events, each as one line, and flushes them to disk.
+    /// Appends events, each as one line, and flushes them to disk. A torn last
+    /// line goes first, so a new line never joins it.
     pub(crate) fn append(&mut self, events: &[PatchEvent]) -> Result<(), LogError> {
-        let _ = events;
-        todo!()
+        let io = |source| io_error(&self.path, source);
+        self.drop_torn_line().map_err(io)?;
+        let mut lines = String::new();
+        for event in events {
+            lines.push_str(&event.to_json().to_string());
+            lines.push('\n');
+        }
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&self.path)
+            .map_err(io)?;
+        file.write_all(lines.as_bytes()).map_err(io)?;
+        file.sync_data().map_err(io)
     }
 
     /// Every event; a torn last line is dropped, any other bad line is an error naming it.
     pub(crate) fn read(&self) -> Result<Vec<PatchEvent>, LogError> {
-        todo!()
+        let bytes = fs::read(&self.path).map_err(|source| io_error(&self.path, source))?;
+        bytes[..whole_lines(&bytes)]
+            .split_inclusive(|&b| b == b'\n')
+            .enumerate()
+            .map(|(index, line)| {
+                event(line).map_err(|message| LogError::Line {
+                    path: self.path.clone(),
+                    line: index + 1,
+                    message,
+                })
+            })
+            .collect()
+    }
+
+    /// Cuts the file back to its last newline: what a crash mid-write left
+    /// after it never happened (D11).
+    fn drop_torn_line(&self) -> io::Result<()> {
+        let bytes = fs::read(&self.path)?;
+        let whole = whole_lines(&bytes);
+        if whole == bytes.len() {
+            return Ok(());
+        }
+        let file = OpenOptions::new().write(true).open(&self.path)?;
+        file.set_len(whole as u64)?;
+        file.sync_data()
+    }
+}
+
+/// How many bytes the whole lines take, up to and with the last newline. A
+/// torn last line is the daemon dying mid-write; its event was never acted on.
+fn whole_lines(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |last| last + 1)
+}
+
+/// Reads one line as an event.
+fn event(line: &[u8]) -> Result<PatchEvent, String> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let json = serde_json::from_slice(line).map_err(|error| error.to_string())?;
+    PatchEvent::from_json(json).map_err(|error| error.to_string())
+}
+
+fn io_error(path: &Path, source: io::Error) -> LogError {
+    LogError::Io {
+        path: path.to_path_buf(),
+        source,
     }
 }
 
