@@ -877,7 +877,6 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
                 session: EdgeSession::Fresh,
             })
             .collect(),
-        workdir: None,
         layout: Layout::default(),
     }
 }
@@ -1049,7 +1048,6 @@ fn any_workflow() -> impl Strategy<Value = Workflow> {
                             },
                         })
                         .collect(),
-                    workdir: None,
                     layout: Layout::default(),
                 }
             })

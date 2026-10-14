@@ -59,9 +59,6 @@ from = "tc"
 to = "impl"
 on = "changes"
 
-[workdir]
-setup = "pnpm install"
-
 [layout]            # editor only; not part of the fingerprint
 plan = [30, 190]
 impl = [220, 190]

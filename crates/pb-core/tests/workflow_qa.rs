@@ -763,7 +763,7 @@ fn approve_and_discard_read_as_custom_outcomes() {
     assert!(workflow.validate().is_ok());
 }
 
-// ---- #168: skills, permissions, edge sessions, [workdir] (qa) ----
+// ---- #168: skills, permissions, edge sessions (qa) ----
 
 /// Two agent steps `a → b`, with `edge` added to the edge's keys.
 fn two_agents(edge: &str) -> String {
@@ -834,20 +834,6 @@ fn bad_session_value_reports_the_edge_path() {
 }
 
 #[test]
-fn unknown_workdir_key_reports_its_path() {
-    let text = "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = \"pnpm install\"\nport = 3000\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n";
-
-    assert_eq!(shape_path(&parse_error(text)), "workdir.port");
-}
-
-#[test]
-fn workdir_command_of_the_wrong_type_reports_its_path() {
-    let text = "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = [\"pnpm\", \"install\"]\n";
-
-    assert_eq!(shape_path(&parse_error(text)), "workdir.setup");
-}
-
-#[test]
 fn permission_rule_of_the_wrong_type_reports_its_path() {
     let base = "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n";
     for (line, path) in [
@@ -882,7 +868,7 @@ fn permission_rules_keep_duplicates_and_order() {
 }
 
 #[test]
-fn permission_rules_and_workdir_commands_that_need_quoting_roundtrip() {
+fn permission_rules_that_need_quoting_roundtrip() {
     let awkward = [
         r#"Bash(echo "hi")"#,
         r"Read(C:\Users\*)",
@@ -897,10 +883,8 @@ fn permission_rules_and_workdir_commands_that_need_quoting_roundtrip() {
         .map(|rule| toml::Value::String((*rule).to_string()).to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let script =
-        toml::Value::String("cp ../.env .\npnpm install \"--frozen\" \\\n  # done".to_string());
     let text = format!(
-        "name = \"QA\"\nstart = \"a\"\n\n[workdir]\nsetup = {script}\nteardown = {script}\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {{ allow = [{rules}], ask = [{rules}], deny = [{rules}] }}\n"
+        "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\npermissions = {{ allow = [{rules}], ask = [{rules}], deny = [{rules}] }}\n"
     );
     let workflow = parse(&text);
 
@@ -912,22 +896,6 @@ fn permission_rules_and_workdir_commands_that_need_quoting_roundtrip() {
     for list in [&permissions.allow, &permissions.ask, &permissions.deny] {
         assert_eq!(rule_strings(list), awkward);
     }
-    assert_eq!(
-        back.workdir.and_then(|env| env.setup).as_deref(),
-        Some("cp ../.env .\npnpm install \"--frozen\" \\\n  # done")
-    );
-}
-
-#[test]
-fn empty_workdir_roundtrips_as_present() {
-    let workflow = parse(
-        "name = \"QA\"\nstart = \"a\"\n\n[workdir]\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n",
-    );
-
-    let back = roundtrip(&workflow);
-
-    assert!(workflow.workdir.is_some());
-    assert_eq!(back, workflow);
 }
 
 #[test]
@@ -946,10 +914,7 @@ fn permissions_with_empty_lists_equal_empty_permissions() {
 
 #[test]
 fn written_new_fields_are_stable() {
-    let workflow = parse(&format!(
-        "{}session = \"continue\"\n\n[workdir]\nsetup = \"pnpm install\"\n",
-        two_agents("")
-    ));
+    let workflow = parse(&format!("{}session = \"continue\"\n", two_agents("")));
 
     let once = to_toml(&workflow);
     let twice = to_toml(&roundtrip(&workflow));
@@ -959,7 +924,7 @@ fn written_new_fields_are_stable() {
 }
 
 #[test]
-fn schema_types_skill_session_permissions_and_workdir() {
+fn schema_types_skill_session_and_permissions() {
     let schema = workflow_schema().to_string();
 
     for word in [
@@ -969,9 +934,6 @@ fn schema_types_skill_session_permissions_and_workdir() {
         "\"allow\"",
         "\"ask\"",
         "\"deny\"",
-        "\"workdir\"",
-        "\"setup\"",
-        "\"teardown\"",
     ] {
         assert!(schema.contains(word), "schema lacks {word}");
     }
@@ -1033,14 +995,6 @@ fn permissions_that_are_not_a_table_say_so() {
 }
 
 #[test]
-fn workdir_that_is_not_a_table_is_an_error() {
-    // Read positionally, this would set `setup` and `teardown` silently.
-    let error = parse_error("name = \"W\"\nstart = \"a\"\nworkdir = [\"a.sh\", \"b.sh\"]\n");
-
-    assert_eq!(shape_path(&error), "workdir");
-}
-
-#[test]
 fn empty_permission_rule_is_an_error() {
     for rule in ["\"\"", "\"  \""] {
         let error = parse_error(&one_step(&format!(
@@ -1053,13 +1007,10 @@ fn empty_permission_rule_is_an_error() {
 }
 
 #[test]
-fn empty_permissions_and_workdir_keep_fingerprint() {
+fn empty_permissions_keep_fingerprint() {
     let base = "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"";
     let absent = parse(&one_step(base));
-    let empty = parse(&format!(
-        "{}\n[workdir]\n",
-        one_step(&format!("{base}\npermissions = {{}}"))
-    ));
+    let empty = parse(&one_step(&format!("{base}\npermissions = {{}}")));
 
     assert_ne!(empty, absent);
     assert_eq!(empty.fingerprint(), absent.fingerprint());

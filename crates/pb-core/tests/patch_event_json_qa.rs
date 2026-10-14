@@ -706,14 +706,11 @@ fn qa_new_whys_read_back_and_reject_unknown_parts() {
     }
 }
 
-// #168: skills, permissions, edge sessions and `[workdir]` in the stored workflow.
+// #168: skills, permissions and edge sessions in the stored workflow.
 
 const NEW_FIELDS: &str = r#"
 name = "qa"
 start = "a"
-
-[workdir]
-setup = "pnpm install"
 
 [[step]]
 id = "a"
@@ -742,7 +739,7 @@ fn stored_workflow(json: &mut Value) -> &mut Map<String, Value> {
 }
 
 #[test]
-fn sweep_started_round_trips_skill_permissions_session_and_workdir() {
+fn sweep_started_round_trips_skill_permissions_and_session() {
     let event = sweep_started(NEW_FIELDS);
 
     assert_eq!(through_a_line(&event), event);
@@ -765,14 +762,6 @@ fn stored_edge_with_explicit_fresh_session_still_reads() {
         panic!("no edges");
     };
     object(&mut edges[0]).insert("session".to_string(), json!("fresh"));
-
-    assert!(PatchEvent::from_json(json).is_ok());
-}
-
-#[test]
-fn stored_null_workdir_reads_as_absent() {
-    let mut json = sweep_started(FANOUT).to_json();
-    stored_workflow(&mut json).insert("workdir".to_string(), Value::Null);
 
     assert!(PatchEvent::from_json(json).is_ok());
 }
