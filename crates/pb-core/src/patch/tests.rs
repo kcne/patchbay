@@ -4757,6 +4757,49 @@ fn go_to_step_on_a_failed_workdir_retries_and_starts_that_step() {
         .then_wants([PatchWant::Workdir]);
 }
 
+/// `action` with text "t" on a `failed(workdir)` ask: the run `WorkdirReady`
+/// spawns is the start step, "t" as its note.
+fn held_text_is_the_first_runs_note(action: Option<Action>) {
+    let mut history = workdir_failed(AGENT);
+    history.push(answered(Some("t"), action.clone()));
+    given::<Patch>(history)
+        .when(workdir_ready())
+        .then([
+            workdir_was_ready(),
+            PatchEvent::RunSpawned {
+                key: key("impl", 1),
+                parent: None,
+                by: SpawnedBy::Answer { ask: ask_id() },
+                seq: 1,
+                note: Some("t".to_string()),
+                session: None,
+                at: at(1),
+            },
+        ])
+        .then_wants([PatchWant::Run {
+            key: key("impl", 1),
+            resume: None,
+            message: Some("t".to_string()),
+        }]);
+
+    // A shell start step has no use for a note.
+    given::<Patch>(workdir_failed(SHELL))
+        .when(answer(Some("t"), action))
+        .then_err(PatchError::TextOnShellStep(key("tc", 1)));
+}
+
+#[test]
+fn continue_with_text_on_a_failed_workdir_is_the_first_runs_note() {
+    held_text_is_the_first_runs_note(continue_());
+    // Text alone continues.
+    held_text_is_the_first_runs_note(None);
+}
+
+#[test]
+fn rerun_with_text_on_a_failed_workdir_is_the_first_runs_note() {
+    held_text_is_the_first_runs_note(rerun());
+}
+
 #[test]
 fn follow_up_on_a_failed_workdir_counts_as_a_retry() {
     let spent = retried_three_times(workdir_failed(AGENT));
@@ -5082,14 +5125,16 @@ proptest! {
     /// Any walk of workdir reports, failures, answers of every action and
     /// reopens: the log, folded again or read back from JSON, gives the live
     /// state, and the run `WorkdirReady` spawns is the step the latest
-    /// answer on the held ask went to, else the sweep's start step.
+    /// answer on the held ask went to (a Continue or Rerun with text goes to
+    /// the start step), with that answer's text as its note; else the
+    /// sweep's start step, with the sweep's input.
     #[test]
     fn qa_held_go_to_step_walk_replays_and_spawns_the_latest_choice(
         picks in prop::collection::vec(any::<(u8, u8)>(), 1..60),
     ) {
         let mut history = opened(FEATURE);
         let mut live = fold(&history);
-        let mut chosen: Option<StepId> = None;
+        let mut chosen: Option<(StepId, Option<String>)> = None;
         for (i, (pick, how)) in picks.iter().enumerate() {
             let id = u128::try_from(i).unwrap() + 100;
             let fresh = AskId::from_uuid(Uuid::from_u128(id));
@@ -5100,6 +5145,7 @@ proptest! {
                 .iter()
                 .find(|open| open.holds.is_some())
                 .map(|open| open.ask);
+            let text = (how % 3 == 0).then(|| format!("note {i}"));
             let action = match how % 7 {
                 0 => continue_(),
                 1 => rerun(),
@@ -5121,7 +5167,7 @@ proptest! {
                     Some(ask) => PatchCommand::Answer {
                         ask,
                         choice: None,
-                        text: (how % 3 == 0).then(|| format!("note {i}")),
+                        text: text.clone(),
                         action: action.clone(),
                         review: None,
                         next: fresh,
@@ -5135,20 +5181,25 @@ proptest! {
             };
             let ready_before = live.workdir_ready;
             let Ok(events) = Patch::decide(&live, &command) else { continue };
+            let start = live.sweep.as_ref().unwrap().workflow.workflow().start.clone();
             if matches!(command, PatchCommand::Answer { .. }) {
                 chosen = match &action {
-                    Some(Action::GoToStep { step }) => Some(step.clone()),
+                    Some(Action::GoToStep { step }) => Some((step.clone(), text.clone())),
+                    Some(Action::Continue | Action::Rerun { .. }) if text.is_some() => {
+                        Some((start.clone(), text.clone()))
+                    }
                     _ => None,
                 };
             }
             if !ready_before
-                && let Some(PatchEvent::RunSpawned { key, .. }) = events
+                && let Some(PatchEvent::RunSpawned { key, note, .. }) = events
                     .iter()
                     .find(|event| matches!(event, PatchEvent::RunSpawned { .. }))
             {
-                let start = live.sweep.as_ref().unwrap().workflow.workflow().start.clone();
-                let expected = chosen.clone().unwrap_or(start);
-                prop_assert_eq!(&key.path.last().unwrap().step, &expected);
+                let input = live.sweep.as_ref().unwrap().input.clone();
+                let (step, expected_note) = chosen.clone().unwrap_or((start, input));
+                prop_assert_eq!(&key.path.last().unwrap().step, &step);
+                prop_assert_eq!(note, &expected_note);
             }
             history.extend(events.clone());
             live = events.iter().fold(live, Patch::evolve);
