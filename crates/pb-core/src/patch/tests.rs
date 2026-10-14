@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::*;
 use crate::decider::testing::given;
 use crate::{CustomOutcome, Workflow, WorkflowId};
+use jiff::SignedDuration;
 
 const AGENT: &str = r#"
 name = "agent"
@@ -193,6 +194,10 @@ fn restore_point() -> CommitSha {
     CommitSha::new("89abcdef0123456789abcdef0123456789abcdef")
 }
 
+fn port() -> Port {
+    Port::new(41007).unwrap()
+}
+
 fn small() -> Outcome {
     Outcome::Custom(CustomOutcome::new("small").unwrap())
 }
@@ -200,11 +205,16 @@ fn small() -> Outcome {
 // Commands, each at its own second.
 
 fn open(text: &str) -> PatchCommand {
+    open_with(text, WorkdirEnv::default())
+}
+
+fn open_with(text: &str, env: WorkdirEnv) -> PatchCommand {
     PatchCommand::Open {
         patch: patch_id(),
         workflow: workflow(text),
         brief: Brief::new("Rate-limit the API"),
         workdir: WorkdirSpec::Worktree,
+        env,
         branch: branch(),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -216,6 +226,7 @@ fn workdir_ready() -> PatchCommand {
         path: path(),
         branch: branch(),
         base: Some(base()),
+        port: port(),
         now: at(1),
     }
 }
@@ -267,12 +278,17 @@ fn session_started(id: &str, n: u32, session: SessionId) -> PatchCommand {
 // Events, at the second of the command that decides them.
 
 fn opened(text: &str) -> Vec<PatchEvent> {
+    opened_with(text, WorkdirEnv::default())
+}
+
+fn opened_with(text: &str, env: WorkdirEnv) -> Vec<PatchEvent> {
     let workflow = workflow(text);
     vec![
         PatchEvent::PatchOpened {
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
             workdir: WorkdirSpec::Worktree,
+            env,
             branch: branch(),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -294,6 +310,7 @@ fn workdir_was_ready() -> PatchEvent {
         path: path(),
         branch: branch(),
         base: Some(base()),
+        port: port(),
         at: at(1),
     }
 }
@@ -658,6 +675,7 @@ fn workdir_path_that_isnt_utf8_is_rejected() {
         path: path.clone(),
         branch: branch(),
         base: Some(base()),
+        port: port(),
         now: at(1),
     });
 
@@ -908,6 +926,7 @@ proptest! {
             workflow: workflow.clone(),
             brief: Brief::new("brief"),
             workdir: WorkdirSpec::Worktree,
+            env: WorkdirEnv::default(),
             branch: branch(),
             autonomy: Autonomy::Auto,
             now: at(0),
@@ -2972,6 +2991,8 @@ fn close_delete_wants_cleanup_after_seven_days() {
     ])
     .then_wants([PatchWant::Cleanup {
         after: week_after(6),
+        teardown: None,
+        timeout: ScriptTimeout::DEFAULT,
     }]);
     let state = fold(&closed_with(plan_failed(), Cleanup::Delete));
     assert_eq!(state.status(), Some(PatchStatus::Closed));
@@ -3364,6 +3385,8 @@ fn close_by_patchbay_is_allowed() {
     ])
     .then_wants([PatchWant::Cleanup {
         after: week_after(6),
+        teardown: None,
+        timeout: ScriptTimeout::DEFAULT,
     }]);
 }
 
@@ -4607,4 +4630,317 @@ fn qa_replay_of_changes_resumed_elsewhere_equals_live_state() {
             ask: later_ask_id()
         }]
     );
+}
+
+// The workdir environment (#170): setup before the first run, failures as
+// `next` asks, retries, and the teardown on cleanup.
+
+const SETUP_ERROR: &str = "pnpm: command not found";
+
+/// A repo's `[workdir]` with a setup, a teardown and a 20 minute timeout.
+fn env_with_setup() -> WorkdirEnv {
+    WorkdirEnv {
+        setup: Some("pnpm install".to_string()),
+        teardown: Some("dropdb app_$PORT".to_string()),
+        timeout: ScriptTimeout::new(SignedDuration::from_mins(20)).unwrap(),
+    }
+}
+
+fn setup_want() -> PatchWant {
+    PatchWant::Setup {
+        script: "pnpm install".to_string(),
+        timeout: env_with_setup().timeout,
+    }
+}
+
+fn setup_done() -> PatchCommand {
+    PatchCommand::SetupDone { now: at(2) }
+}
+
+fn setup_was_done() -> PatchEvent {
+    PatchEvent::SetupDone { at: at(2) }
+}
+
+fn effect_failed(want: WantKind) -> PatchCommand {
+    PatchCommand::EffectFailed {
+        want,
+        error: SETUP_ERROR.to_string(),
+        ask: ask_id(),
+        now: at(2),
+    }
+}
+
+/// `EffectFailed` for `want`, and the `next` ask it opens.
+fn failed(want: WantKind) -> [PatchEvent; 2] {
+    let text = match want {
+        WantKind::Setup => format!("setup failed: {SETUP_ERROR}"),
+        _ => format!("the workdir couldn't be made: {SETUP_ERROR}"),
+    };
+    [
+        PatchEvent::EffectFailed {
+            want,
+            error: SETUP_ERROR.to_string(),
+            at: at(2),
+        },
+        PatchEvent::AskOpened {
+            ask: ask_id(),
+            kind: AskKind::Next,
+            run: None,
+            why: Some(Why::Failed(want)),
+            text,
+            choices: vec![],
+            at: at(2),
+        },
+    ]
+}
+
+/// Opened with a setup, its workdir ready, setup not run yet.
+fn setup_wanted() -> Vec<PatchEvent> {
+    let mut history = opened_with(AGENT, env_with_setup());
+    history.push(workdir_was_ready());
+    history
+}
+
+/// Setup failed once; its `failed(setup)` ask is open.
+fn setup_failed() -> Vec<PatchEvent> {
+    let mut history = setup_wanted();
+    history.extend(failed(WantKind::Setup));
+    history
+}
+
+fn continue_() -> Option<Action> {
+    Some(Action::Continue)
+}
+
+#[test]
+fn workdir_ready_records_its_port() {
+    let when = given::<Patch>(opened(AGENT)).when(workdir_ready());
+
+    when.then([
+        PatchEvent::WorkdirReady {
+            path: path(),
+            branch: branch(),
+            base: Some(base()),
+            port: Port::new(41007).unwrap(),
+            at: at(1),
+        },
+        spawned("impl", 1, 1, 1),
+    ]);
+}
+
+#[test]
+fn patch_opened_records_its_workdir_env() {
+    let when = given::<Patch>([]).when(open_with(AGENT, env_with_setup()));
+
+    when.then(opened_with(AGENT, env_with_setup()))
+        .then_wants([PatchWant::Workdir]);
+}
+
+#[test]
+fn setup_waits_for_the_workdir() {
+    given::<Patch>(opened_with(AGENT, env_with_setup())).then_wants([PatchWant::Workdir]);
+
+    let when = given::<Patch>(opened_with(AGENT, env_with_setup())).when(workdir_ready());
+
+    when.then([workdir_was_ready()]).then_wants([setup_want()]);
+}
+
+#[test]
+fn setup_done_spawns_the_start_step() {
+    given::<Patch>(setup_wanted())
+        .when(setup_done())
+        .then([setup_was_done(), spawned("impl", 1, 1, 2)])
+        .then_wants([run_want("impl", 1)]);
+
+    // A Follow up out of a failed workdir: its text waits for setup.
+    let mut history = opened_with(AGENT, env_with_setup());
+    history.extend(failed(WantKind::Workdir));
+    history.extend([
+        answered(Some("t"), follow_up("agent", AGENT)),
+        sweep_ended(1),
+        sweep_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+        workdir_was_ready(),
+    ]);
+    given::<Patch>(history).when(setup_done()).then([
+        setup_was_done(),
+        PatchEvent::RunSpawned {
+            key: key_in(2, "impl", 1),
+            parent: None,
+            by: SpawnedBy::Graph,
+            seq: 1,
+            note: Some("t".to_string()),
+            session: None,
+            at: at(2),
+        },
+    ]);
+}
+
+#[test]
+fn without_setup_workdir_ready_spawns_the_start_step() {
+    let when = given::<Patch>(opened(AGENT)).when(workdir_ready());
+
+    when.then([workdir_was_ready(), spawned("impl", 1, 1, 1)])
+        .then_wants([run_want("impl", 1)]);
+
+    let mut history = with_workdir(AGENT);
+    history.push(spawned("impl", 1, 1, 1));
+    given::<Patch>(history)
+        .when(setup_done())
+        .then_err(PatchError::NoSetup);
+}
+
+#[test]
+fn failed_setup_opens_a_next_ask() {
+    let when = given::<Patch>(setup_wanted()).when(effect_failed(WantKind::Setup));
+
+    when.then(failed(WantKind::Setup));
+
+    let PatchEvent::AskOpened { text, .. } = &failed(WantKind::Setup)[1] else {
+        panic!("expected the ask");
+    };
+    assert!(text.contains(SETUP_ERROR), "{text}");
+}
+
+#[test]
+fn failed_workdir_opens_a_next_ask() {
+    let when =
+        given::<Patch>(opened_with(AGENT, env_with_setup())).when(effect_failed(WantKind::Workdir));
+
+    when.then(failed(WantKind::Workdir));
+}
+
+#[test]
+fn an_open_failed_ask_holds_its_want_back() {
+    let mut workdir_failed = opened_with(AGENT, env_with_setup());
+    workdir_failed.extend(failed(WantKind::Workdir));
+
+    given::<Patch>(workdir_failed.clone()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(setup_failed()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    // The daemon has nothing to report while the want is held back.
+    given::<Patch>(workdir_failed)
+        .when(effect_failed(WantKind::Workdir))
+        .then_err(PatchError::NotWanted(WantKind::Workdir));
+    given::<Patch>(setup_failed())
+        .when(setup_done())
+        .then_err(PatchError::NotWanted(WantKind::Setup));
+}
+
+#[test]
+fn continue_on_a_failed_setup_retries_it() {
+    for action in [continue_(), rerun()] {
+        let when = given::<Patch>(setup_failed()).when(answer(None, action.clone()));
+
+        when.then([answered(None, action.clone())])
+            .then_wants([setup_want()]);
+
+        let mut history = setup_failed();
+        history.push(answered(None, action));
+        given::<Patch>(history)
+            .when(setup_done())
+            .then([setup_was_done(), spawned("impl", 1, 1, 2)]);
+    }
+}
+
+#[test]
+fn automatic_retries_stop_after_three() {
+    let mut history = setup_failed();
+    // A person's retry, between automatic ones, doesn't count.
+    for by in [By::Patchbay, By::Person, By::Patchbay, By::Patchbay] {
+        given::<Patch>(history.clone())
+            .when(answer_by(None, continue_(), by))
+            .then([answered_by(None, continue_(), by)]);
+        history.push(answered_by(None, continue_(), by));
+        history.extend(failed(WantKind::Setup));
+    }
+
+    given::<Patch>(history.clone())
+        .when(answer_by(None, continue_(), By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+    given::<Patch>(history)
+        .when(answer_by(None, continue_(), By::Person))
+        .then([answered_by(None, continue_(), By::Person)])
+        .then_wants([setup_want()]);
+}
+
+#[test]
+fn follow_up_runs_no_new_setup() {
+    let mut history = setup_wanted();
+    history.extend([
+        setup_was_done(),
+        spawned("impl", 1, 1, 2),
+        live("impl", 1),
+        done("impl", 1, Outcome::Success),
+        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
+    ]);
+
+    let when = given::<Patch>(history).when(answer(None, follow_up("agent", AGENT)));
+
+    when.then([
+        answered(None, follow_up("agent", AGENT)),
+        sweep_ended(1),
+        sweep_started(2, "agent", AGENT, Origin::Brief, None),
+        sweep_spawned(2, "impl", 2),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key_in(2, "impl", 1),
+        resume: None,
+        message: None,
+    }]);
+}
+
+#[test]
+fn cleanup_carries_the_patchs_teardown() {
+    // Setup never succeeded: the teardown may still undo half of it.
+    let when = given::<Patch>(setup_failed())
+        .when(answer(None, close(Resolution::Dropped, Cleanup::Delete)));
+
+    when.then([
+        answered(None, close(Resolution::Dropped, Cleanup::Delete)),
+        sweep_ended(1),
+        closed(Resolution::Dropped, Cleanup::Delete),
+    ])
+    .then_wants([PatchWant::Cleanup {
+        after: week_after(6),
+        teardown: Some("dropdb app_$PORT".to_string()),
+        timeout: env_with_setup().timeout,
+    }]);
+}
+
+#[test]
+fn go_to_step_on_a_failed_setup_is_rejected() {
+    given::<Patch>(setup_failed())
+        .when(answer(None, go_to("impl")))
+        .then_err(PatchError::WorkdirNotReady);
+}
+
+#[test]
+fn setup_done_twice_is_rejected() {
+    let mut history = setup_wanted();
+    history.extend([setup_was_done(), spawned("impl", 1, 1, 2)]);
+
+    given::<Patch>(history)
+        .when(setup_done())
+        .then_err(PatchError::NotWanted(WantKind::Setup));
+    given::<Patch>(opened_with(AGENT, env_with_setup()))
+        .when(setup_done())
+        .then_err(PatchError::NotWanted(WantKind::Setup));
+}
+
+#[test]
+fn a_failed_run_or_ask_is_rejected_for_now() {
+    for want in [WantKind::Run, WantKind::Ask] {
+        given::<Patch>(start_live(AGENT, "impl"))
+            .when(effect_failed(want))
+            .then_err(PatchError::CantFail(want));
+    }
+}
+
+#[test]
+fn reopen_before_setup_succeeded_wants_setup_again() {
+    let history = closed_with(setup_failed(), Cleanup::Keep);
+
+    given::<Patch>(history)
+        .when(reopen())
+        .then([reopened(), reopen_ask(None)])
+        .then_wants([setup_want(), PatchWant::Ask { ask: ask_id() }]);
 }

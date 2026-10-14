@@ -11,8 +11,8 @@ use jiff::Timestamp;
 use pb_core::{
     DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
     OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, Picker, Review,
-    ReviewScope, Reviewer, Severity, SkillName, Step, StepId, StepKind, SweepNumber, WorkdirEnv,
-    Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
+    ReviewScope, Reviewer, Severity, SkillName, Step, StepId, StepKind, SweepNumber, Workflow,
+    WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -1167,45 +1167,6 @@ fn continue_into_a_shell_step_is_an_error() {
         }),
         "{diagnostics:#?}"
     );
-}
-
-#[test]
-fn workdir_setup_and_teardown_round_trip() {
-    let both = parse(&agent_with(
-        "\n[workdir]\nsetup = \"cp ../.env . && pnpm install\"\nteardown = \"dropdb app\"\n",
-        "",
-    ));
-    let setup_only = parse(&agent_with("\n[workdir]\nsetup = \"pnpm install\"\n", ""));
-    let teardown_only = parse(&agent_with("\n[workdir]\nteardown = \"dropdb app\"\n", ""));
-    let absent = parse(&agent_with("", ""));
-
-    assert_eq!(
-        both.workdir,
-        Some(WorkdirEnv {
-            setup: Some("cp ../.env . && pnpm install".to_string()),
-            teardown: Some("dropdb app".to_string()),
-        })
-    );
-    for workflow in [&both, &setup_only, &teardown_only, &absent] {
-        assert_eq!(&roundtrip(workflow), workflow);
-        assert_eq!(&json_roundtrip(workflow), workflow);
-    }
-    assert_eq!(
-        setup_only
-            .workdir
-            .as_ref()
-            .map(|env| env.teardown.is_none()),
-        Some(true)
-    );
-    assert_eq!(
-        teardown_only
-            .workdir
-            .as_ref()
-            .map(|env| env.setup.is_none()),
-        Some(true)
-    );
-    assert_eq!(absent.workdir, None);
-    assert!(!to_toml(&absent).contains("workdir"));
 }
 
 const NEW_FIELDS: &str = r#"
