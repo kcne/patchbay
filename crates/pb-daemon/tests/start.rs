@@ -389,3 +389,487 @@ fn reviewed_shell_step_stops_at_its_review_ask() {
     assert_eq!(asks[0]["kind"], "review");
     assert!(stdout(&output).contains("· review"), "{}", stdout(&output));
 }
+
+// qa (#127): attacks on the invariants beyond the acceptance tests.
+
+/// Runs `patchbayd start` from `cwd` with `args` after the brief.
+fn start_from(fixture: &Fixture, cwd: &Path, workflow: &str, brief: &str, args: &[&str]) -> Output {
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, workflow), "workflow file");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+    command
+        .arg("start")
+        .arg(&file)
+        .arg(brief)
+        .args(args)
+        .current_dir(cwd)
+        .env("PATCHBAY_HOME", &fixture.home);
+    or_panic(command.output(), "patchbayd did not run")
+}
+
+/// Every patch's log, one per `patches/<id>/log.jsonl`.
+fn logs(fixture: &Fixture) -> Vec<Vec<Value>> {
+    let patches = fixture.home.join("patches");
+    or_panic(fs::read_dir(&patches), "patches dir")
+        .map(|entry| {
+            let path = or_panic(entry, "patch dir").path().join("log.jsonl");
+            or_panic(fs::read_to_string(path), "log.jsonl")
+                .lines()
+                .map(|line| or_panic(serde_json::from_str(line), "a JSON line"))
+                .collect()
+        })
+        .collect()
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = or_panic(
+        Command::new("git").arg("-C").arg(dir).args(args).output(),
+        "git did not run",
+    );
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn workdir(log: &[Value]) -> PathBuf {
+    let ready = of_type(log, "WorkdirReady");
+    PathBuf::from(or_panic(
+        ready[0]["path"].as_str().ok_or("none"),
+        "WorkdirReady path",
+    ))
+}
+
+/// The `## Output` section's lines, fences and blank lines left out.
+fn output_lines(text: &str) -> Vec<String> {
+    let (_, output) = or_panic(text.split_once("## Output").ok_or("none"), "## Output");
+    output
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("```"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn nothing_written(fixture: &Fixture) -> bool {
+    fs::read_dir(fixture.home.join("patches")).map_or(0, |dir| dir.count()) == 0
+}
+
+#[test]
+fn each_event_prints_one_human_line() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "exit 1"), "add rate limiting", &[]);
+
+    assert_stopped(&output);
+    let printed = stdout(&output);
+    let lines: Vec<&str> = printed.lines().collect();
+    assert!(lines.contains(&"s1/test#1 · RunDone fail"), "{printed}");
+    assert!(
+        lines.contains(&"s1/test#1 · AskOpened next ended(fail)"),
+        "{printed}"
+    );
+    assert!(
+        lines.contains(&"patch · PatchOpened pb/add-rate-limiting"),
+        "{printed}"
+    );
+}
+
+#[test]
+#[ignore = "qa: output without a trailing newline glues the next human line onto it"]
+fn human_line_after_output_without_newline_starts_its_own_line() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "printf 'no newline'"), "x", &[]);
+
+    assert_stopped(&output);
+    let printed = stdout(&output);
+    let lines: Vec<&str> = printed.lines().collect();
+    assert!(lines.contains(&"s1/test#1 · HandoffWritten"), "{printed}");
+}
+
+#[test]
+fn shell_step_runs_in_the_worktree_not_the_repo() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "touch made-here"), "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    assert!(workdir(&log).join("made-here").is_file(), "{log:?}");
+    assert!(!fixture.repo.join("made-here").exists());
+}
+
+#[test]
+fn restore_points_bracket_each_run() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "echo hi > made-here"), "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    let patch = or_panic(
+        of_type(&log, "PatchOpened")[0]["patch"]
+            .as_str()
+            .ok_or("none"),
+        "patch id",
+    )
+    .to_owned();
+    let start = git_out(
+        &fixture.repo,
+        &[
+            "rev-parse",
+            &format!("refs/patchbay/{patch}/s1/test#1/start"),
+        ],
+    );
+    let end = git_out(
+        &fixture.repo,
+        &["rev-parse", &format!("refs/patchbay/{patch}/s1/test#1/end")],
+    );
+    assert_ne!(start, end, "the run changed a file");
+    assert_eq!(
+        of_type(&log, "TerminalStarted")[0]["restore_point"],
+        start.as_str()
+    );
+    assert_eq!(of_type(&log, "RunDone")[0]["restore_point"], end.as_str());
+    let files = git_out(&fixture.repo, &["ls-tree", "--name-only", &end]);
+    assert!(files.lines().any(|f| f == "made-here"), "{files}");
+    assert!(!files.contains(".patchbay"), "handoffs left out: {files}");
+    // The user's branch never moves.
+    assert_eq!(
+        git_out(&fixture.repo, &["rev-list", "--count", "main"]),
+        "1"
+    );
+}
+
+#[test]
+fn handoffs_stay_out_of_git_status() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "true"), "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    let status = git_out(
+        &workdir(&log),
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert_eq!(status, "", "the worktree stays clean");
+    assert_eq!(git_out(&fixture.repo, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn each_run_writes_its_own_handoff() {
+    let fixture = Fixture::new();
+    let workflow = r#"name = "Check"
+start = "test"
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "echo first"
+
+[[step]]
+id = "fix"
+kind = "shell"
+command = "echo second"
+
+[[edge]]
+from = "test"
+to = "fix"
+"#;
+
+    let output = fixture.start(workflow, "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    let written = of_type(&log, "HandoffWritten");
+    let names: Vec<String> = written
+        .iter()
+        .map(|w| {
+            let path = Path::new(w["path"].as_str().unwrap_or_default()).to_path_buf();
+            let text = or_panic(fs::read_to_string(&path), "handoff file");
+            let sha: String = Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(w["sha"], sha.as_str());
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(names, ["01-test-r1.md", "02-fix-r1.md"], "{log:?}");
+    let done = of_type(&log, "RunDone");
+    for (done, written) in done.iter().zip(&written) {
+        assert_eq!(done["handoff"]["path"], written["path"]);
+        assert_eq!(done["handoff"]["sha"], written["sha"]);
+    }
+}
+
+#[test]
+fn handoff_keeps_stderr_and_an_unterminated_last_line() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(
+        &one_step("test", "echo out; echo err >&2; printf 'last'"),
+        "x",
+        &[],
+    );
+
+    assert_stopped(&output);
+    let (text, _) = handoff(&fixture.log());
+    let mut lines = output_lines(&text);
+    lines.sort();
+    assert_eq!(lines, ["err", "last", "out"], "{text}");
+}
+
+#[test]
+fn handoff_keeps_the_last_200_of_201_lines() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(
+        &one_step(
+            "test",
+            "i=1; while [ $i -le 201 ]; do echo \"line $i\"; i=$((i + 1)); done",
+        ),
+        "x",
+        &[],
+    );
+
+    assert_stopped(&output);
+    let (text, _) = handoff(&fixture.log());
+    let expected: Vec<String> = (2..=201).map(|i| format!("line {i}")).collect();
+    assert_eq!(output_lines(&text), expected);
+}
+
+#[test]
+fn handoff_of_a_silent_run_has_an_empty_output() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&one_step("test", "true"), "x", &[]);
+
+    assert_stopped(&output);
+    let (text, _) = handoff(&fixture.log());
+    assert!(text.contains("## Output"), "{text}");
+    assert!(output_lines(&text).is_empty(), "{text}");
+    assert!(text.lines().any(|line| line == "exit: 0"), "{text}");
+    assert!(
+        text.lines().any(|line| line == "outcome: success"),
+        "{text}"
+    );
+}
+
+#[test]
+fn starting_the_same_brief_twice_suffixes_the_second() {
+    let fixture = Fixture::new();
+    let workflow = one_step("test", "true");
+
+    let first = fixture.start(&workflow, "add rate limiting", &[]);
+    let second = fixture.start(&workflow, "add rate limiting", &[]);
+
+    assert_stopped(&first);
+    assert_stopped(&second);
+    let mut branches: Vec<String> = logs(&fixture)
+        .iter()
+        .map(|log| {
+            of_type(log, "PatchOpened")[0]["branch"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    branches.sort();
+    assert_eq!(branches, ["pb/add-rate-limiting", "pb/add-rate-limiting-2"]);
+    for log in logs(&fixture) {
+        assert!(workdir(&log).is_dir(), "{log:?}");
+    }
+}
+
+#[test]
+fn taken_folder_without_its_branch_gets_a_suffix() {
+    let fixture = Fixture::new();
+    let workflow = one_step("test", "true");
+    let first = fixture.start(&workflow, "x", &["--name", "x"]);
+    assert_stopped(&first);
+    // The branch goes, the folder stays.
+    let folder = workdir(&fixture.log());
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            folder.to_str().unwrap_or_default(),
+        ],
+    );
+    git(&fixture.repo, &["branch", "-D", "pb/x"]);
+    or_panic(fs::create_dir_all(&folder), "leftover folder");
+
+    let second = fixture.start(&workflow, "x", &["--name", "x"]);
+
+    assert_stopped(&second);
+    let branches: Vec<String> = logs(&fixture)
+        .iter()
+        .map(|log| {
+            of_type(log, "PatchOpened")[0]["branch"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert!(branches.contains(&"pb/x-2".to_owned()), "{branches:?}");
+}
+
+#[test]
+fn fail_loop_without_max_runs_stops_at_the_default_cap() {
+    let fixture = Fixture::new();
+    let workflow = r#"name = "Check"
+start = "test"
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "exit 1"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "test"
+to = "test"
+on = "fail"
+
+[[edge]]
+from = "test"
+to = "done"
+"#;
+
+    let output = fixture.start(workflow, "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone").len(), 3, "{log:?}");
+    let last = &log[log.len() - 1];
+    assert_eq!(last["why"]["kind"], "cap", "{log:?}");
+    assert_eq!(last["run"], "s1/test#3");
+}
+
+#[test]
+fn max_runs_of_one_caps_after_the_first_run() {
+    let fixture = Fixture::new();
+    let workflow = r#"name = "Check"
+start = "test"
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "exit 1"
+max_runs = 1
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "test"
+to = "test"
+on = "fail"
+
+[[edge]]
+from = "test"
+to = "done"
+"#;
+
+    let output = fixture.start(workflow, "x", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{log:?}");
+    assert_eq!(log[log.len() - 1]["why"]["kind"], "cap", "{log:?}");
+    assert!(stdout(&output).contains("· cap"), "{}", stdout(&output));
+}
+
+#[test]
+fn unparseable_workflow_exits_2_and_writes_nothing() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start("name = \"Check\"\nstart = ", "x", &[]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn bad_name_exits_2_and_writes_nothing() {
+    let fixture = Fixture::new();
+
+    for name in ["Add Rate", "", "-x", "a/b"] {
+        let arg = format!("--name={name}");
+        let output = fixture.start(&one_step("test", "true"), "x", &[&arg]);
+
+        assert_eq!(output.status.code(), Some(2), "{name}: {}", stderr(&output));
+        assert!(stderr(&output).contains("--name"), "{}", stderr(&output));
+        assert!(nothing_written(&fixture), "{name}");
+    }
+}
+
+#[test]
+fn brief_slug_names_the_branch() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(
+        &one_step("test", "true"),
+        "Add rate limiting to the API, please!",
+        &[],
+    );
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    assert_eq!(
+        of_type(&log, "PatchOpened")[0]["branch"],
+        "pb/add-rate-limiting-to-the"
+    );
+    assert_eq!(
+        of_type(&log, "PatchOpened")[0]["brief"],
+        "Add rate limiting to the API, please!"
+    );
+}
+
+#[test]
+fn repo_flag_works_from_another_directory() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+    or_panic(fs::create_dir(&elsewhere), "elsewhere");
+    let repo = fixture.repo.to_string_lossy().into_owned();
+
+    let output = start_from(
+        &fixture,
+        &elsewhere,
+        &one_step("test", "true"),
+        "x",
+        &["--repo", &repo],
+    );
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    assert!(workdir(&log).is_dir());
+    assert_eq!(
+        git_out(&fixture.repo, &["branch", "--list", "pb/x"])
+            .trim_start_matches("+ ")
+            .trim(),
+        "pb/x"
+    );
+}
+
+#[test]
+fn stdin_of_a_shell_step_is_empty() {
+    let fixture = Fixture::new();
+
+    // `cat` would hang if stdin were the terminal's.
+    let output = fixture.start(&one_step("test", "cat; echo done"), "x", &[]);
+
+    assert_stopped(&output);
+    let (text, _) = handoff(&fixture.log());
+    assert_eq!(output_lines(&text), ["done"]);
+}

@@ -176,4 +176,60 @@ mod tests {
             assert!(err.to_string().contains("line 2"), "{err}");
         }
     }
+
+    // qa (#127): the torn-line rule at its edges.
+
+    #[test]
+    fn empty_log_reads_as_no_events() {
+        let (_tmp, log) = log_holding("");
+
+        assert_eq!(log.read().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn log_of_only_a_torn_line_reads_as_no_events() {
+        let torn = line(&event(1));
+        let (_tmp, log) = log_holding(&torn[..20]);
+
+        assert_eq!(log.read().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn append_after_a_torn_line_drops_it() {
+        let torn = line(&event(2));
+        let (_tmp, mut log) = log_holding(&format!("{}{}", line(&event(1)), &torn[..20]));
+
+        log.append(&[event(3), event(4)]).unwrap();
+
+        assert_eq!(log.read().unwrap(), vec![event(1), event(3), event(4)]);
+        let text = fs::read_to_string(log.path()).unwrap();
+        assert_eq!(
+            text,
+            format!("{}{}{}", line(&event(1)), line(&event(3)), line(&event(4)))
+        );
+    }
+
+    #[test]
+    fn appended_events_read_back_in_order() {
+        let tmp = TempDir::new().unwrap();
+        let mut log = PatchLog::create(tmp.path(), PatchId::from_uuid(Uuid::nil())).unwrap();
+
+        log.append(&[event(1)]).unwrap();
+        log.append(&[]).unwrap();
+        log.append(&[event(2), event(3)]).unwrap();
+
+        assert_eq!(log.read().unwrap(), vec![event(1), event(2), event(3)]);
+    }
+
+    #[test]
+    fn creating_a_log_twice_fails() {
+        let tmp = TempDir::new().unwrap();
+        let mut log = PatchLog::create(tmp.path(), PatchId::from_uuid(Uuid::nil())).unwrap();
+        log.append(&[event(1)]).unwrap();
+
+        let again = PatchLog::create(tmp.path(), PatchId::from_uuid(Uuid::nil()));
+
+        assert!(matches!(again, Err(LogError::Io { .. })));
+        assert_eq!(log.read().unwrap(), vec![event(1)]);
+    }
 }

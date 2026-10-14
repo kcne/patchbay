@@ -89,4 +89,43 @@ mod tests {
 
         assert_eq!(free.as_str(), "x-3");
     }
+
+    // qa (#127): briefs at the slug's edges.
+
+    #[test]
+    fn slug_of_a_long_first_word_is_capped() {
+        let word = "a".repeat(60);
+
+        let name = slug(&format!("{word} tail"));
+
+        assert_eq!(name.as_str(), "a".repeat(40));
+    }
+
+    #[test]
+    fn slug_of_any_brief_is_a_valid_name() {
+        for brief in [
+            "",
+            "   ",
+            "Ünïcode café fix",
+            "--x--",
+            "日本語",
+            "a-b_c.d",
+            "ABC",
+        ] {
+            let name = slug(brief);
+
+            assert!(PatchName::new(name.as_str()).is_ok(), "{brief}: {name}");
+            assert!(name.as_str().len() <= 40, "{brief}: {name}");
+            assert!(!name.as_str().ends_with('-'), "{brief}: {name}");
+        }
+    }
+
+    #[test]
+    fn first_free_passes_errors_through() {
+        let wanted = PatchName::new("x").unwrap();
+
+        let free = first_free(&wanted, |_| anyhow::bail!("git is gone"));
+
+        assert!(free.is_err());
+    }
 }
