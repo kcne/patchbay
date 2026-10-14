@@ -354,8 +354,9 @@ impl PatchState {
             input: reply.text.clone(),
             at: now,
         }];
-        // Before its workdir is ready, WorkdirReady spawns the start step.
-        if self.workdir_ready {
+        // Before its workdir and setup are ready, WorkdirReady or SetupDone
+        // spawns the start step.
+        if self.ready_for_runs() {
             let by = SpawnedBy::Answer { ask };
             events.push(self.spawn_run(&sweep, start, by, Fresh::default(), now)?);
         }

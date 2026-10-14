@@ -4944,3 +4944,17 @@ fn reopen_before_setup_succeeded_wants_setup_again() {
         .then([reopened(), reopen_ask(None)])
         .then_wants([setup_want(), PatchWant::Ask { ask: ask_id() }]);
 }
+
+#[test]
+fn follow_up_on_a_failed_setup_waits_for_the_setup() {
+    let followed_up = [
+        answered(Some("t"), follow_up("agent", AGENT)),
+        sweep_ended(1),
+        sweep_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+    ];
+
+    given::<Patch>(setup_failed())
+        .when(answer(Some("t"), follow_up("agent", AGENT)))
+        .then(followed_up.clone())
+        .then_wants([setup_want()]);
+}

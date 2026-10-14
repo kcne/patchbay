@@ -140,7 +140,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             path: PathBuf::from("/w"),
             branch: Branch::new("pb/qa"),
             base: None,
-            port: pb_core::Port::new(41007).unwrap(),
+            port: port(),
             at: at(1),
         },
         PatchEvent::RunSpawned {
@@ -614,7 +614,7 @@ proptest! {
                     path: PathBuf::from("/worktrees/qa"),
                     branch: Branch::new("pb/qa"),
                     base: None,
-                    port: pb_core::Port::new(41007).unwrap(),
+                    port: port(),
                     now: at(1),
                 },
                 (_, Some(key)) if live.contains(&key) => {
@@ -793,4 +793,12 @@ fn stored_old_permissions_device_is_rejected_with_its_path() {
     let message = malformed_message(read_error(json));
 
     assert!(message.contains("devices.permissions"), "{message}");
+}
+
+/// The port every workdir in these tests gets.
+fn port() -> pb_core::Port {
+    match pb_core::Port::new(41007) {
+        Some(port) => port,
+        None => panic!("41007 is a port"),
+    }
 }
