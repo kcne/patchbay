@@ -29,7 +29,10 @@ fn report(outcome: &str, env: &[(&str, &Path)]) -> Output {
     for (name, value) in env {
         command.env(name, value);
     }
-    command.output().unwrap()
+    match command.output() {
+        Ok(output) => output,
+        Err(error) => panic!("patchbay did not run: {error}"),
+    }
 }
 
 fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
@@ -43,7 +46,15 @@ fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
 }
 
 fn read_report(handoff: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(report_file(handoff)).unwrap()).unwrap()
+    let path = report_file(handoff);
+    let json = match fs::read_to_string(&path) {
+        Ok(json) => json,
+        Err(error) => panic!("{} unreadable: {error}", path.display()),
+    };
+    match serde_json::from_str(&json) {
+        Ok(report) => report,
+        Err(error) => panic!("{} is not JSON: {error}", path.display()),
+    }
 }
 
 fn stdout(output: &Output) -> String {
@@ -63,7 +74,11 @@ fn report_writes_outcome_for_the_run() {
     let output = in_run("big", RUN, &handoff);
 
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert!(stdout(&output).contains("big"), "stdout: {}", stdout(&output));
+    assert!(
+        stdout(&output).contains("big"),
+        "stdout: {}",
+        stdout(&output)
+    );
     assert!(stdout(&output).contains(RUN), "stdout: {}", stdout(&output));
     assert_eq!(read_report(&handoff), json!({"run": RUN, "outcome": "big"}));
 }
@@ -73,7 +88,10 @@ fn report_without_run_env_exits_2() {
     let dir = tempfile::tempdir().unwrap();
     let handoff = handoff_in(dir.path());
     let cases = [
-        ("PATCHBAY_RUN", report("big", &[("PATCHBAY_HANDOFF", &handoff)])),
+        (
+            "PATCHBAY_RUN",
+            report("big", &[("PATCHBAY_HANDOFF", &handoff)]),
+        ),
         (
             "PATCHBAY_HANDOFF",
             report("big", &[("PATCHBAY_RUN", Path::new(RUN))]),
@@ -148,6 +166,10 @@ fn report_with_malformed_run_exits_2() {
     let output = in_run("big", "not a key", &handoff);
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("PATCHBAY_RUN"), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("PATCHBAY_RUN"),
+        "stderr: {}",
+        stderr(&output)
+    );
     assert!(!report_file(&handoff).exists());
 }
