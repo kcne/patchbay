@@ -1,0 +1,354 @@
+//! Carrying a patch (D11): fold its log, make each want true and record what
+//! happened, until the patch waits on an ask. Synchronous and free of terminal
+//! I/O; the patch actor wraps it later (D34). Every event is in the log before
+//! anything acts on it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use jiff::Timestamp;
+use pb_core::{
+    AskId, AskKind, Branch, Decider, HandoffRef, HandoffSha, Outcome, Patch, PatchCommand,
+    PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step, TerminalId, ValidWorkflow,
+    WantKind, Why, handoff_path,
+};
+use pb_git::{Git, GitError, RestorePointName, RestorePoints, RunBoundary};
+use sha2::{Digest, Sha256};
+
+use crate::handoff::{ShellHandoff, shell_handoff};
+use crate::log::PatchLog;
+
+/// The time, which comes in through commands (D21).
+pub(crate) trait Clock {
+    fn now(&self) -> Timestamp;
+}
+
+/// New IDs, which come in through commands (D21).
+pub(crate) trait Ids {
+    fn patch(&mut self) -> PatchId;
+    fn terminal(&mut self) -> TerminalId;
+    fn ask(&mut self) -> AskId;
+}
+
+/// Opens a workdir's restore points (D40).
+pub(crate) trait OpenRestorePoints {
+    fn open(&self, workdir: &Path) -> Result<Box<dyn RestorePoints>, GitError>;
+}
+
+/// Runs shell steps' commands.
+pub(crate) trait ShellRuns {
+    /// Runs `run.command` with `sh -c` in `run.workdir` until it ends.
+    fn run(&mut self, run: ShellRun<'_>) -> ShellDone;
+}
+
+/// Where what happened goes as it is recorded: the human lines.
+pub(crate) trait EventSink {
+    fn event(&mut self, event: &PatchEvent);
+    /// Something went wrong that doesn't stop the patch.
+    fn warning(&mut self, text: &str);
+}
+
+/// One shell step's command to run.
+pub(crate) struct ShellRun<'a> {
+    pub(crate) command: &'a str,
+    pub(crate) workdir: &'a Path,
+}
+
+/// How a shell process ended, and the last lines it printed, colour stripped.
+pub(crate) struct ShellDone {
+    pub(crate) end: ShellEnd,
+    pub(crate) tail: Vec<String>,
+}
+
+/// How a shell process ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ShellEnd {
+    Exit(i32),
+    Signal(i32),
+    /// It never ran, or its end couldn't be read; the text says why.
+    NotStarted(String),
+}
+
+/// Where the patch's worktree goes: chosen before the patch opens.
+pub(crate) struct WorkdirPlan {
+    pub(crate) repo: PathBuf,
+    pub(crate) path: PathBuf,
+}
+
+/// What carrying a patch needs from the world.
+pub(crate) struct World<'a> {
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) ids: &'a mut dyn Ids,
+    pub(crate) git: &'a dyn Git,
+    pub(crate) workdir: WorkdirPlan,
+    pub(crate) restore_points: &'a dyn OpenRestorePoints,
+    pub(crate) shells: &'a mut dyn ShellRuns,
+    pub(crate) events: &'a mut dyn EventSink,
+}
+
+/// An open ask, as `AskOpened` put it.
+#[derive(Debug, Clone)]
+pub(crate) struct AskView {
+    pub(crate) ask: AskId,
+    pub(crate) kind: AskKind,
+    pub(crate) run: Option<RunKey>,
+    pub(crate) why: Option<Why>,
+    pub(crate) text: String,
+}
+
+/// Where carrying stopped: the asks the patch waits on; none once it wants nothing.
+pub(crate) struct Stopped {
+    pub(crate) asks: Vec<AskView>,
+}
+
+/// A patch folded from its log, with what the daemon needs beyond the decider's state.
+#[derive(Default)]
+pub(crate) struct CarriedPatch {
+    state: PatchState,
+    patch: Option<PatchId>,
+    branch: Option<Branch>,
+    workflow: Option<ValidWorkflow>,
+    workdir: Option<PathBuf>,
+    /// Each run's `seq`, which names its handoff.
+    seqs: BTreeMap<RunKey, u32>,
+    asks: HashMap<AskId, AskView>,
+}
+
+impl CarriedPatch {
+    /// Folds the log.
+    pub(crate) fn fold(log: &PatchLog) -> anyhow::Result<Self> {
+        let mut patch = Self::default();
+        for event in log.read()? {
+            patch.apply(&event);
+        }
+        Ok(patch)
+    }
+
+    /// Decides `cmd`, appends its events to the log, then folds and shows them.
+    pub(crate) fn record(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        cmd: PatchCommand,
+    ) -> anyhow::Result<()> {
+        let events =
+            Patch::decide(&self.state, &cmd).with_context(|| format!("rejected {cmd:?}"))?;
+        if events.is_empty() {
+            // Carrying would make the same want true forever.
+            bail!("{cmd:?} changed nothing");
+        }
+        log.append(&events)?;
+        for event in &events {
+            self.apply(event);
+            world.events.event(event);
+        }
+        Ok(())
+    }
+
+    /// Makes the patch's wants true, one at a time, until it waits on an ask.
+    pub(crate) fn carry(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+    ) -> anyhow::Result<Stopped> {
+        loop {
+            let wants = Patch::wants(&self.state);
+            let waits = wants
+                .iter()
+                .any(|want| matches!(want, PatchWant::Ask { .. }));
+            if waits || wants.is_empty() {
+                let asks = wants.iter().filter_map(|want| self.ask(want)).collect();
+                return Ok(Stopped { asks });
+            }
+            match &wants[0] {
+                PatchWant::Workdir => self.make_workdir(log, world)?,
+                PatchWant::Run {
+                    key, resume: None, ..
+                } => self.run(log, world, key)?,
+                want => bail!("patchbayd can't make {want:?} true yet"),
+            }
+        }
+    }
+
+    fn ask(&self, want: &PatchWant) -> Option<AskView> {
+        match want {
+            PatchWant::Ask { ask } => self.asks.get(ask).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Creates the worktree, or records why it couldn't be.
+    fn make_workdir(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
+        let branch = self.branch.clone().context("the patch has no branch")?;
+        let plan = &world.workdir;
+        let made = world.git.create_worktree(&plan.repo, &branch, &plan.path);
+        let now = world.clock.now();
+        let cmd = match made {
+            Ok(worktree) => PatchCommand::WorkdirReady {
+                path: worktree.path,
+                branch: worktree.branch,
+                base: Some(worktree.base),
+                now,
+            },
+            Err(error) => PatchCommand::EffectFailed {
+                want: WantKind::Workdir,
+                error: error.to_string(),
+                ask: world.ids.ask(),
+                now,
+            },
+        };
+        self.record(log, world, cmd)
+    }
+
+    /// Runs run `key`'s step in a new terminal, between its restore points,
+    /// and records how it ended with Patchbay's handoff.
+    fn run(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+    ) -> anyhow::Result<()> {
+        let step = self.shell_step(key)?;
+        let patch = self.patch.context("the patch has no id")?;
+        let workdir = self.workdir.clone().context("the patch has no workdir")?;
+        let seq = *self.seqs.get(key).context("the run was never spawned")?;
+        let points = world.restore_points.open(&workdir);
+        let take = |world: &mut World<'_>, at| match &points {
+            Ok(points) => {
+                let name = RestorePointName {
+                    patch,
+                    run: key.clone(),
+                    at,
+                };
+                points
+                    .take(&name)
+                    .map_err(|error| world.events.warning(&format!("restore point: {error}")))
+                    .ok()
+            }
+            Err(error) => {
+                world.events.warning(&format!("restore points: {error}"));
+                None
+            }
+        };
+
+        let terminal = world.ids.terminal();
+        let started = world.clock.now();
+        let restore_point = take(world, RunBoundary::Start);
+        self.record(
+            log,
+            world,
+            PatchCommand::TerminalStarted {
+                key: key.clone(),
+                terminal,
+                restore_point,
+                now: started,
+            },
+        )?;
+        let done = world.shells.run(ShellRun {
+            command: &step.command,
+            workdir: &workdir,
+        });
+        let finished = world.clock.now();
+        let restore_point = take(world, RunBoundary::End);
+        let outcome = match done.end {
+            ShellEnd::Exit(0) => Outcome::Success,
+            _ => Outcome::Fail,
+        };
+        let handoff = ShellHandoff {
+            patch,
+            key,
+            step: &step,
+            outcome: &outcome,
+            done: &done,
+            started,
+            finished,
+        };
+        let path = handoff_path(&workdir, seq, key);
+        let handoff = write_handoff(&path, &shell_handoff(&handoff))
+            .map_err(|error| world.events.warning(&format!("handoff: {error:#}")))
+            .ok();
+        let ask = world.ids.ask();
+        let now = world.clock.now();
+        self.record(
+            log,
+            world,
+            PatchCommand::TerminalExited {
+                key: key.clone(),
+                terminal,
+                outcome: Some(outcome),
+                handoff,
+                restore_point,
+                ask,
+                now,
+            },
+        )
+    }
+
+    /// The shell step run `key` carries out; other kinds don't run here yet.
+    fn shell_step(&self, key: &RunKey) -> anyhow::Result<ShellStep> {
+        let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
+        let id = &key.path.last().context("an empty run key")?.step;
+        match workflow.workflow().step(id) {
+            Some(Step::Shell(step)) => Ok(step.clone()),
+            Some(step) => bail!("{key}: {} steps don't run yet", step.kind()),
+            None => bail!("{key}: the workflow has no step `{id}`"),
+        }
+    }
+
+    /// Folds one event into the decider's state and the daemon's view.
+    fn apply(&mut self, event: &PatchEvent) {
+        self.state = Patch::evolve(std::mem::take(&mut self.state), event);
+        match event {
+            PatchEvent::PatchOpened { patch, branch, .. } => {
+                self.patch = Some(*patch);
+                self.branch = Some(branch.clone());
+            }
+            PatchEvent::SweepStarted { workflow, .. } => {
+                self.workflow = Some(workflow.as_ref().clone());
+            }
+            PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
+            PatchEvent::RunSpawned { key, seq, .. } => {
+                self.seqs.insert(key.clone(), *seq);
+            }
+            PatchEvent::AskOpened {
+                ask,
+                kind,
+                run,
+                why,
+                text,
+                ..
+            } => {
+                let view = AskView {
+                    ask: *ask,
+                    kind: *kind,
+                    run: run.clone(),
+                    why: why.clone(),
+                    text: text.clone(),
+                };
+                self.asks.insert(*ask, view);
+            }
+            PatchEvent::Answered { ask, .. } => {
+                self.asks.remove(ask);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Writes a handoff Patchbay made and returns its place in the log.
+fn write_handoff(path: &Path, text: &str) -> anyhow::Result<HandoffRef> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("couldn't create {}", dir.display()))?;
+    }
+    fs::write(path, text).with_context(|| format!("couldn't write {}", path.display()))?;
+    let sha: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(HandoffRef {
+        path: path.to_path_buf(),
+        sha: HandoffSha::new(sha),
+    })
+}

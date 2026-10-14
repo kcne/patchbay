@@ -1,0 +1,163 @@
+//! Shell steps in the foreground: `sh -c <command>` in the workdir, its
+//! output streamed to this terminal and its last lines kept for the handoff.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+
+use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
+
+/// How many lines of output a shell handoff keeps (§ Runs and handoffs).
+const KEPT_LINES: usize = 200;
+
+/// Runs shell steps with this process's terminal as their output.
+pub(crate) struct ForegroundShell;
+
+/// Which of the process's outputs a line came from.
+#[derive(Clone, Copy)]
+enum Stream {
+    Out,
+    Err,
+}
+
+impl ShellRuns for ForegroundShell {
+    fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
+        let spawned = Command::new("sh")
+            .arg("-c")
+            .arg(run.command)
+            .current_dir(run.workdir)
+            // Stdin stays the daemon's: answers will come in through it (#186).
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                return ShellDone {
+                    end: ShellEnd::NotStarted(format!("couldn't start: {error}")),
+                    tail: Vec::new(),
+                };
+            }
+        };
+        let (lines, received) = mpsc::channel();
+        let mut tail = VecDeque::with_capacity(KEPT_LINES);
+        // One reader per pipe sends whole lines here, so stdout and stderr
+        // interleave as they arrive and neither pipe fills while we wait.
+        thread::scope(|scope| {
+            if let Some(out) = child.stdout.take() {
+                let lines = lines.clone();
+                scope.spawn(move || forward(out, Stream::Out, lines));
+            }
+            if let Some(err) = child.stderr.take() {
+                let lines = lines.clone();
+                scope.spawn(move || forward(err, Stream::Err, lines));
+            }
+            drop(lines);
+            for (stream, line) in received {
+                show(stream, &line);
+                if tail.len() == KEPT_LINES {
+                    tail.pop_front();
+                }
+                tail.push_back(plain(&line));
+            }
+        });
+        let end = match child.wait() {
+            Ok(status) => match (status.code(), status.signal()) {
+                (Some(code), _) => ShellEnd::Exit(code),
+                (None, Some(signal)) => ShellEnd::Signal(signal),
+                (None, None) => ShellEnd::NotStarted("ended with no exit code".to_string()),
+            },
+            Err(error) => ShellEnd::NotStarted(format!("couldn't wait for it: {error}")),
+        };
+        ShellDone {
+            end,
+            tail: tail.into(),
+        }
+    }
+}
+
+/// Sends each line `pipe` prints, newline included, until it closes.
+fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Vec<u8>)>) {
+    let mut reader = BufReader::new(pipe);
+    loop {
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                if lines.send((stream, line)).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Echoes a line as the process printed it, to the same stream.
+fn show(stream: Stream, line: &[u8]) {
+    // A closed terminal doesn't stop the run.
+    let _ = match stream {
+        Stream::Out => io::stdout().lock().write_all(line),
+        Stream::Err => io::stderr().lock().write_all(line),
+    };
+}
+
+/// The line as text without its newline or terminal escape codes.
+fn plain(line: &[u8]) -> String {
+    let text = String::from_utf8_lossy(line);
+    strip_escapes(text.trim_end_matches(['\n', '\r']))
+}
+
+/// Removes terminal escape codes: CSI (`ESC [ … final`), OSC (`ESC ] … BEL`
+/// or `ESC \`) and the shorter `ESC …` ones.
+fn strip_escapes(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                // Parameters and intermediates, then one final byte in `@`..=`~`.
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            // `ESC ( B` and the like: intermediates, then one final character.
+            Some(c) if (' '..='/').contains(&c) => {
+                while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    plain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_escapes_removes_colour_and_titles() {
+        let text = "\u{1b}[1;31mred\u{1b}[0m and \u{1b}]0;title\u{7}plain\u{1b}(B";
+
+        let plain = strip_escapes(text);
+
+        assert_eq!(plain, "red and plain");
+    }
+}
