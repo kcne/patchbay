@@ -3,7 +3,6 @@
 // A pure core returns errors; it never panics.
 #![cfg_attr(not(test), deny(clippy::unreachable, clippy::panic))]
 
-mod config;
 mod decider;
 mod domain;
 mod error;
@@ -11,10 +10,9 @@ mod ids;
 mod patch;
 mod workflow;
 
-pub use config::{RepoConfig, RepoConfigError, ScriptTimeout, WorkdirEnv};
 pub use decider::Decider;
 pub use domain::{
-    AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, Port, StepKind,
+    AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, StepKind,
 };
 pub use error::ParseError;
 pub use ids::{

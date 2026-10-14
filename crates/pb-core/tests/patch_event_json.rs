@@ -403,7 +403,6 @@ fn first_events() -> Vec<PatchEvent> {
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
             workdir: WorkdirSpec::Worktree,
-            env: pb_core::WorkdirEnv::default(),
             branch: branch(),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -413,14 +412,12 @@ fn first_events() -> Vec<PatchEvent> {
             path: PathBuf::from("/worktrees/rate-limit"),
             branch: branch(),
             base: Some(sha('a')),
-            port: port(),
             at: at(1),
         },
         PatchEvent::WorkdirReady {
             path: PathBuf::from("/worktrees/rate-limit"),
             branch: branch(),
             base: None,
-            port: port(),
             at: at(1),
         },
         run_spawned(),
@@ -751,7 +748,6 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             workflow: feature(),
             brief: Brief::new("Rate-limit the API"),
             workdir: WorkdirSpec::Worktree,
-            env: pb_core::WorkdirEnv::default(),
             branch: branch(),
             autonomy: Autonomy::Manual,
             now: at(0),
@@ -760,7 +756,6 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             path: PathBuf::from("/worktrees/rate-limit"),
             branch: branch(),
             base: Some(sha('a')),
-            port: port(),
             now: at(1),
         },
         PatchCommand::TerminalStarted {
@@ -838,12 +833,4 @@ fn replayed_json_log_equals_live_state() {
     );
     assert_eq!(replayed, live);
     assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
-}
-
-/// The port every workdir in these tests gets.
-fn port() -> pb_core::Port {
-    match pb_core::Port::new(41007) {
-        Some(port) => port,
-        None => panic!("41007 is a port"),
-    }
 }

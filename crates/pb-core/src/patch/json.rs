@@ -4,7 +4,7 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -15,9 +15,8 @@ use super::{
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, Port, ReviewScope, RunKey, ScriptTimeout, SessionId, StepId, SweepNumber,
-    TerminalId, ValidWorkflow, WorkdirEnv, Workflow, WorkflowError, WorkflowFingerprint,
-    WorkflowId,
+    ParseError, PatchId, ReviewScope, RunKey, SessionId, StepId, SweepNumber, TerminalId,
+    ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -26,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 23] = [
+const TYPES: [&str; 22] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -48,7 +47,6 @@ const TYPES: [&str; 23] = [
     "PatchReopened",
     "WorkdirRemoved",
     "ReviewRequested",
-    "SetupDone",
     "EffectFailed",
 ];
 
@@ -178,7 +176,6 @@ enum StoredEvent {
         patch: PatchId,
         brief: Brief,
         workdir: StoredWorkdir,
-        env: StoredEnv,
         branch: Branch,
         autonomy: Autonomy,
         at: Timestamp,
@@ -199,7 +196,6 @@ enum StoredEvent {
         branch: Branch,
         #[serde(deserialize_with = "Option::deserialize")]
         base: Option<String>,
-        port: Port,
         at: Timestamp,
     },
     RunSpawned {
@@ -335,25 +331,11 @@ enum StoredEvent {
         scope: ReviewScope,
         at: Timestamp,
     },
-    SetupDone {
-        at: Timestamp,
-    },
     EffectFailed {
         want: StoredWantKind,
         error: String,
         at: Timestamp,
     },
-}
-
-/// A patch's workdir environment; `timeout` as an ISO 8601 duration.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredEnv {
-    #[serde(deserialize_with = "Option::deserialize")]
-    setup: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    teardown: Option<String>,
-    timeout: SignedDuration,
 }
 
 /// A run key as its path string, `s1/research#1/reader.2#1`.
@@ -499,7 +481,6 @@ impl From<StoredReview> for ReviewAnswer {
 #[serde(rename_all = "kebab-case")]
 enum StoredWantKind {
     Workdir,
-    Setup,
     Run,
     Ask,
 }
@@ -508,7 +489,6 @@ impl From<WantKind> for StoredWantKind {
     fn from(want: WantKind) -> Self {
         match want {
             WantKind::Workdir => Self::Workdir,
-            WantKind::Setup => Self::Setup,
             WantKind::Run => Self::Run,
             WantKind::Ask => Self::Ask,
         }
@@ -519,7 +499,6 @@ impl From<StoredWantKind> for WantKind {
     fn from(want: StoredWantKind) -> Self {
         match want {
             StoredWantKind::Workdir => Self::Workdir,
-            StoredWantKind::Setup => Self::Setup,
             StoredWantKind::Run => Self::Run,
             StoredWantKind::Ask => Self::Ask,
         }
@@ -716,7 +695,6 @@ impl From<&PatchEvent> for StoredEvent {
                 patch,
                 brief,
                 workdir,
-                env,
                 branch,
                 autonomy,
                 at,
@@ -725,11 +703,6 @@ impl From<&PatchEvent> for StoredEvent {
                 brief: brief.clone(),
                 workdir: match workdir {
                     WorkdirSpec::Worktree => StoredWorkdir::Worktree {},
-                },
-                env: StoredEnv {
-                    setup: env.setup.clone(),
-                    teardown: env.teardown.clone(),
-                    timeout: env.timeout.get(),
                 },
                 branch: branch.clone(),
                 autonomy: *autonomy,
@@ -763,16 +736,13 @@ impl From<&PatchEvent> for StoredEvent {
                 path,
                 branch,
                 base,
-                port,
                 at,
             } => Self::WorkdirReady {
                 path: path.clone(),
                 branch: branch.clone(),
                 base: stored_sha(base),
-                port: *port,
                 at: *at,
             },
-            PatchEvent::SetupDone { at } => Self::SetupDone { at: *at },
             PatchEvent::EffectFailed { want, error, at } => Self::EffectFailed {
                 want: (*want).into(),
                 error: error.clone(),
@@ -966,7 +936,6 @@ impl StoredEvent {
                 patch,
                 brief,
                 workdir,
-                env,
                 branch,
                 autonomy,
                 at,
@@ -975,16 +944,6 @@ impl StoredEvent {
                 brief,
                 workdir: match workdir {
                     StoredWorkdir::Worktree {} => WorkdirSpec::Worktree,
-                },
-                env: WorkdirEnv {
-                    setup: env.setup,
-                    teardown: env.teardown,
-                    timeout: ScriptTimeout::new(env.timeout).ok_or_else(|| {
-                        malformed(
-                            Some("PatchOpened".to_string()),
-                            "`env.timeout`: a timeout is positive",
-                        )
-                    })?,
                 },
                 branch,
                 autonomy,
@@ -1016,16 +975,13 @@ impl StoredEvent {
                 path,
                 branch,
                 base,
-                port,
                 at,
             } => PatchEvent::WorkdirReady {
                 path,
                 branch,
                 base: commit_sha(base),
-                port,
                 at,
             },
-            Self::SetupDone { at } => PatchEvent::SetupDone { at },
             Self::EffectFailed { want, error, at } => PatchEvent::EffectFailed {
                 want: want.into(),
                 error,
@@ -1438,42 +1394,36 @@ mod tests {
     }
 
     #[test]
-    fn setup_events_round_trip() {
+    fn patch_opened_and_workdir_ready_round_trip_without_env_or_port() {
         let at = Timestamp::from_second(1_800_000_000).unwrap();
-        let env = WorkdirEnv {
-            setup: Some("cp $PATCHBAY_REPO/.env . && pnpm install".to_string()),
-            teardown: Some("dropdb --if-exists app_$PORT".to_string()),
-            timeout: ScriptTimeout::new(SignedDuration::from_mins(20)).unwrap(),
+        let opened = PatchEvent::PatchOpened {
+            patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+            brief: Brief::new("Rate-limit the API"),
+            workdir: WorkdirSpec::Worktree,
+            branch: Branch::new("pb/rate-limit"),
+            autonomy: Autonomy::Manual,
+            at,
+        };
+        let ready = PatchEvent::WorkdirReady {
+            path: PathBuf::from("/worktrees/rate-limit"),
+            branch: Branch::new("pb/rate-limit"),
+            base: None,
+            at,
         };
         let events = [
-            PatchEvent::PatchOpened {
-                patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
-                brief: Brief::new("Rate-limit the API"),
-                workdir: WorkdirSpec::Worktree,
-                env,
-                branch: Branch::new("pb/rate-limit"),
-                autonomy: Autonomy::Manual,
-                at,
-            },
-            PatchEvent::WorkdirReady {
-                path: PathBuf::from("/worktrees/rate-limit"),
-                branch: Branch::new("pb/rate-limit"),
-                base: None,
-                port: Port::new(41007).unwrap(),
-                at,
-            },
-            PatchEvent::SetupDone { at },
+            opened.clone(),
+            ready.clone(),
             PatchEvent::EffectFailed {
-                want: WantKind::Setup,
-                error: "pnpm: command not found".to_string(),
+                want: WantKind::Workdir,
+                error: "branch already checked out".to_string(),
                 at,
             },
             PatchEvent::AskOpened {
                 ask: AskId::from_uuid(uuid::Uuid::from_u128(2)),
                 kind: AskKind::Next,
                 run: None,
-                why: Some(Why::Failed(WantKind::Setup)),
-                text: "setup failed: pnpm: command not found".to_string(),
+                why: Some(Why::Failed(WantKind::Workdir)),
+                text: "the workdir couldn't be made: branch already checked out".to_string(),
                 choices: Vec::new(),
                 at,
             },
@@ -1485,6 +1435,9 @@ mod tests {
             assert_eq!(json["v"], 1);
             assert_eq!(PatchEvent::from_json(json), Ok(event));
         }
+        assert!(opened.to_json().get("env").is_none());
+        assert!(ready.to_json().get("port").is_none());
+        assert!(!TYPES.contains(&"SetupDone"));
     }
 
     #[test]

@@ -139,7 +139,6 @@ fn open(text: &str) -> PatchCommand {
         workflow: workflow(text),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree,
-        env: pb_core::WorkdirEnv::default(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -151,7 +150,6 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
-        port: port(),
         now: at(1),
     }
 }
@@ -799,12 +797,4 @@ fn qa_closing_a_gate_finished_runs_terminal_opens_no_exited_ask_while_tc_runs() 
         next_asks(&log),
         [(Some(key("tc", 1)), Some(Why::Ended(Outcome::Success)))]
     );
-}
-
-/// The port every workdir in these tests gets.
-fn port() -> pb_core::Port {
-    match pb_core::Port::new(41007) {
-        Some(port) => port,
-        None => panic!("41007 is a port"),
-    }
 }

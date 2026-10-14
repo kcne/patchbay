@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt;
-use std::num::NonZeroU16;
 use std::str::FromStr;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -377,28 +376,5 @@ impl JsonSchema for HarnessId {
             "type": "string",
             "pattern": "^(claude-code|codex|acp:.+)$"
         })
-    }
-}
-
-/// The TCP port a workdir's processes use as `$PORT` (D42); never 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Port(NonZeroU16);
-
-impl Port {
-    /// The port `n`, unless it is 0.
-    pub fn new(n: u16) -> Option<Self> {
-        NonZeroU16::new(n).map(Self)
-    }
-
-    /// The port as a plain number.
-    pub fn get(self) -> u16 {
-        self.0.get()
-    }
-}
-
-impl fmt::Display for Port {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }

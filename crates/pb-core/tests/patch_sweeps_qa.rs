@@ -95,7 +95,6 @@ fn open() -> PatchCommand {
         workflow: workflow("loop"),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree,
-        env: pb_core::WorkdirEnv::default(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -107,7 +106,6 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
-        port: port(),
         now: at(1),
     }
 }
@@ -422,8 +420,6 @@ fn qa_closing_again_after_reopen_restarts_the_cleanup_clock() {
         Patch::wants(&state),
         [PatchWant::Cleanup {
             after: at(1000 + 7 * 24 * 3600),
-            teardown: None,
-            timeout: pb_core::ScriptTimeout::DEFAULT,
         }]
     );
     let back = replayed(&log);
@@ -602,13 +598,5 @@ proptest! {
         let back = replayed(&log);
         prop_assert_eq!(Patch::wants(&back), Patch::wants(&live));
         prop_assert_eq!(back, live);
-    }
-}
-
-/// The port every workdir in these tests gets.
-fn port() -> pb_core::Port {
-    match pb_core::Port::new(41007) {
-        Some(port) => port,
-        None => panic!("41007 is a port"),
     }
 }
