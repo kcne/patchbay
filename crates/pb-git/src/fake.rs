@@ -56,8 +56,10 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
-    fn branch_exists(&self, _repo: &Path, _branch: &Branch) -> Result<bool, GitError> {
-        todo!()
+    /// Only the branches it created exist.
+    fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+        let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(created.iter().any(|w| &w.branch == branch))
     }
 }
 
