@@ -3,6 +3,9 @@
 //!
 //! `pb-cli` writes it; the daemon reads it when the run's turn ends.
 
+use std::ffi::OsString;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use pb_core::{Outcome, ParseError, RunKey};
@@ -20,8 +23,15 @@ impl Report {
     /// Parses `PATCHBAY_RUN`'s run key and the outcome as typed: trimmed,
     /// lowercased, non-empty. Legality is the decider's job, not this.
     pub fn parse(run: &str, outcome: &str) -> Result<Report, ReportError> {
-        let _ = (run, outcome);
-        todo!()
+        let run = run.parse().map_err(ReportError::MalformedRun)?;
+        let outcome = outcome.trim().to_lowercase();
+        if outcome.is_empty() {
+            return Err(ReportError::EmptyOutcome);
+        }
+        Ok(Report {
+            run,
+            outcome: Outcome::from(outcome),
+        })
     }
 
     /// The run the outcome is for.
@@ -89,21 +99,56 @@ pub enum ReportError {
 
 /// `<handoff>.outcome.json`, next to the run's handoff.
 pub fn path(handoff: &Path) -> PathBuf {
-    let _ = handoff;
-    todo!()
+    let mut path = handoff.as_os_str().to_owned();
+    path.push(".outcome.json");
+    PathBuf::from(path)
 }
 
 /// Writes the report atomically: a temp file in the same folder, then a
 /// rename. Creates the handoffs folder when it doesn't exist yet.
 pub fn write(handoff: &Path, report: &Report) -> Result<(), ReportError> {
-    let _ = (handoff, report);
-    todo!()
+    let path = path(handoff);
+    let json = serde_json::to_vec(report).map_err(|source| ReportError::Json {
+        path: path.clone(),
+        source,
+    })?;
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|source| ReportError::Io {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+    }
+    let temp = temp_path(&path);
+    let written = fs::write(&temp, json).and_then(|()| fs::rename(&temp, &path));
+    if let Err(source) = written {
+        // Best effort: the write already failed, and that is the error to report.
+        let _ = fs::remove_file(&temp);
+        return Err(ReportError::Io { path, source });
+    }
+    Ok(())
+}
+
+/// `.<name>.tmp-<pid>` in the report's own folder, so the rename stays on one
+/// filesystem and is atomic. The leading dot and the suffix keep it from
+/// matching a handoff or a report, and the pid keeps two writers apart.
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".tmp-{}", std::process::id()));
+    path.with_file_name(name)
 }
 
 /// The run's report, or None when the agent reported nothing (#128).
 pub fn read(handoff: &Path) -> Result<Option<Report>, ReportError> {
-    let _ = handoff;
-    todo!()
+    let path = path(handoff);
+    let json = match fs::read(&path) {
+        Ok(json) => json,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ReportError::Io { path, source }),
+    };
+    serde_json::from_slice(&json)
+        .map(Some)
+        .map_err(|source| ReportError::Json { path, source })
 }
 
 #[cfg(test)]
