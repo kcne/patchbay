@@ -14,6 +14,12 @@ path = "src/main.rs"
 [dependencies]
 pb-proto.workspace = true
 pb-harness.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

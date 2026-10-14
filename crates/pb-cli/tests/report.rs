@@ -1,0 +1,153 @@
+//! `patchbay report --outcome <name>`, run as the built binary inside a fake run.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+const RUN: &str = "s1/triage#1";
+
+fn handoff_in(dir: &Path) -> PathBuf {
+    dir.join(".patchbay/handoffs/02-triage-r1.md")
+}
+
+fn report_file(handoff: &Path) -> PathBuf {
+    let mut name = handoff.as_os_str().to_owned();
+    name.push(".outcome.json");
+    PathBuf::from(name)
+}
+
+/// `patchbay report --outcome <outcome>` with only the `PATCHBAY_*` variables given,
+/// so a developer's shell inside a Patchbay run can't leak in.
+fn report(outcome: &str, env: &[(&str, &Path)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
+    command
+        .args(["report", "--outcome", outcome])
+        .env_remove("PATCHBAY_RUN")
+        .env_remove("PATCHBAY_HANDOFF");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
+    report(
+        outcome,
+        &[
+            ("PATCHBAY_RUN", Path::new(run)),
+            ("PATCHBAY_HANDOFF", handoff),
+        ],
+    )
+}
+
+fn read_report(handoff: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(report_file(handoff)).unwrap()).unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn report_writes_outcome_for_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+    fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+
+    let output = in_run("big", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("big"), "stdout: {}", stdout(&output));
+    assert!(stdout(&output).contains(RUN), "stdout: {}", stdout(&output));
+    assert_eq!(read_report(&handoff), json!({"run": RUN, "outcome": "big"}));
+}
+
+#[test]
+fn report_without_run_env_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+    let cases = [
+        ("PATCHBAY_RUN", report("big", &[("PATCHBAY_HANDOFF", &handoff)])),
+        (
+            "PATCHBAY_HANDOFF",
+            report("big", &[("PATCHBAY_RUN", Path::new(RUN))]),
+        ),
+    ];
+
+    for (missing, output) in cases {
+        assert_eq!(output.status.code(), Some(2), "missing {missing}");
+        let stderr = stderr(&output);
+        assert!(stderr.contains(missing), "stderr: {stderr}");
+        assert!(
+            stderr.contains("only inside a run Patchbay started"),
+            "stderr: {stderr}"
+        );
+        assert!(!report_file(&handoff).exists());
+    }
+}
+
+#[test]
+fn report_overwrites_previous_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+    let first = in_run("small", RUN, &handoff);
+    assert_eq!(first.status.code(), Some(0), "stderr: {}", stderr(&first));
+
+    let output = in_run("big", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(read_report(&handoff), json!({"run": RUN, "outcome": "big"}));
+}
+
+#[test]
+fn report_rejects_empty_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    for outcome in ["", "   "] {
+        let output = in_run(outcome, RUN, &handoff);
+
+        assert_eq!(output.status.code(), Some(2), "outcome {outcome:?}");
+        assert!(!report_file(&handoff).exists());
+    }
+}
+
+#[test]
+fn report_creates_missing_handoffs_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run("big", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(report_file(&handoff).exists());
+}
+
+#[test]
+fn report_trims_and_lowercases_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run(" Big\n", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(read_report(&handoff), json!({"run": RUN, "outcome": "big"}));
+}
+
+#[test]
+fn report_with_malformed_run_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run("big", "not a key", &handoff);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("PATCHBAY_RUN"), "stderr: {}", stderr(&output));
+    assert!(!report_file(&handoff).exists());
+}
