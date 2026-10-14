@@ -88,7 +88,7 @@ pub(crate) fn human_line(event: &PatchEvent) -> String {
     line
 }
 
-/// How an ask prints when the patch stops on it.
+/// How an ask prints when the patch waits on it.
 pub(crate) fn ask_text(ask: &AskView) -> String {
     let mut head = format!("ask {} · {}", ask.ask, ask.kind);
     if let Some(why) = &ask.why {

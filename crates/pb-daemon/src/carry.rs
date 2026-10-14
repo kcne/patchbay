@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Branch, Decider, HandoffRef, HandoffSha, Outcome, Patch, PatchCommand,
-    PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step, TerminalId, ValidWorkflow,
-    WantKind, Why, handoff_path,
+    AskId, AskKind, Branch, CommitSha, Decider, HandoffRef, HandoffSha, Outcome, Patch,
+    PatchCommand, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step, TerminalId,
+    ValidWorkflow, WantKind, Why, handoff_path,
 };
 use pb_git::{Git, GitError, RestorePointName, RestorePoints, RunBoundary};
 use sha2::{Digest, Sha256};
@@ -56,7 +56,7 @@ pub(crate) struct ShellRun<'a> {
     pub(crate) workdir: &'a Path,
 }
 
-/// How a shell process ended, and the last lines it printed, colour stripped.
+/// How a shell process ended, and the last lines it printed, without colour codes.
 pub(crate) struct ShellDone {
     pub(crate) end: ShellEnd,
     pub(crate) tail: Vec<String>,
@@ -96,11 +96,6 @@ pub(crate) struct AskView {
     pub(crate) run: Option<RunKey>,
     pub(crate) why: Option<Why>,
     pub(crate) text: String,
-}
-
-/// Where carrying stopped: the asks the patch waits on; none once it wants nothing.
-pub(crate) struct Stopped {
-    pub(crate) asks: Vec<AskView>,
 }
 
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
@@ -147,20 +142,20 @@ impl CarriedPatch {
         Ok(())
     }
 
-    /// Makes the patch's wants true, one at a time, until it waits on an ask.
+    /// Makes the patch's wants true, one at a time, until it waits on an
+    /// ask; returns the asks it waits on, none once it wants nothing.
     pub(crate) fn carry(
         &mut self,
         log: &mut PatchLog,
         world: &mut World<'_>,
-    ) -> anyhow::Result<Stopped> {
+    ) -> anyhow::Result<Vec<AskView>> {
         loop {
             let wants = Patch::wants(&self.state);
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
             if waits || wants.is_empty() {
-                let asks = wants.iter().filter_map(|want| self.ask(want)).collect();
-                return Ok(Stopped { asks });
+                return Ok(wants.iter().filter_map(|want| self.ask(want)).collect());
             }
             match &wants[0] {
                 PatchWant::Workdir => self.make_workdir(log, world)?,
@@ -215,27 +210,15 @@ impl CarriedPatch {
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let seq = *self.seqs.get(key).context("the run was never spawned")?;
         let points = world.restore_points.open(&workdir);
-        let take = |world: &mut World<'_>, at| match &points {
-            Ok(points) => {
-                let name = RestorePointName {
-                    patch,
-                    run: key.clone(),
-                    at,
-                };
-                points
-                    .take(&name)
-                    .map_err(|error| world.events.warning(&format!("restore point: {error}")))
-                    .ok()
-            }
-            Err(error) => {
-                world.events.warning(&format!("restore points: {error}"));
-                None
-            }
+        let point = |at| RestorePointName {
+            patch,
+            run: key.clone(),
+            at,
         };
 
         let terminal = world.ids.terminal();
         let started = world.clock.now();
-        let restore_point = take(world, RunBoundary::Start);
+        let restore_point = take_restore_point(world, &points, &point(RunBoundary::Start));
         self.record(
             log,
             world,
@@ -251,7 +234,7 @@ impl CarriedPatch {
             workdir: &workdir,
         });
         let finished = world.clock.now();
-        let restore_point = take(world, RunBoundary::End);
+        let restore_point = take_restore_point(world, &points, &point(RunBoundary::End));
         let outcome = match done.end {
             ShellEnd::Exit(0) => Outcome::Success,
             _ => Outcome::Fail,
@@ -335,6 +318,26 @@ impl CarriedPatch {
             _ => {}
         }
     }
+}
+
+/// Records the workdir as a restore point. A missing one costs the run's
+/// diff, not the run: the failure is a warning.
+fn take_restore_point(
+    world: &mut World<'_>,
+    points: &Result<Box<dyn RestorePoints>, GitError>,
+    name: &RestorePointName,
+) -> Option<CommitSha> {
+    let taken = match points {
+        Ok(points) => points.take(name).map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    taken
+        .map_err(|error| {
+            world
+                .events
+                .warning(&format!("restore point {name}: {error}"))
+        })
+        .ok()
 }
 
 /// Writes a handoff Patchbay made and returns its place in the log.

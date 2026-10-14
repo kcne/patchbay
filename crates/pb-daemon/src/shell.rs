@@ -108,12 +108,12 @@ fn show(stream: Stream, line: &[u8]) {
 /// The line as text without its newline or terminal escape codes.
 fn plain(line: &[u8]) -> String {
     let text = String::from_utf8_lossy(line);
-    strip_escapes(text.trim_end_matches(['\n', '\r']))
+    without_escapes(text.trim_end_matches(['\n', '\r']))
 }
 
 /// Removes terminal escape codes: CSI (`ESC [ … final`), OSC (`ESC ] … BEL`
 /// or `ESC \`) and the shorter `ESC …` ones.
-fn strip_escapes(text: &str) -> String {
+fn without_escapes(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -153,10 +153,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_escapes_removes_colour_and_titles() {
+    fn without_escapes_removes_colour_and_titles() {
         let text = "\u{1b}[1;31mred\u{1b}[0m and \u{1b}]0;title\u{7}plain\u{1b}(B";
 
-        let plain = strip_escapes(text);
+        let plain = without_escapes(text);
 
         assert_eq!(plain, "red and plain");
     }

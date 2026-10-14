@@ -35,15 +35,15 @@ pub(crate) struct StartArgs {
     name: Option<String>,
 }
 
-/// Why `start` stopped short of an ask.
-enum Failure {
+/// Why `start` ended before the patch waited on an ask.
+enum StartError {
     /// The workflow or the arguments are wrong; nothing was written. Exit 2.
     Invalid(String),
     /// Anything else. Exit 1.
     Other(anyhow::Error),
 }
 
-impl From<anyhow::Error> for Failure {
+impl From<anyhow::Error> for StartError {
     fn from(error: anyhow::Error) -> Self {
         Self::Other(error)
     }
@@ -54,18 +54,18 @@ impl From<anyhow::Error> for Failure {
 pub(crate) fn run(args: StartArgs) -> ExitCode {
     match start(args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Invalid(message)) => {
+        Err(StartError::Invalid(message)) => {
             eprintln!("{message}");
             ExitCode::from(2)
         }
-        Err(Failure::Other(error)) => {
+        Err(StartError::Other(error)) => {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn start(args: StartArgs) -> Result<(), Failure> {
+fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
     for diagnostic in workflow.diagnostics() {
         if diagnostic.severity == Severity::Warning {
@@ -74,7 +74,7 @@ fn start(args: StartArgs) -> Result<(), Failure> {
     }
     let wanted = match &args.name {
         Some(name) => PatchName::new(name.as_str())
-            .map_err(|error| Failure::Invalid(format!("--name: {error}")))?,
+            .map_err(|error| StartError::Invalid(format!("--name: {error}")))?,
         None => name::slug(&args.brief),
     };
     let repo = match &args.repo {
@@ -137,8 +137,7 @@ fn open_and_carry(
     };
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;
-    let stopped = carried.carry(&mut log, &mut world)?;
-    for ask in &stopped.asks {
+    for ask in &carried.carry(&mut log, &mut world)? {
         println!("{}", ask_text(ask));
     }
     println!("patch {patch} needs you; answering asks comes with `patchbayd resume`.");
@@ -163,14 +162,14 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 }
 
 /// Reads and validates the workflow file; its id is the file stem.
-fn load(path: &Path) -> Result<ValidWorkflow, Failure> {
+fn load(path: &Path) -> Result<ValidWorkflow, StartError> {
     let text =
         fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let invalid = |message: String| Failure::Invalid(format!("{}: {message}", path.display()));
+    let invalid = |message: String| StartError::Invalid(format!("{}: {message}", path.display()));
     let id = WorkflowId::new(stem).map_err(|error| invalid(error.to_string()))?;
     let workflow = Workflow::from_toml(id, &text).map_err(|error| invalid(error.to_string()))?;
     workflow.validate().map_err(|diagnostics| {

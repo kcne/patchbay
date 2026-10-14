@@ -369,3 +369,23 @@ fn taken_name_gets_a_suffix() {
     assert!(path.ends_with("/add-rate-limiting-2"), "{path}");
     assert!(Path::new(path).is_dir(), "{path}");
 }
+
+#[test]
+fn reviewed_shell_step_stops_at_its_review_ask() {
+    let fixture = Fixture::new();
+    let workflow = format!(
+        "{}review = {{ by = \"human\" }}\n",
+        one_step("test", "true")
+    );
+
+    let output = fixture.start(&workflow, "add rate limiting", &[]);
+
+    assert_stopped(&output);
+    let log = fixture.log();
+    let last = &log[log.len() - 1];
+    assert_eq!(last["type"], "RunExited", "{log:?}");
+    let asks = of_type(&log, "AskOpened");
+    assert_eq!(asks.len(), 1, "{log:?}");
+    assert_eq!(asks[0]["kind"], "review");
+    assert!(stdout(&output).contains("· review"), "{}", stdout(&output));
+}
