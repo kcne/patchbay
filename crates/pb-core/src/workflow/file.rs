@@ -202,8 +202,7 @@ fn read_edge(at: &str, table: toml::Table) -> Result<Edge, WorkflowError> {
 }
 
 /// Reads an optional table, and only a table: serde would read a struct from
-/// an array too, one field per item, so `workdir = ["a.sh", "b.sh"]` in the
-/// repo config would quietly set `setup` and `teardown`. For `deserialize_with` with `default`.
+/// an array too, one field per item. For `deserialize_with` with `default`.
 pub(crate) fn table<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,

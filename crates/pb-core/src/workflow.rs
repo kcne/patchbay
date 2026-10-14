@@ -18,8 +18,6 @@ use crate::{Outcome, StepId, WorkflowId};
 
 use file::WorkflowFile;
 
-pub(crate) use file::table;
-
 pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
 pub use step::{

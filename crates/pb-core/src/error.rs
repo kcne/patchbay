@@ -54,10 +54,4 @@ pub enum ParseError {
     /// A permission rule was empty or only whitespace.
     #[error("a permission rule must not be blank")]
     BlankPermissionRule,
-    /// A setup or teardown timeout is a positive duration like `20m` (D42).
-    #[error("invalid timeout `{text}`: use a positive duration like `90s`, `20m` or `1h30m`")]
-    InvalidTimeout {
-        /// The text that was given.
-        text: String,
-    },
 }

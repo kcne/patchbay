@@ -96,7 +96,6 @@ fn open() -> PatchCommand {
         workflow: workflow(LOOP),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree,
-        env: pb_core::WorkdirEnv::default(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -108,7 +107,6 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
-        port: port(),
         now: at(1),
     }
 }
@@ -616,13 +614,5 @@ proptest! {
             prop_assert_eq!(Patch::wants(&back), Patch::wants(&state));
             prop_assert!(!Patch::wants(&state).is_empty());
         }
-    }
-}
-
-/// The port every workdir in these tests gets.
-fn port() -> pb_core::Port {
-    match pb_core::Port::new(41007) {
-        Some(port) => port,
-        None => panic!("41007 is a port"),
     }
 }

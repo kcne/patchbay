@@ -160,8 +160,11 @@ impl PatchState {
             None if reply.text.is_some() => Action::Continue,
             None => return Err(PatchError::AnswerDoesntFit(ask)),
         };
-        if open.holds.is_some() && matches!(action, Action::Continue | Action::Rerun { .. }) {
-            return self.retry(ask, reply, now);
+        if open.holds.is_some() && is_retry(Some(&ActionTaken::from(&action))) {
+            self.check_retry_cap(&reply)?;
+            if matches!(action, Action::Continue | Action::Rerun { .. }) {
+                return Ok(vec![answered(ask, reply, now)]);
+            }
         }
         let mut then = Vec::new();
         match &action {
@@ -185,11 +188,11 @@ impl PatchState {
                 )?);
             }
             Action::GoToStep { step } => {
-                if !self.ready_for_runs() {
-                    return Err(PatchError::WorkdirNotReady);
-                }
                 if let Some(key) = &open.run {
                     then.extend(left_behind(key, self.run(key)?, now)?);
+                }
+                if !self.workdir_ready {
+                    return Err(PatchError::WorkdirNotReady);
                 }
                 then.push(self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?);
             }
@@ -215,19 +218,15 @@ impl PatchState {
         Ok(events)
     }
 
-    /// Continue or Rerun on an ask that holds a want back (a `failed(...)`
-    /// ask, or a `reopened` one before its workdir or setup succeeded): it closes, and the
-    /// want returns. Past 3 automatic retries, only a person retries (D43).
-    fn retry(
-        &self,
-        ask: AskId,
-        reply: Reply,
-        now: Timestamp,
-    ) -> Result<Vec<PatchEvent>, PatchError> {
+    /// Every action but Close on an ask that holds a want back (a
+    /// `failed(workdir)` ask, or a `reopened` one before the workdir was
+    /// made) retries it: the ask closes and the want returns. Past 3
+    /// automatic retries, only a person retries (D43).
+    fn check_retry_cap(&self, reply: &Reply) -> Result<(), PatchError> {
         if reply.by != By::Person && self.automatic_retries >= MAX_AUTOMATIC_RETRIES {
             return Err(PatchError::RetryCapNeedsPerson);
         }
-        Ok(vec![answered(ask, reply, now)])
+        Ok(())
     }
 
     /// Continue (D37): an exited run waits for its next terminal, on its
@@ -355,9 +354,8 @@ impl PatchState {
             input: reply.text.clone(),
             at: now,
         }];
-        // Before its workdir and setup are ready, WorkdirReady or SetupDone
-        // spawns the start step.
-        if self.ready_for_runs() {
+        // Before the workdir is ready, WorkdirReady spawns the start step.
+        if self.workdir_ready {
             let by = SpawnedBy::Answer { ask };
             events.push(self.spawn_run(&sweep, start, by, Fresh::default(), now)?);
         }
@@ -407,7 +405,8 @@ impl PatchState {
 
     /// Folds `Answered`: the ask closes, and what the action spawns next
     /// takes the text and, for a Rerun from start, the restore point. An
-    /// automatic retry of a failed workdir or setup counts (D43).
+    /// automatic retry of a held workdir counts (D43), and a Go to step on
+    /// it waits for the workdir.
     pub(super) fn answered(
         &mut self,
         ask: AskId,
@@ -459,7 +458,8 @@ pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
     }
 }
 
-/// Continue or Rerun, or text alone, which continues.
+/// Every action but Close, or text alone, which continues: each tries the
+/// held want again.
 fn is_retry(action: Option<&ActionTaken>) -> bool {
     matches!(
         action,
