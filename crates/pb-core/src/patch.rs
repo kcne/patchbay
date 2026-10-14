@@ -83,6 +83,10 @@ pub struct PatchState {
     automatic_reopens: u32,
     /// The workdir environment the patch opened with.
     env: WorkdirEnv,
+    /// True once `SetupDone`.
+    setup_done: bool,
+    /// How many times anyone but a person retried a failed workdir or setup (D43).
+    automatic_retries: u32,
 }
 
 /// How a closed patch was closed: what happens to its workdir, and when.
@@ -111,6 +115,8 @@ struct OpenAsk {
     ask: AskId,
     kind: AskKind,
     run: Option<RunKey>,
+    /// The want a `failed(...)` ask holds back until it is answered.
+    failed: Option<WantKind>,
 }
 
 /// One run: the step it carries out and where it is (D37).
@@ -1022,8 +1028,8 @@ impl PatchState {
             .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 
-    /// The workdir exists: the sweep spawns its start step's first run, which
-    /// takes a Follow up's text as its first message.
+    /// The workdir exists, at `port`. Without a setup the sweep spawns its
+    /// start step's first run.
     fn ready_workdir(
         &self,
         path: &Path,
@@ -1036,37 +1042,54 @@ impl PatchState {
         if self.workdir_ready {
             return Err(PatchError::WorkdirAlreadyReady);
         }
+        if !self.wants_effect(WantKind::Workdir) {
+            return Err(PatchError::NotWanted(WantKind::Workdir));
+        }
         if path.to_str().is_none() {
             return Err(PatchError::WorkdirPathNotUtf8(path.to_path_buf()));
         }
+        let mut events = vec![PatchEvent::WorkdirReady {
+            path: path.to_path_buf(),
+            branch: branch.clone(),
+            base: base.clone(),
+            port,
+            at: now,
+        }];
+        // With a setup, SetupDone spawns it instead.
+        if self.env.setup.is_none() {
+            events.push(self.first_run(sweep, now)?);
+        }
+        Ok(events)
+    }
+
+    /// The sweep's start step's first run, which takes a Follow up's text
+    /// as its first message.
+    fn first_run(&self, sweep: &OpenSweep, now: Timestamp) -> Result<PatchEvent, PatchError> {
+        let fresh = Fresh {
+            note: sweep.input.clone(),
+            session: None,
+        };
         let start = &sweep.workflow.workflow().start;
+        self.spawn_run(sweep, start, SpawnedBy::Graph, fresh, now)
+    }
+
+    /// The setup script succeeded: the sweep spawns its start step's first run.
+    fn setup_done(&self, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        let sweep = self.sweep()?;
+        if self.env.setup.is_none() {
+            return Err(PatchError::NoSetup);
+        }
+        if !self.wants_effect(WantKind::Setup) {
+            return Err(PatchError::NotWanted(WantKind::Setup));
+        }
         Ok(vec![
-            PatchEvent::WorkdirReady {
-                path: path.to_path_buf(),
-                branch: branch.clone(),
-                base: base.clone(),
-                port,
-                at: now,
-            },
-            self.spawn_run(
-                sweep,
-                start,
-                SpawnedBy::Graph,
-                Fresh {
-                    note: sweep.input.clone(),
-                    session: None,
-                },
-                now,
-            )?,
+            PatchEvent::SetupDone { at: now },
+            self.first_run(sweep, now)?,
         ])
     }
 
-    /// The setup script succeeded.
-    fn setup_done(&self, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!("{now}")
-    }
-
-    /// The daemon couldn't make a `want` true.
+    /// The daemon couldn't make the workdir or run its setup: a `next` ask,
+    /// why `failed(...)`, which holds the want back until it is answered.
     fn effect_failed(
         &self,
         want: WantKind,
@@ -1074,7 +1097,53 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!("{want} {error} {ask} {now}")
+        self.sweep()?;
+        let text = match want {
+            WantKind::Workdir => format!("the workdir couldn't be made: {error}"),
+            WantKind::Setup => format!("setup failed: {error}"),
+            WantKind::Run | WantKind::Ask => return Err(PatchError::CantFail(want)),
+        };
+        if !self.wants_effect(want) {
+            return Err(PatchError::NotWanted(want));
+        }
+        Ok(vec![
+            PatchEvent::EffectFailed {
+                want,
+                error: error.to_string(),
+                at: now,
+            },
+            PatchEvent::AskOpened {
+                ask,
+                kind: AskKind::Next,
+                run: None,
+                why: Some(Why::Failed(want)),
+                text,
+                choices: Vec::new(),
+                at: now,
+            },
+        ])
+    }
+
+    /// Whether the open patch wants its workdir or its setup now: until it
+    /// is done, unless a `failed(...)` ask about it is open.
+    fn wants_effect(&self, want: WantKind) -> bool {
+        let held_back = self.asks.iter().any(|open| open.failed == Some(want));
+        let wanted = match want {
+            WantKind::Workdir => !self.workdir_ready,
+            WantKind::Setup => self.workdir_ready && self.setup_pending().is_some(),
+            WantKind::Run | WantKind::Ask => false,
+        };
+        wanted && !held_back
+    }
+
+    /// The setup script, until it succeeds.
+    fn setup_pending(&self) -> Option<&String> {
+        self.env.setup.as_ref().filter(|_| !self.setup_done)
+    }
+
+    /// The workdir is ready and its setup, if any, done: runs can start.
+    fn ready_for_runs(&self) -> bool {
+        self.workdir_ready && self.setup_pending().is_none()
     }
 
     /// The daemon started `terminal` for run `key`. The same terminal again,
@@ -1376,7 +1445,9 @@ impl PatchState {
                 self.opened = true;
                 self.env = env.clone();
             }
-            PatchEvent::SetupDone { .. } | PatchEvent::EffectFailed { .. } => {}
+            PatchEvent::SetupDone { .. } => self.setup_done = true,
+            // The ask it opens holds the want back.
+            PatchEvent::EffectFailed { .. } => {}
             PatchEvent::SweepStarted {
                 sweep,
                 workflow,
@@ -1436,16 +1507,31 @@ impl PatchState {
                     run.review = None;
                 }
             }
-            PatchEvent::AskOpened { ask, kind, run, .. } => {
+            PatchEvent::AskOpened {
+                ask,
+                kind,
+                run,
+                why,
+                ..
+            } => {
+                let failed = match why {
+                    Some(Why::Failed(want)) => Some(*want),
+                    _ => None,
+                };
                 self.asks.push(OpenAsk {
                     ask: *ask,
                     kind: *kind,
                     run: run.clone(),
+                    failed,
                 });
             }
             PatchEvent::Answered {
-                ask, text, action, ..
-            } => self.answered(*ask, text, action),
+                ask,
+                text,
+                action,
+                by,
+                ..
+            } => self.answered(*ask, text, action, *by),
             PatchEvent::EdgeTaken { .. } => {}
             PatchEvent::ReviewRequested {
                 key,
@@ -1543,8 +1629,9 @@ impl PatchState {
         }
     }
 
-    /// The workdir until it is ready, then a terminal for every pending or
-    /// live run, then every open ask. A closed patch wants only its
+    /// The workdir until it is ready, then its setup until it is done, unless
+    /// a `failed(...)` ask holds either back; a terminal for every pending or
+    /// live run; every open ask. A closed patch wants only its
     /// workdir's cleanup, when it was closed with `delete` and the workdir
     /// is still there.
     fn wants(&self) -> Vec<PatchWant> {
@@ -1555,8 +1642,17 @@ impl PatchState {
             return closed.wants(self.workdir_removed, &self.env);
         }
         let mut wants = Vec::new();
-        if !self.workdir_ready {
+        if self.wants_effect(WantKind::Workdir) {
             wants.push(PatchWant::Workdir);
+        }
+        if let Some(script) = self
+            .setup_pending()
+            .filter(|_| self.wants_effect(WantKind::Setup))
+        {
+            wants.push(PatchWant::Setup {
+                script: script.clone(),
+                timeout: self.env.timeout,
+            });
         }
         for (key, run) in &self.runs {
             wants.extend(run.wants(key));

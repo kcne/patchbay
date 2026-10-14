@@ -5,8 +5,8 @@
 use jiff::Timestamp;
 
 use super::{
-    By, Driver, Fresh, MAX_SWEEPS_PER_PATCH, OpenSweep, Origin, PatchError, PatchEvent, PatchState,
-    ReviewAnswer, Run, RunState, SpawnedBy, enterable_step, step_in,
+    By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_SWEEPS_PER_PATCH, OpenSweep, Origin, PatchError,
+    PatchEvent, PatchState, ReviewAnswer, Run, RunState, SpawnedBy, enterable_step, step_in,
 };
 use crate::{AskId, AskKind, CommitSha, RunKey, StepId, StepKind, ValidWorkflow, WorkflowId};
 
@@ -160,6 +160,9 @@ impl PatchState {
             None if reply.text.is_some() => Action::Continue,
             None => return Err(PatchError::AnswerDoesntFit(ask)),
         };
+        if open.failed.is_some() && matches!(action, Action::Continue | Action::Rerun { .. }) {
+            return self.retry(ask, reply, now);
+        }
         let mut then = Vec::new();
         match &action {
             Action::Continue => {
@@ -182,6 +185,9 @@ impl PatchState {
                 )?);
             }
             Action::GoToStep { step } => {
+                if !self.ready_for_runs() {
+                    return Err(PatchError::WorkdirNotReady);
+                }
                 if let Some(key) = &open.run {
                     then.extend(left_behind(key, self.run(key)?, now)?);
                 }
@@ -207,6 +213,20 @@ impl PatchState {
         let mut events = vec![answered(ask, reply, now)];
         events.extend(then);
         Ok(events)
+    }
+
+    /// Continue or Rerun on a `failed(...)` ask: it closes, and the want it
+    /// held back returns. Past 3 automatic retries, only a person retries (D43).
+    fn retry(
+        &self,
+        ask: AskId,
+        reply: Reply,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if reply.by != By::Person && self.automatic_retries >= MAX_AUTOMATIC_RETRIES {
+            return Err(PatchError::RetryCapNeedsPerson);
+        }
+        Ok(vec![answered(ask, reply, now)])
     }
 
     /// Continue (D37): an exited run waits for its next terminal, on its
@@ -384,18 +404,21 @@ impl PatchState {
     }
 
     /// Folds `Answered`: the ask closes, and what the action spawns next
-    /// takes the text and, for a Rerun from start, the restore point.
+    /// takes the text and, for a Rerun from start, the restore point. An
+    /// automatic retry of a failed workdir or setup counts (D43).
     pub(super) fn answered(
         &mut self,
         ask: AskId,
         text: &Option<String>,
         action: &Option<ActionTaken>,
+        by: By,
     ) {
-        let run = self
-            .asks
-            .iter()
-            .find(|open| open.ask == ask)
-            .and_then(|open| open.run.clone());
+        let open = self.asks.iter().find(|open| open.ask == ask);
+        let failed = open.is_some_and(|open| open.failed.is_some());
+        if failed && is_retry(action.as_ref()) && by != By::Person {
+            self.automatic_retries = self.automatic_retries.saturating_add(1);
+        }
+        let run = open.and_then(|open| open.run.clone());
         let restore_to = match (action, run) {
             (Some(ActionTaken::Rerun { from_start: true }), Some(key)) => self
                 .runs
@@ -432,6 +455,14 @@ pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
         via: reply.via,
         at: now,
     }
+}
+
+/// Continue or Rerun, or text alone, which continues.
+fn is_retry(action: Option<&ActionTaken>) -> bool {
+    matches!(
+        action,
+        None | Some(ActionTaken::Continue | ActionTaken::Rerun { .. })
+    )
 }
 
 /// Rerun, Go to step, Follow up and Close leave the ask's run behind: an
