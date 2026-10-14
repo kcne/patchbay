@@ -83,8 +83,8 @@ impl Git for GitCli {
         })
     }
 
-    fn branch_exists(&self, _repo: &Path, _branch: &Branch) -> Result<bool, GitError> {
-        todo!()
+    fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+        branch_exists(repo, branch)
     }
 }
 
