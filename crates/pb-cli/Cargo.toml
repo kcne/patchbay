@@ -1,6 +1,6 @@
 [package]
 name = "pb-cli"
-description = "patchbay: hook and statusline shims, recording export, init, status, attach."
+description = "patchbay: hook and statusline shims, recording export, init, status, attach, report."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 pb-proto.workspace = true
 pb-harness.workspace = true
-anyhow.workspace = true
 clap.workspace = true
 
 [dev-dependencies]
