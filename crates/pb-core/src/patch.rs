@@ -12,8 +12,9 @@ use thiserror::Error;
 
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, PatchStatus, ReviewScope, RunKey, RunNumber, SessionId, Step, StepId,
-    StepKind, SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
+    ParseError, PatchId, PatchStatus, Port, ReviewScope, RunKey, RunNumber, ScriptTimeout,
+    SessionId, Step, StepId, StepKind, SweepNumber, TerminalId, ValidWorkflow, WorkdirEnv,
+    WorkflowFingerprint, WorkflowId,
 };
 
 /// How many sweeps a patch has before only a person starts another (D43).
@@ -25,6 +26,9 @@ const MAX_AUTOMATIC_REOPENS: u32 = 3;
 /// How many Changes a review without `rounds` takes before only a person
 /// asks for more (D43).
 const MAX_AUTOMATIC_CHANGES: u32 = 3;
+
+/// How many times anyone but a person retries a failed workdir or setup (D43).
+const MAX_AUTOMATIC_RETRIES: u32 = 3;
 
 /// How long a patch closed with `delete` keeps its workdir (D39).
 const CLEANUP_DELAY: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -77,6 +81,8 @@ pub struct PatchState {
     workdir_removed: bool,
     /// How many times anyone but a person reopened the patch (D43).
     automatic_reopens: u32,
+    /// The workdir environment the patch opened with.
+    env: WorkdirEnv,
 }
 
 /// How a closed patch was closed: what happens to its workdir, and when.
@@ -167,15 +173,29 @@ pub enum PatchCommand {
         workflow: ValidWorkflow,
         brief: Brief,
         workdir: WorkdirSpec,
+        /// The repo config's `[workdir]` when the patch opens; the patch
+        /// keeps it for life.
+        env: WorkdirEnv,
         branch: Branch,
         autonomy: Autonomy,
         now: Timestamp,
     },
-    /// The daemon made the patch's workdir.
+    /// The daemon made the patch's workdir and gave it `port`.
     WorkdirReady {
         path: PathBuf,
         branch: Branch,
         base: Option<CommitSha>,
+        port: Port,
+        now: Timestamp,
+    },
+    /// The patch's setup script ran and succeeded in its workdir.
+    SetupDone { now: Timestamp },
+    /// The daemon couldn't make a want of kind `want` true: `error` says
+    /// why. `ask` is the `next` ask it opens.
+    EffectFailed {
+        want: WantKind,
+        error: String,
+        ask: AskId,
         now: Timestamp,
     },
     /// The daemon started `terminal` for run `key`.
@@ -262,6 +282,8 @@ pub enum PatchEvent {
         patch: PatchId,
         brief: Brief,
         workdir: WorkdirSpec,
+        /// Its workdir environment, fixed for life (D42).
+        env: WorkdirEnv,
         branch: Branch,
         autonomy: Autonomy,
         at: Timestamp,
@@ -303,11 +325,20 @@ pub enum PatchEvent {
     },
     /// The daemon removed the deleted patch's workdir; it can't be reopened.
     WorkdirRemoved { at: Timestamp },
-    /// The patch's workdir exists at `path`.
+    /// The patch's workdir exists at `path`; its processes use `port` as `$PORT`.
     WorkdirReady {
         path: PathBuf,
         branch: Branch,
         base: Option<CommitSha>,
+        port: Port,
+        at: Timestamp,
+    },
+    /// The patch's setup script succeeded; its first run can start.
+    SetupDone { at: Timestamp },
+    /// The daemon couldn't make a want of kind `want` true, for `error`.
+    EffectFailed {
+        want: WantKind,
+        error: String,
         at: Timestamp,
     },
     /// Run `key` was spawned; `seq` orders it among all the patch's runs, from 1.
@@ -433,6 +464,12 @@ pub enum PatchEvent {
 pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
+    /// The patch's `script` ran in its workdir within `timeout`, before its
+    /// first run (D42).
+    Setup {
+        script: String,
+        timeout: ScriptTimeout,
+    },
     /// Run `key` has a live terminal: its current one. A pending run wants a
     /// new terminal, on `resume` when it has one. `message` is a resumed or
     /// forked run's next message, or a fresh run's note for its step's prompt.
@@ -446,8 +483,13 @@ pub enum PatchWant {
     Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
-    /// The closed patch's workdir is torn down and removed, from `after` on.
-    Cleanup { after: Timestamp },
+    /// The closed patch's workdir is torn down and removed, from `after` on:
+    /// `teardown` first, within `timeout`, when the patch has one.
+    Cleanup {
+        after: Timestamp,
+        teardown: Option<String>,
+        timeout: ScriptTimeout,
+    },
 }
 
 /// How a run's next terminal continues it.
@@ -531,8 +573,20 @@ pub enum Why {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WantKind {
     Workdir,
+    Setup,
     Run,
     Ask,
+}
+
+impl fmt::Display for WantKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Workdir => "workdir",
+            Self::Setup => "setup",
+            Self::Run => "run",
+            Self::Ask => "ask",
+        })
+    }
 }
 
 /// Why the Patch decider rejected a command.
@@ -646,6 +700,22 @@ pub enum PatchError {
         "only a person asks run `{0}` for changes after {MAX_AUTOMATIC_CHANGES} automatic ones"
     )]
     ReviewNeedsPerson(RunKey),
+    /// The patch doesn't want this right now, so it can't be done or fail.
+    #[error("the patch doesn't want its {0} now")]
+    NotWanted(WantKind),
+    /// The patch's workdir environment has no setup script.
+    #[error("the patch has no setup")]
+    NoSetup,
+    /// No run starts before the workdir and its setup are ready.
+    #[error("no run starts before the workdir and its setup are ready")]
+    WorkdirNotReady,
+    /// The daemon reports no failure of this kind of want yet.
+    #[error("a {0} want can't be reported as failed")]
+    CantFail(WantKind),
+    /// Only a person retries a failed workdir or setup after
+    /// 3 automatic retries (D43).
+    #[error("only a person retries after {MAX_AUTOMATIC_RETRIES} automatic retries")]
+    RetryCapNeedsPerson,
 }
 
 /// The issue or note a patch carries out.
@@ -728,16 +798,36 @@ impl Decider for Patch {
                 workflow,
                 brief,
                 workdir,
+                env,
                 branch,
                 autonomy,
                 now,
-            } => open(*patch, workflow, brief, *workdir, branch, *autonomy, *now),
+            } => {
+                let opened = PatchEvent::PatchOpened {
+                    patch: *patch,
+                    brief: brief.clone(),
+                    workdir: *workdir,
+                    env: env.clone(),
+                    branch: branch.clone(),
+                    autonomy: *autonomy,
+                    at: *now,
+                };
+                open(workflow, opened, *now)
+            }
             PatchCommand::WorkdirReady {
                 path,
                 branch,
                 base,
+                port,
                 now,
-            } => state.ready_workdir(path, branch, base, *now),
+            } => state.ready_workdir(path, branch, base, *port, *now),
+            PatchCommand::SetupDone { now } => state.setup_done(*now),
+            PatchCommand::EffectFailed {
+                want,
+                error,
+                ask,
+                now,
+            } => state.effect_failed(*want, error, *ask, *now),
             PatchCommand::TerminalStarted {
                 key,
                 terminal,
@@ -939,6 +1029,7 @@ impl PatchState {
         path: &Path,
         branch: &Branch,
         base: &Option<CommitSha>,
+        port: Port,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let sweep = self.sweep()?;
@@ -954,6 +1045,7 @@ impl PatchState {
                 path: path.to_path_buf(),
                 branch: branch.clone(),
                 base: base.clone(),
+                port,
                 at: now,
             },
             self.spawn_run(
@@ -967,6 +1059,22 @@ impl PatchState {
                 now,
             )?,
         ])
+    }
+
+    /// The setup script succeeded.
+    fn setup_done(&self, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        todo!("{now}")
+    }
+
+    /// The daemon couldn't make a `want` true.
+    fn effect_failed(
+        &self,
+        want: WantKind,
+        error: &str,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        todo!("{want} {error} {ask} {now}")
     }
 
     /// The daemon started `terminal` for run `key`. The same terminal again,
@@ -1264,7 +1372,11 @@ impl PatchState {
     /// Folds one event.
     fn apply(&mut self, event: &PatchEvent) {
         match event {
-            PatchEvent::PatchOpened { .. } => self.opened = true,
+            PatchEvent::PatchOpened { env, .. } => {
+                self.opened = true;
+                self.env = env.clone();
+            }
+            PatchEvent::SetupDone { .. } | PatchEvent::EffectFailed { .. } => {}
             PatchEvent::SweepStarted {
                 sweep,
                 workflow,
@@ -1440,7 +1552,7 @@ impl PatchState {
             return vec![];
         }
         if let Some(closed) = &self.closed {
-            return closed.wants(self.workdir_removed);
+            return closed.wants(self.workdir_removed, &self.env);
         }
         let mut wants = Vec::new();
         if !self.workdir_ready {
@@ -1547,12 +1659,17 @@ impl Run {
 
 impl Closed {
     /// Cleanup from 7 days after the close, until the workdir is removed.
-    fn wants(&self, workdir_removed: bool) -> Vec<PatchWant> {
+    /// with the patch's teardown.
+    fn wants(&self, workdir_removed: bool, env: &WorkdirEnv) -> Vec<PatchWant> {
         if self.cleanup == Cleanup::Keep || workdir_removed {
             return vec![];
         }
         let after = self.at.checked_add(CLEANUP_DELAY).unwrap_or(Timestamp::MAX);
-        vec![PatchWant::Cleanup { after }]
+        vec![PatchWant::Cleanup {
+            after,
+            teardown: env.teardown.clone(),
+            timeout: env.timeout,
+        }]
     }
 }
 
@@ -1605,12 +1722,8 @@ fn next_ask(ask: AskId, run: RunKey, why: Why, text: String, now: Timestamp) -> 
 
 /// Opens a patch and starts its first sweep, pinning the workflow.
 fn open(
-    patch: PatchId,
     workflow: &ValidWorkflow,
-    brief: &Brief,
-    workdir: WorkdirSpec,
-    branch: &Branch,
-    autonomy: Autonomy,
+    opened: PatchEvent,
     now: Timestamp,
 ) -> Result<Vec<PatchEvent>, PatchError> {
     // Checked now, for every step and not only the start, so no workdir is
@@ -1619,14 +1732,7 @@ fn open(
         enterable_step(workflow, step.id())?;
     }
     Ok(vec![
-        PatchEvent::PatchOpened {
-            patch,
-            brief: brief.clone(),
-            workdir,
-            branch: branch.clone(),
-            autonomy,
-            at: now,
-        },
+        opened,
         PatchEvent::SweepStarted {
             sweep: SweepNumber::FIRST,
             driver: Driver::Graph,

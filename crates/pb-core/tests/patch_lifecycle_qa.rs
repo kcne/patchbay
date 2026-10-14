@@ -118,6 +118,7 @@ fn open(text: &str) -> PatchCommand {
         workflow: workflow(text),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree,
+        env: pb_core::WorkdirEnv::default(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -129,6 +130,7 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
+        port: pb_core::Port::new(41007).unwrap(),
         now: at(1),
     }
 }

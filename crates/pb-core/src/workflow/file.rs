@@ -279,3 +279,22 @@ fn drop_null(schema: &mut Schema) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_rejects_a_workdir_table() {
+        let text = "name = \"W\"\nstart = \"a\"\n\n[workdir]\nsetup = \"pnpm install\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\n";
+
+        let error = WorkflowFile::read(text).err();
+
+        match error {
+            Some(WorkflowError::Shape { message, .. }) => {
+                assert!(message.contains("unknown field `workdir`"), "{message}");
+            }
+            other => panic!("expected an unknown field, got {other:?}"),
+        }
+    }
+}

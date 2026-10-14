@@ -95,6 +95,7 @@ fn open() -> PatchCommand {
         workflow: workflow("loop"),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree,
+        env: pb_core::WorkdirEnv::default(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -106,6 +107,7 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
+        port: pb_core::Port::new(41007).unwrap(),
         now: at(1),
     }
 }
@@ -420,6 +422,8 @@ fn qa_closing_again_after_reopen_restarts_the_cleanup_clock() {
         Patch::wants(&state),
         [PatchWant::Cleanup {
             after: at(1000 + 7 * 24 * 3600),
+            teardown: None,
+            timeout: pb_core::ScriptTimeout::DEFAULT,
         }]
     );
     let back = replayed(&log);

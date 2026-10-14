@@ -130,6 +130,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
             brief: Brief::new("brief"),
             workdir: WorkdirSpec::Worktree,
+            env: pb_core::WorkdirEnv::default(),
             branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -139,6 +140,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             path: PathBuf::from("/w"),
             branch: Branch::new("pb/qa"),
             base: None,
+            port: pb_core::Port::new(41007).unwrap(),
             at: at(1),
         },
         PatchEvent::RunSpawned {
@@ -585,6 +587,7 @@ proptest! {
             workflow: valid.clone(),
             brief: Brief::new("brief"),
             workdir: WorkdirSpec::Worktree,
+            env: pb_core::WorkdirEnv::default(),
             branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             now: at(0),
@@ -611,6 +614,7 @@ proptest! {
                     path: PathBuf::from("/worktrees/qa"),
                     branch: Branch::new("pb/qa"),
                     base: None,
+                    port: pb_core::Port::new(41007).unwrap(),
                     now: at(1),
                 },
                 (_, Some(key)) if live.contains(&key) => {
