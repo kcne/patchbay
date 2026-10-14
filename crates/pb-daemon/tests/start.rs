@@ -473,7 +473,6 @@ fn each_event_prints_one_human_line() {
 }
 
 #[test]
-#[ignore = "qa: output without a trailing newline glues the next human line onto it"]
 fn human_line_after_output_without_newline_starts_its_own_line() {
     let fixture = Fixture::new();
 
