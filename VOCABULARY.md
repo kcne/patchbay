@@ -316,7 +316,7 @@ Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), projec
 
 **Workdir**
 The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open. Patchbay runs no environment for it: a repo that needs one sets it up in its workflow's first step. The first run starts once it is ready.
-Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with), _Avoid:_ workspace, sandbox, checkout.
+Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with). _Avoid:_ workspace, sandbox, checkout.
 
 **Worktree**
 A git worktree: the `worktree` workdir provider, and each lane's workdir in a repo.
