@@ -111,7 +111,7 @@ fn stderr(output: &Output) -> String {
 }
 
 /// Exit 0, or a panic showing what the daemon printed.
-fn assert_stopped(output: &Output) {
+fn assert_waits_on_ask(output: &Output) {
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -206,7 +206,7 @@ on = "fail"
 
     let output = fixture.start(workflow, "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let taken = of_type(&log, "EdgeTaken");
     assert_eq!(taken.len(), 1, "{log:?}");
@@ -249,7 +249,7 @@ to = "done"
 
     let output = fixture.start(workflow, "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let done: Vec<&Value> = of_type(&log, "RunDone");
     let keys: Vec<&Value> = done.iter().map(|event| &event["key"]).collect();
@@ -264,7 +264,7 @@ to = "done"
 fn event_log_replays_to_same_state() {
     let fixture = Fixture::new();
     let output = fixture.start(&one_step("test", "true"), "add rate limiting", &[]);
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
 
     let log = fixture.log();
     let events = fixture.events();
@@ -292,7 +292,7 @@ fn shell_workflow_stops_at_its_first_ask() {
 
     let output = fixture.start(&one_step("test", "true"), "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let printed = stdout(&output);
     assert!(printed.contains("next"), "{printed}");
     assert!(printed.contains("ended(success)"), "{printed}");
@@ -303,12 +303,12 @@ fn shell_workflow_stops_at_its_first_ask() {
 #[test]
 fn shell_handoff_has_command_exit_and_last_200_lines() {
     let fixture = Fixture::new();
-    // Every 50th line in red, so the handoff must strip the colour codes.
+    // Every 50th line in red, so the handoff must remove the colour codes.
     let command = r#"i=1; while [ $i -le 300 ]; do if [ $((i % 50)) -eq 0 ]; then printf '\033[31mline %d\033[0m\n' $i; else echo "line $i"; fi; i=$((i + 1)); done; exit 3"#;
 
     let output = fixture.start(&one_step("test", command), "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let (text, written) = handoff(&log);
     let sha: String = Sha256::digest(text.as_bytes())
@@ -340,7 +340,7 @@ fn shell_step_killed_by_signal_fails() {
 
     let output = fixture.start(&one_step("test", "kill -9 $$"), "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let done = of_type(&log, "RunDone");
     assert_eq!(done.len(), 1, "{log:?}");
@@ -360,7 +360,7 @@ fn taken_name_gets_a_suffix() {
         &["--name", "add-rate-limiting"],
     );
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let opened = of_type(&log, "PatchOpened");
     assert_eq!(opened[0]["branch"], "pb/add-rate-limiting-2", "{log:?}");
@@ -380,7 +380,7 @@ fn reviewed_shell_step_stops_at_its_review_ask() {
 
     let output = fixture.start(&workflow, "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let last = &log[log.len() - 1];
     assert_eq!(last["type"], "RunExited", "{log:?}");
@@ -458,7 +458,7 @@ fn each_event_prints_one_human_line() {
 
     let output = fixture.start(&one_step("test", "exit 1"), "add rate limiting", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let printed = stdout(&output);
     let lines: Vec<&str> = printed.lines().collect();
     assert!(lines.contains(&"s1/test#1 · RunDone fail"), "{printed}");
@@ -478,7 +478,7 @@ fn human_line_after_output_without_newline_starts_its_own_line() {
 
     let output = fixture.start(&one_step("test", "printf 'no newline'"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let printed = stdout(&output);
     let lines: Vec<&str> = printed.lines().collect();
     assert!(lines.contains(&"s1/test#1 · HandoffWritten"), "{printed}");
@@ -490,7 +490,7 @@ fn shell_step_runs_in_the_worktree_not_the_repo() {
 
     let output = fixture.start(&one_step("test", "touch made-here"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     assert!(workdir(&log).join("made-here").is_file(), "{log:?}");
     assert!(!fixture.repo.join("made-here").exists());
@@ -502,7 +502,7 @@ fn restore_points_bracket_each_run() {
 
     let output = fixture.start(&one_step("test", "echo hi > made-here"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let patch = or_panic(
         of_type(&log, "PatchOpened")[0]["patch"]
@@ -544,7 +544,7 @@ fn handoffs_stay_out_of_git_status() {
 
     let output = fixture.start(&one_step("test", "true"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let status = git_out(
         &workdir(&log),
@@ -577,7 +577,7 @@ to = "fix"
 
     let output = fixture.start(workflow, "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     let written = of_type(&log, "HandoffWritten");
     let names: Vec<String> = written
@@ -613,7 +613,7 @@ fn handoff_keeps_stderr_and_an_unterminated_last_line() {
         &[],
     );
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let (text, _) = handoff(&fixture.log());
     let mut lines = output_lines(&text);
     lines.sort();
@@ -633,7 +633,7 @@ fn handoff_keeps_the_last_200_of_201_lines() {
         &[],
     );
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let (text, _) = handoff(&fixture.log());
     let expected: Vec<String> = (2..=201).map(|i| format!("line {i}")).collect();
     assert_eq!(output_lines(&text), expected);
@@ -645,7 +645,7 @@ fn handoff_of_a_silent_run_has_an_empty_output() {
 
     let output = fixture.start(&one_step("test", "true"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let (text, _) = handoff(&fixture.log());
     assert!(text.contains("## Output"), "{text}");
     assert!(output_lines(&text).is_empty(), "{text}");
@@ -664,8 +664,8 @@ fn starting_the_same_brief_twice_suffixes_the_second() {
     let first = fixture.start(&workflow, "add rate limiting", &[]);
     let second = fixture.start(&workflow, "add rate limiting", &[]);
 
-    assert_stopped(&first);
-    assert_stopped(&second);
+    assert_waits_on_ask(&first);
+    assert_waits_on_ask(&second);
     let mut branches: Vec<String> = logs(&fixture)
         .iter()
         .map(|log| {
@@ -687,7 +687,7 @@ fn taken_folder_without_its_branch_gets_a_suffix() {
     let fixture = Fixture::new();
     let workflow = one_step("test", "true");
     let first = fixture.start(&workflow, "x", &["--name", "x"]);
-    assert_stopped(&first);
+    assert_waits_on_ask(&first);
     // The branch goes, the folder stays.
     let folder = workdir(&fixture.log());
     git(
@@ -704,7 +704,7 @@ fn taken_folder_without_its_branch_gets_a_suffix() {
 
     let second = fixture.start(&workflow, "x", &["--name", "x"]);
 
-    assert_stopped(&second);
+    assert_waits_on_ask(&second);
     let branches: Vec<String> = logs(&fixture)
         .iter()
         .map(|log| {
@@ -745,7 +745,7 @@ to = "done"
 
     let output = fixture.start(workflow, "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     assert_eq!(of_type(&log, "RunDone").len(), 3, "{log:?}");
     let last = &log[log.len() - 1];
@@ -782,7 +782,7 @@ to = "done"
 
     let output = fixture.start(workflow, "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     assert_eq!(of_type(&log, "RunDone").len(), 1, "{log:?}");
     assert_eq!(log[log.len() - 1]["why"]["kind"], "cap", "{log:?}");
@@ -823,7 +823,7 @@ fn brief_slug_names_the_branch() {
         &[],
     );
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     assert_eq!(
         of_type(&log, "PatchOpened")[0]["branch"],
@@ -850,7 +850,7 @@ fn repo_flag_works_from_another_directory() {
         &["--repo", &repo],
     );
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let log = fixture.log();
     assert!(workdir(&log).is_dir());
     assert_eq!(
@@ -868,7 +868,7 @@ fn stdin_of_a_shell_step_is_empty() {
     // `cat` would hang if stdin were the terminal's.
     let output = fixture.start(&one_step("test", "cat; echo done"), "x", &[]);
 
-    assert_stopped(&output);
+    assert_waits_on_ask(&output);
     let (text, _) = handoff(&fixture.log());
     assert_eq!(output_lines(&text), ["done"]);
 }
