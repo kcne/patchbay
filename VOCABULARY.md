@@ -57,7 +57,7 @@ A setting on any step: its run isn't done until a person, or a judge, approves i
 Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
 
 **Service**
-A process a workflow keeps running for the length of a sweep, such as a dev server for tests, with a readiness check, on its workdir's `$PORT`.
+A process a workflow keeps running for the length of a sweep, such as a dev server for tests, with a readiness check.
 Code: `[[service]]`, `Service`. _Avoid:_ daemon, sidecar.
 
 **Output**
@@ -135,7 +135,7 @@ Code: `PatchEvent`, with `type` and `v` on every stored event. _Avoid:_ fact, ef
 
 **Want**
 Something the core says must be true now: a workdir, a live terminal for a run, an open ask, a message delivered, a wake-up. The daemon makes it true. Computed from the state, never stored. A code word.
-Code: `wants(state)`, `PatchWant`; `WantKind` names one without its data, as in the `failed(workdir)` and `failed(setup)` whys. _Avoid:_ effect event, intent, need.
+Code: `wants(state)`, `PatchWant`; `WantKind` names one without its data, as in the `failed(workdir)` why. _Avoid:_ effect event, intent, need.
 
 **Decision point**
 Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`ended(outcome)`, `cap`, `exited`, `limit`, `no report`, `failed(effect)`, `reopened`). Every action is legal on every one, and Patchbay suggests none: the agent writes its own suggestions in its handoff. The person replies in words and picks an action: Continue, Rerun, Go to step, Follow up or Close.
@@ -315,8 +315,8 @@ A git repository registered with Patchbay, holding its workflows in `.patchbay/`
 Code: `Repo`, `RepoId`, `repo.open`. _Avoid:_ workspace (that's Cargo's), project.
 
 **Workdir**
-The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open. Its **environment** comes from the repo config's `[workdir]`, stored when the patch opens: a `setup` script when it's made, a `teardown` when it's removed, each within a `timeout`, and its own `$PORT`. The first run waits for the setup.
-Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with), `WorkdirEnv` (the repo config's `[workdir]` table, on `PatchOpened`), `ScriptTimeout` (how long setup or teardown may run; 10 minutes by default), `Port`, `SetupDone`, `RepoConfig` (`.patchbay/config.toml`). _Avoid:_ workspace, sandbox, checkout.
+The folder a patch works in, from a provider: `worktree` (a git worktree, the default in a repo), `copy` (an APFS clone) or `dir` (a new folder, or an existing one used in place). Its path never changes while the patch is open. Patchbay runs no environment for it: a repo that needs one sets it up in its workflow's first step. The first run starts once it is ready.
+Code: `Workdir`, `WorkdirProvider`, `WorkdirSpec` (the provider a patch opens with), _Avoid:_ workspace, sandbox, checkout.
 
 **Worktree**
 A git worktree: the `worktree` workdir provider, and each lane's workdir in a repo.
