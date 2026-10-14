@@ -1,13 +1,34 @@
-//! patchbayd: RPC server, patch actors and wiring.
+//! patchbayd: RPC server, patch actors and wiring. For now `patchbayd start`
+//! carries one patch in the foreground (D34).
 
 mod log;
+mod start;
 
-use pb_core as _;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
 use pb_devices as _;
-use pb_git as _;
 use pb_harness as _;
 use pb_proto as _;
 use pb_pty as _;
 use pb_store as _;
 
-fn main() {}
+#[derive(Parser)]
+#[command(name = "patchbayd", about = "Patchbay's daemon")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Opens a patch on a workflow and carries it until it needs you.
+    Start(start::StartArgs),
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().command {
+        Command::Start(args) => start::run(args),
+    }
+}
