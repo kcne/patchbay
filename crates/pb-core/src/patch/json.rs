@@ -772,7 +772,12 @@ impl From<&PatchEvent> for StoredEvent {
                 port: *port,
                 at: *at,
             },
-            PatchEvent::SetupDone { .. } | PatchEvent::EffectFailed { .. } => todo!(),
+            PatchEvent::SetupDone { at } => Self::SetupDone { at: *at },
+            PatchEvent::EffectFailed { want, error, at } => Self::EffectFailed {
+                want: (*want).into(),
+                error: error.clone(),
+                at: *at,
+            },
             PatchEvent::RunSpawned {
                 key,
                 parent,
@@ -1020,7 +1025,12 @@ impl StoredEvent {
                 port,
                 at,
             },
-            Self::SetupDone { .. } | Self::EffectFailed { .. } => todo!(),
+            Self::SetupDone { at } => PatchEvent::SetupDone { at },
+            Self::EffectFailed { want, error, at } => PatchEvent::EffectFailed {
+                want: want.into(),
+                error,
+                at,
+            },
             Self::RunSpawned {
                 key,
                 parent,
