@@ -46,6 +46,8 @@ tempfile = "3"
 uuid = { version = "1", default-features = false, features = ["serde"] }
 # Timestamps on commands and events (pb-core). No tz database: time arrives in commands.
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
+# The `patchbay` CLI's subcommands (pb-cli).
+clap = { version = "4", features = ["derive"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
