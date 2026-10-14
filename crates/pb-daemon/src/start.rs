@@ -1,13 +1,24 @@
 //! `patchbayd start <workflow.toml> "<brief>"`: validates the workflow, opens
 //! a patch and carries it in the foreground until it waits on an ask (D34).
 
+use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use clap::Args;
-use pb_core::{Diagnostic, Severity, ValidWorkflow, Workflow, WorkflowId};
+use pb_core::{
+    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, ValidWorkflow,
+    WorkdirSpec, Workflow, WorkflowId,
+};
+use pb_git::{Git, GitCli, default_worktree_path};
+
+use crate::carry::{CarriedPatch, Clock, Ids, WorkdirPlan, World};
+use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock, TerminalLines, ask_text};
+use crate::log::PatchLog;
+use crate::name;
+use crate::shell::ForegroundShell;
 
 /// What `patchbayd start` takes.
 #[derive(Args)]
@@ -61,11 +72,98 @@ fn start(args: StartArgs) -> Result<(), Failure> {
             eprintln!("{}", diagnostic_line(diagnostic));
         }
     }
-    Err(anyhow!("not carried yet").into())
+    let wanted = match &args.name {
+        Some(name) => PatchName::new(name.as_str())
+            .map_err(|error| Failure::Invalid(format!("--name: {error}")))?,
+        None => name::slug(&args.brief),
+    };
+    let repo = match &args.repo {
+        Some(repo) => repo.clone(),
+        None => env::current_dir().context("couldn't read the current directory")?,
+    };
+    let repo = repo
+        .canonicalize()
+        .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
+    open_and_carry(workflow, Brief::new(args.brief), &repo, &wanted)?;
+    Ok(())
+}
+
+/// Opens the patch under the first free name and carries it until it waits
+/// on an ask, which it prints.
+fn open_and_carry(
+    workflow: ValidWorkflow,
+    brief: Brief,
+    repo: &Path,
+    wanted: &PatchName,
+) -> anyhow::Result<()> {
+    let data = data_dir()?;
+    let git = GitCli;
+    // Chosen before the patch opens: a taken name in the log would fail the
+    // same way on every retry.
+    let name = name::first_free(wanted, |candidate| {
+        let path = default_worktree_path(&data, repo, candidate);
+        Ok(git.branch_exists(repo, &branch(candidate))? || path.exists())
+    })?;
+    let clock = SystemClock;
+    let mut ids = RandomIds;
+    let patch = ids.patch();
+    let mut log = PatchLog::create(&data, patch)?;
+    let restore_points = RepoRestorePoints {
+        private_git_dir: data
+            .join("patches")
+            .join(patch.to_string())
+            .join("restore.git"),
+    };
+    let open = PatchCommand::Open {
+        patch,
+        workflow,
+        brief,
+        workdir: WorkdirSpec::Worktree,
+        branch: branch(&name),
+        autonomy: Autonomy::Manual,
+        now: clock.now(),
+    };
+    let mut world = World {
+        clock: &clock,
+        ids: &mut ids,
+        git: &git,
+        workdir: WorkdirPlan {
+            repo: repo.to_path_buf(),
+            path: default_worktree_path(&data, repo, &name),
+        },
+        restore_points: &restore_points,
+        shells: &mut ForegroundShell,
+        events: &mut TerminalLines,
+    };
+    let mut carried = CarriedPatch::fold(&log)?;
+    carried.record(&mut log, &mut world, open)?;
+    let stopped = carried.carry(&mut log, &mut world)?;
+    for ask in &stopped.asks {
+        println!("{}", ask_text(ask));
+    }
+    println!("patch {patch} needs you; answering asks comes with `patchbayd resume`.");
+    Ok(())
+}
+
+/// `pb/<name>`.
+fn branch(name: &PatchName) -> Branch {
+    Branch::new(format!("pb/{name}"))
+}
+
+/// `PATCHBAY_HOME`, else `~/Library/Application Support/Patchbay`.
+fn data_dir() -> anyhow::Result<PathBuf> {
+    if let Some(home) = env::var_os("PATCHBAY_HOME") {
+        return Ok(PathBuf::from(home));
+    }
+    let home = env::var_os("HOME").context("neither PATCHBAY_HOME nor HOME is set")?;
+    Ok(PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("Patchbay"))
 }
 
 /// Reads and validates the workflow file; its id is the file stem.
-fn load(path: &PathBuf) -> Result<ValidWorkflow, Failure> {
+fn load(path: &Path) -> Result<ValidWorkflow, Failure> {
     let text =
         fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
     let stem = path

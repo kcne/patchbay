@@ -231,10 +231,20 @@ kind = "shell"
 command = "exit 1"
 max_runs = 2
 
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
 [[edge]]
 from = "test"
 to = "test"
 on = "fail"
+
+# Validation wants a way out (`NoEnd`); the run never takes it.
+[[edge]]
+from = "test"
+to = "done"
 "#;
 
     let output = fixture.start(workflow, "add rate limiting", &[]);
