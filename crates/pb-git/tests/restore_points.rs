@@ -26,6 +26,12 @@ fn git(dir: &Path, args: &[&str]) -> Setup<String> {
             "user.name=Patchbay Test",
             "-c",
             "user.email=test@patchbay.invalid",
+            // Else a setup `commit` starts maintenance in the background, whose
+            // `objects/maintenance.lock` comes and goes under the tests that list `.git`.
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .output()?;
