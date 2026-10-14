@@ -240,4 +240,62 @@ timeout = "20m"
         let in_config = RepoConfig::from_toml("[workdir]\ntimeout = \"0s\"\n").unwrap_err();
         assert_eq!(shape_path(in_config), "workdir.timeout");
     }
+
+    #[test]
+    fn qa_timeout_of_the_wrong_type_or_shape_reports_its_path() {
+        for text in [
+            "[workdir]\ntimeout = 600\n",
+            "[workdir]\ntimeout = \"\"\n",
+            "[workdir]\ntimeout = \"-0s\"\n",
+        ] {
+            let error = RepoConfig::from_toml(text).unwrap_err();
+
+            assert_eq!(shape_path(error), "workdir.timeout", "{text}");
+        }
+    }
+
+    #[test]
+    fn qa_inline_workdir_table_reads_like_a_table() {
+        let inline = RepoConfig::from_toml("workdir = { setup = \"make\", timeout = \"90s\" }\n");
+
+        assert_eq!(
+            inline.unwrap().workdir,
+            WorkdirEnv {
+                setup: Some("make".to_string()),
+                teardown: None,
+                timeout: ScriptTimeout::new(SignedDuration::from_secs(90)).unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn qa_empty_workdir_table_is_the_default_env() {
+        let config = RepoConfig::from_toml("[workdir]\n").unwrap();
+
+        assert_eq!(config.workdir, WorkdirEnv::default());
+    }
+
+    #[test]
+    fn qa_timeout_reads_spelled_out_and_iso_durations() {
+        let cases = [
+            ("20 minutes", SignedDuration::from_mins(20)),
+            ("PT20M", SignedDuration::from_mins(20)),
+            ("1h 30m", SignedDuration::from_mins(90)),
+        ];
+
+        for (text, expected) in cases {
+            let timeout: ScriptTimeout = text.parse().unwrap();
+
+            assert_eq!(timeout.get(), expected, "{text}");
+            // What Display writes reads back the same.
+            assert_eq!(timeout.to_string().parse::<ScriptTimeout>(), Ok(timeout));
+        }
+    }
+
+    #[test]
+    fn qa_syntax_error_is_not_a_shape_error() {
+        let error = RepoConfig::from_toml("[workdir\nsetup = 1\n").unwrap_err();
+
+        assert!(matches!(error, RepoConfigError::Syntax { .. }), "{error:?}");
+    }
 }

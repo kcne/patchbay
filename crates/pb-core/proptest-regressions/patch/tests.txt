@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 29c564815fb60d698de526ec92ab6e5295363986fb24049e2cb33b5cacbe2140 # shrinks to workflow = ValidWorkflow { workflow: Workflow { id: WorkflowId("random"), name: "random", start: StepId("s0"), max_runs: None, steps: [Agent(AgentStep { id: StepId("s0"), label: None, harness: ClaudeCode, model: None, effort: None, prompt: None, handoff: None, devices: None, max_runs: Some(1), review: None })], edges: [], layout: Layout({}) }, diagnostics: [] }, picks = [0]
+cc a68676a50d8af2f7449b685498d7bc1263c6bbfc2bb0e3947c1bd11a497ac715 # shrinks to picks = [(158, 0), (226, 46), (17, 0), (20, 0)]

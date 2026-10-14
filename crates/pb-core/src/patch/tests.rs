@@ -4958,3 +4958,224 @@ fn follow_up_on_a_failed_setup_waits_for_the_setup() {
         .then(followed_up.clone())
         .then_wants([setup_want()]);
 }
+
+// qa (#170): attacks on the workdir environment's invariants.
+
+/// Decides `command` on `history`, folds the events and returns the history.
+fn qa_decided(mut history: Vec<PatchEvent>, command: &PatchCommand) -> Vec<PatchEvent> {
+    let events = Patch::decide(&fold(&history), command).unwrap();
+    history.extend(events);
+    history
+}
+
+fn qa_next_asks(state: &PatchState) -> usize {
+    state
+        .asks
+        .iter()
+        .filter(|open| open.kind == AskKind::Next)
+        .count()
+}
+
+#[test]
+#[ignore = "qa: a failed setup after a reopen opens a second next ask (D38: at most one)"]
+fn qa_a_failed_setup_after_a_reopen_opens_no_second_next_ask() {
+    // Setup failed, the person closed the patch, then reopened it: the
+    // `reopened` ask is open and the Setup want is back.
+    let reopened = qa_decided(closed_with(setup_failed(), Cleanup::Keep), &reopen());
+    assert_eq!(qa_next_asks(&fold(&reopened)), 1);
+
+    // The daemon runs setup again and it fails again.
+    let failed_again = PatchCommand::EffectFailed {
+        want: WantKind::Setup,
+        error: SETUP_ERROR.to_string(),
+        ask: AskId::from_uuid(Uuid::from_u128(77)),
+        now: at(9),
+    };
+    let decided = Patch::decide(&fold(&reopened), &failed_again);
+    if let Ok(events) = decided {
+        let state = events.iter().fold(fold(&reopened), Patch::evolve);
+        assert!(
+            qa_next_asks(&state) <= 1,
+            "{} next asks after {events:?}",
+            qa_next_asks(&state)
+        );
+    }
+}
+
+#[test]
+fn qa_text_alone_and_rerun_from_start_count_as_automatic_retries() {
+    let mut history = setup_failed();
+    let retries = [
+        (Some("try again"), None),
+        (None, Some(Action::Rerun { from_start: true })),
+        (Some("note"), rerun()),
+    ];
+    for (text, action) in retries {
+        given::<Patch>(history.clone())
+            .when(answer_by(text, action.clone(), By::Patchbay))
+            .then([answered_by(text, action.clone(), By::Patchbay)])
+            .then_wants([setup_want()]);
+        history.push(answered_by(text, action, By::Patchbay));
+        history.extend(failed(WantKind::Setup));
+    }
+
+    given::<Patch>(history)
+        .when(answer_by(Some("again"), None, By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+}
+
+#[test]
+fn qa_answers_to_other_asks_and_leaving_a_failed_ask_are_no_retries() {
+    // An automatic Follow up out of a failed setup leaves the sweep: no retry.
+    let mut history = setup_failed();
+    for id in ["one", "two", "three", "four"] {
+        history = qa_decided(
+            history,
+            &answer_by(None, follow_up(id, AGENT), By::Patchbay),
+        );
+        assert_eq!(fold(&history).automatic_retries, 0, "after follow up {id}");
+        history.extend(failed(WantKind::Setup));
+    }
+    // An automatic Rerun on an ordinary `next` ask is no retry either.
+    let mut ended = setup_wanted();
+    ended.extend([
+        setup_was_done(),
+        spawned("impl", 1, 1, 2),
+        live("impl", 1),
+        done("impl", 1, Outcome::Success),
+        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
+    ]);
+    let continued = qa_decided(ended, &answer_by(Some("more"), rerun(), By::Patchbay));
+    assert_eq!(fold(&continued).automatic_retries, 0);
+}
+
+#[test]
+fn qa_replay_from_json_keeps_the_retry_count_and_env() {
+    let mut history = setup_failed();
+    for _ in 0..3 {
+        history.push(answered_by(None, continue_(), By::Patchbay));
+        history.extend(failed(WantKind::Setup));
+    }
+    let read: Vec<PatchEvent> = history
+        .iter()
+        .map(|event| PatchEvent::from_json(event.to_json()).unwrap())
+        .collect();
+
+    assert_eq!(read, history);
+    assert_eq!(fold(&read), fold(&history));
+    given::<Patch>(read)
+        .when(answer_by(None, continue_(), By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+}
+
+#[test]
+fn qa_workdir_then_setup_fail_and_retry_in_order() {
+    let mut history = opened_with(AGENT, env_with_setup());
+    history = qa_decided(history, &effect_failed(WantKind::Workdir));
+    history = qa_decided(history, &answer_by(None, continue_(), By::Patchbay));
+    given::<Patch>(history.clone()).then_wants([PatchWant::Workdir]);
+
+    history = qa_decided(history, &workdir_ready());
+    given::<Patch>(history.clone()).then_wants([setup_want()]);
+    // A workdir reported twice, or a failed workdir after it is ready, is
+    // not wanted.
+    given::<Patch>(history.clone())
+        .when(effect_failed(WantKind::Workdir))
+        .then_err(PatchError::NotWanted(WantKind::Workdir));
+
+    history = qa_decided(history, &effect_failed(WantKind::Setup));
+    history = qa_decided(history, &answer_by(None, rerun(), By::Patchbay));
+    assert_eq!(fold(&history).automatic_retries, 2);
+    history = qa_decided(history, &setup_done());
+    let state = fold(&history);
+    assert_eq!(state.runs.len(), 1);
+    assert!(state.asks.is_empty());
+}
+
+#[test]
+fn qa_effect_failed_on_a_closed_patch_is_rejected() {
+    let closed = closed_with(setup_failed(), Cleanup::Delete);
+    for want in [WantKind::Workdir, WantKind::Setup] {
+        assert!(Patch::decide(&fold(&closed), &effect_failed(want)).is_err());
+    }
+    assert!(Patch::decide(&fold(&closed), &setup_done()).is_err());
+}
+
+#[test]
+fn qa_close_from_a_failed_workdir_still_carries_the_teardown() {
+    let mut history = opened_with(AGENT, env_with_setup());
+    history.extend(failed(WantKind::Workdir));
+
+    let closed = qa_decided(
+        history,
+        &answer(None, close(Resolution::Dropped, Cleanup::Delete)),
+    );
+    given::<Patch>(closed).then_wants([PatchWant::Cleanup {
+        after: week_after(6),
+        teardown: Some("dropdb app_$PORT".to_string()),
+        timeout: env_with_setup().timeout,
+    }]);
+}
+
+proptest! {
+    /// Any walk of workdir and setup reports, failures, answers of every
+    /// action by a person or Patchbay, and reopens, on a patch with a
+    /// setup: at most one `next` ask is open (D38), an open patch always
+    /// wants something (D43), no run starts before setup is done, and at
+    /// most 3 automatic retries are accepted.
+    #[test]
+    #[ignore = "qa: a failed setup after a reopen opens a second next ask (D38: at most one)"]
+    fn qa_setup_walk_keeps_its_invariants(picks in prop::collection::vec(any::<(u8, u8)>(), 1..60)) {
+        let mut state = fold(&opened_with(AGENT, env_with_setup()));
+        for (i, (pick, how)) in picks.iter().enumerate() {
+            let id = u128::try_from(i).unwrap() + 100;
+            let fresh = AskId::from_uuid(Uuid::from_u128(id));
+            let now = at(i64::try_from(i).unwrap() + 10);
+            let by = if how / 8 % 2 == 0 { By::Person } else { By::Patchbay };
+            let open_next = state.asks.iter().find(|open| open.kind == AskKind::Next).map(|open| open.ask);
+            let command = match pick % 6 {
+                0 => PatchCommand::WorkdirReady { path: path(), branch: branch(), base: Some(base()), port: port(), now },
+                1 => PatchCommand::SetupDone { now },
+                2 | 3 => PatchCommand::EffectFailed {
+                    want: if pick % 6 == 2 { WantKind::Workdir } else { WantKind::Setup },
+                    error: SETUP_ERROR.to_string(),
+                    ask: fresh,
+                    now,
+                },
+                4 => match open_next {
+                    Some(ask) => PatchCommand::Answer {
+                        ask,
+                        choice: None,
+                        text: None,
+                        action: match how % 6 {
+                            0 => continue_(),
+                            1 => rerun(),
+                            2 => Some(Action::Rerun { from_start: true }),
+                            3 => follow_up("agent", AGENT),
+                            4 => close(Resolution::Dropped, Cleanup::Keep),
+                            _ => go_to("impl"),
+                        },
+                        review: None,
+                        next: fresh,
+                        by,
+                        via: Via::App,
+                        now,
+                    },
+                    None => continue,
+                },
+                _ => PatchCommand::Reopen { by, ask: fresh, now },
+            };
+            let retries_before = state.automatic_retries;
+            if let Ok(events) = Patch::decide(&state, &command) {
+                state = events.iter().fold(state, Patch::evolve);
+                prop_assert!(qa_next_asks(&state) <= 1, "{} next asks after {:?}", qa_next_asks(&state), events);
+                if state.closed.is_none() {
+                    prop_assert!(!Patch::wants(&state).is_empty(), "an open patch wants nothing after {:?}", events);
+                }
+                prop_assert!(state.runs.is_empty() || state.setup_done, "a run before setup: {:?}", events);
+                prop_assert!(state.automatic_retries <= 3);
+                prop_assert!(state.automatic_retries <= retries_before + 1);
+            }
+        }
+    }
+}
