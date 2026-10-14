@@ -4971,3 +4971,193 @@ proptest! {
         }
     }
 }
+
+// qa (#182): a Go to step held for the workdir, across later answers,
+// Follow ups, closes and replay.
+
+/// The run `WorkdirReady` spawns on `history`.
+fn spawned_on_ready(history: Vec<PatchEvent>) -> PatchEvent {
+    let events = Patch::decide(&fold(&history), &workdir_ready()).unwrap();
+    assert_eq!(events[0], workdir_was_ready());
+    events[1].clone()
+}
+
+#[test]
+fn qa_follow_up_on_a_refailed_workdir_drops_an_earlier_go_to_step() {
+    let mut history = workdir_failed(FEATURE);
+    history.push(answered(Some("t"), go_to("impl")));
+    history.extend(workdir_failed_events());
+    history = decided(history, &answer(Some("x"), follow_up("agent", AGENT)));
+
+    assert_eq!(
+        spawned_on_ready(history),
+        PatchEvent::RunSpawned {
+            key: key_in(2, "impl", 1),
+            parent: None,
+            by: SpawnedBy::Graph,
+            seq: 1,
+            note: Some("x".to_string()),
+            session: None,
+            at: at(1),
+        }
+    );
+}
+
+#[test]
+fn qa_go_to_step_after_a_follow_up_on_a_failed_workdir_starts_in_the_new_sweep() {
+    let mut history = decided(
+        workdir_failed(FEATURE),
+        &answer(None, follow_up("agent", AGENT)),
+    );
+    history.extend(workdir_failed_events());
+    history = decided(history, &answer(Some("t"), go_to("impl")));
+
+    assert_eq!(
+        spawned_on_ready(history),
+        PatchEvent::RunSpawned {
+            key: key_in(2, "impl", 1),
+            parent: None,
+            by: SpawnedBy::Answer { ask: ask_id() },
+            seq: 1,
+            note: Some("t".to_string()),
+            session: None,
+            at: at(1),
+        }
+    );
+}
+
+#[test]
+fn qa_go_to_step_after_a_follow_up_checks_the_new_sweeps_steps() {
+    let mut history = decided(
+        workdir_failed(FEATURE),
+        &answer(None, follow_up("agent", AGENT)),
+    );
+    history.extend(workdir_failed_events());
+
+    given::<Patch>(history)
+        .when(answer(None, go_to("plan")))
+        .then_err(PatchError::UnknownStep(step("plan")));
+}
+
+#[test]
+fn qa_close_and_reopen_drop_a_pending_go_to_step() {
+    let mut history = workdir_failed(FEATURE);
+    history.push(answered(Some("t"), go_to("impl")));
+    history.extend(workdir_failed_events());
+    let mut history = closed_with(history, Cleanup::Keep);
+    history.extend([reopened(), reopen_ask(None)]);
+    history.push(answered(None, continue_()));
+
+    assert_eq!(spawned_on_ready(history), spawned("plan", 1, 1, 1));
+}
+
+#[test]
+fn qa_go_to_step_without_text_takes_no_earlier_retrys_text() {
+    let mut history = workdir_failed(FEATURE);
+    history.push(answered(Some("hello"), continue_()));
+    history.extend(workdir_failed_events());
+    history.push(answered(None, go_to("impl")));
+    let history = decided(history, &workdir_ready());
+
+    assert_eq!(
+        Patch::wants(&fold(&history)),
+        [PatchWant::Run {
+            key: key("impl", 1),
+            resume: None,
+            message: None,
+        }]
+    );
+}
+
+#[test]
+fn qa_an_agents_go_to_step_on_a_reopened_patch_without_a_workdir_counts() {
+    let mut history = closed_with(workdir_failed(FEATURE), Cleanup::Keep);
+    history.extend([reopened(), reopen_ask(None)]);
+    let history = decided(history, &answer_by(None, go_to("impl"), By::Patchbay));
+
+    assert_eq!(fold(&history).automatic_retries, 1);
+}
+
+proptest! {
+    /// Any walk of workdir reports, failures, answers of every action and
+    /// reopens: the log, folded again or read back from JSON, gives the live
+    /// state, and the run `WorkdirReady` spawns is the step the latest
+    /// answer on the held ask went to, else the sweep's start step.
+    #[test]
+    fn qa_held_go_to_step_walk_replays_and_spawns_the_latest_choice(
+        picks in prop::collection::vec(any::<(u8, u8)>(), 1..60),
+    ) {
+        let mut history = opened(FEATURE);
+        let mut live = fold(&history);
+        let mut chosen: Option<StepId> = None;
+        for (i, (pick, how)) in picks.iter().enumerate() {
+            let id = u128::try_from(i).unwrap() + 100;
+            let fresh = AskId::from_uuid(Uuid::from_u128(id));
+            let now = at(i64::try_from(i).unwrap() + 10);
+            let by = if how / 8 % 2 == 0 { By::Person } else { By::Patchbay };
+            let held = live
+                .asks
+                .iter()
+                .find(|open| open.holds.is_some())
+                .map(|open| open.ask);
+            let action = match how % 7 {
+                0 => continue_(),
+                1 => rerun(),
+                2 => follow_up("feature", FEATURE),
+                3 => close(Resolution::Dropped, Cleanup::Keep),
+                4 => go_to("plan"),
+                5 => go_to("tc"),
+                _ => go_to("impl"),
+            };
+            let command = match pick % 4 {
+                0 => PatchCommand::WorkdirReady { path: path(), branch: branch(), base: None, now },
+                1 => PatchCommand::EffectFailed {
+                    want: WantKind::Workdir,
+                    error: WORKDIR_ERROR.to_string(),
+                    ask: fresh,
+                    now,
+                },
+                2 => match held {
+                    Some(ask) => PatchCommand::Answer {
+                        ask,
+                        choice: None,
+                        text: (how % 3 == 0).then(|| format!("note {i}")),
+                        action: action.clone(),
+                        review: None,
+                        next: fresh,
+                        by,
+                        via: Via::App,
+                        now,
+                    },
+                    None => continue,
+                },
+                _ => PatchCommand::Reopen { by, ask: fresh, now },
+            };
+            let ready_before = live.workdir_ready;
+            let Ok(events) = Patch::decide(&live, &command) else { continue };
+            if matches!(command, PatchCommand::Answer { .. }) {
+                chosen = match &action {
+                    Some(Action::GoToStep { step }) => Some(step.clone()),
+                    _ => None,
+                };
+            }
+            if !ready_before
+                && let Some(PatchEvent::RunSpawned { key, .. }) = events
+                    .iter()
+                    .find(|event| matches!(event, PatchEvent::RunSpawned { .. }))
+            {
+                let start = live.sweep.as_ref().unwrap().workflow.workflow().start.clone();
+                let expected = chosen.clone().unwrap_or(start);
+                prop_assert_eq!(&key.path.last().unwrap().step, &expected);
+            }
+            history.extend(events.clone());
+            live = events.iter().fold(live, Patch::evolve);
+            prop_assert_eq!(&fold(&history), &live);
+            let read: Vec<PatchEvent> = history
+                .iter()
+                .map(|event| PatchEvent::from_json(event.to_json()).unwrap())
+                .collect();
+            prop_assert_eq!(&fold(&read), &live);
+        }
+    }
+}
