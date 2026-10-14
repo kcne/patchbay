@@ -321,7 +321,7 @@ impl CarriedPatch {
 }
 
 /// Records the workdir as a restore point. A missing one costs the run's
-/// diff, not the run: the failure is a warning.
+/// diff, not the run: a missing one is a warning.
 fn take_restore_point(
     world: &mut World<'_>,
     points: &Result<Box<dyn RestorePoints>, GitError>,
