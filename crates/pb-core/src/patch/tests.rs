@@ -5212,3 +5212,93 @@ proptest! {
         }
     }
 }
+
+// qa (#182, round 2): Continue or Rerun text on a held ask.
+
+#[test]
+fn qa_rerun_from_start_with_text_on_a_failed_workdir_wants_no_restore() {
+    let from_start = Some(Action::Rerun { from_start: true });
+    let history = decided(
+        workdir_failed(AGENT),
+        &answer(Some("t"), from_start.clone()),
+    );
+    assert_eq!(history.last(), Some(&answered(Some("t"), from_start)));
+    let history = decided(history, &workdir_ready());
+
+    assert_eq!(
+        Patch::wants(&fold(&history)),
+        [PatchWant::Run {
+            key: key("impl", 1),
+            resume: None,
+            message: Some("t".to_string()),
+        }]
+    );
+}
+
+#[test]
+fn qa_continue_with_text_after_a_follow_up_is_the_new_sweeps_first_note() {
+    let mut history = decided(
+        workdir_failed(FEATURE),
+        &answer(Some("x"), follow_up("agent", AGENT)),
+    );
+    history.extend(workdir_failed_events());
+    history = decided(history, &answer(Some("t"), continue_()));
+
+    assert_eq!(
+        spawned_on_ready(history),
+        PatchEvent::RunSpawned {
+            key: key_in(2, "impl", 1),
+            parent: None,
+            by: SpawnedBy::Answer { ask: ask_id() },
+            seq: 1,
+            note: Some("t".to_string()),
+            session: None,
+            at: at(1),
+        }
+    );
+}
+
+#[test]
+fn qa_continue_without_text_after_a_held_text_drops_it() {
+    let mut history = decided(workdir_failed(AGENT), &answer(Some("t"), continue_()));
+    history.extend(workdir_failed_events());
+    history = decided(history, &answer(None, continue_()));
+
+    assert_eq!(spawned_on_ready(history), spawned("impl", 1, 1, 1));
+}
+
+#[test]
+fn qa_agents_text_alone_past_the_retry_cap_needs_a_person() {
+    let spent = retried_three_times(workdir_failed(AGENT));
+    given::<Patch>(spent.clone())
+        .when(answer_by(Some("t"), None, By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+    given::<Patch>(spent)
+        .when(answer(Some("t"), None))
+        .then([answered(Some("t"), None)])
+        .then_wants([PatchWant::Workdir]);
+}
+
+#[test]
+fn qa_continue_with_text_on_a_reopened_patch_without_a_workdir_is_the_first_runs_note() {
+    let history = closed_with(workdir_failed(AGENT), Cleanup::Keep);
+    let mut history = history;
+    history.extend([reopened(), reopen_ask(None)]);
+    let history = decided(history, &answer(Some("t"), continue_()));
+
+    let PatchEvent::RunSpawned {
+        key: spawned_key,
+        by,
+        note,
+        ..
+    } = spawned_on_ready(history)
+    else {
+        panic!("WorkdirReady spawns a run");
+    };
+    assert_eq!(
+        spawned_key.path.last().map(|s| s.step.clone()),
+        Some(step("impl"))
+    );
+    assert_eq!(by, SpawnedBy::Answer { ask: ask_id() });
+    assert_eq!(note, Some("t".to_string()));
+}
