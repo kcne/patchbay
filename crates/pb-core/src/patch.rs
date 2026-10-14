@@ -1128,7 +1128,8 @@ impl PatchState {
     }
 
     /// Whether the open patch wants its workdir or its setup now: until it
-    /// is done, unless a `failed(...)` ask about it is open.
+    /// is done, unless an ask holding it back is open: a `failed(...)` one,
+    /// or a `reopened` one before it succeeded.
     fn wants_effect(&self, want: WantKind) -> bool {
         let held_back = self.asks.iter().any(|open| open.holds == Some(want));
         let wanted = match want {
@@ -1645,7 +1646,8 @@ impl PatchState {
     }
 
     /// The workdir until it is ready, then its setup until it is done, unless
-    /// a `failed(...)` ask holds either back; a terminal for every pending or
+    /// an ask holds either back (a `failed(...)` one, or a `reopened` one
+    /// before it succeeded); a terminal for every pending or
     /// live run; every open ask. A closed patch wants only its
     /// workdir's cleanup, when it was closed with `delete` and the workdir
     /// is still there.

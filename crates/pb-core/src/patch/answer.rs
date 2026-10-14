@@ -216,7 +216,7 @@ impl PatchState {
     }
 
     /// Continue or Rerun on an ask that holds a want back (a `failed(...)`
-    /// ask, or a `reopened` one before setup is done): it closes, and the
+    /// ask, or a `reopened` one before its workdir or setup succeeded): it closes, and the
     /// want returns. Past 3 automatic retries, only a person retries (D43).
     fn retry(
         &self,
