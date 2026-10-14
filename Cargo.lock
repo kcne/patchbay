@@ -502,6 +502,9 @@ dependencies = [
 name = "pb-daemon"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
  "pb-core",
  "pb-devices",
  "pb-git",
@@ -509,6 +512,11 @@ dependencies = [
  "pb-proto",
  "pb-pty",
  "pb-store",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -1012,6 +1020,7 @@ version = "1.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97277d36b9c3ace13e58fa6e753f8b0bbbf302a18dd193240d70f9e29681059a"
 dependencies = [
+ "getrandom 0.4.3",
  "serde_core",
 ]
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pb_core::Branch;
-use pb_git::{Git, GitCli, GitError};
+use pb_git::{FakeGit, Git, GitCli, GitError};
 use tempfile::TempDir;
 
 /// Helpers fail with a message; the tests unwrap it.
@@ -107,6 +107,26 @@ fn existing_branch_is_error() {
     );
     assert!(err.to_string().contains("pb/x"), "{err}");
     assert!(!at.exists());
+}
+
+#[test]
+fn branch_exists_sees_local_branches() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["branch", "pb/taken"]).unwrap();
+    let fake = FakeGit::new();
+    let at = Path::new("/wt/made");
+    fake.create_worktree(&repo, &Branch::new("pb/made"), at)
+        .unwrap();
+
+    let real_taken = GitCli.branch_exists(&repo, &Branch::new("pb/taken"));
+    let real_free = GitCli.branch_exists(&repo, &Branch::new("pb/free"));
+    let fake_made = fake.branch_exists(&repo, &Branch::new("pb/made"));
+    let fake_free = fake.branch_exists(&repo, &Branch::new("pb/taken"));
+
+    assert!(real_taken.unwrap());
+    assert!(!real_free.unwrap());
+    assert!(fake_made.unwrap());
+    assert!(!fake_free.unwrap());
 }
 
 #[test]

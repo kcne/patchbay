@@ -82,6 +82,10 @@ impl Git for GitCli {
             base,
         })
     }
+
+    fn branch_exists(&self, _repo: &Path, _branch: &Branch) -> Result<bool, GitError> {
+        todo!()
+    }
 }
 
 /// What one `git` invocation printed.
