@@ -8,6 +8,7 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::ParseError;
+use crate::workflow::table;
 
 /// The repo config (D39, D42). Unknown keys are rejected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,7 +51,7 @@ pub enum RepoConfigError {
         message: String,
     },
     /// An unknown key, or a value of the wrong type.
-    #[error("`{path}`: {message}")]
+    #[error("{}", located(path, message))]
     Shape {
         /// Where, as a TOML path like `workdir.setpu`.
         path: String,
@@ -62,7 +63,46 @@ pub enum RepoConfigError {
 impl RepoConfig {
     /// Parses `.patchbay/config.toml`; an empty file is the default config.
     pub fn from_toml(text: &str) -> Result<Self, RepoConfigError> {
-        todo!("{text}")
+        let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
+            // The full report: it carries the line and column.
+            RepoConfigError::Syntax {
+                message: error.to_string().trim_end().to_string(),
+            }
+        })?;
+        let raw: RawRepoConfig = serde_path_to_error::deserialize(toml::Value::Table(table))
+            .map_err(|error| RepoConfigError::Shape {
+                path: path_of(&error.path().to_string()),
+                message: error.inner().message().to_string(),
+            })?;
+        Ok(Self {
+            workdir: raw.workdir.unwrap_or_default(),
+        })
+    }
+}
+
+/// The file as written: every key optional.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRepoConfig {
+    #[serde(default, deserialize_with = "table")]
+    workdir: Option<WorkdirEnv>,
+}
+
+/// A `serde_path_to_error` path, empty for the whole file.
+fn path_of(path: &str) -> String {
+    if path == "." {
+        String::new()
+    } else {
+        path.to_string()
+    }
+}
+
+/// `message`, led by the TOML path it is about, if any.
+fn located(path: &str, message: &str) -> String {
+    if path.is_empty() {
+        message.to_string()
+    } else {
+        format!("`{path}`: {message}")
     }
 }
 
@@ -91,7 +131,12 @@ impl FromStr for ScriptTimeout {
     type Err = ParseError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        todo!("{text}")
+        text.parse::<SignedDuration>()
+            .ok()
+            .and_then(Self::new)
+            .ok_or_else(|| ParseError::InvalidTimeout {
+                text: text.to_string(),
+            })
     }
 }
 
@@ -152,6 +197,22 @@ timeout = "20m"
         assert!(top.to_string().contains("shipp"), "{top}");
         assert_eq!(shape_path(inside.clone()), "workdir.setpu");
         assert!(inside.to_string().contains("setpu"), "{inside}");
+    }
+
+    #[test]
+    fn workdir_that_is_not_a_table_is_an_error() {
+        // Read positionally, this would set `setup` and `teardown` silently.
+        let error = RepoConfig::from_toml("workdir = [\"a.sh\", \"b.sh\"]\n").unwrap_err();
+
+        assert_eq!(shape_path(error), "workdir");
+    }
+
+    #[test]
+    fn workdir_script_of_the_wrong_type_reports_its_path() {
+        let error =
+            RepoConfig::from_toml("[workdir]\nsetup = [\"pnpm\", \"install\"]\n").unwrap_err();
+
+        assert_eq!(shape_path(error), "workdir.setup");
     }
 
     #[test]

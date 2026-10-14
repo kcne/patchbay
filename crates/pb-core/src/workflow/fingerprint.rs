@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Edge, Step, WorkdirEnv, Workflow};
+use super::{Edge, Step, Workflow};
 use crate::StepId;
 
 /// Lowercase hex sha256 of a workflow's normalized model.
@@ -57,13 +57,10 @@ struct Canonical<'a> {
     max_sweeps: Option<NonZeroU32>,
     steps: Vec<Step>,
     edges: Vec<Edge>,
-    // Absent stays absent too, for workflows written before `[workdir]`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workdir: Option<&'a WorkdirEnv>,
 }
 
 /// The JSON the fingerprint hashes: the model without layout or id, every
-/// edge's `on` filled in, and an empty `permissions` or `[workdir]` dropped,
+/// edge's `on` filled in, and an empty `permissions` dropped,
 /// since writing one out changes nothing the workflow does.
 fn canonical(workflow: &Workflow) -> Value {
     // Exhaustive, so a new workflow field doesn't compile until someone
@@ -76,7 +73,6 @@ fn canonical(workflow: &Workflow) -> Value {
         max_sweeps,
         steps,
         edges,
-        workdir,
         layout: _,
     } = workflow;
     let edges = edges
@@ -94,7 +90,6 @@ fn canonical(workflow: &Workflow) -> Value {
         max_sweeps: *max_sweeps,
         steps,
         edges,
-        workdir: workdir.as_ref().filter(|workdir| !workdir.is_empty()),
     };
     // serde_json fails only on a map with non-string keys or a custom
     // `Serialize` that errors; steps and edges hold strings, numbers and

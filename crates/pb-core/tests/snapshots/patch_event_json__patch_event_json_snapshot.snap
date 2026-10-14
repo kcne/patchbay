@@ -8,6 +8,11 @@ expression: log
     "autonomy": "manual",
     "branch": "pb/rate-limit",
     "brief": "Rate-limit the API",
+    "env": {
+      "setup": null,
+      "teardown": null,
+      "timeout": "PT10M"
+    },
     "patch": "00000000-0000-0000-0000-000000000001",
     "type": "PatchOpened",
     "v": 1,
@@ -127,18 +132,16 @@ expression: log
           "kind": "shell",
           "label": "Open PR"
         }
-      ],
-      "workdir": {
-        "setup": "pnpm install"
-      }
+      ]
     },
-    "workflow_fingerprint": "9f5698776557a6ae40c7ee2b31ccbdefd469e853bd60c3bec48491d06b988e69"
+    "workflow_fingerprint": "98ebc02a9b5a6e1e8bda168c7d01e6be779f33918205d0f292329f4f99eaab26"
   },
   {
     "at": "2027-01-15T08:00:01Z",
     "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "branch": "pb/rate-limit",
     "path": "/worktrees/rate-limit",
+    "port": 41007,
     "type": "WorkdirReady",
     "v": 1
   },
@@ -147,6 +150,7 @@ expression: log
     "base": null,
     "branch": "pb/rate-limit",
     "path": "/worktrees/rate-limit",
+    "port": 41007,
     "type": "WorkdirReady",
     "v": 1
   },

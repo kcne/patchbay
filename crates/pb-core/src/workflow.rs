@@ -18,6 +18,8 @@ use crate::{Outcome, StepId, WorkflowId};
 
 use file::WorkflowFile;
 
+pub(crate) use file::table;
+
 pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
 pub use step::{
@@ -45,8 +47,6 @@ pub struct Workflow {
     pub steps: Vec<Step>,
     /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
     pub edges: Vec<Edge>,
-    /// `[workdir]`: how each workdir is prepared and cleaned up (D42).
-    pub workdir: Option<WorkdirEnv>,
     /// Canvas positions; editor only.
     pub layout: Layout,
 }
@@ -90,25 +90,6 @@ impl EdgeSession {
     }
 }
 
-/// `[workdir]`: commands run when a workdir is made and removed (D42).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkdirEnv {
-    /// Run in a new workdir before the first step (copy `.env`, install dependencies).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<String>,
-    /// Run in a workdir before it is removed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub teardown: Option<String>,
-}
-
-impl WorkdirEnv {
-    /// True when it names no command: the same as no `[workdir]` at all.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.setup.is_none() && self.teardown.is_none()
-    }
-}
-
 /// Canvas positions of steps; editor only, not part of the fingerprint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
@@ -133,7 +114,6 @@ impl Workflow {
             max_sweeps: file.max_sweeps,
             steps: file.steps,
             edges: file.edges,
-            workdir: file.workdir,
             layout: file.layout,
         })
     }
@@ -145,7 +125,6 @@ impl Workflow {
             start: self.start.clone(),
             max_runs: self.max_runs,
             max_sweeps: self.max_sweeps,
-            workdir: self.workdir.clone(),
             steps: self.steps.clone(),
             edges: self.edges.clone(),
             layout: self.layout.clone(),

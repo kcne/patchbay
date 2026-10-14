@@ -566,21 +566,6 @@
     "StepId": {
       "pattern": "^[a-z0-9_-]+$",
       "type": "string"
-    },
-    "WorkdirEnv": {
-      "additionalProperties": false,
-      "description": "`[workdir]`: commands run when a workdir is made and removed (D42).",
-      "properties": {
-        "setup": {
-          "description": "Run in a new workdir before the first step (copy `.env`, install dependencies).",
-          "type": "string"
-        },
-        "teardown": {
-          "description": "Run in a workdir before it is removed.",
-          "type": "string"
-        }
-      },
-      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -624,10 +609,6 @@
         "$ref": "#/$defs/Step"
       },
       "type": "array"
-    },
-    "workdir": {
-      "$ref": "#/$defs/WorkdirEnv",
-      "description": "Commands run when a workdir is made and removed."
     }
   },
   "required": [

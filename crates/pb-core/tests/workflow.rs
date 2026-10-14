@@ -1,6 +1,6 @@
 //! Acceptance tests for reading and writing workflow files (#44), for run
-//! caps, reviews and joins in them (#139), and for skills, permissions, edge
-//! sessions and `[workdir]` (#168).
+//! caps, reviews and joins in them (#139), and for skills, permissions and
+//! edge sessions (#168).
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -314,7 +314,7 @@ fn fingerprint_values_are_pinned() {
 
     assert_eq!(
         feature.as_str(),
-        "9f5698776557a6ae40c7ee2b31ccbdefd469e853bd60c3bec48491d06b988e69"
+        "98ebc02a9b5a6e1e8bda168c7d01e6be779f33918205d0f292329f4f99eaab26"
     );
     assert_eq!(
         fanout.as_str(),
@@ -358,7 +358,6 @@ fn fingerprint_hashes_serialized_model() {
         "max_sweeps": workflow.max_sweeps,
         "steps": workflow.steps,
         "edges": edges,
-        "workdir": workflow.workdir,
     });
     let digest = Sha256::digest(sorted_keys(model).to_string());
     let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -525,16 +524,6 @@ fn every_field_changes_fingerprint() {
             r#"session = "continue""#,
             r#"session = "fresh""#,
         ),
-        (
-            "workdir setup",
-            r#"setup = "cp ../.env .""#,
-            r#"setup = "cp .env.example .env""#,
-        ),
-        (
-            "workdir teardown",
-            r#"teardown = "rm -rf node_modules""#,
-            r#"teardown = "dropdb app""#,
-        ),
     ];
     let base = fingerprint(EVERY_FIELD);
 
@@ -617,7 +606,7 @@ fn edge_shape_fingerprints_match_main() {
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "3e0bcda07e351d428f11a050368953b1440c5ce3436c369260afdf528b893a77"
+        "171a5631a42077813638a8d70d3feea7f9dd4189a77ece539a4609418fa8bf02"
     );
 }
 
@@ -924,7 +913,7 @@ fn old_step_kinds_are_rejected() {
     }
 }
 
-// #168: skills, permissions, edge sessions and `[workdir]`.
+// #168: skills, permissions and edge sessions.
 
 /// `workflow` written into a `SweepStarted` event as stored JSON and read back.
 fn json_roundtrip(workflow: &Workflow) -> Workflow {
@@ -1173,10 +1162,6 @@ const NEW_FIELDS: &str = r#"
 name = "M"
 start = "a"
 
-[workdir]
-setup = "pnpm install"
-teardown = "dropdb app"
-
 [[step]]
 id = "a"
 kind = "agent"
@@ -1196,7 +1181,7 @@ session = "continue"
 "#;
 
 #[test]
-fn fingerprint_changes_with_skill_session_permissions_and_workdir() {
+fn fingerprint_changes_with_skill_session_and_permissions() {
     let edits = [
         ("skill", r#"skill = "plan""#, r#"skill = "draft""#),
         ("no skill", "skill = \"plan\"\n", ""),
@@ -1204,12 +1189,6 @@ fn fingerprint_changes_with_skill_session_permissions_and_workdir() {
         ("allow", r#"allow = ["Edit"]"#, r#"allow = ["Write"]"#),
         ("ask", r#"ask = ["Bash(rm *)"]"#, r#"ask = ["Bash"]"#),
         ("deny", r#"deny = ["WebFetch"]"#, r#"deny = ["WebSearch"]"#),
-        ("setup", r#"setup = "pnpm install""#, r#"setup = "npm ci""#),
-        (
-            "teardown",
-            r#"teardown = "dropdb app""#,
-            r#"teardown = "true""#,
-        ),
     ];
     let base = fingerprint(NEW_FIELDS);
 

@@ -70,7 +70,3 @@ to = "plan"
 on = "changes"
 label = "again"
 session = "continue"
-
-[workdir]
-setup = "cp ../.env ."
-teardown = "rm -rf node_modules"
