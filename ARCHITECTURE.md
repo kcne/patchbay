@@ -99,7 +99,7 @@ One daemon per user owns every agent on its machine, so agents keep running when
 - **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user.
 - **Shutdown:** the daemon stays up while any patch is active, and exits after 10 minutes idle with no clients (a setting).
 - **Logs:** `~/Library/Logs/Patchbay/patchbayd.log` (JSON, `tracing`).
-- **Data:** `~/Library/Application Support/Patchbay/` holds `patchbay.db`, `patches/` (each patch's log as JSON lines until the store lands), `recordings/`, `workdirs/`, `devices/`.
+- **Data:** `~/Library/Application Support/Patchbay/` holds `patchbay.db`, `patches/` (each patch's log as JSON lines in `patches/<id>/log.jsonl` until the store lands: each event is appended before anything acts on it, so a torn last line, from dying mid-write, is dropped on read as if the daemon had died a moment earlier; any other malformed line is an error naming it, never skipped), `recordings/`, `workdirs/`, `devices/`.
 
 ## Crates
 
@@ -459,7 +459,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 
 **Workdirs (D24)**
 
-- `worktree` (the default in a repo): `~/Library/Application Support/Patchbay/workdirs/<repo-dir>-<hash6>/<patch-name>/`, overridable per repo for new patches. `<repo-dir>` is the repo's folder name, readable in Finder; `<hash6>` is the first 6 hex characters of the sha256 of the repo's path, so two repos with the same folder name don't share a folder. Branch `pb/<patch-name>` unless `patch.start` names one. Creating one first adds `.patchbay/handoffs/` to `$GIT_COMMON_DIR/info/exclude` (once), which covers every worktree without touching committed files. Created with `git worktree add -b <branch> <path> <HEAD sha>`; an existing branch or path is an error, never reused. At start Patchbay asks whether to carry uncommitted changes from the main checkout over.
+- `worktree` (the default in a repo): `~/Library/Application Support/Patchbay/workdirs/<repo-dir>-<hash6>/<patch-name>/`, overridable per repo for new patches. `<repo-dir>` is the repo's folder name, readable in Finder; `<hash6>` is the first 6 hex characters of the sha256 of the repo's path, so two repos with the same folder name don't share a folder. Branch `pb/<patch-name>` unless `patch.start` names one. Creating one first adds `.patchbay/handoffs/` to `$GIT_COMMON_DIR/info/exclude` (once), which covers every worktree without touching committed files. Created with `git worktree add -b <branch> <path> <HEAD sha>`; an existing branch or path is never reused: start picks the first free name of `<patch-name>`, `<patch-name>-2`, `<patch-name>-3`…, before the patch opens. At start Patchbay asks whether to carry uncommitted changes from the main checkout over.
 - `copy`: an APFS clone (`cp -c -R`) of a folder without git.
 - `dir`: a new empty folder, or an existing folder in place, chosen explicitly at start and locked to one patch.
 - The path never changes while the patch is open, and a run always continues from it: Claude Code resumes a session from any directory and then works there. Fan-out lanes get their own workdir each, from the patch's.
