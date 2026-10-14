@@ -5126,7 +5126,8 @@ proptest! {
     /// reopens: the log, folded again or read back from JSON, gives the live
     /// state, and the run `WorkdirReady` spawns is the step the latest
     /// answer on the held ask went to (a Continue or Rerun with text goes to
-    /// the start step), with that answer's text as its note; else the
+    /// the start step, its text after the sweep's input), with that
+    /// answer's text as its note; else the
     /// sweep's start step, with the sweep's input.
     #[test]
     fn qa_held_go_to_step_walk_replays_and_spawns_the_latest_choice(
@@ -5186,7 +5187,9 @@ proptest! {
                 chosen = match &action {
                     Some(Action::GoToStep { step }) => Some((step.clone(), text.clone())),
                     Some(Action::Continue | Action::Rerun { .. }) if text.is_some() => {
-                        Some((start.clone(), text.clone()))
+                        let input = live.sweep.as_ref().unwrap().input.clone();
+                        let note = [input, text.clone()].into_iter().flatten();
+                        Some((start.clone(), Some(note.collect::<Vec<_>>().join("\n\n"))))
                     }
                     _ => None,
                 };
@@ -5251,7 +5254,7 @@ fn qa_continue_with_text_after_a_follow_up_is_the_new_sweeps_first_note() {
             parent: None,
             by: SpawnedBy::Answer { ask: ask_id() },
             seq: 1,
-            note: Some("t".to_string()),
+            note: Some("x\n\nt".to_string()),
             session: None,
             at: at(1),
         }
