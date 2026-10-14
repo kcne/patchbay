@@ -1029,7 +1029,8 @@ impl PatchState {
     }
 
     /// The workdir exists, at `port`. Without a setup the sweep spawns its
-    /// start step's first run.
+    /// start step's first run. While a `failed(workdir)` ask is open the
+    /// patch wants no workdir, so none is reported.
     fn ready_workdir(
         &self,
         path: &Path,

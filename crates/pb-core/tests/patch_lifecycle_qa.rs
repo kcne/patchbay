@@ -130,7 +130,7 @@ fn workdir_ready() -> PatchCommand {
         path: PathBuf::from("/worktrees/qa"),
         branch: Branch::new("pb/qa"),
         base: None,
-        port: pb_core::Port::new(41007).unwrap(),
+        port: port(),
         now: at(1),
     }
 }
@@ -604,5 +604,13 @@ proptest! {
                 }
             };
         }
+    }
+}
+
+/// The port every workdir in these tests gets.
+fn port() -> pb_core::Port {
+    match pb_core::Port::new(41007) {
+        Some(port) => port,
+        None => panic!("41007 is a port"),
     }
 }
