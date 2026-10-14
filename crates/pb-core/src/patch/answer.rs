@@ -6,7 +6,8 @@ use jiff::Timestamp;
 
 use super::{
     By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_SWEEPS_PER_PATCH, OpenSweep, Origin, PatchError,
-    PatchEvent, PatchState, ReviewAnswer, Run, RunState, SpawnedBy, enterable_step, step_in,
+    PatchEvent, PatchState, PendingStep, ReviewAnswer, Run, RunState, SpawnedBy, enterable_step,
+    step_in,
 };
 use crate::{AskId, AskKind, CommitSha, RunKey, StepId, StepKind, ValidWorkflow, WorkflowId};
 
@@ -191,10 +192,14 @@ impl PatchState {
                 if let Some(key) = &open.run {
                     then.extend(left_behind(key, self.run(key)?, now)?);
                 }
-                if !self.workdir_ready {
+                let spawned = self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?;
+                // Checked now; WorkdirReady spawns it once the held workdir
+                // is made.
+                if self.workdir_ready {
+                    then.push(spawned);
+                } else if open.holds.is_none() {
                     return Err(PatchError::WorkdirNotReady);
                 }
-                then.push(self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?);
             }
             Action::FollowUp { workflow } => {
                 then.extend(self.leave_sweep(open.run.as_ref(), ask, now)?);
@@ -419,6 +424,16 @@ impl PatchState {
         if holds && is_retry(action.as_ref()) && by != By::Person {
             self.automatic_retries = self.automatic_retries.saturating_add(1);
         }
+        if holds {
+            self.pending_step = match action {
+                Some(ActionTaken::GoToStep { step }) => Some(PendingStep {
+                    step: step.clone(),
+                    ask,
+                    note: text.clone(),
+                }),
+                _ => None,
+            };
+        }
         let run = open.and_then(|open| open.run.clone());
         let restore_to = match (action, run) {
             (Some(ActionTaken::Rerun { from_start: true }), Some(key)) => self
@@ -461,10 +476,7 @@ pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
 /// Every action but Close, or text alone, which continues: each tries the
 /// held want again.
 fn is_retry(action: Option<&ActionTaken>) -> bool {
-    matches!(
-        action,
-        None | Some(ActionTaken::Continue | ActionTaken::Rerun { .. })
-    )
+    !matches!(action, Some(ActionTaken::Close { .. }))
 }
 
 /// Rerun, Go to step, Follow up and Close leave the ask's run behind: an
