@@ -164,6 +164,12 @@ impl PatchState {
         if open.holds.is_some() && is_retry(Some(&ActionTaken::from(&action))) {
             self.check_retry_cap(&reply)?;
             if matches!(action, Action::Continue | Action::Rerun { .. }) {
+                // Checked now; WorkdirReady spawns the start step with the
+                // text as its note.
+                if reply.text.is_some() {
+                    let start = self.sweep()?.workflow.workflow().start.clone();
+                    self.spawn_answered(&start, ask, &reply, Fresh::noting(&reply), now)?;
+                }
                 return Ok(vec![answered(ask, reply, now)]);
             }
         }
@@ -410,8 +416,9 @@ impl PatchState {
 
     /// Folds `Answered`: the ask closes, and what the action spawns next
     /// takes the text and, for a Rerun from start, the restore point. An
-    /// automatic retry of a held workdir counts (D43), and a Go to step on
-    /// it waits for the workdir.
+    /// automatic retry of a held workdir counts (D43), and the run it
+    /// chooses waits for the workdir: a Go to step's, or the start step's
+    /// for a Continue or Rerun with text.
     pub(super) fn answered(
         &mut self,
         ask: AskId,
@@ -425,14 +432,24 @@ impl PatchState {
             self.automatic_retries = self.automatic_retries.saturating_add(1);
         }
         if holds {
-            self.pending_step = match action {
-                Some(ActionTaken::GoToStep { step }) => Some(PendingStep {
-                    step: step.clone(),
-                    ask,
-                    note: text.clone(),
-                }),
+            let start = self
+                .sweep
+                .as_ref()
+                .map(|sweep| sweep.workflow.workflow().start.clone());
+            let step = match action {
+                Some(ActionTaken::GoToStep { step }) => Some(step.clone()),
+                None | Some(ActionTaken::Continue | ActionTaken::Rerun { .. })
+                    if text.is_some() =>
+                {
+                    start
+                }
                 _ => None,
             };
+            self.pending_step = step.map(|step| PendingStep {
+                step,
+                ask,
+                note: text.clone(),
+            });
         }
         let run = open.and_then(|open| open.run.clone());
         let restore_to = match (action, run) {

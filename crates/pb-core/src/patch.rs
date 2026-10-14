@@ -82,13 +82,14 @@ pub struct PatchState {
     automatic_reopens: u32,
     /// How many times anyone but a person retried a failed workdir (D43).
     automatic_retries: u32,
-    /// The step a Go to step chose while the workdir wasn't ready, which
-    /// `WorkdirReady` spawns instead of the start step.
+    /// The run an answer chose while the workdir wasn't ready, which
+    /// `WorkdirReady` spawns: a Go to step's, or the start step's for a
+    /// Continue or Rerun with text.
     pending_step: Option<PendingStep>,
 }
 
-/// A Go to step answered before the workdir was ready: the step, the ask
-/// it answered and its text, the run's note.
+/// A run answered before the workdir was ready: its step, the ask it
+/// answered and its text, the run's note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingStep {
     step: StepId,
@@ -1005,8 +1006,8 @@ impl PatchState {
             .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 
-    /// The workdir exists: the sweep spawns the step a Go to step chose
-    /// while it wasn't ready, else its start step's first run. While a
+    /// The workdir exists: the sweep spawns the run an answer chose while
+    /// it wasn't ready, else its start step's first run. While a
     /// `failed(workdir)` ask is open the patch wants no workdir, so none is
     /// reported.
     fn ready_workdir(
