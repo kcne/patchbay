@@ -42,6 +42,9 @@ pub trait Git {
         branch: &Branch,
         at: &Path,
     ) -> Result<Worktree, GitError>;
+
+    /// Whether `repo` has a local branch named `branch`.
+    fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;
 }
 
 /// A worktree Patchbay created.

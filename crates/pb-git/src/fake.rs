@@ -55,6 +55,10 @@ impl Git for FakeGit {
         created.push(worktree.clone());
         Ok(worktree)
     }
+
+    fn branch_exists(&self, _repo: &Path, _branch: &Branch) -> Result<bool, GitError> {
+        todo!()
+    }
 }
 
 /// A call made to [`FakeRestorePoints`].

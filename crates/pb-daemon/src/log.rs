@@ -1,0 +1,111 @@
+//! A patch's event log: one JSON event per line in `<data>/patches/<id>/log.jsonl`
+//! (D34), appended before anything acts on an event.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use pb_core::{PatchEvent, PatchId};
+use thiserror::Error;
+
+/// A patch's event log, one JSON event per line; appended before anything acts on an event.
+pub(crate) struct PatchLog {
+    path: PathBuf,
+}
+
+/// Why a patch's log couldn't be written or read.
+#[derive(Debug, Error)]
+pub(crate) enum LogError {
+    /// The file or its folder couldn't be created, written or read.
+    #[error("{}: {source}", .path.display())]
+    Io { path: PathBuf, source: io::Error },
+    /// A line that isn't the torn last one doesn't hold an event.
+    #[error("{}: line {line}: {message}", .path.display())]
+    Line {
+        path: PathBuf,
+        line: usize,
+        message: String,
+    },
+}
+
+impl PatchLog {
+    /// Creates `<data>/patches/<id>/log.jsonl`; fails if it exists.
+    pub(crate) fn create(data: &Path, patch: PatchId) -> Result<Self, LogError> {
+        let _ = (data, patch);
+        todo!()
+    }
+
+    /// The log's file.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Appends events, each as one line, and flushes them to disk.
+    pub(crate) fn append(&mut self, events: &[PatchEvent]) -> Result<(), LogError> {
+        let _ = events;
+        todo!()
+    }
+
+    /// Every event; a torn last line is dropped, any other bad line is an error naming it.
+    pub(crate) fn read(&self) -> Result<Vec<PatchEvent>, LogError> {
+        todo!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use jiff::Timestamp;
+    use pb_core::Branch;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn event(n: i64) -> PatchEvent {
+        PatchEvent::WorkdirReady {
+            path: PathBuf::from(format!("/wt/{n}")),
+            branch: Branch::new("pb/x"),
+            base: None,
+            at: Timestamp::from_second(n).unwrap(),
+        }
+    }
+
+    fn line(event: &PatchEvent) -> String {
+        format!("{}\n", event.to_json())
+    }
+
+    fn log_holding(text: &str) -> (TempDir, PatchLog) {
+        let tmp = TempDir::new().unwrap();
+        let log = PatchLog::create(tmp.path(), PatchId::from_uuid(Uuid::nil())).unwrap();
+        fs::write(log.path(), text).unwrap();
+        (tmp, log)
+    }
+
+    #[test]
+    fn torn_last_log_line_is_dropped() {
+        let torn = line(&event(3));
+        let text = format!("{}{}{}", line(&event(1)), line(&event(2)), &torn[..20]);
+        let (_tmp, log) = log_holding(&text);
+
+        let events = log.read().unwrap();
+
+        assert_eq!(events, vec![event(1), event(2)]);
+    }
+
+    #[test]
+    fn malformed_log_line_is_an_error() {
+        let torn = line(&event(2));
+        let not_an_event = format!("{}not json\n{}", line(&event(1)), line(&event(3)));
+        let torn_in_middle = format!("{}{}\n{}", line(&event(1)), &torn[..20], line(&event(3)));
+
+        for text in [not_an_event, torn_in_middle] {
+            let (_tmp, log) = log_holding(&text);
+
+            let err = log.read().unwrap_err();
+
+            assert!(matches!(err, LogError::Line { line: 2, .. }), "{err:?}");
+            assert!(err.to_string().contains("line 2"), "{err}");
+        }
+    }
+}

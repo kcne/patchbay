@@ -1,5 +1,7 @@
 //! patchbayd: RPC server, patch actors and wiring.
 
+mod log;
+
 use pb_core as _;
 use pb_devices as _;
 use pb_git as _;

@@ -19,6 +19,17 @@ pb-git.workspace = true
 pb-pty.workspace = true
 pb-harness.workspace = true
 pb-devices.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+# Patch, terminal and ask IDs are made here, never in pb-core (D21).
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
