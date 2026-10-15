@@ -582,11 +582,18 @@ fn take_restore_point(
 /// meaning something once the workdir is gone. Overwrites, as a repeat must; a workdir
 /// without handoffs, or already gone, has nothing to copy.
 fn keep_handoffs(workdir: &Path, patch_dir: &Path) -> anyhow::Result<()> {
-    let handoffs = workdir.join(".patchbay").join("handoffs");
-    if !handoffs.is_dir() {
+    let patchbay = workdir.join(".patchbay");
+    let handoffs = patchbay.join("handoffs");
+    // A symlink in place of either folder could copy from outside the workdir.
+    if !is_real_dir(&patchbay) || !is_real_dir(&handoffs) {
         return Ok(());
     }
     copy_files(&handoffs, &patch_dir.join("handoffs"))
+}
+
+/// Whether `path` is a folder, and not a symlink to one.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 /// Copies the files under `from` to `to`, folders included. A step or an agent
