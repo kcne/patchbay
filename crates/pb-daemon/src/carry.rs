@@ -262,11 +262,15 @@ impl CarriedPatch {
     }
 
     /// Removes the workdir a Close with delete leaves wanted gone, and records it. Each step
-    /// is harmless to repeat, so a run cut short is finished by the next (D11): the handoffs
-    /// are copied out first, then the worktree and branch go, then the restore points.
+    /// is harmless to repeat, so a run cut short is finished by the next (D11); a stop waits
+    /// for it. The handoffs are copied out first, then the worktree and branch go, then the
+    /// restore points.
     fn cleanup(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
         let patch = self.patch()?;
-        if let Err(error) = self.remove_workdir(world, patch) {
+        stop::removing_workdir();
+        let removed = self.remove_workdir(world, patch);
+        stop::workdir_removed();
+        if let Err(error) = removed {
             // Nothing is recorded: the want stays, and `resume` makes it true again.
             bail!("couldn't delete the workdir: {error:#}; finish with `patchbayd resume {patch}`");
         }
