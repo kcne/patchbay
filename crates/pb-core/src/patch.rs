@@ -29,7 +29,6 @@ const MAX_AUTOMATIC_CHANGES: u32 = 3;
 /// How many times anyone but a person retries a failed workdir (D43).
 const MAX_AUTOMATIC_RETRIES: u32 = 3;
 
-/// How long a patch closed with `delete` keeps its workdir (D39).
 mod answer;
 mod gate;
 mod handoff;
