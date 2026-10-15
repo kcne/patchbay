@@ -2057,10 +2057,11 @@ fn a_failed_restore_opens_an_ask() {
         fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
         "make out writable again",
     );
-    // Nobody answers the new ask: the input ended.
-    let err = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{err}");
-    assert!(err.contains("couldn't read an answer"), "{err}");
+    // Nobody answers the new ask: the input ended, and the ask stays open.
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("didn't start"), "{said}");
+    assert!(said.contains("its ask stays open"), "{said}");
     let failed = of_type(&log, "EffectFailed");
     assert_eq!(failed.len(), 1, "{log:?}");
     assert_eq!(failed[0]["want"], "restore", "{log:?}");
@@ -2078,7 +2079,7 @@ fn a_failed_restore_opens_an_ask() {
     );
     // Open, waiting on the ask; the restore and run are held back.
     let state = fold(&fixture.events());
-    assert_eq!(state.status(), Some(PatchStatus::Running));
+    assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
     let asks = Patch::wants(&state)
         .into_iter()
         .filter(|want| matches!(want, PatchWant::Ask { .. }))

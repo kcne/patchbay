@@ -221,7 +221,16 @@ impl CarriedPatch {
                 // Wanted until the run's first terminal, so the run starts
                 // right after.
                 PatchWant::Restore { key, to } => {
-                    self.restore(world, key, to)?;
+                    if let Err(error) = self.restore(world, key, to) {
+                        let cmd = PatchCommand::EffectFailed {
+                            want: WantKind::Restore,
+                            error: format!("{error:#}"),
+                            ask: world.ids.ask(),
+                            now: world.clock.now(),
+                        };
+                        self.record(log, world, cmd)?;
+                        continue;
+                    }
                     if self.run(log, world, key)? == RunEnd::Stopped {
                         return Ok(Carried::Stopped);
                     }
@@ -299,8 +308,8 @@ impl CarriedPatch {
     /// Puts the workdir back at `to` before run `key` starts (Rerun from
     /// start), keeping what it held as the run's `replaced` restore point. A
     /// run on the wrong tree would look fine and mean nothing, so a failed
-    /// restore stops carrying, saying where what the workdir held is kept: a
-    /// restore that failed partway may have changed some files.
+    /// restore is the caller's to record, saying where what the workdir held
+    /// is kept: a restore that failed partway may have changed some files.
     fn restore(&self, world: &World<'_>, key: &RunKey, to: &CommitSha) -> anyhow::Result<()> {
         let patch = self.patch.context("the patch has no id")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
