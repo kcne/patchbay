@@ -48,9 +48,10 @@ pub trait Git {
     /// `repo` isn't in a git repository.
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;
 
-    /// What removing the worktree `at` would lose: none when it is clean.
+    /// What removing the worktree `at` of `repo` would lose: none when it is clean.
     fn unfinished_work(
         &self,
+        repo: &Path,
         at: &Path,
         branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError>;

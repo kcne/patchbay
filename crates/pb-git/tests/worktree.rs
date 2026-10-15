@@ -1169,7 +1169,7 @@ fn remove_worktree_folder_git_forgot_outside_workdirs_is_left() {
 fn unfinished_work_of_a_clean_worktree_is_none() {
     let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
 
-    let work = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+    let work = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
 
     assert_eq!(work, None);
     drop(repo);
@@ -1186,7 +1186,7 @@ fn unfinished_work_lists_uncommitted_and_untracked() {
     fs::write(at.join("new.txt"), "n").unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1211,7 +1211,7 @@ fn unfinished_work_counts_commits_no_other_ref_has() {
     let tip = git(&at, &["rev-parse", "HEAD"]).unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1222,20 +1222,20 @@ fn unfinished_work_counts_commits_no_other_ref_has() {
     );
     // Pushed: a remote-tracking ref has them.
     git(&repo, &["update-ref", "refs/remotes/origin/pb-x", &tip]).unwrap();
-    let pushed = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+    let pushed = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
     assert_eq!(pushed, None);
 }
 
 #[test]
 fn unfinished_work_follows_a_detached_head() {
-    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
     git(&at, &["checkout", "-q", "--detach"]).unwrap();
     fs::write(at.join("a"), "a").unwrap();
     git(&at, &["add", "a"]).unwrap();
     git(&at, &["commit", "-q", "-m", "a"]).unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1258,7 +1258,7 @@ fn unfinished_work_reports_a_lock() {
     .unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1267,7 +1267,7 @@ fn unfinished_work_reports_a_lock() {
 
 #[test]
 fn unfinished_work_ignores_handoffs_and_ignored_files() {
-    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
     fs::create_dir_all(at.join(".patchbay/handoffs")).unwrap();
     fs::write(at.join(".patchbay/handoffs/a.md"), "h").unwrap();
     fs::write(at.join(".gitignore"), "target/\n").unwrap();
@@ -1277,7 +1277,7 @@ fn unfinished_work_ignores_handoffs_and_ignored_files() {
     fs::write(at.join("target/out"), "o").unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1362,7 +1362,7 @@ fn qa_unfinished_work_of_a_folder_that_is_gone_is_none() {
         .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
         .unwrap();
 
-    let work = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+    let work = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
 
     assert_eq!(work, None);
 }
@@ -1379,7 +1379,7 @@ fn qa_unfinished_work_lists_a_rename_once_and_odd_names_whole() {
     fs::write(at.join("naïve\tname"), "u").unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1397,14 +1397,14 @@ fn qa_unfinished_work_lists_a_rename_once_and_odd_names_whole() {
 
 #[test]
 fn qa_unfinished_work_counts_branch_commits_after_a_switch_away() {
-    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
     fs::write(at.join("a"), "a").unwrap();
     git(&at, &["add", "a"]).unwrap();
     git(&at, &["commit", "-q", "-m", "a"]).unwrap();
     git(&at, &["checkout", "-q", "-b", "elsewhere", "main"]).unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1438,7 +1438,7 @@ fn unfinished_work_of_a_worktree_git_pruned_lists_its_files_and_commits() {
     fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt")).unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 
@@ -1520,7 +1520,7 @@ fn qa_unfinished_work_of_a_pruned_worktree_with_a_relative_gitdir_counts_commits
     fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt")).unwrap();
 
     let work = GitCli
-        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
         .unwrap()
         .unwrap();
 

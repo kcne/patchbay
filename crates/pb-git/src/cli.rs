@@ -93,6 +93,7 @@ impl Git for GitCli {
 
     fn unfinished_work(
         &self,
+        repo: &Path,
         at: &Path,
         branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError> {
@@ -101,7 +102,7 @@ impl Git for GitCli {
             return Ok(None);
         }
         if !git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success) {
-            return unfinished_work_git_forgot(at, branch);
+            return unfinished_work_git_forgot(repo, at, branch);
         }
         let status = git_ok(
             at,
@@ -129,7 +130,7 @@ impl Git for GitCli {
         workdirs: &Path,
     ) -> Result<Removed, GitError> {
         // Every step is harmless to repeat, so a call cut short is made again (D11).
-        let repo_left = is_repo(repo);
+        let repo_left = is_its_repo(repo, at);
         let registered = repo_left && worktree_entry(repo, at).is_some();
         if registered {
             // `-f -f` also removes a locked worktree and one with changes.
@@ -214,8 +215,9 @@ fn changed_paths(status: &str) -> Vec<PathBuf> {
 
 /// What removing `at` would lose when git no longer reads it as a worktree (its admin dir
 /// was pruned): every file in it, since git can't tell the committed ones, and the
-/// branch's own commits in the repo its `.git` file still names.
+/// branch's own commits in `repo`, where `remove_worktree` deletes the branch.
 fn unfinished_work_git_forgot(
+    repo: &Path,
     at: &Path,
     branch: &Branch,
 ) -> Result<Option<UnfinishedWork>, GitError> {
@@ -224,9 +226,10 @@ fn unfinished_work_git_forgot(
         path: at.to_path_buf(),
         source,
     })?;
-    let (commits, tip) = match named_common_dir(at) {
-        Some(common_dir) => commits_no_other_ref_has(&common_dir, branch, false)?,
-        None => (0, None),
+    let (commits, tip) = if is_its_repo(repo, at) {
+        commits_no_other_ref_has(repo, branch, false)?
+    } else {
+        (0, None)
     };
     if changed.is_empty() && commits == 0 {
         return Ok(None);
@@ -259,17 +262,26 @@ fn files_under(dir: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> io::Res
     Ok(())
 }
 
-/// The common dir a worktree's `.git` file names (`gitdir: <common>/worktrees/<name>`),
-/// if that repo is still there.
+/// Whether `repo` is still the git repo of the worktree `at`: a repo, and the one `at`'s
+/// `.git` file names when it has one. A repo that lost its `.git` inside another repo
+/// would otherwise make git act on the outer one.
+fn is_its_repo(repo: &Path, at: &Path) -> bool {
+    if !is_repo(repo) {
+        return false;
+    }
+    match named_common_dir(at) {
+        Some(named) => common_dir(repo).is_ok_and(|ours| same_path(&named, &ours)),
+        None => true,
+    }
+}
+
+/// The common dir a worktree's `.git` file names (`gitdir: <common>/worktrees/<name>`).
 fn named_common_dir(at: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(at.join(".git")).ok()?;
     // A relative path (`worktree.useRelativePaths`) is relative to the worktree; `join`
     // keeps an absolute one as is.
     let admin = at.join(text.strip_prefix("gitdir:")?.trim());
-    let common_dir = admin.parent()?.parent()?.to_path_buf();
-    git(&common_dir, &["rev-parse", "--git-dir"])
-        .is_ok_and(|run| run.success)
-        .then_some(common_dir)
+    Some(admin.parent()?.parent()?.to_path_buf())
 }
 
 /// The commits of `branch`, and of HEAD when `with_head`, that no other branch, tag or

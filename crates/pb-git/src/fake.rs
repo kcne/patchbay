@@ -69,6 +69,7 @@ impl Git for FakeGit {
 
     fn unfinished_work(
         &self,
+        _repo: &Path,
         _at: &Path,
         _branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError> {
