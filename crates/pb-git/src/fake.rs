@@ -174,7 +174,11 @@ impl RestorePoints for FakeRestorePoints {
             point: point.clone(),
             save_as: save_as.clone(),
         });
-        let saved = state.record(save_as);
+        // Like `RestoreRepo`, a name that exists keeps its first commit.
+        let saved = match state.refs.get(save_as).cloned() {
+            Some(first) => first,
+            None => state.record(save_as),
+        };
         let tree =
             state
                 .trees
