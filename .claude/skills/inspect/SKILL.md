@@ -69,7 +69,7 @@ Write `.work/inspect.md` (overwrite): a first line `Reviewed: <HEAD sha>`, the c
 
 ```markdown
 ## Findings
-Per finding, most severe first: **blocking**, **fix-now** (small, no design question) or **follow-up** (real but out of this issue's scope: name the issue or epic it belongs to); file:line; the problem in one sentence; the fix in one sentence.
+Per finding, most severe first: **blocking**, **fix-now** (small, no design question) or **follow-up** (needs a design decision, a change to stored events or file formats, or another issue's behaviour: name the issue or epic it belongs to and which of those it is). A small defect this issue's code causes — a panic, a patch it opens but can't carry, state written for a bad argument — is fix-now, even when a later issue would also touch it; file:line; the problem in one sentence; the fix in one sentence.
 ## Verdict
 approve, or changes needed
 ```
