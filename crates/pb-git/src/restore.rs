@@ -570,6 +570,25 @@ impl RestoreRepo {
         run(&mut head, &[]).is_ok_and(|output| !output.status.success())
     }
 
+    /// Fails when a file a restore removed, from `removed` (NUL-separated paths from
+    /// the repo's top), is still there: git only warns when it can't unlink one. A
+    /// directory there now is a file the target turned into a folder.
+    fn check_removed(&self, removed: &[u8]) -> Result<(), GitError> {
+        let prefix = self.prefix().as_bytes();
+        let paths: Vec<PathBuf> = nul_separated(removed)
+            .filter_map(|path| path.strip_prefix(prefix))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            .filter(|path| {
+                fs::symlink_metadata(self.workdir.join(path)).is_ok_and(|meta| !meta.is_dir())
+            })
+            .collect();
+        if paths.is_empty() {
+            Ok(())
+        } else {
+            Err(GitError::RestoreLeftFiles { paths })
+        }
+    }
+
     /// Whether `path` is a regular file over the size limit.
     fn is_large(&self, path: &[u8]) -> bool {
         fs::symlink_metadata(self.workdir.join(OsStr::from_bytes(path)))
@@ -590,10 +609,20 @@ impl RestorePoints for RestoreRepo {
         let (saved, left_out) = self.record(save_as)?;
         let tree = self.complete_tree(point)?;
         let target = self.target(&tree, &left_out)?;
+        let removed = self.repo_git(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--diff-filter=D",
+            &format!("{}^{{tree}}", saved.as_str()),
+            &target,
+        ])?;
         // The private index now matches `saved`, so git removes exactly the files
         // `saved` has and the target lacks: left-out files are never in it and stay,
         // and so do files outside a subfolder workdir.
         self.workdir_git(&["read-tree", "-u", "--reset", &target], &[])?;
+        self.check_removed(&removed)?;
         Ok(saved)
     }
 
