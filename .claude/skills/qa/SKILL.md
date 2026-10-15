@@ -21,7 +21,8 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
 ## What blocks
 
 - **Blocking**: a bug a person hits in normal use of the issue's behaviour, or a broken acceptance criterion. It gets a failing test (step 4).
-- **Known gap**: hook or tool failures, races that need unusual timing, hostile filesystem states (a parent folder that is a file, permissions changed mid-run). No test; one line each under **Known gaps**. `resolve` lists them in the PR and does not fix them.
+- **Failing, not a gap**: anything you can write a test for — a panic, a patch left open or stranded, an untested error path, a bad argument that writes state — is a failing test, even when the bug looks minor or a later issue touches the same area.
+- **Known gap**: only what no test can reach: hook or tool failures, races that need unusual timing, hostile filesystem states (a parent folder that is a file, permissions changed mid-run). One line each under **Known gaps**, with why it can't be tested. `resolve` fixes the small ones anyway and lists the rest in the PR.
 
 ## Steps
 
