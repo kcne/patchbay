@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, Branch, CommitSha, Decider, HandoffRef, HandoffSha, Outcome, Patch,
     PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step,
-    TerminalId, ValidWorkflow, WantKind, Why, handoff_path,
+    TerminalId, ValidWorkflow, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{Git, GitError, RestorePointName, RestorePoints, RunBoundary};
 use sha2::{Digest, Sha256};
@@ -71,7 +71,9 @@ pub(crate) enum ShellEnd {
     NotStarted(String),
 }
 
-/// Where the patch's worktree goes: chosen before the patch opens.
+/// Where the patch's worktree goes: chosen before the patch opens and kept in
+/// `PatchOpened` (D24), so a resumed patch makes the same one.
+#[derive(Debug, Clone)]
 pub(crate) struct WorkdirPlan {
     pub(crate) repo: PathBuf,
     pub(crate) path: PathBuf,
@@ -82,7 +84,6 @@ pub(crate) struct World<'a> {
     pub(crate) clock: &'a dyn Clock,
     pub(crate) ids: &'a mut dyn Ids,
     pub(crate) git: &'a dyn Git,
-    pub(crate) workdir: WorkdirPlan,
     pub(crate) restore_points: &'a dyn OpenRestorePoints,
     pub(crate) shells: &'a mut dyn ShellRuns,
     pub(crate) events: &'a mut dyn EventSink,
@@ -105,6 +106,7 @@ pub(crate) struct CarriedPatch {
     patch: Option<PatchId>,
     branch: Option<Branch>,
     workflow: Option<ValidWorkflow>,
+    plan: Option<WorkdirPlan>,
     workdir: Option<PathBuf>,
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
@@ -203,7 +205,7 @@ impl CarriedPatch {
     /// Creates the worktree, or records why it couldn't be.
     fn make_workdir(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
         let branch = self.branch.clone().context("the patch has no branch")?;
-        let plan = &world.workdir;
+        let plan = self.plan.clone().context("the patch has no workdir plan")?;
         let made = world.git.create_worktree(&plan.repo, &branch, &plan.path);
         let now = world.clock.now();
         let cmd = match made {
@@ -340,9 +342,20 @@ impl CarriedPatch {
     fn apply(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
         match event {
-            PatchEvent::PatchOpened { patch, branch, .. } => {
+            PatchEvent::PatchOpened {
+                patch,
+                branch,
+                workdir,
+                ..
+            } => {
                 self.patch = Some(*patch);
                 self.branch = Some(branch.clone());
+                if let WorkdirSpec::Worktree { repo, path } = workdir {
+                    self.plan = Some(WorkdirPlan {
+                        repo: repo.clone(),
+                        path: path.clone(),
+                    });
+                }
             }
             PatchEvent::SweepStarted { workflow, .. } => {
                 self.workflow = Some(workflow.as_ref().clone());

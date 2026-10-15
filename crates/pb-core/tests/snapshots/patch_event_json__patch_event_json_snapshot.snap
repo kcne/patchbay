@@ -12,7 +12,9 @@ expression: log
     "type": "PatchOpened",
     "v": 1,
     "workdir": {
-      "kind": "worktree"
+      "kind": "worktree",
+      "path": "/worktrees/rate-limit",
+      "repo": "/repo"
     }
   },
   {

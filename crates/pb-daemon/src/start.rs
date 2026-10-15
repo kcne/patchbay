@@ -16,7 +16,7 @@ use pb_core::{
 use pb_git::{Git, GitCli, GitError, default_worktree_path};
 
 use crate::answer::{Answers, LineAction, read_answer};
-use crate::carry::{AskView, CarriedPatch, Clock, Ids, WorkdirPlan, World};
+use crate::carry::{AskView, CarriedPatch, Clock, Ids, World};
 use crate::foreground::{
     RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines, ask_text, say,
 };
@@ -182,10 +182,6 @@ fn open_and_carry(
         clock: &clock,
         ids: &mut ids,
         git: &git,
-        workdir: WorkdirPlan {
-            repo: repo.to_path_buf(),
-            path: default_worktree_path(data, repo, name),
-        },
         restore_points: &restore_points,
         shells: &mut ForegroundShell,
         events: &mut TerminalLines,
