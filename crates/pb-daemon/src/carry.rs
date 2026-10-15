@@ -286,19 +286,25 @@ impl CarriedPatch {
         };
         keep_handoffs(workdir, &world.data.join("patches").join(patch.to_string()))?;
         let workdirs = world.data.join("worktrees");
-        match world
+        let (left, branch_in_use) = match world
             .git
             .remove_worktree(&plan.repo, workdir, branch, &workdirs)?
         {
-            Removed::BranchInUse { at } => world.events.warning(&format!(
+            Removed::BranchInUse { at } => (None, Some(at)),
+            Removed::FolderLeft { at, branch_in_use } => (Some(at), branch_in_use),
+            _ => (None, None),
+        };
+        if let Some(at) = left {
+            world
+                .events
+                .warning(&format!("git no longer knows {}; it stays", at.display()));
+        }
+        if let Some(at) = branch_in_use {
+            world.events.warning(&format!(
                 "branch {} is checked out in {}; it stays",
                 branch.as_str(),
                 at.display()
-            )),
-            Removed::FolderLeft { at, .. } => world
-                .events
-                .warning(&format!("git no longer knows {}; it stays", at.display())),
-            _ => {}
+            ));
         }
         match common_dir(&plan.repo) {
             Ok(git_dir) => remove_restore_points(&git_dir, &patch)?,

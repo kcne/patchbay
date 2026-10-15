@@ -151,33 +151,45 @@ impl Git for GitCli {
                 });
             }
         }
+        let mut left = None;
         if fs::symlink_metadata(at).is_ok() {
-            if !is_under(at, workdirs) {
-                return Ok(Removed::FolderLeft {
-                    at: at.to_path_buf(),
-                    branch_in_use: None,
-                });
+            if is_under(at, workdirs) {
+                // git forgot the folder, or could not finish removing it.
+                fs::remove_dir_all(at).map_err(|source| GitError::RemoveFolder {
+                    path: at.to_path_buf(),
+                    source,
+                })?;
+            } else {
+                // Not Patchbay's to delete; its branch still is, as git no longer ties them.
+                left = Some(at.to_path_buf());
             }
-            // git forgot the folder, or could not finish removing it.
-            fs::remove_dir_all(at).map_err(|source| GitError::RemoveFolder {
-                path: at.to_path_buf(),
-                source,
-            })?;
         }
-        if !repo_left {
-            // A repo deleted, or no longer a git repo, has no branch left to delete.
-            return Ok(Removed::All);
-        }
-        git_ok(repo, &["worktree", "prune"])?;
-        if !branch_exists(repo, branch)? {
-            return Ok(Removed::All);
-        }
-        if let Some(other) = checked_out_elsewhere(repo, branch) {
-            return Ok(Removed::BranchInUse { at: other });
-        }
-        git_ok(repo, &["branch", "-D", "--", branch.as_str()])?;
-        Ok(Removed::All)
+        // A repo deleted, or no longer a git repo, has no branch left to delete.
+        let branch_in_use = if repo_left {
+            delete_branch(repo, branch)?
+        } else {
+            None
+        };
+        Ok(match (left, branch_in_use) {
+            (Some(at), branch_in_use) => Removed::FolderLeft { at, branch_in_use },
+            (None, Some(at)) => Removed::BranchInUse { at },
+            (None, None) => Removed::All,
+        })
     }
+}
+
+/// Deletes `branch` from `repo` unless another worktree has it checked out: then it is
+/// kept, and that worktree returned.
+fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
+    git_ok(repo, &["worktree", "prune"])?;
+    if !branch_exists(repo, branch)? {
+        return Ok(None);
+    }
+    if let Some(other) = checked_out_elsewhere(repo, branch) {
+        return Ok(Some(other));
+    }
+    git_ok(repo, &["branch", "-D", "--", branch.as_str()])?;
+    Ok(None)
 }
 
 /// Whether `path` is inside `dir`, and not `dir` itself.
