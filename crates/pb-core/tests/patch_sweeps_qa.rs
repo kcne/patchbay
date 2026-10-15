@@ -301,7 +301,7 @@ fn qa_reopen_then_follow_up_starts_the_next_sweep_and_counts_the_first() {
     let mut commands = vec![open(), workdir_ready()];
     commands.extend(sweep_to_ask(1, 10, 1));
     commands.extend([
-        answer(1, Some("bye"), close(Cleanup::Delete), By::Person),
+        answer(1, Some("bye"), close(Cleanup::Keep), By::Person),
         reopen(2, By::Person),
     ]);
     let (state, log) = drive(&commands);
