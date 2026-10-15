@@ -49,6 +49,11 @@ fn report(outcome: &str) -> ExitCode {
         Err(ReportError::MalformedRun(error)) => {
             return fail(USAGE, &format!("PATCHBAY_RUN: {error}"));
         }
+        // An agent that typed a non-name still needs the list to pick from.
+        Err(error @ ReportError::MalformedOutcome(_)) => {
+            let hint = report_file::what_to_report(&allowed);
+            return fail(USAGE, &format!("{error}; {hint}"));
+        }
         Err(error) => return fail(USAGE, &error.to_string()),
     };
     if let Err(error) = report_file::write(&handoff, &report) {

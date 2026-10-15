@@ -93,8 +93,8 @@ pub enum ReportError {
     MalformedOutcome(ParseError),
     /// The outcome is not one the run may report; lists them.
     #[error(
-        "\"{outcome}\" is not an outcome of this step; report one of: {}",
-        list(allowed)
+        "\"{outcome}\" is not an outcome of this step; {}",
+        what_to_report(allowed)
     )]
     NotForRun {
         /// What was reported.
@@ -133,16 +133,16 @@ pub fn parse_outcomes(list: &str) -> Result<Vec<Outcome>, ParseError> {
 }
 
 /// What a run may report, for an agent that reported something else.
-pub fn what_to_report(_allowed: &[Outcome]) -> String {
-    String::new()
-}
-
-fn list(allowed: &[Outcome]) -> String {
-    allowed
+pub fn what_to_report(allowed: &[Outcome]) -> String {
+    if allowed.is_empty() {
+        return "this run may report no outcome".to_string();
+    }
+    let list = allowed
         .iter()
         .map(Outcome::to_string)
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    format!("report one of: {list}")
 }
 
 /// `<handoff>.outcome.json`, next to the run's handoff.
