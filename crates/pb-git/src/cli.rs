@@ -172,11 +172,15 @@ fn made_before(
     branch: &Branch,
     at: &Path,
 ) -> Result<Option<Worktree>, GitError> {
-    let ours = checked_out_on(at, branch)
+    let ours = fs::symlink_metadata(at).is_ok()
         && git(at, &["rev-parse", "--show-toplevel"])
             .is_ok_and(|run| run.success && same_path(Path::new(&run.stdout), at))
         && common_dir(at).is_ok_and(|theirs| same_path(&theirs, repo_common_dir));
     if !ours {
+        return Ok(None);
+    }
+    finish_if_half_made(at, branch)?;
+    if !checked_out_on(at, branch) {
         return Ok(None);
     }
     let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
@@ -185,6 +189,21 @@ fn made_before(
         branch: branch.clone(),
         base: CommitSha::new(base),
     }))
+}
+
+/// Finishes a worktree whose `git worktree add` was killed mid-way. git keeps it locked
+/// until the checkout is done, so a lock on a worktree nobody has recorded yet means
+/// nothing ran in it: pointing HEAD at `branch` and checking it out loses no work.
+fn finish_if_half_made(at: &Path, branch: &Branch) -> Result<(), GitError> {
+    let git_dir = PathBuf::from(git_ok(at, &["rev-parse", "--absolute-git-dir"])?);
+    if fs::symlink_metadata(git_dir.join("locked")).is_err() {
+        return Ok(());
+    }
+    let head = format!("refs/heads/{}", branch.as_str());
+    git_ok(at, &["symbolic-ref", "HEAD", &head])?;
+    git_ok(at, &["reset", "-q", "--hard", "--no-recurse-submodules"])?;
+    git_ok(at, &["worktree", "unlock", "."])?;
+    Ok(())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
