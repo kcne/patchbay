@@ -21,7 +21,10 @@ fn parsed(run: &str, outcome: &str) -> Report {
 }
 
 fn big() -> Vec<Outcome> {
-    vec![Outcome::from_str("big").unwrap()]
+    match Outcome::from_str("big") {
+        Ok(big) => vec![big],
+        Err(error) => panic!("big is not an outcome: {error}"),
+    }
 }
 
 fn names_in(folder: &Path) -> Vec<String> {
