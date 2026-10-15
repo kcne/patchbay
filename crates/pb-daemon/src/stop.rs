@@ -41,19 +41,41 @@ pub(crate) fn listen() -> io::Result<()> {
     let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
     thread::spawn(move || {
         for _ in signals.forever() {
-            if STOPPING.swap(true, Ordering::SeqCst) {
-                kill_step(Signal::SIGKILL);
-                continue;
-            }
-            match STEP_GROUP.load(Ordering::SeqCst) {
-                NO_STEP => exit_stopped(),
-                // `spawned` sees the flag and stops the step it spawned.
-                SPAWNING => {}
-                _ => stop_step(),
+            match on_signal() {
+                OnSignal::Exit => exit_stopped(),
+                OnSignal::StopStep => stop_step(),
+                OnSignal::KillStep => kill_step(Signal::SIGKILL),
+                // `spawned` or `not_spawned` sees the flag.
+                OnSignal::Wait => {}
             }
         }
     });
     Ok(())
+}
+
+/// What a signal calls for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OnSignal {
+    /// No step runs: exit now.
+    Exit,
+    /// Ask the running step to stop.
+    StopStep,
+    /// A second signal: kill the step now.
+    KillStep,
+    /// A step is being spawned; the spawning side acts on the flag.
+    Wait,
+}
+
+/// Marks the daemon as stopping and says what to do about it.
+pub(crate) fn on_signal() -> OnSignal {
+    if STOPPING.swap(true, Ordering::SeqCst) {
+        return OnSignal::KillStep;
+    }
+    match STEP_GROUP.load(Ordering::SeqCst) {
+        NO_STEP => OnSignal::Exit,
+        SPAWNING => OnSignal::Wait,
+        _ => OnSignal::StopStep,
+    }
 }
 
 /// Says which patch the daemon carries, so stopping can say how to resume it.
@@ -76,9 +98,11 @@ pub(crate) fn spawning() {
     STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
 }
 
-/// The spawn failed: no step is running.
-pub(crate) fn not_spawned() {
+/// The spawn failed: no step is running. True if a signal asked the daemon to
+/// stop; from here on a signal finds no step and exits.
+pub(crate) fn not_spawned() -> bool {
     STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
+    stopping()
 }
 
 /// The step runs in process group `group`. If a signal came while it was
@@ -90,9 +114,11 @@ pub(crate) fn spawned(group: i32) {
     }
 }
 
-/// The step has ended.
-pub(crate) fn ended() {
+/// The step has ended. True if a signal asked the daemon to stop; from here
+/// on a signal finds no step and exits, so none is left unanswered.
+pub(crate) fn ended() -> bool {
     STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
+    stopping()
 }
 
 /// The delays before escalating, from the environment (tests make them short).
@@ -146,4 +172,33 @@ fn exit_stopped() -> ! {
     }
     let _ = out.flush();
     process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_while_spawning_is_seen_when_the_spawn_fails() {
+        spawning();
+
+        assert_eq!(on_signal(), OnSignal::Wait);
+        assert!(not_spawned());
+    }
+
+    #[test]
+    fn a_signal_before_the_step_ended_is_seen_by_ended() {
+        STEP_GROUP.store(i32::MAX, Ordering::SeqCst);
+
+        assert_eq!(on_signal(), OnSignal::StopStep);
+        assert!(ended());
+    }
+
+    #[test]
+    fn a_signal_after_the_step_ended_exits() {
+        STEP_GROUP.store(i32::MAX, Ordering::SeqCst);
+        assert!(!ended());
+
+        assert_eq!(on_signal(), OnSignal::Exit);
+    }
 }
