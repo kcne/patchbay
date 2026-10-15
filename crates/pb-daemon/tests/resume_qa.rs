@@ -700,8 +700,9 @@ fn ctrl_c_while_the_worktree_is_made_finishes_it_and_resume_carries_on() {
         thread::sleep(Duration::from_millis(20));
     }
 
+    // `--`: procps' kill (Linux) reads `-<pid>` after `-INT` as an option.
     let status = Command::new("kill")
-        .arg("-INT")
+        .args(["-INT", "--"])
         .arg(format!("-{}", running.pid()))
         .status();
     assert!(or_panic(status, "kill did not run").success());
