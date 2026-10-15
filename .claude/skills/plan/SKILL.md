@@ -24,7 +24,7 @@ Plan issue #$issue with the owner. Write no code and no tests.
 5. Summarize the goal, acceptance tests, design decisions and out of scope. Get the owner's explicit approval.
 6. If the interview changed the spec, ask before updating the issue (`gh issue edit`). If it changed a decision, add a task to edit that row in `ARCHITECTURE.md`.
 7. `just wt-new $issue` creates the worktree (or reuses it) and prints its absolute path.
-8. Write `<worktree>/.work/plan.md` in the format below. Copy the `ARCHITECTURE.md` decision rows and section paragraphs the issue cites into **Reference**, word for word: the later stages read them there instead of the whole file.
+8. Write `<worktree>/.work/plan.md` in the format below, at most about 8,000 characters: every stage reads it on every turn. Copy into **Reference**, word for word, only the sentences from the `ARCHITECTURE.md` rows and paragraphs the issue cites that constrain this issue's code; name the rest by decision or section, so a stage can `grep` them when it needs them.
 9. Unless `/ship` invoked you: tell the owner to run `/ship $issue` to build it.
 
 ## plan.md
@@ -47,7 +47,7 @@ Smallest steps in TDD order, one commit each.
 ## Out of scope
 ## Risks
 ## Reference
-The cited `ARCHITECTURE.md` rows and paragraphs, word for word.
+The sentences of the cited `ARCHITECTURE.md` rows and paragraphs that constrain this issue, word for word; the other citations by name only.
 ```
 
 Use the names in `VOCABULARY.md` (Patch, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness…), never its retired words. Never propose `Manager`, `Handler` or `Util` types.
