@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -770,4 +771,71 @@ fn qa_resume_answering_close_delete_asks_to_confirm() {
     );
     assert!(!types(&fixture.log()).contains(&"PatchClosed".to_owned()));
     assert_eq!(qa_worktrees_left(&fixture).len(), 1);
+}
+
+#[test]
+fn ctrl_c_while_the_worktree_is_removed_finishes_the_removal() {
+    // The terminal's Ctrl-C reaches the daemon's whole process group; a git
+    // that got it too would leave the worktree half removed.
+    let fixture = Fixture::new();
+    let bin = fixture.root.join("bin");
+    or_panic(fs::create_dir(&bin), "bin dir");
+    let real_git = or_panic(
+        Command::new("sh").args(["-c", "command -v git"]).output(),
+        "command -v git",
+    );
+    let real_git = stdout(&real_git).trim().to_owned();
+    let marker = fixture.root.join("remove-began");
+    let wrapper = bin.join("git");
+    or_panic(
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *\" worktree remove \"*) touch {}; sleep 1;; esac\nexec {real_git} \"$@\"\n",
+                marker.display()
+            ),
+        ),
+        "git wrapper",
+    );
+    or_panic(
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)),
+        "chmod git wrapper",
+    );
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, Fixture::workflow("echo ran")), "workflow");
+    let mut command = fixture.command(&["start", file.to_str().unwrap_or_default(), "x"]);
+    let path = std::env::var("PATH").unwrap_or_default();
+    command
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .process_group(0);
+    let mut running = Running::spawn(command);
+    running.write("close delete\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "git worktree remove never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // `--`: procps' kill (Linux) reads `-<pid>` after `-INT` as an option.
+    let status = Command::new("kill")
+        .args(["-INT", "--"])
+        .arg(format!("-{}", running.pid()))
+        .status();
+    assert!(or_panic(status, "kill did not run").success());
+
+    let output = running.finish();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    assert!(qa_worktrees_left(&fixture).is_empty());
+    let branches = or_panic(
+        Command::new("git")
+            .args(["branch", "--list", "pb/*"])
+            .current_dir(&fixture.repo)
+            .output(),
+        "git branch",
+    );
+    assert_eq!(stdout(&branches).trim(), "");
 }
