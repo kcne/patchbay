@@ -1526,3 +1526,20 @@ fn qa_unfinished_work_of_a_pruned_worktree_with_a_relative_gitdir_counts_commits
 
     assert_eq!(work.commits, 1);
 }
+
+#[test]
+fn unfinished_work_of_a_worktree_without_its_git_file_counts_the_branch_commits() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("done.txt"), "1").unwrap();
+    git(&at, &["add", "done.txt"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "done"]).unwrap();
+    fs::remove_file(at.join(".git")).unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 1);
+}
