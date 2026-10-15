@@ -1154,7 +1154,13 @@ fn remove_worktree_folder_git_forgot_outside_workdirs_is_left() {
         .remove_worktree(&repo, &at, &Branch::new("pb/x"), &other_workdirs)
         .unwrap();
 
-    assert_eq!(removed, Removed::FolderLeft { at: at.clone() });
+    assert_eq!(
+        removed,
+        Removed::FolderLeft {
+            at: at.clone(),
+            branch_in_use: None
+        }
+    );
     assert!(at.exists());
     drop(workdirs);
 }
@@ -1447,4 +1453,53 @@ fn unfinished_work_of_a_worktree_git_pruned_lists_its_files_and_commits() {
         work.tip.map(|sha| sha.as_str().to_owned()),
         Some(tip.trim().to_owned())
     );
+}
+
+#[test]
+fn remove_worktree_folder_git_forgot_outside_workdirs_still_deletes_the_branch() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let other_workdirs = repo.parent().unwrap().join("not-ours");
+    fs::remove_file(at.join(".git")).unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &other_workdirs)
+        .unwrap();
+
+    assert_eq!(
+        removed,
+        Removed::FolderLeft {
+            at: at.clone(),
+            branch_in_use: None
+        }
+    );
+    assert!(at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn remove_worktree_folder_left_names_a_branch_checked_out_elsewhere() {
+    let (tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let other_workdirs = repo.parent().unwrap().join("not-ours");
+    fs::remove_file(at.join(".git")).unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+    let elsewhere = tmp.path().canonicalize().unwrap().join("elsewhere");
+    git(
+        &repo,
+        &["worktree", "add", "-q", elsewhere.to_str().unwrap(), "pb/x"],
+    )
+    .unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &other_workdirs)
+        .unwrap();
+
+    assert_eq!(
+        removed,
+        Removed::FolderLeft {
+            at: at.clone(),
+            branch_in_use: Some(elsewhere)
+        }
+    );
+    assert!(branch_exists(&repo, "pb/x").unwrap());
 }

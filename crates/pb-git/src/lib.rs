@@ -92,9 +92,12 @@ pub enum Removed {
         at: PathBuf,
     },
     /// git no longer knew the folder and it lies outside Patchbay's workdirs, so it was left.
+    /// The branch went as with [`Removed::All`], unless checked out in another worktree.
     FolderLeft {
         /// The folder.
         at: PathBuf,
+        /// The other worktree the branch is checked out in, so it was kept.
+        branch_in_use: Option<PathBuf>,
     },
 }
 

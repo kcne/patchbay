@@ -155,6 +155,7 @@ impl Git for GitCli {
             if !is_under(at, workdirs) {
                 return Ok(Removed::FolderLeft {
                     at: at.to_path_buf(),
+                    branch_in_use: None,
                 });
             }
             // git forgot the folder, or could not finish removing it.

@@ -295,7 +295,7 @@ impl CarriedPatch {
                 branch.as_str(),
                 at.display()
             )),
-            Removed::FolderLeft { at } => world
+            Removed::FolderLeft { at, .. } => world
                 .events
                 .warning(&format!("git no longer knows {}; it stays", at.display())),
             _ => {}
