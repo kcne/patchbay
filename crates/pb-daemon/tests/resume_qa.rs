@@ -712,7 +712,7 @@ fn ctrl_c_while_the_worktree_is_made_finishes_it_and_resume_carries_on() {
     assert!(out.contains(&format!("patchbayd resume {patch}")), "{out}");
     let log = fixture.log();
     assert_eq!(of_type(&log, "WorkdirReady").len(), 1, "{:?}", types(&log));
-    let output = fixture.resume(&patch, "continue\n");
+    let output = fixture.resume(&patch, "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     assert!(
