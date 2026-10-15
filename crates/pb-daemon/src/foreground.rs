@@ -79,16 +79,14 @@ fn read_line(
     }
     // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
     let mut line = Vec::new();
-    match input.read_until(b'\n', &mut line) {
-        Ok(0) => {
-            // Ctrl-D echoes nothing: end the prompt's line for what prints next.
-            if let Some(out) = prompt {
-                let _ = out.write_all(b"\n");
-            }
-            Ok(None)
-        }
-        Ok(_) => Ok(Some(String::from_utf8_lossy(&line).into_owned())),
-        Err(error) => Err(error),
+    let read = input.read_until(b'\n', &mut line);
+    // Ctrl-D and a failed read echo nothing: end the prompt's line for what prints next.
+    if let (Ok(0) | Err(_), Some(out)) = (&read, prompt) {
+        let _ = out.write_all(b"\n");
+    }
+    match read? {
+        0 => Ok(None),
+        _ => Ok(Some(String::from_utf8_lossy(&line).into_owned())),
     }
 }
 
