@@ -222,4 +222,15 @@ mod tests {
 
         assert_eq!(read.unwrap_err().to_string(), "broken stdin");
     }
+
+    #[test]
+    fn a_failed_read_after_a_prompt_ends_the_prompt_line() {
+        let mut out = Vec::new();
+
+        let read = read_line(&mut BufReader::new(Broken), Some(&mut out));
+
+        // The error prints next and would follow `> `.
+        assert_eq!(out, b"> \n");
+        assert_eq!(read.unwrap_err().to_string(), "broken stdin");
+    }
 }
