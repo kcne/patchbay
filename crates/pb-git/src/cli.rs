@@ -277,7 +277,12 @@ fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
 /// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
 /// this covers a race with another process creating the branch.
 fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
-    if stderr.contains("a branch named") {
+    // A racer that made the branch first fails us one of two ways, by how close the race was.
+    let locked = format!(
+        "cannot lock ref 'refs/heads/{}': reference already exists",
+        branch.as_str()
+    );
+    if stderr.contains("a branch named") || stderr.contains(&locked) {
         return GitError::BranchExists {
             branch: branch.clone(),
             stderr,
