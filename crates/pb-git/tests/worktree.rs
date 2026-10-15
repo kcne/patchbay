@@ -1543,3 +1543,27 @@ fn unfinished_work_of_a_worktree_without_its_git_file_counts_the_branch_commits(
 
     assert_eq!(work.commits, 1);
 }
+
+#[test]
+fn remove_worktree_of_a_repo_that_lost_git_inside_another_repo_leaves_that_repo_alone() {
+    let (tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    let outer = tmp.path().canonicalize().unwrap();
+    git(&outer, &["init", "-q", "-b", "main"]).unwrap();
+    git(&outer, &["commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+    git(&outer, &["branch", "pb/x"]).unwrap();
+    git(&outer, &["commit", "-q", "--allow-empty", "-m", "outer work"]).unwrap();
+    git(&outer, &["branch", "-f", "pb/x"]).unwrap();
+    git(&outer, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap();
+    GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(work, None);
+    assert!(!at.exists());
+    assert!(branch_exists(&outer, "pb/x").unwrap());
+}
