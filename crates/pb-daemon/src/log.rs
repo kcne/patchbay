@@ -1,7 +1,7 @@
 //! A patch's event log: one JSON event per line in `<data>/patches/<id>/log.jsonl`
 //! (D34), appended before anything acts on an event.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ use thiserror::Error;
 /// A patch's event log, one JSON event per line; appended before anything acts on an event.
 pub(crate) struct PatchLog {
     path: PathBuf,
+    /// Held open for its lock (see `open_locked`); the lock goes with the file.
+    _lock: Option<File>,
 }
 
 /// Why a patch's log couldn't be written or read.
@@ -19,6 +21,12 @@ pub(crate) enum LogError {
     /// The file or its folder couldn't be created, written or read.
     #[error("{}: {source}", .path.display())]
     Io { path: PathBuf, source: io::Error },
+    /// There is no log for the patch.
+    #[error("no patch {patch} in {}", .data.display())]
+    NoSuchPatch { patch: PatchId, data: PathBuf },
+    /// Another process carries the patch.
+    #[error("patch {patch} is already being carried by another patchbayd")]
+    Locked { patch: PatchId },
     /// A line that isn't the torn last one doesn't hold an event.
     #[error("{}: line {line}: {message}", .path.display())]
     Line {
@@ -34,12 +42,45 @@ impl PatchLog {
         let dir = data.join("patches").join(patch.to_string());
         fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
         let path = dir.join("log.jsonl");
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .map_err(|source| io_error(&path, source))?;
-        Ok(Self { path })
+        Self::lock(file, path, patch)
+    }
+
+    /// Opens the patch's existing log and holds it for one carrier: a second
+    /// `open_locked` fails with `Locked` until this log is dropped or its
+    /// process ends, however it ends (D11). Reads and appends go on as usual.
+    pub(crate) fn open_locked(data: &Path, patch: PatchId) -> Result<Self, LogError> {
+        let path = data
+            .join("patches")
+            .join(patch.to_string())
+            .join("log.jsonl");
+        let file = match OpenOptions::new().read(true).open(&path) {
+            Ok(file) => file,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(LogError::NoSuchPatch {
+                    patch,
+                    data: data.to_path_buf(),
+                });
+            }
+            Err(source) => return Err(io_error(&path, source)),
+        };
+        Self::lock(file, path, patch)
+    }
+
+    /// Takes the exclusive lock on the open log file.
+    fn lock(file: File, path: PathBuf, patch: PatchId) -> Result<Self, LogError> {
+        match file.try_lock() {
+            Ok(()) => Ok(Self {
+                path,
+                _lock: Some(file),
+            }),
+            Err(TryLockError::WouldBlock) => Err(LogError::Locked { patch }),
+            Err(TryLockError::Error(source)) => Err(io_error(&path, source)),
+        }
     }
 
     /// The log's file.
@@ -219,6 +260,28 @@ mod tests {
         log.append(&[event(2), event(3)]).unwrap();
 
         assert_eq!(log.read().unwrap(), vec![event(1), event(2), event(3)]);
+    }
+
+    #[test]
+    fn a_log_held_by_one_carrier_refuses_a_second() {
+        let tmp = TempDir::new().unwrap();
+        let patch = PatchId::from_uuid(Uuid::nil());
+        let held = PatchLog::create(tmp.path(), patch).unwrap();
+
+        let second = PatchLog::open_locked(tmp.path(), patch);
+
+        assert!(matches!(second, Err(LogError::Locked { .. })));
+        drop(held);
+        assert!(PatchLog::open_locked(tmp.path(), patch).is_ok());
+    }
+
+    #[test]
+    fn opening_a_missing_log_says_there_is_no_such_patch() {
+        let tmp = TempDir::new().unwrap();
+
+        let opened = PatchLog::open_locked(tmp.path(), PatchId::from_uuid(Uuid::nil()));
+
+        assert!(matches!(opened, Err(LogError::NoSuchPatch { .. })));
     }
 
     #[test]

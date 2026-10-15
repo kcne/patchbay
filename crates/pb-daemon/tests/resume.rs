@@ -203,10 +203,15 @@ impl Running {
         }
     }
 
-    /// Ends stdin and collects the output.
+    /// Ends stdin and collects the output: the lines already read, then the rest.
     fn finish(mut self) -> Output {
         drop(self.stdin.take());
-        or_panic(self.child.wait_with_output(), "patchbayd exit")
+        let mut output = or_panic(self.child.wait_with_output(), "patchbayd exit");
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
+            self.seen.push(line);
+        }
+        output.stdout = self.seen.join("\n").into_bytes();
+        output
     }
 }
 
