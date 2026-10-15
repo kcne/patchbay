@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::stop;
+
 /// Printed around `env -0`, so a shell's banners and prompts don't mix into it.
 const START: &str = "\u{1e}PATCHBAY_ENV_START\u{1e}";
 const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
@@ -44,6 +46,7 @@ pub(crate) fn login_environment(
         .stderr(Stdio::null())
         .spawn()
         .map_err(LoginEnvError::Spawn)?;
+    stop::login_shell_started(child.id());
     let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
     let (sent, printed) = mpsc::channel();
     thread::spawn(move || {
@@ -53,6 +56,8 @@ pub(crate) fn login_environment(
     // The shell is done or overdue; killing it also closes the reader's pipe
     // unless a job it started in the background still holds it.
     let _ = child.kill();
+    // Before the reap: until then its pid can't belong to another process.
+    stop::login_shell_ended();
     let _ = child.wait();
     let bytes = printed.map_err(|_| LoginEnvError::TimedOut(timeout))?;
     parse(&bytes).ok_or(LoginEnvError::NothingPrinted)
