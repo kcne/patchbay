@@ -10,16 +10,14 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{
-    Action, Autonomy, Branch, Brief, By, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
-    ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
+    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
+    ValidWorkflow, WorkdirSpec, Workflow, WorkflowId,
 };
 use pb_git::{Git, GitCli, GitError, default_worktree_path};
 
-use crate::answer::{Answers, LineAction, read_answer};
-use crate::carry::{AskView, CarriedPatch, Clock, Ids, World};
-use crate::foreground::{
-    RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines, ask_text, say,
-};
+use crate::answering::carry_answering;
+use crate::carry::{CarriedPatch, Clock, Ids, World};
+use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
 use crate::log::PatchLog;
 use crate::name;
 use crate::shell::ForegroundShell;
@@ -40,7 +38,7 @@ pub(crate) struct StartArgs {
 }
 
 /// Why `start` ended before the patch closed or stdin ended.
-enum StartError {
+pub(crate) enum StartError {
     /// The workflow or the arguments are wrong; nothing was written. Exit 2.
     Invalid(String),
     /// Anything else. Exit 1.
@@ -49,7 +47,7 @@ enum StartError {
 
 impl StartError {
     /// What went wrong, as `run` prints it.
-    fn message(self) -> String {
+    pub(crate) fn message(self) -> String {
         match self {
             Self::Invalid(message) => message,
             Self::Other(error) => format!("{error:#}"),
@@ -102,7 +100,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
 }
 
 /// Prints the workflow's warnings.
-fn warn(workflow: &ValidWorkflow) {
+pub(crate) fn warn(workflow: &ValidWorkflow) {
     for diagnostic in workflow.diagnostics() {
         if diagnostic.severity == Severity::Warning {
             eprintln!("{}", diagnostic_line(diagnostic));
@@ -112,7 +110,7 @@ fn warn(workflow: &ValidWorkflow) {
 
 /// Only shell steps run yet: a patch that would reach another kind of step
 /// is refused before it opens, not stranded at that step (#128).
-fn shell_steps_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
+pub(crate) fn shell_steps_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
     let others: Vec<String> = workflow
         .workflow()
         .steps
@@ -189,130 +187,7 @@ fn open_and_carry(
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;
     let mut answers = StdinAnswers;
-    loop {
-        let asks = carried.carry(&mut log, &mut world)?;
-        // Only a closed patch waits on nothing (D43).
-        let Some(ask) = asks.into_iter().next() else {
-            say(&format!("patch {patch} is closed."));
-            return Ok(());
-        };
-        say(&ask_text(&ask));
-        if !answer(&mut carried, &mut log, &mut world, &mut answers, &ask, repo)? {
-            say(&format!(
-                "patch {patch} still needs you; its ask stays open."
-            ));
-            return Ok(());
-        }
-    }
-}
-
-/// Reads lines from `answers` until one answers `ask`, saying why each
-/// other line doesn't; false once the answers end.
-fn answer(
-    carried: &mut CarriedPatch,
-    log: &mut PatchLog,
-    world: &mut World<'_>,
-    answers: &mut dyn Answers,
-    ask: &AskView,
-    repo: &Path,
-) -> anyhow::Result<bool> {
-    while let Some(line) = answers
-        .line()
-        .context("couldn't read an answer from stdin")?
-    {
-        let cmd = match answer_command(world, ask, &line, repo) {
-            Ok(cmd) => cmd,
-            Err(reason) => {
-                say(&format!("not an answer: {reason}"));
-                continue;
-            }
-        };
-        match carried.decide(&cmd) {
-            Ok(events) => {
-                if let PatchCommand::Answer {
-                    action: Some(Action::FollowUp { workflow }),
-                    ..
-                } = &cmd
-                {
-                    warn(workflow);
-                }
-                carried.append(log, world, &events)?;
-                return Ok(true);
-            }
-            Err(reason) => say(&format!("can't answer that: {reason}")),
-        }
-    }
-    Ok(false)
-}
-
-/// The command a person's `line` makes of an answer to `ask`.
-fn answer_command(
-    world: &mut World<'_>,
-    ask: &AskView,
-    line: &str,
-    repo: &Path,
-) -> Result<PatchCommand, String> {
-    let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
-    let action = match read.action {
-        Some(LineAction::Action(action)) => Some(action),
-        Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
-            workflow: Box::new(follow_up_workflow(repo, &workflow)?),
-        }),
-        None => None,
-    };
-    Ok(PatchCommand::Answer {
-        ask: ask.ask,
-        choice: None,
-        text: read.text,
-        action,
-        review: read.review,
-        next: world.ids.ask(),
-        by: By::Person,
-        via: Via::Cli,
-        now: world.clock.now(),
-    })
-}
-
-/// The workflow a Follow up names: a path when it has a `/` or ends in
-/// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
-/// `start` checks its own; its warnings wait until the answer is taken.
-fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String> {
-    let path = if named.contains('/') || named.ends_with(".toml") {
-        PathBuf::from(named)
-    } else {
-        let dir = repo.join(".patchbay").join("workflows");
-        let path = dir.join(format!("{named}.toml"));
-        if !path.is_file() {
-            return Err(format!(
-                "no workflow `{named}` in {}; it has: {}",
-                dir.display(),
-                workflow_names(&dir)
-            ));
-        }
-        path
-    };
-    let workflow = load(&path).map_err(StartError::message)?;
-    shell_steps_only(&workflow).map_err(StartError::message)?;
-    Ok(workflow)
-}
-
-/// The workflows in `dir` by name, or `none`.
-fn workflow_names(dir: &Path) -> String {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
-                .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    if names.is_empty() {
-        return "none".to_string();
-    }
-    names.join(", ")
+    carry_answering(&mut carried, &mut log, &mut world, &mut answers)
 }
 
 /// `pb/<name>`.
@@ -321,7 +196,7 @@ fn branch(name: &PatchName) -> Branch {
 }
 
 /// `PATCHBAY_HOME`, else `~/Library/Application Support/Patchbay`.
-fn data_dir() -> anyhow::Result<PathBuf> {
+pub(crate) fn data_dir() -> anyhow::Result<PathBuf> {
     if let Some(home) = env::var_os("PATCHBAY_HOME") {
         return Ok(PathBuf::from(home));
     }
@@ -333,7 +208,7 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 }
 
 /// Reads and validates the workflow file; its id is the file stem.
-fn load(path: &Path) -> Result<ValidWorkflow, StartError> {
+pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, StartError> {
     let text =
         fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
     let stem = path

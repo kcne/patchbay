@@ -123,6 +123,20 @@ impl CarriedPatch {
         Ok(patch)
     }
 
+    /// The patch's id.
+    pub(crate) fn patch(&self) -> anyhow::Result<PatchId> {
+        self.patch.context("the patch has no id")
+    }
+
+    /// The repo the patch's worktree is of.
+    pub(crate) fn repo(&self) -> anyhow::Result<PathBuf> {
+        let plan = self
+            .plan
+            .as_ref()
+            .context("the patch has no workdir plan")?;
+        Ok(plan.repo.clone())
+    }
+
     /// Decides `cmd`, appends its events to the log, then folds and shows them.
     pub(crate) fn record(
         &mut self,
