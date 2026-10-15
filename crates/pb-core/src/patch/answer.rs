@@ -71,7 +71,7 @@ pub enum Resolution {
 pub enum Cleanup {
     /// It stays, and the patch can be reopened.
     Keep,
-    /// It is torn down and removed 7 days after the close.
+    /// It is torn down and removed at the close, and the patch can't be reopened.
     Delete,
 }
 
