@@ -253,6 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn report_folds_only_ascii_capitals() {
+        // The Kelvin sign lowercases to an ASCII `k`; only a typed `K` should.
+        let allowed = outcomes(&["k"]);
+
+        let result = Report::parse("s1/triage#1", "\u{212A}", &allowed);
+
+        assert!(
+            matches!(result, Err(ReportError::MalformedOutcome(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn report_in_a_run_with_no_outcomes_says_so() {
         let error = Report::parse("s1/triage#1", "big", &[]).unwrap_err();
 
