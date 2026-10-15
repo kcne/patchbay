@@ -69,6 +69,16 @@ pub(crate) enum ShellEnd {
     Signal(i32),
     /// It never ran, or its end couldn't be read; the text says why.
     NotStarted(String),
+    /// The daemon was asked to stop and stopped it; how it ended isn't recorded.
+    Stopped,
+}
+
+/// What carrying a patch came to.
+pub(crate) enum Carried {
+    /// The patch waits on these asks; none once it is closed.
+    Waits(Vec<AskView>),
+    /// The daemon was asked to stop during a step, whose end isn't recorded.
+    Stopped,
 }
 
 /// Where the patch's worktree goes: chosen before the patch opens and kept in
@@ -177,12 +187,12 @@ impl CarriedPatch {
     }
 
     /// Makes the patch's wants true, one at a time, until it waits on an
-    /// ask; returns the asks it waits on, none once it wants nothing.
+    /// ask, or the daemon is asked to stop.
     pub(crate) fn carry(
         &mut self,
         log: &mut PatchLog,
         world: &mut World<'_>,
-    ) -> anyhow::Result<Vec<AskView>> {
+    ) -> anyhow::Result<Carried> {
         loop {
             if self.end_live_terminal(log, world)? {
                 continue;
@@ -196,7 +206,9 @@ impl CarriedPatch {
                 .iter()
                 .all(|want| matches!(want, PatchWant::Cleanup { .. }));
             if waits || closed {
-                return Ok(wants.iter().filter_map(|want| self.ask(want)).collect());
+                return Ok(Carried::Waits(
+                    wants.iter().filter_map(|want| self.ask(want)).collect(),
+                ));
             }
             match &wants[0] {
                 PatchWant::Workdir => self.make_workdir(log, world)?,
@@ -204,11 +216,17 @@ impl CarriedPatch {
                 // right after.
                 PatchWant::Restore { key, to } => {
                     self.restore(world, key, to)?;
-                    self.run(log, world, key)?;
+                    if self.run(log, world, key)? == RunEnd::Stopped {
+                        return Ok(Carried::Stopped);
+                    }
                 }
                 PatchWant::Run {
                     key, resume: None, ..
-                } => self.run(log, world, key)?,
+                } => {
+                    if self.run(log, world, key)? == RunEnd::Stopped {
+                        return Ok(Carried::Stopped);
+                    }
+                }
                 want => bail!("patchbayd can't make {want:?} true yet"),
             }
         }
@@ -296,13 +314,14 @@ impl CarriedPatch {
     }
 
     /// Runs run `key`'s step in a new terminal, between its restore points,
-    /// and records how it ended with Patchbay's handoff.
+    /// and records how it ended with Patchbay's handoff; a step stopped with
+    /// the daemon is recorded as nothing past `TerminalStarted`.
     fn run(
         &mut self,
         log: &mut PatchLog,
         world: &mut World<'_>,
         key: &RunKey,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<RunEnd> {
         let step = self.shell_step(key)?;
         let patch = self.patch.context("the patch has no id")?;
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
@@ -331,6 +350,9 @@ impl CarriedPatch {
             command: &step.command,
             workdir: &workdir,
         });
+        if done.end == ShellEnd::Stopped {
+            return Ok(RunEnd::Stopped);
+        }
         let finished = world.clock.now();
         if let ShellEnd::NotStarted(reason) = &done.end {
             world.events.warning(&format!("{key}: {reason}"));
@@ -367,7 +389,8 @@ impl CarriedPatch {
                 ask,
                 now,
             },
-        )
+        )?;
+        Ok(RunEnd::Ended)
     }
 
     /// The shell step run `key` carries out; other kinds don't run here yet.
@@ -436,6 +459,15 @@ impl CarriedPatch {
             _ => {}
         }
     }
+}
+
+/// How a run's step came to an end.
+#[derive(Debug, PartialEq, Eq)]
+enum RunEnd {
+    /// It ended and the end is recorded.
+    Ended,
+    /// The daemon stopped it.
+    Stopped,
 }
 
 /// Records the workdir as a restore point. A missing restore point costs the

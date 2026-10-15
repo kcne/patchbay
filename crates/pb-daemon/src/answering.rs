@@ -8,10 +8,11 @@ use anyhow::Context;
 use pb_core::{Action, By, PatchCommand, ValidWorkflow, Via};
 
 use crate::answer::{Answers, LineAction, read_answer};
-use crate::carry::{AskView, CarriedPatch, World};
+use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
 use crate::start::{StartError, load, shell_steps_only, warn};
+use crate::stop;
 
 /// Carries the patch, printing each ask it waits on and answering it with a
 /// line from `answers`, until it closes or the answers end.
@@ -22,8 +23,15 @@ pub(crate) fn carry_answering(
     answers: &mut dyn Answers,
 ) -> anyhow::Result<()> {
     let patch = carried.patch()?;
+    stop::carrying(patch);
     loop {
-        let asks = carried.carry(log, world)?;
+        let asks = match carried.carry(log, world)? {
+            Carried::Waits(asks) => asks,
+            Carried::Stopped => {
+                say(&stop::resume_text(patch));
+                return Ok(());
+            }
+        };
         // Only a closed patch waits on nothing (D43).
         let Some(ask) = asks.into_iter().next() else {
             say(&format!("patch {patch} is closed."));

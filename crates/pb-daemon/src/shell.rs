@@ -3,12 +3,13 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
+use crate::stop;
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
 const KEPT_LINES: usize = 200;
@@ -25,6 +26,7 @@ enum Stream {
 
 impl ShellRuns for ForegroundShell {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
+        stop::spawning();
         let spawned = Command::new("sh")
             .arg("-c")
             .arg(run.command)
@@ -33,16 +35,21 @@ impl ShellRuns for ForegroundShell {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            // Its own process group: the terminal's Ctrl-C reaches only the
+            // daemon, which stops the step (see `stop`).
+            .process_group(0)
             .spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
+                stop::not_spawned();
                 return ShellDone {
                     end: ShellEnd::NotStarted(format!("couldn't start: {error}")),
                     tail: Vec::new(),
                 };
             }
         };
+        stop::spawned(i32::try_from(child.id()).unwrap_or_default());
         let (lines, received) = mpsc::channel();
         let mut tail = VecDeque::with_capacity(KEPT_LINES);
         // One reader per pipe sends whole lines here, so stdout and stderr
@@ -65,7 +72,12 @@ impl ShellRuns for ForegroundShell {
                 tail.push_back(plain(&line));
             }
         });
-        let end = match child.wait() {
+        let waited = child.wait();
+        // A step the daemon asked to stop ends however it ends; nothing is recorded of it.
+        let stopped = stop::stopping();
+        stop::ended();
+        let end = match waited {
+            _ if stopped => ShellEnd::Stopped,
             Ok(status) => match (status.code(), status.signal()) {
                 (Some(code), _) => ShellEnd::Exit(code),
                 (None, Some(signal)) => ShellEnd::Signal(signal),
