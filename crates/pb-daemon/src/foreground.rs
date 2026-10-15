@@ -73,13 +73,20 @@ fn read_line(
     input: &mut dyn BufRead,
     prompt: Option<&mut dyn Write>,
 ) -> io::Result<Option<String>> {
-    if let Some(out) = prompt {
+    let mut prompt = prompt;
+    if let Some(out) = prompt.as_mut() {
         let _ = out.write_all(b"> ").and_then(|()| out.flush());
     }
     // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
     let mut line = Vec::new();
     match input.read_until(b'\n', &mut line) {
-        Ok(0) => Ok(None),
+        Ok(0) => {
+            // Ctrl-D echoes nothing: end the prompt's line for what prints next.
+            if let Some(out) = prompt {
+                let _ = out.write_all(b"\n");
+            }
+            Ok(None)
+        }
         Ok(_) => Ok(Some(String::from_utf8_lossy(&line).into_owned())),
         Err(error) => Err(error),
     }
