@@ -76,7 +76,10 @@ fn answer(
                 if deletes(&cmd) {
                     match confirmed(carried, world, answers)? {
                         Some(true) => {}
-                        Some(false) => continue,
+                        Some(false) => {
+                            say("not deleted; the ask is still open");
+                            continue;
+                        }
                         None => return Ok(false),
                     }
                 }
