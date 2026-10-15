@@ -29,7 +29,7 @@ impl ShellRuns for ForegroundShell {
             .arg("-c")
             .arg(run.command)
             .current_dir(run.workdir)
-            // Stdin stays the daemon's: answers will come in through it (#186).
+            // Stdin stays the daemon's: answers come in through it.
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
