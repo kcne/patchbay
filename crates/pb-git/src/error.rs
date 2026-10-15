@@ -48,6 +48,14 @@ pub enum GitError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// A worktree's folder could not be removed.
+    #[error("could not remove `{}`: {source}", path.display())]
+    RemoveFolder {
+        /// The folder.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// The repo's `info/exclude` could not be read or written.
     #[error("could not update `{}`: {source}", path.display())]
     Exclude {
