@@ -867,3 +867,50 @@ fn qa5_at_inside_the_repo_rolls_back_without_touching_the_repo() {
     let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
     assert_eq!(list.matches("worktree ").count(), 1, "{list}");
 }
+
+#[test]
+fn creating_again_at_its_own_path_returns_the_worktree() {
+    // A daemon killed after `worktree add` but before recording it retries (D11).
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    let first = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    let again = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(again, first);
+}
+
+#[test]
+fn the_branchs_worktree_at_another_path_is_still_branch_exists() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+    let elsewhere = repo.parent().unwrap().join("wt2");
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &elsewhere)
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::BranchExists { .. }), "{err:?}");
+    assert!(!elsewhere.exists());
+}
+
+#[test]
+fn another_repos_checkout_of_the_branch_is_still_branch_exists() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["branch", "pb/x"]).unwrap();
+    let (_other_tmp, other) = repo_with_one_commit().unwrap();
+    git(&other, &["checkout", "-q", "-b", "pb/x"]).unwrap();
+
+    let err = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &other)
+        .unwrap_err();
+
+    assert!(matches!(&err, GitError::BranchExists { .. }), "{err:?}");
+}

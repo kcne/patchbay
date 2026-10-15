@@ -179,3 +179,19 @@ fn fake_removal_drops_only_that_patchs_points() {
     assert!(points.point(&b_start).is_some());
     assert_eq!(points.calls(), calls);
 }
+
+#[test]
+fn fake_create_again_at_its_own_path_returns_it() {
+    let git = FakeGit::new();
+    let repo = Path::new("/code/api");
+    let first = git
+        .create_worktree(repo, &Branch::new("pb/a"), Path::new("/wt/a"))
+        .unwrap();
+
+    let again = git
+        .create_worktree(repo, &Branch::new("pb/a"), Path::new("/wt/a"))
+        .unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(git.created(), vec![first]);
+}
