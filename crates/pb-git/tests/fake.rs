@@ -141,6 +141,22 @@ fn fake_restore_saves_the_replaced_state_and_goes_back() {
 }
 
 #[test]
+fn fake_restore_keeps_the_first_replaced_point() {
+    let points = FakeRestorePoints::new();
+    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let replaced = name(1, "s1/impl#2", RunBoundary::Replaced);
+    let a = points.take(&start).unwrap();
+    points.change_workdir();
+    let first = points.restore(&a, &replaced).unwrap();
+    points.change_workdir();
+
+    let again = points.restore(&a, &replaced).unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(points.point(&replaced), Some(first));
+}
+
+#[test]
 fn fake_restore_to_an_unknown_point_fails_and_changes_nothing() {
     let points = FakeRestorePoints::new();
     let start = name(1, "s1/impl#1", RunBoundary::Start);

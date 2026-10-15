@@ -2043,7 +2043,7 @@ fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
 }
 
 #[test]
-fn rerun_from_start_that_cant_restore_stops_before_the_run() {
+fn a_failed_restore_opens_an_ask() {
     let fixture = Fixture::new();
     // The first run leaves a file in a folder it makes read-only, so the
     // restore can't remove it.
@@ -2057,19 +2057,31 @@ fn rerun_from_start_that_cant_restore_stops_before_the_run() {
         fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
         "make out writable again",
     );
+    // Nobody answers the new ask: the input ended.
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{err}");
-    assert!(err.contains("out/made"), "names what was left: {err}");
+    assert!(err.contains("couldn't read an answer"), "{err}");
+    let failed = of_type(&log, "EffectFailed");
+    assert_eq!(failed.len(), 1, "{log:?}");
+    assert_eq!(failed[0]["want"], "restore", "{log:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("out/made"), "names what was left: {error}");
     assert!(
-        err.contains("/s1/test#2/replaced"),
-        "says where the workdir's state is: {err}"
+        error.contains("/s1/test#2/replaced"),
+        "says where the workdir's state is: {error}"
     );
+    assert_eq!(of_type(&log, "AskOpened").len(), 2, "{log:?}");
     assert_eq!(
         of_type(&log, "TerminalStarted").len(),
         1,
         "the rerun never started on the wrong tree: {log:?}"
     );
-    // Open, its rerun pending: the restore is still wanted, for `resume` (#189).
-    let events = fixture.events();
-    assert_eq!(fold(&events).status(), Some(PatchStatus::Running));
+    // Open, waiting on the ask; the restore and run are held back.
+    let state = fold(&fixture.events());
+    assert_eq!(state.status(), Some(PatchStatus::Running));
+    let asks = Patch::wants(&state)
+        .into_iter()
+        .filter(|want| matches!(want, PatchWant::Ask { .. }))
+        .count();
+    assert_eq!(Patch::wants(&state).len(), asks, "only the ask is wanted");
 }

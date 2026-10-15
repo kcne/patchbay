@@ -371,6 +371,26 @@ fn restore_saves_the_current_state_first() {
 }
 
 #[test]
+fn restore_keeps_the_first_replaced_point() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "edited after the run\n").unwrap();
+    let first = points.restore(&start_point, &replaced()).unwrap();
+    // A retry under the same name finds the workdir as the first one left it.
+    fs::write(wt.join("README.md"), "half restored\n").unwrap();
+
+    let again = points.restore(&start_point, &replaced()).unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(
+        ref_target(points.git_dir(), &replaced()).as_deref(),
+        Some(first.as_str())
+    );
+}
+
+#[test]
 fn diff_between_start_and_end_shows_the_runs_changes() {
     let (_tmp, root) = temp().unwrap();
     let (_repo, wt) = repo_and_worktree(&root).unwrap();

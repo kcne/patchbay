@@ -483,6 +483,7 @@ enum StoredWantKind {
     Workdir,
     Run,
     Ask,
+    Restore,
 }
 
 impl From<WantKind> for StoredWantKind {
@@ -491,6 +492,7 @@ impl From<WantKind> for StoredWantKind {
             WantKind::Workdir => Self::Workdir,
             WantKind::Run => Self::Run,
             WantKind::Ask => Self::Ask,
+            WantKind::Restore => todo!(),
         }
     }
 }
@@ -501,6 +503,7 @@ impl From<StoredWantKind> for WantKind {
             StoredWantKind::Workdir => Self::Workdir,
             StoredWantKind::Run => Self::Run,
             StoredWantKind::Ask => Self::Ask,
+            StoredWantKind::Restore => Self::Restore,
         }
     }
 }
@@ -1453,6 +1456,20 @@ mod tests {
                 run: None,
                 why: Some(Why::Failed(WantKind::Workdir)),
                 text: "the workdir couldn't be made: branch already checked out".to_string(),
+                choices: Vec::new(),
+                at,
+            },
+            PatchEvent::EffectFailed {
+                want: WantKind::Restore,
+                error: "checkout failed".to_string(),
+                at,
+            },
+            PatchEvent::AskOpened {
+                ask: AskId::from_uuid(uuid::Uuid::from_u128(3)),
+                kind: AskKind::Next,
+                run: Some("s1/impl#2".parse().unwrap()),
+                why: Some(Why::Failed(WantKind::Restore)),
+                text: "s1/impl#2 didn't start".to_string(),
                 choices: Vec::new(),
                 at,
             },
