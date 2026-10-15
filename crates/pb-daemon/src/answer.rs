@@ -3,7 +3,7 @@
 //! dropped -- flaky` on a `next` ask; `approve` or `changes <comments>` on a
 //! `review` ask. Pure: a Follow up's workflow is still only its name here.
 
-use pb_core::{Action, AskKind, ReviewAnswer};
+use pb_core::{Action, AskKind, Cleanup, Resolution, ReviewAnswer, StepId};
 use thiserror::Error;
 
 /// What a line said: an action, a review answer and text.
@@ -40,14 +40,149 @@ pub(crate) enum LineError {
 
 /// Reads `line` as an answer to an ask of `kind`.
 pub(crate) fn read_answer(kind: AskKind, line: &str) -> Result<AnswerLine, LineError> {
-    let _ = (kind, line);
-    todo!()
+    let line = line.trim();
+    if line.is_empty() {
+        return Err(LineError::Empty);
+    }
+    match kind {
+        AskKind::Next => next_answer(line),
+        AskKind::Review => Ok(review_answer(line)),
+        // A harness's own asks (#128) take the line as their text.
+        _ => Ok(AnswerLine {
+            action: None,
+            review: None,
+            text: Some(line.to_owned()),
+        }),
+    }
+}
+
+/// A `next` ask's line: an action word first, else the whole line continues.
+fn next_answer(line: &str) -> Result<AnswerLine, LineError> {
+    let (word, rest) = first_word(line);
+    let (action, text) = match word {
+        "continue" => (LineAction::Action(Action::Continue), rest),
+        "rerun" => {
+            let (from, note) = first_word(rest);
+            match from {
+                "from-start" => (LineAction::Action(Action::Rerun { from_start: true }), note),
+                _ => (
+                    LineAction::Action(Action::Rerun { from_start: false }),
+                    rest,
+                ),
+            }
+        }
+        "goto" => {
+            let (step, note) = first_word(rest);
+            if step.is_empty() {
+                return Err(LineError::MissingStep);
+            }
+            let step = StepId::new(step).map_err(|error| LineError::BadStep {
+                step: step.to_owned(),
+                reason: error.to_string(),
+            })?;
+            (LineAction::Action(Action::GoToStep { step }), note)
+        }
+        "followup" => {
+            let (workflow, input) = first_word(rest);
+            if workflow.is_empty() {
+                return Err(LineError::MissingWorkflow);
+            }
+            let workflow = workflow.to_owned();
+            (LineAction::FollowUp { workflow }, input)
+        }
+        "close" => {
+            let (words, reason) = rest.split_once("--").unwrap_or((rest, ""));
+            (LineAction::Action(close(words)?), reason.trim())
+        }
+        _ => (LineAction::Action(Action::Continue), line),
+    };
+    Ok(AnswerLine {
+        action: Some(action),
+        review: None,
+        text: some_text(text),
+    })
+}
+
+/// Close's words: done or dropped, keep or delete, in any order; done and
+/// keep when left out. Strict, so a typo never closes the wrong way.
+fn close(words: &str) -> Result<Action, LineError> {
+    let mut resolution: Option<(&str, Resolution)> = None;
+    let mut cleanup: Option<(&str, Cleanup)> = None;
+    for word in words.split_whitespace() {
+        match word {
+            "done" | "dropped" => {
+                let chosen = if word == "done" {
+                    Resolution::Done
+                } else {
+                    Resolution::Dropped
+                };
+                if let Some((first, _)) = resolution {
+                    return Err(clash(first, word));
+                }
+                resolution = Some((word, chosen));
+            }
+            "keep" | "delete" => {
+                let chosen = if word == "keep" {
+                    Cleanup::Keep
+                } else {
+                    Cleanup::Delete
+                };
+                if let Some((first, _)) = cleanup {
+                    return Err(clash(first, word));
+                }
+                cleanup = Some((word, chosen));
+            }
+            _ => return Err(LineError::CloseWord(word.to_owned())),
+        }
+    }
+    Ok(Action::Close {
+        resolution: resolution.map_or(Resolution::Done, |(_, chosen)| chosen),
+        cleanup: cleanup.map_or(Cleanup::Keep, |(_, chosen)| chosen),
+    })
+}
+
+fn clash(first: &str, second: &str) -> LineError {
+    LineError::CloseClash {
+        first: first.to_owned(),
+        second: second.to_owned(),
+    }
+}
+
+/// A `review` ask's line: `approve`, `changes [fresh] <comments>`, else the
+/// whole line is the comments.
+fn review_answer(line: &str) -> AnswerLine {
+    let (word, rest) = first_word(line);
+    let (review, text) = match word {
+        "approve" => (ReviewAnswer::Approve, rest),
+        "changes" => match first_word(rest) {
+            ("fresh", comments) => (ReviewAnswer::Changes { fresh: true }, comments),
+            _ => (ReviewAnswer::Changes { fresh: false }, rest),
+        },
+        _ => (ReviewAnswer::Changes { fresh: false }, line),
+    };
+    AnswerLine {
+        action: None,
+        review: Some(review),
+        text: some_text(text),
+    }
+}
+
+/// The first word and the rest, both trimmed; empty when there is none.
+fn first_word(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    match text.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (text, ""),
+    }
+}
+
+fn some_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use pb_core::{Cleanup, Resolution, StepId};
-
     use super::*;
 
     fn next(line: &str) -> AnswerLine {
