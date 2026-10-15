@@ -43,7 +43,8 @@ pub trait Git {
         at: &Path,
     ) -> Result<Worktree, GitError>;
 
-    /// Whether `repo` has a local branch named `branch`.
+    /// Whether `repo` has a local branch named `branch`; `NotARepo` when
+    /// `repo` isn't in a git repository.
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;
 }
 

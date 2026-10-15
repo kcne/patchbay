@@ -213,6 +213,8 @@ fn append_once(path: &Path) -> io::Result<()> {
 }
 
 fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+    // `show-ref` fails the same way outside a repo, which isn't "no such branch".
+    common_dir(repo)?;
     let reference = format!("refs/heads/{}", branch.as_str());
     let run = git(repo, &["show-ref", "--verify", "--quiet", &reference])?;
     Ok(run.success)
