@@ -128,7 +128,8 @@ impl Git for GitCli {
         workdirs: &Path,
     ) -> Result<Removed, GitError> {
         // Every step is harmless to repeat, so a call cut short is made again (D11).
-        let registered = repo.is_dir() && worktree_entry(repo, at).is_some();
+        let repo_left = is_repo(repo);
+        let registered = repo_left && worktree_entry(repo, at).is_some();
         if registered {
             // `-f -f` also removes a locked worktree and one with changes.
             let at_arg = [
@@ -161,7 +162,8 @@ impl Git for GitCli {
                 source,
             })?;
         }
-        if !repo.is_dir() {
+        if !repo_left {
+            // A repo deleted, or no longer a git repo, has no branch left to delete.
             return Ok(Removed::All);
         }
         git_ok(repo, &["worktree", "prune"])?;
@@ -413,6 +415,11 @@ fn checked_out_on(at: &Path, branch: &Branch) -> bool {
     fs::symlink_metadata(at).is_ok()
         && git(at, &["rev-parse", "--abbrev-ref", "HEAD"])
             .is_ok_and(|run| run.success && run.stdout == branch.as_str())
+}
+
+/// Whether `repo` is still a git repo: not deleted, and not left without its `.git`.
+fn is_repo(repo: &Path) -> bool {
+    repo.is_dir() && common_dir(repo).is_ok()
 }
 
 /// The repo's git common dir: `.git` of the main checkout, also when `repo` is a linked worktree.

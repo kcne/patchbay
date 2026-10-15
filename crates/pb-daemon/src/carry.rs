@@ -300,8 +300,11 @@ impl CarriedPatch {
                 .warning(&format!("git no longer knows {}; it stays", at.display())),
             _ => {}
         }
-        if plan.repo.is_dir() {
-            remove_restore_points(&common_dir(&plan.repo)?, &patch)?;
+        match common_dir(&plan.repo) {
+            Ok(git_dir) => remove_restore_points(&git_dir, &patch)?,
+            // A repo deleted, or no longer a git repo, took its restore points with it.
+            Err(GitError::NotARepo { .. }) => {}
+            Err(error) => return Err(error.into()),
         }
         Ok(())
     }
