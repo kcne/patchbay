@@ -1505,7 +1505,6 @@ fn remove_worktree_folder_left_names_a_branch_checked_out_elsewhere() {
 }
 
 #[test]
-#[ignore = "qa: a relative gitdir in a pruned worktree's .git file hides the branch's commits"]
 fn qa_unfinished_work_of_a_pruned_worktree_with_a_relative_gitdir_counts_commits() {
     // `worktree.useRelativePaths` (git 2.48+) writes the `.git` file relative to the worktree.
     let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();

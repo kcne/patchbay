@@ -263,7 +263,9 @@ fn files_under(dir: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> io::Res
 /// if that repo is still there.
 fn named_common_dir(at: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(at.join(".git")).ok()?;
-    let admin = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    // A relative path (`worktree.useRelativePaths`) is relative to the worktree; `join`
+    // keeps an absolute one as is.
+    let admin = at.join(text.strip_prefix("gitdir:")?.trim());
     let common_dir = admin.parent()?.parent()?.to_path_buf();
     git(&common_dir, &["rev-parse", "--git-dir"])
         .is_ok_and(|run| run.success)
