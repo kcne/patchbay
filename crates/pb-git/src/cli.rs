@@ -174,7 +174,7 @@ fn made_before(
 ) -> Result<Option<Worktree>, GitError> {
     let ours = checked_out_on(at, branch)
         && git(at, &["rev-parse", "--show-toplevel"])
-            .is_ok_and(|run| run.success && Path::new(&run.stdout) == at)
+            .is_ok_and(|run| run.success && same_path(Path::new(&run.stdout), at))
         && common_dir(at).is_ok_and(|theirs| same_path(&theirs, repo_common_dir));
     if !ours {
         return Ok(None);

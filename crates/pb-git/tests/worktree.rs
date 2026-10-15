@@ -916,7 +916,6 @@ fn another_repos_checkout_of_the_branch_is_still_branch_exists() {
 }
 
 #[test]
-#[ignore = "qa: made_before compares a non-canonical `at` with git's canonical toplevel"]
 fn qa_creating_again_through_a_symlinked_folder_returns_the_worktree() {
     // PATCHBAY_HOME (or HOME) reached through a symlink, e.g. /tmp on macOS:
     // `at` isn't canonical, git's `--show-toplevel` is.
