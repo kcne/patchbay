@@ -227,6 +227,13 @@ fn answer(
         };
         match carried.decide(&cmd) {
             Ok(events) => {
+                if let PatchCommand::Answer {
+                    action: Some(Action::FollowUp { workflow }),
+                    ..
+                } = &cmd
+                {
+                    warn(workflow);
+                }
                 carried.append(log, world, &events)?;
                 return Ok(true);
             }
@@ -266,7 +273,7 @@ fn answer_command(
 
 /// The workflow a Follow up names: a path when it has a `/` or ends in
 /// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
-/// `start` checks its own.
+/// `start` checks its own; its warnings wait until the answer is taken.
 fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String> {
     let path = if named.contains('/') || named.ends_with(".toml") {
         PathBuf::from(named)
@@ -284,7 +291,6 @@ fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String>
     };
     let workflow = load(&path).map_err(StartError::message)?;
     shell_steps_only(&workflow).map_err(StartError::message)?;
-    warn(&workflow);
     Ok(workflow)
 }
 
