@@ -146,6 +146,7 @@ fn open_and_carry(
         restore_points: &restore_points,
         shells: &mut ForegroundShell::default(),
         events: &mut TerminalLines,
+        data,
     };
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;

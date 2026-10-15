@@ -296,7 +296,9 @@ fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
     let output = run(Command::new("git").arg("-C").arg(repo).args(args), &[])?;
     Ok(GitRun {
         success: output.status.success(),
-        stdout: String::from_utf8_lossy(&output.stdout).trim_end().to_owned(),
+        stdout: String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
 }
@@ -414,7 +416,7 @@ fn checked_out_on(at: &Path, branch: &Branch) -> bool {
 }
 
 /// The repo's git common dir: `.git` of the main checkout, also when `repo` is a linked worktree.
-fn common_dir(repo: &Path) -> Result<PathBuf, GitError> {
+pub fn common_dir(repo: &Path) -> Result<PathBuf, GitError> {
     let run = git(repo, &["rev-parse", "--git-common-dir"])?;
     if !run.success {
         return Err(GitError::NotARepo { stderr: run.stderr });

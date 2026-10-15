@@ -14,7 +14,10 @@ use pb_core::{
     PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step,
     TerminalId, ValidWorkflow, WantKind, Why, WorkdirSpec, handoff_path,
 };
-use pb_git::{Git, GitError, RestorePointName, RestorePoints, RunBoundary};
+use pb_git::{
+    Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
+    common_dir, remove_restore_points,
+};
 use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
@@ -99,6 +102,8 @@ pub(crate) struct World<'a> {
     pub(crate) restore_points: &'a dyn OpenRestorePoints,
     pub(crate) shells: &'a mut dyn ShellRuns,
     pub(crate) events: &'a mut dyn EventSink,
+    /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
+    pub(crate) data: &'a Path,
 }
 
 /// An open ask, as `AskOpened` put it.
@@ -203,11 +208,8 @@ impl CarriedPatch {
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
-            // A closed patch's Cleanup is days away; the foreground doesn't wait (#190).
-            let closed = wants
-                .iter()
-                .all(|want| matches!(want, PatchWant::Cleanup { .. }));
-            if waits || closed {
+            // Only a closed patch, its workdir kept or removed, wants nothing.
+            if waits || wants.is_empty() {
                 return Ok(Carried::Waits(
                     wants.iter().filter_map(|want| self.ask(want)).collect(),
                 ));
@@ -242,9 +244,62 @@ impl CarriedPatch {
                         return Ok(Carried::Stopped);
                     }
                 }
+                PatchWant::Cleanup => self.cleanup(log, world)?,
                 want => bail!("patchbayd can't make {want:?} true yet"),
             }
         }
+    }
+
+    /// What deleting the workdir would lose, if anything; none when there is no workdir.
+    pub(crate) fn unfinished_work(
+        &self,
+        world: &World<'_>,
+    ) -> anyhow::Result<Option<UnfinishedWork>> {
+        let (Some(workdir), Some(branch)) = (&self.workdir, &self.branch) else {
+            return Ok(None);
+        };
+        Ok(world.git.unfinished_work(workdir, branch)?)
+    }
+
+    /// Removes the workdir a Close with delete leaves wanted gone, and records it. Each step
+    /// is harmless to repeat, so a run cut short is finished by the next (D11): the handoffs
+    /// are copied out first, then the worktree and branch go, then the restore points.
+    fn cleanup(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
+        let patch = self.patch()?;
+        if let Err(error) = self.remove_workdir(world, patch) {
+            // Nothing is recorded: the want stays, and `resume` makes it true again.
+            bail!("couldn't delete the workdir: {error:#}; finish with `patchbayd resume {patch}`");
+        }
+        let now = world.clock.now();
+        self.record(log, world, PatchCommand::WorkdirRemoved { now })
+    }
+
+    fn remove_workdir(&self, world: &mut World<'_>, patch: PatchId) -> anyhow::Result<()> {
+        let (Some(plan), Some(workdir), Some(branch)) = (&self.plan, &self.workdir, &self.branch)
+        else {
+            // The workdir was never made: nothing to remove.
+            return Ok(());
+        };
+        keep_handoffs(workdir, &world.data.join("patches").join(patch.to_string()))?;
+        let workdirs = world.data.join("worktrees");
+        match world
+            .git
+            .remove_worktree(&plan.repo, workdir, branch, &workdirs)?
+        {
+            Removed::BranchInUse { at } => world.events.warning(&format!(
+                "branch {} is checked out in {}; it stays",
+                branch.as_str(),
+                at.display()
+            )),
+            Removed::FolderLeft { at } => world
+                .events
+                .warning(&format!("git no longer knows {}; it stays", at.display())),
+            _ => {}
+        }
+        if plan.repo.is_dir() {
+            remove_restore_points(&common_dir(&plan.repo)?, &patch)?;
+        }
+        Ok(())
     }
 
     /// Ends a terminal the log says is live, as a restart does (D11): this
@@ -507,6 +562,26 @@ fn take_restore_point(
                 .warning(&format!("restore point {name}: {error}"))
         })
         .ok()
+}
+
+/// Copies the handoffs in `workdir` to `<patch dir>/handoffs`, so the log's refs to them keep
+/// meaning something once the workdir is gone. Overwrites, as a repeat must; a workdir
+/// without handoffs, or already gone, has nothing to copy.
+fn keep_handoffs(workdir: &Path, patch_dir: &Path) -> anyhow::Result<()> {
+    let Ok(entries) = fs::read_dir(workdir.join(".patchbay").join("handoffs")) else {
+        return Ok(());
+    };
+    let kept = patch_dir.join("handoffs");
+    fs::create_dir_all(&kept).with_context(|| format!("couldn't create {}", kept.display()))?;
+    for entry in entries {
+        let from = entry?.path();
+        let Some(name) = from.file_name() else {
+            continue;
+        };
+        let to = kept.join(name);
+        fs::copy(&from, &to).with_context(|| format!("couldn't copy {}", from.display()))?;
+    }
+    Ok(())
 }
 
 /// Writes a handoff Patchbay made into `workdir` and returns its place in the

@@ -77,6 +77,7 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
         restore_points: &restore_points,
         shells: &mut ForegroundShell::default(),
         events: &mut TerminalLines,
+        data: &data,
     };
     let mut carried = CarriedPatch::fold(&log)?;
     let mut answers = StdinAnswers;

@@ -182,8 +182,8 @@ A run that is finished for good, with its outcome and its handoff. A done run ne
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
-End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting waits 7 days. A closed patch can be reopened until its workdir is removed, which cancels a pending delete; it comes back at a `next` ask, why `reopened`, in the sweep it closed in. After 3 automatic reopens, only a person reopens it.
-Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir, `Cleanup{after}`), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting removes the workdir at once, asking first when it holds unfinished work, and is final: a patch closed with `delete` can't be reopened. A patch closed with `keep` can be reopened; it comes back at a `next` ask, why `reopened`, in the sweep it closed in. After 3 automatic reopens, only a person reopens it.
+Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir, `Cleanup`), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
 **Restore point**
 A commit of a workdir at a run boundary, untracked files included, under a private ref in its own repo; no branch moves. The review page diffs a run's two; Rerun can go back to where its step last started.
