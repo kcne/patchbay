@@ -21,7 +21,8 @@ fn patchbay(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .current_dir(dir)
         .args(args)
         .env_remove("PATCHBAY_RUN")
-        .env_remove("PATCHBAY_HANDOFF");
+        .env_remove("PATCHBAY_HANDOFF")
+        .env("PATCHBAY_OUTCOMES", "success,fail,small,big");
     for (name, value) in env {
         command.env(name, value);
     }

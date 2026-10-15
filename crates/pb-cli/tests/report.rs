@@ -25,7 +25,8 @@ fn report(outcome: &str, env: &[(&str, &Path)]) -> Output {
     command
         .args(["report", "--outcome", outcome])
         .env_remove("PATCHBAY_RUN")
-        .env_remove("PATCHBAY_HANDOFF");
+        .env_remove("PATCHBAY_HANDOFF")
+        .env_remove("PATCHBAY_OUTCOMES");
     for (name, value) in env {
         command.env(name, value);
     }
@@ -41,6 +42,7 @@ fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
         &[
             ("PATCHBAY_RUN", Path::new(run)),
             ("PATCHBAY_HANDOFF", handoff),
+            ("PATCHBAY_OUTCOMES", Path::new("small,big")),
         ],
     )
 }
@@ -171,5 +173,90 @@ fn report_with_malformed_run_exits_2() {
         "stderr: {}",
         stderr(&output)
     );
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_needs_outcomes_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = report(
+        "big",
+        &[
+            ("PATCHBAY_RUN", Path::new(RUN)),
+            ("PATCHBAY_HANDOFF", &handoff),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("PATCHBAY_OUTCOMES"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_lists_the_outcomes_the_run_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run("needs work", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_with_outcome_the_run_lacks_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run("smal", RUN, &handoff);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("report one of: small, big"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_with_malformed_outcomes_env_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = report(
+        "big",
+        &[
+            ("PATCHBAY_RUN", Path::new(RUN)),
+            ("PATCHBAY_HANDOFF", &handoff),
+            ("PATCHBAY_OUTCOMES", Path::new("big,Not Ok")),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_with_empty_outcomes_env_allows_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = report(
+        "big",
+        &[
+            ("PATCHBAY_RUN", Path::new(RUN)),
+            ("PATCHBAY_HANDOFF", &handoff),
+            ("PATCHBAY_OUTCOMES", Path::new("")),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
     assert!(!report_file(&handoff).exists());
 }

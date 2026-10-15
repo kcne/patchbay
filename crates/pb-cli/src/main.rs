@@ -44,7 +44,7 @@ fn report(outcome: &str) -> ExitCode {
         Ok(env) => env,
         Err(message) => return fail(USAGE, &message),
     };
-    let report = match Report::parse(&run, outcome) {
+    let report = match Report::parse(&run, outcome, &[]) {
         Ok(report) => report,
         Err(ReportError::MalformedRun(error)) => {
             return fail(USAGE, &format!("PATCHBAY_RUN: {error}"));

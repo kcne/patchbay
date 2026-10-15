@@ -1306,3 +1306,17 @@ fn max_sweeps_enters_the_fingerprint_only_when_set() {
     assert_ne!(absent, one);
     assert_ne!(one, two);
 }
+
+#[test]
+fn workflow_with_non_slug_outcome_fails_to_load() {
+    let text = replace_once(
+        MISSING_ON,
+        "from = \"size\"\nto = \"work\"",
+        "from = \"size\"\nto = \"work\"\non = \"Needs Work\"",
+    );
+
+    let error = parse_error(&text);
+
+    assert_eq!(shape_path(&error), "edge[2].on");
+    assert!(error.to_string().contains("lowercase"), "{error}");
+}

@@ -2,7 +2,6 @@
 //! autonomy and harnesses.
 
 use std::borrow::Cow;
-use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
@@ -60,7 +59,7 @@ impl fmt::Display for StepKind {
 /// The named result a run ends with; it picks the edge to take next.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(from = "String", into = "String")]
+#[serde(try_from = "String", into = "String")]
 pub enum Outcome {
     /// `success`
     Success,
@@ -132,16 +131,18 @@ fn built_in_outcome(on: &str) -> Option<Outcome> {
 }
 
 impl FromStr for Outcome {
-    type Err = Infallible;
+    type Err = ParseError;
 
     fn from_str(on: &str) -> Result<Self, Self::Err> {
-        Ok(Self::from(on.to_string()))
+        Self::try_from(on.to_string())
     }
 }
 
-impl From<String> for Outcome {
-    fn from(on: String) -> Self {
-        built_in_outcome(&on).unwrap_or(Self::Custom(CustomOutcome(on)))
+impl TryFrom<String> for Outcome {
+    type Error = ParseError;
+
+    fn try_from(on: String) -> Result<Self, Self::Error> {
+        Ok(built_in_outcome(&on).unwrap_or(Self::Custom(CustomOutcome(on))))
     }
 }
 
