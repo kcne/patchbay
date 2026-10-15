@@ -204,7 +204,10 @@ fn open(text: &str) -> PatchCommand {
         patch: patch_id(),
         workflow: workflow(text),
         brief: Brief::new("Rate-limit the API"),
-        workdir: WorkdirSpec::Worktree,
+        workdir: WorkdirSpec::Worktree {
+            repo: PathBuf::from("/repo"),
+            path: PathBuf::from("/worktrees/rate-limit"),
+        },
         branch: branch(),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -272,7 +275,10 @@ fn opened(text: &str) -> Vec<PatchEvent> {
         PatchEvent::PatchOpened {
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/repo"),
+                path: PathBuf::from("/worktrees/rate-limit"),
+            },
             branch: branch(),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -907,7 +913,10 @@ proptest! {
             patch: patch_id(),
             workflow: workflow.clone(),
             brief: Brief::new("brief"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/repo"),
+                path: PathBuf::from("/worktrees/rate-limit"),
+            },
             branch: branch(),
             autonomy: Autonomy::Auto,
             now: at(0),

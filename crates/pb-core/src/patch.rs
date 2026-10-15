@@ -507,10 +507,10 @@ pub enum By {
 
 /// Which workdir provider a patch uses. `copy` and `dir` come with their providers.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkdirSpec {
-    /// A git worktree on the patch's branch.
-    Worktree,
+    /// A git worktree of `repo` at `path`, on the patch's branch; fixed at open (D24).
+    Worktree { repo: PathBuf, path: PathBuf },
 }
 
 /// What decides a sweep's next run (D44). `script` is M2.
@@ -793,7 +793,7 @@ impl Decider for Patch {
                 let opened = PatchEvent::PatchOpened {
                     patch: *patch,
                     brief: brief.clone(),
-                    workdir: *workdir,
+                    workdir: workdir.clone(),
                     branch: branch.clone(),
                     autonomy: *autonomy,
                     at: *now,

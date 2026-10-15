@@ -138,7 +138,7 @@ fn open(text: &str) -> PatchCommand {
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         workflow: workflow(text),
         brief: Brief::new("brief"),
-        workdir: WorkdirSpec::Worktree,
+        workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -797,4 +797,12 @@ fn qa_closing_a_gate_finished_runs_terminal_opens_no_exited_ask_while_tc_runs() 
         next_asks(&log),
         [(Some(key("tc", 1)), Some(Why::Ended(Outcome::Success)))]
     );
+}
+
+/// Where the test patch's worktree goes.
+fn worktree_spec() -> WorkdirSpec {
+    WorkdirSpec::Worktree {
+        repo: PathBuf::from("/repo"),
+        path: PathBuf::from("/worktrees/rate-limit"),
+    }
 }
