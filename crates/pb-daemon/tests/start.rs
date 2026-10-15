@@ -1368,8 +1368,36 @@ fn followup_by_name_starts_a_new_sweep() {
     assert_eq!(keys, ["s1/test#1", "s2/lint#1"], "{log:?}");
 }
 
+/// Runs git in `dir` and returns its trimmed stdout.
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let output = or_panic(
+        Command::new("git").arg("-C").arg(dir).args(args).output(),
+        "git did not run",
+    );
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// The event types in the log, in order.
+fn types(log: &[Value]) -> Vec<String> {
+    log.iter()
+        .map(|event| event["type"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The prompt that asks before a delete loses work.
+const CONFIRM: &str = "delete anyway? [y/N]";
+
+/// A step that leaves an untracked file and a commit on the branch.
+const LEAVES_WORK: &str = "echo a > untracked.txt && echo b > committed.txt && git add committed.txt \\
+    && git -c user.name=t -c user.email=t@t.invalid commit -q -m work";
+
 #[test]
-fn close_with_delete_exits_0_before_its_cleanup() {
+fn close_with_delete_removes_worktree_branch_and_restore_points() {
     let fixture = Fixture::new();
 
     let output = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
@@ -1377,8 +1405,157 @@ fn close_with_delete_exits_0_before_its_cleanup() {
     assert_closed(&fixture, &output);
     let log = fixture.log();
     assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "delete");
-    // Removing it is #190's.
-    assert!(workdir(&log).is_dir());
+    let types = types(&log);
+    assert_eq!(
+        types[types.len() - 2..],
+        ["PatchClosed", "WorkdirRemoved"],
+        "{types:?}"
+    );
+    assert!(!workdir(&log).exists());
+    assert_eq!(git_stdout(&fixture.repo, &["branch", "--list", "pb/*"]), "");
+    assert_eq!(
+        git_stdout(&fixture.repo, &["for-each-ref", "refs/patchbay/"]),
+        ""
+    );
+    let list = git_stdout(&fixture.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn close_with_delete_without_a_workdir_removes_nothing() {
+    let fixture = Fixture::new();
+    // A file where the worktrees folder goes: the worktree can't be made.
+    or_panic(fs::create_dir_all(&fixture.home), "home");
+    or_panic(
+        fs::write(fixture.home.join("worktrees"), "in the way"),
+        "blocker",
+    );
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "close dropped delete\n");
+
+    assert_closed(&fixture, &output);
+    let log = fixture.log();
+    let types = types(&log);
+    assert_eq!(
+        types[types.len() - 2..],
+        ["PatchClosed", "WorkdirRemoved"],
+        "{types:?}"
+    );
+    assert_eq!(git_stdout(&fixture.repo, &["branch", "--list"]), "* main");
+    let list = git_stdout(&fixture.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn cleanup_keeps_a_branch_checked_out_elsewhere() {
+    let fixture = Fixture::new();
+    let other = fixture.root.join("other");
+    let step = format!("git worktree add -q --force {} pb/x", other.display());
+
+    let output = fixture.answer(&one_step("test", &step), "x", "close delete\n");
+
+    assert_closed(&fixture, &output);
+    let log = fixture.log();
+    assert!(!workdir(&log).exists());
+    assert!(other.is_dir());
+    assert_eq!(
+        git_stdout(&fixture.repo, &["branch", "--list", "pb/x"]),
+        "+ pb/x"
+    );
+    assert!(stderr(&output).contains("pb/x"), "{}", stderr(&output));
+    assert!(!of_type(&log, "WorkdirRemoved").is_empty(), "{log:?}");
+}
+
+#[test]
+fn close_with_delete_keeps_the_handoffs() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", "echo hi"), "x", "close delete\n");
+
+    assert_closed(&fixture, &output);
+    let log = fixture.log();
+    let written = of_type(&log, "HandoffWritten")[0];
+    let original = PathBuf::from(or_panic(written["path"].as_str().ok_or("path"), "path"));
+    assert!(!original.exists());
+    let patch = or_panic(
+        log[0]["patch"].as_str().ok_or("patch id"),
+        "PatchOpened patch",
+    );
+    let kept = fixture
+        .home
+        .join("patches")
+        .join(patch)
+        .join("handoffs")
+        .join(or_panic(
+            original.file_name().ok_or("file name"),
+            "handoff name",
+        ));
+    let text = or_panic(fs::read(&kept), "the kept handoff");
+    let sha: String = Sha256::digest(&text)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(written["sha"], sha.as_str());
+}
+
+#[test]
+fn delete_with_unfinished_work_asks_to_confirm() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\ny\n");
+
+    assert_closed(&fixture, &output);
+    let printed = stdout(&output);
+    let tip = git_stdout(
+        &fixture.repo,
+        &["rev-parse", "--short=7", "refs/heads/pb/x"],
+    );
+    assert!(printed.contains(CONFIRM), "{printed}");
+    assert!(printed.contains("untracked.txt"), "{printed}");
+    assert!(printed.contains("1 commit"), "{printed}");
+    assert!(printed.contains(&tip), "{printed}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "WorkdirRemoved").len(), 1, "{log:?}");
+}
+
+#[test]
+fn declined_delete_leaves_the_ask_open() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(
+        &one_step("test", LEAVES_WORK),
+        "x",
+        "close delete\nn\nclose keep\n",
+    );
+
+    assert_closed(&fixture, &output);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "keep");
+    assert!(of_type(&log, "WorkdirRemoved").is_empty(), "{log:?}");
+    assert!(workdir(&log).join("untracked.txt").is_file());
+}
+
+#[test]
+fn stdin_ending_at_the_confirmation_records_nothing() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains(CONFIRM), "{}", stdout(&output));
+    let log = fixture.log();
+    assert!(of_type(&log, "PatchClosed").is_empty(), "{log:?}");
+    assert!(workdir(&log).join("untracked.txt").is_file());
+}
+
+#[test]
+fn delete_of_a_clean_workdir_doesnt_ask() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
+
+    assert_closed(&fixture, &output);
+    assert!(!stdout(&output).contains(CONFIRM), "{}", stdout(&output));
 }
 
 // qa (#186): attacks on answering asks on stdin.

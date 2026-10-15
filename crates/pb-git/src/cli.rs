@@ -10,7 +10,7 @@ use std::thread;
 
 use pb_core::{Branch, CommitSha};
 
-use crate::{Git, GitError, HANDOFFS_EXCLUDE, Worktree};
+use crate::{Git, GitError, HANDOFFS_EXCLUDE, Removed, UnfinishedWork, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -89,6 +89,24 @@ impl Git for GitCli {
 
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         branch_exists(repo, branch)
+    }
+
+    fn unfinished_work(
+        &self,
+        _at: &Path,
+        _branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError> {
+        todo!("unfinished_work")
+    }
+
+    fn remove_worktree(
+        &self,
+        _repo: &Path,
+        _at: &Path,
+        _branch: &Branch,
+        _workdirs: &Path,
+    ) -> Result<Removed, GitError> {
+        todo!("remove_worktree")
     }
 }
 

@@ -6,7 +6,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pb_core::{Branch, CommitSha, PatchId};
 
-use crate::{Diff, Git, GitError, RestorePointName, RestorePoints, Worktree};
+use crate::{
+    Diff, Git, GitError, Removed, RestorePointName, RestorePoints, UnfinishedWork, Worktree,
+};
 
 /// Records the worktrees it is asked to create; touches no disk and runs no git.
 /// Every worktree starts from the same made-up commit.
@@ -63,6 +65,24 @@ impl Git for FakeGit {
     fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(created.iter().any(|w| &w.branch == branch))
+    }
+
+    fn unfinished_work(
+        &self,
+        _at: &Path,
+        _branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError> {
+        todo!("unfinished_work")
+    }
+
+    fn remove_worktree(
+        &self,
+        _repo: &Path,
+        _at: &Path,
+        _branch: &Branch,
+        _workdirs: &Path,
+    ) -> Result<Removed, GitError> {
+        todo!("remove_worktree")
     }
 }
 

@@ -396,11 +396,11 @@ fn qa_reopened_ask_continues_past_a_cap_only_for_a_person() {
 }
 
 #[test]
-fn qa_closing_again_after_reopen_restarts_the_cleanup_clock() {
+fn qa_closing_with_delete_after_a_reopen_wants_cleanup_and_forbids_reopening() {
     let mut commands = vec![open(), workdir_ready()];
     commands.extend(sweep_to_ask(1, 10, 1));
     commands.extend([
-        answer(1, None, close(Cleanup::Delete), By::Person),
+        answer(1, None, close(Cleanup::Keep), By::Person),
         reopen(2, By::Person),
         PatchCommand::Answer {
             ask: ask(2),
@@ -416,21 +416,12 @@ fn qa_closing_again_after_reopen_restarts_the_cleanup_clock() {
     ]);
     let (state, log) = drive(&commands);
 
-    assert_eq!(
-        Patch::wants(&state),
-        [PatchWant::Cleanup {
-            after: at(1000 + 7 * 24 * 3600),
-        }]
-    );
+    assert_eq!(Patch::wants(&state), [PatchWant::Cleanup]);
     let back = replayed(&log);
     assert_eq!(Patch::wants(&back), Patch::wants(&state));
-    // Reopened, the patch takes no WorkdirRemoved.
-    let reopened = ok(Patch::decide(&state, &reopen(3, By::Person)))
-        .iter()
-        .fold(state, Patch::evolve);
     assert_eq!(
-        Patch::decide(&reopened, &PatchCommand::WorkdirRemoved { now: at(2000) }),
-        Err(PatchError::PatchNotClosed)
+        Patch::decide(&state, &reopen(3, By::Person)),
+        Err(PatchError::Deleted)
     );
 }
 
@@ -573,7 +564,7 @@ proptest! {
             let wants = Patch::wants(&live);
             if live.status() == Some(PatchStatus::Closed) {
                 prop_assert!(
-                    wants.iter().all(|want| matches!(want, PatchWant::Cleanup { .. })),
+                    wants.iter().all(|want| matches!(want, PatchWant::Cleanup)),
                     "a closed patch wants {wants:?}"
                 );
             } else {
