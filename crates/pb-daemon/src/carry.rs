@@ -255,10 +255,11 @@ impl CarriedPatch {
         &self,
         world: &World<'_>,
     ) -> anyhow::Result<Option<UnfinishedWork>> {
-        let (Some(workdir), Some(branch)) = (&self.workdir, &self.branch) else {
+        let (Some(plan), Some(workdir), Some(branch)) = (&self.plan, &self.workdir, &self.branch)
+        else {
             return Ok(None);
         };
-        Ok(world.git.unfinished_work(workdir, branch)?)
+        Ok(world.git.unfinished_work(&plan.repo, workdir, branch)?)
     }
 
     /// Removes the workdir a Close with delete leaves wanted gone, and records it. Each step
