@@ -86,6 +86,14 @@ pub enum GitError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// A restore couldn't remove files it should have, e.g. in a read-only folder: git
+    /// only warns, so the workdir would look restored and still hold them. What the
+    /// workdir held before is the restore's saved point.
+    #[error("the restore left {} behind: {}", paths.len(), paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "))]
+    RestoreLeftFiles {
+        /// The files still there, relative to the workdir.
+        paths: Vec<PathBuf>,
+    },
     /// Any other git failure.
     #[error("`git {command}` failed: {stderr}")]
     Failed {

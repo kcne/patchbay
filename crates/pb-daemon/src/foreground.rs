@@ -54,18 +54,32 @@ impl OpenRestorePoints for RepoRestorePoints {
 pub(crate) struct StdinAnswers;
 
 impl Answers for StdinAnswers {
-    fn line(&mut self) -> Option<String> {
+    fn line(&mut self) -> io::Result<Option<String>> {
         let stdin = io::stdin();
-        if stdin.is_terminal() {
-            let mut out = io::stdout().lock();
-            let _ = out.write_all(b"> ").and_then(|()| out.flush());
-        }
-        // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
-        let mut line = Vec::new();
-        match stdin.lock().read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(String::from_utf8_lossy(&line).into_owned()),
-        }
+        let mut stdout = io::stdout();
+        let prompt: Option<&mut dyn Write> = if stdin.is_terminal() {
+            Some(&mut stdout)
+        } else {
+            None
+        };
+        read_line(&mut stdin.lock(), prompt)
+    }
+}
+
+/// Reads one line from `input`, after a `> ` prompt on `prompt` when there is
+/// one; `None` once the input has ended.
+fn read_line(
+    input: &mut dyn BufRead,
+    prompt: Option<&mut dyn Write>,
+) -> io::Result<Option<String>> {
+    if let Some(out) = prompt {
+        let _ = out.write_all(b"> ").and_then(|()| out.flush());
+    }
+    // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
+    let mut line = Vec::new();
+    match input.read_until(b'\n', &mut line) {
+        Ok(0) | Err(_) => Ok(None),
+        Ok(_) => Ok(Some(String::from_utf8_lossy(&line).into_owned())),
     }
 }
 
@@ -140,5 +154,52 @@ fn why_text(why: &Why) -> String {
         Why::Failed(want) => format!("failed({want})"),
         Why::Reopened => "reopened".to_string(),
         _ => format!("{why:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, BufReader, Read};
+
+    use super::*;
+
+    /// A stdin that fails on read, as a closed or broken terminal does.
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("broken stdin"))
+        }
+    }
+
+    #[test]
+    fn prompt_comes_before_the_line_on_a_terminal() {
+        let mut out = Vec::new();
+
+        let line = read_line(&mut "close\n".as_bytes(), Some(&mut out)).unwrap();
+
+        assert_eq!(out, b"> ");
+        assert_eq!(line.as_deref(), Some("close\n"));
+    }
+
+    #[test]
+    fn no_prompt_off_a_terminal() {
+        let line = read_line(&mut "close\n".as_bytes(), None).unwrap();
+
+        assert_eq!(line.as_deref(), Some("close\n"));
+    }
+
+    #[test]
+    fn ended_input_is_none() {
+        let line = read_line(&mut "".as_bytes(), None).unwrap();
+
+        assert_eq!(line, None);
+    }
+
+    #[test]
+    fn a_failed_read_is_an_error_not_the_end() {
+        let read = read_line(&mut BufReader::new(Broken), None);
+
+        assert_eq!(read.unwrap_err().to_string(), "broken stdin");
     }
 }

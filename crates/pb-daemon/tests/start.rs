@@ -2002,3 +2002,65 @@ fn a_refused_followup_prints_no_warnings_for_its_workflow() {
         stderr(&output)
     );
 }
+
+#[test]
+fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
+    // Reading a directory fails (EISDIR), unlike an input that has ended.
+    let stdin = or_panic(fs::File::open(&fixture.root), "a directory as stdin");
+
+    let output = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+            .arg("start")
+            .arg(&file)
+            .arg("x")
+            .current_dir(&fixture.repo)
+            .env("PATCHBAY_HOME", &fixture.home)
+            .stdin(stdin)
+            .output(),
+        "patchbayd did not run",
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("couldn't read an answer"),
+        "{}",
+        stderr(&output)
+    );
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "AskOpened").len(), 1, "{log:?}");
+    assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
+}
+
+#[test]
+fn rerun_from_start_that_cant_restore_stops_before_the_run() {
+    let fixture = Fixture::new();
+    // The first run leaves a file in a folder it makes read-only, so the
+    // restore can't remove it.
+    let command = "test -d out && exit 0; mkdir out; touch out/made; chmod 555 out; exit 1";
+
+    let output = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
+
+    let log = fixture.log();
+    let out = workdir(&log).join("out");
+    or_panic(
+        fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
+        "make out writable again",
+    );
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("out/made"), "names what was left: {err}");
+    assert!(
+        err.contains("/s1/test#2/replaced"),
+        "says where the workdir's state is: {err}"
+    );
+    assert_eq!(
+        of_type(&log, "TerminalStarted").len(),
+        1,
+        "the rerun never started on the wrong tree: {log:?}"
+    );
+    let events = fixture.events();
+    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
+}
