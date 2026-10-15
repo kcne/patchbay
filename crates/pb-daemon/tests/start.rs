@@ -2061,6 +2061,7 @@ fn rerun_from_start_that_cant_restore_stops_before_the_run() {
         1,
         "the rerun never started on the wrong tree: {log:?}"
     );
+    // Open, its rerun pending: the restore is still wanted, for `resume` (#189).
     let events = fixture.events();
-    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
+    assert_eq!(fold(&events).status(), Some(PatchStatus::Running));
 }

@@ -226,7 +226,8 @@ impl CarriedPatch {
     /// Puts the workdir back at `to` before run `key` starts (Rerun from
     /// start), keeping what it held as the run's `replaced` restore point. A
     /// run on the wrong tree would look fine and mean nothing, so a failed
-    /// restore stops carrying.
+    /// restore stops carrying, saying where what the workdir held is kept: a
+    /// restore that failed partway may have changed some files.
     fn restore(&self, world: &World<'_>, key: &RunKey, to: &CommitSha) -> anyhow::Result<()> {
         let patch = self.patch.context("the patch has no id")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
@@ -239,7 +240,13 @@ impl CarriedPatch {
             .restore_points
             .open(workdir)
             .and_then(|points| points.restore(to, &save_as))
-            .with_context(|| format!("{key}: couldn't restore the workdir to {}", to.as_str()))?;
+            .with_context(|| {
+                format!(
+                    "{key}: couldn't restore the workdir to {}, so the run didn't start; \
+                     what it held before any change is saved in {save_as}",
+                    to.as_str()
+                )
+            })?;
         Ok(())
     }
 
