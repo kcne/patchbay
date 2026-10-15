@@ -288,3 +288,18 @@ fn report_with_empty_outcomes_env_allows_nothing() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!report_file(&handoff).exists());
 }
+
+#[test]
+fn report_help_points_at_the_runs_outcomes() {
+    let output = match Command::new(env!("CARGO_BIN_EXE_patchbay"))
+        .args(["report", "--help"])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => panic!("patchbay did not run: {error}"),
+    };
+    let help = String::from_utf8_lossy(&output.stdout);
+
+    assert!(help.contains("PATCHBAY_OUTCOMES"), "{help}");
+    assert!(!help.contains("or `fail`"), "{help}");
+}
