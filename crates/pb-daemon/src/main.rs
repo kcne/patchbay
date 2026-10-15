@@ -11,6 +11,7 @@ mod name;
 mod resume;
 mod shell;
 mod start;
+mod stop;
 
 use std::process::ExitCode;
 
@@ -38,7 +39,12 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    if let Err(error) = stop::listen() {
+        eprintln!("error: couldn't listen for signals: {error}");
+        return ExitCode::FAILURE;
+    }
+    match cli.command {
         Command::Start(args) => start::run(args),
         Command::Resume(args) => resume::run(args),
     }
