@@ -1890,3 +1890,26 @@ fn restore_that_cant_remove_a_file_fails_and_names_it() {
         "what the workdir held is saved first"
     );
 }
+
+#[test]
+fn restore_of_a_name_changed_only_in_case_is_not_a_file_left_behind() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    // The run removed `README.md` and, after a restore point, made `readme.md`: on
+    // a case-insensitive filesystem the two are one file.
+    fs::remove_file(wt.join("README.md")).unwrap();
+    points.take(&end()).unwrap();
+    fs::write(wt.join("readme.md"), "made\n").unwrap();
+
+    points.restore(&start_point, &replaced()).unwrap();
+
+    let names: Vec<String> = fs::read_dir(&wt)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.contains(&"README.md".to_owned()), "{names:?}");
+    assert!(!names.contains(&"readme.md".to_owned()), "{names:?}");
+    assert_eq!(read(wt.join("README.md")), "hello\n");
+}
