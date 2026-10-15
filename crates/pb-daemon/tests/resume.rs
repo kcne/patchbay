@@ -868,3 +868,29 @@ fn cleanup_keeps_handoffs_in_folders_and_skips_symlinks() {
     );
     assert!(fs::symlink_metadata(kept.join("link")).is_err());
 }
+
+#[test]
+fn qa_close_delete_after_the_repo_was_deleted_asks_then_removes() {
+    let fixture = Fixture::new();
+    let output = fixture.start(&Fixture::workflow("touch new.txt"), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    or_panic(fs::remove_dir_all(&fixture.repo), "remove repo");
+    let mut command = fixture.command(&["resume", &fixture.patch_id()]);
+    command.current_dir(&fixture.root);
+    let mut running = Running::spawn(command);
+    running.write("close delete\ny\n");
+
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("delete anyway? [y/N]"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    assert!(qa_worktrees_left(&fixture).is_empty());
+}
