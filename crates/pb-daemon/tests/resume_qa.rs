@@ -645,3 +645,22 @@ fn ctrl_c_while_reading_the_login_environment_ends_the_login_shell() {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn ctrl_c_mid_step_says_how_to_resume_on_a_line_of_its_own() {
+    // A terminal echoes `^C` where the cursor is; the line after it starts fresh.
+    let fixture = Fixture::new();
+    let mut running = fixture.spawn_start(&always_sleeps(), None);
+    running.wait_for("ready");
+
+    running.signal("INT");
+
+    assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
+    let out = running.rest();
+    let lines: Vec<&str> = out.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.contains("patchbayd resume"))
+        .unwrap_or_default();
+    assert!(at > 0 && lines[at - 1].is_empty(), "{out}");
+}
