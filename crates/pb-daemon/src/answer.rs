@@ -96,7 +96,7 @@ fn next_answer(line: &str) -> Result<AnswerLine, LineError> {
             (LineAction::FollowUp { workflow }, input)
         }
         "close" => {
-            let (words, reason) = rest.split_once("--").unwrap_or((rest, ""));
+            let (words, reason) = close_reason(rest);
             (LineAction::Action(close(words)?), reason.trim())
         }
         _ => (LineAction::Action(Action::Continue), line),
@@ -106,6 +106,20 @@ fn next_answer(line: &str) -> Result<AnswerLine, LineError> {
         review: None,
         text: some_text(text),
     })
+}
+
+/// Close's words and its reason: what follows the first `--` that stands
+/// alone, so `done--x` stays one word to refuse.
+fn close_reason(rest: &str) -> (&str, &str) {
+    let alone = |at: usize| {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + 2..].chars().next();
+        before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace)
+    };
+    rest.match_indices("--")
+        .map(|(at, _)| at)
+        .find(|at| alone(*at))
+        .map_or((rest, ""), |at| (&rest[..at], &rest[at + 2..]))
 }
 
 /// Close's words: done or dropped, keep or delete, in any order; done and
