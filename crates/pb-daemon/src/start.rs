@@ -217,7 +217,7 @@ fn answer(
     ask: &AskView,
     repo: &Path,
 ) -> anyhow::Result<bool> {
-    while let Some(line) = answers.line() {
+    while let Some(line) = answers.line()? {
         let cmd = match answer_command(world, ask, &line, repo) {
             Ok(cmd) => cmd,
             Err(reason) => {

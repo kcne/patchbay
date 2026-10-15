@@ -8,7 +8,7 @@ use thiserror::Error;
 
 /// Where answers come from: one line per ask, `None` once the input has ended.
 pub(crate) trait Answers {
-    fn line(&mut self) -> Option<String>;
+    fn line(&mut self) -> std::io::Result<Option<String>>;
 }
 
 /// What a line said: an action, a review answer and text.
@@ -394,6 +394,27 @@ mod tests {
         let error = read_answer(AskKind::Next, "close dleete").unwrap_err();
 
         assert_eq!(error, LineError::CloseWord("dleete".to_owned()));
+    }
+
+    #[test]
+    fn close_dashes_inside_a_word_are_no_separator() {
+        let error = read_answer(AskKind::Next, "close done--x").unwrap_err();
+
+        assert_eq!(error, LineError::CloseWord("done--x".to_owned()));
+    }
+
+    #[test]
+    fn close_reason_keeps_its_own_dashes() {
+        let answer = next("close dropped -- flaky--twice -- maybe");
+
+        assert_eq!(
+            answer,
+            close(
+                Resolution::Dropped,
+                Cleanup::Keep,
+                Some("flaky--twice -- maybe")
+            )
+        );
     }
 
     #[test]

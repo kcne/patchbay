@@ -1863,3 +1863,30 @@ fn ignored_folder_named_like_pathspec_magic_uses_the_private_repo() {
     assert_eq!(read(workdir.join("notes.txt")), "first\n");
     assert_eq!(git(&repo, &["for-each-ref", "refs/patchbay/"]).unwrap(), "");
 }
+
+#[test]
+fn restore_that_cant_remove_a_file_fails_and_names_it() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    // A run made a file in a folder it then made read-only: git can't unlink it.
+    let out = wt.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("made"), "made\n").unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = points.restore(&start_point, &replaced());
+
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    match result {
+        Err(GitError::RestoreLeftFiles { paths }) => {
+            assert_eq!(paths, vec![PathBuf::from("out/made")]);
+        }
+        other => panic!("expected RestoreLeftFiles: {other:?}"),
+    }
+    assert!(
+        ref_target(points.git_dir(), &replaced()).is_some(),
+        "what the workdir held is saved first"
+    );
+}
