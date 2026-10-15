@@ -1404,3 +1404,16 @@ fn qa_unfinished_work_counts_branch_commits_after_a_switch_away() {
 
     assert_eq!(work.commits, 1, "{work:?}");
 }
+
+#[test]
+fn remove_worktree_after_the_repo_lost_its_git_dir_removes_the_folder() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+}
