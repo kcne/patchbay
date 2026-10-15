@@ -838,3 +838,30 @@ fn ctrl_c_while_the_worktree_is_removed_finishes_the_removal() {
     );
     assert_eq!(stdout(&branches).trim(), "");
 }
+
+#[test]
+fn cleanup_keeps_handoffs_in_folders_and_skips_symlinks() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside.txt");
+    or_panic(fs::write(&outside, "not a handoff"), "outside file");
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "mkdir -p .patchbay/handoffs/notes && echo n > .patchbay/handoffs/notes/a.md && ln -s {} .patchbay/handoffs/link",
+            outside.display()
+        )),
+        "close delete\n",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let kept = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("handoffs");
+    assert_eq!(
+        or_panic(fs::read_to_string(kept.join("notes").join("a.md")), "kept a.md"),
+        "n\n"
+    );
+    assert!(fs::symlink_metadata(kept.join("link")).is_err());
+}
