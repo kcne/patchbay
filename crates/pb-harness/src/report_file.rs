@@ -8,7 +8,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pb_core::{Outcome, ParseError, RunKey};
+pub use pb_core::Outcome;
+use pb_core::{ParseError, RunKey};
 use serde::{Deserialize, Serialize};
 
 /// What an agent reported for its run, until `run.report` exists (D36).
@@ -21,18 +22,28 @@ pub struct Report {
 
 impl Report {
     /// Parses `PATCHBAY_RUN`'s run key and the outcome as typed: trimmed,
-    /// lowercased, non-empty. Legality is the decider's job, not this.
+    /// lowercased, a name, and one of `allowed` (the run's outcomes).
     pub fn parse(run: &str, outcome: &str, allowed: &[Outcome]) -> Result<Report, ReportError> {
-        let _ = allowed;
-        let run = run.parse().map_err(ReportError::MalformedRun)?;
-        let outcome = outcome.trim().to_lowercase();
-        if outcome.is_empty() {
+        let typed = outcome.trim().to_lowercase();
+        if typed.is_empty() {
             return Err(ReportError::EmptyOutcome);
         }
-        Ok(Report {
-            run,
-            outcome: outcome.parse().map_err(ReportError::MalformedOutcome)?,
-        })
+        let report = Report::from_file(run, &typed)?;
+        if !allowed.contains(&report.outcome) {
+            return Err(ReportError::NotForRun {
+                outcome: report.outcome,
+                allowed: allowed.to_vec(),
+            });
+        }
+        Ok(report)
+    }
+
+    /// A file's report as written: no folding, no list (the daemon matches it
+    /// against the step at turn end).
+    fn from_file(run: &str, outcome: &str) -> Result<Report, ReportError> {
+        let run = run.parse().map_err(ReportError::MalformedRun)?;
+        let outcome = outcome.parse().map_err(ReportError::MalformedOutcome)?;
+        Ok(Report { run, outcome })
     }
 
     /// The run the outcome is for.
@@ -57,7 +68,7 @@ impl TryFrom<ReportJson> for Report {
     type Error = ReportError;
 
     fn try_from(json: ReportJson) -> Result<Self, Self::Error> {
-        Report::parse(&json.run, &json.outcome, &[])
+        Report::from_file(&json.run, &json.outcome)
     }
 }
 
@@ -110,6 +121,15 @@ pub enum ReportError {
         /// What went wrong.
         source: serde_json::Error,
     },
+}
+
+/// The outcomes in `PATCHBAY_OUTCOMES`: names separated by `,` (safe, since a
+/// name can't hold one). An empty list allows no outcome.
+pub fn parse_outcomes(list: &str) -> Result<Vec<Outcome>, ParseError> {
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    list.split(',').map(str::parse).collect()
 }
 
 fn list(allowed: &[Outcome]) -> String {

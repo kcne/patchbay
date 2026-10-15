@@ -40,11 +40,11 @@ const USAGE: u8 = 2;
 /// Records the outcome next to the run's handoff, where the daemon reads it
 /// when the turn ends. Never talks to the daemon.
 fn report(outcome: &str) -> ExitCode {
-    let (run, handoff) = match run_env() {
+    let (run, handoff, allowed) = match run_env() {
         Ok(env) => env,
         Err(message) => return fail(USAGE, &message),
     };
-    let report = match Report::parse(&run, outcome, &[]) {
+    let report = match Report::parse(&run, outcome, &allowed) {
         Ok(report) => report,
         Err(ReportError::MalformedRun(error)) => {
             return fail(USAGE, &format!("PATCHBAY_RUN: {error}"));
@@ -58,8 +58,9 @@ fn report(outcome: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `PATCHBAY_RUN` and `PATCHBAY_HANDOFF`, which Patchbay sets for every run it starts.
-fn run_env() -> Result<(String, PathBuf), String> {
+/// `PATCHBAY_RUN`, `PATCHBAY_HANDOFF` and `PATCHBAY_OUTCOMES` (comma-separated),
+/// which Patchbay sets for every run it starts.
+fn run_env() -> Result<(String, PathBuf, Vec<report_file::Outcome>), String> {
     let missing = |name: &str| {
         format!("{name} is not set: `patchbay report` works only inside a run Patchbay started")
     };
@@ -71,7 +72,16 @@ fn run_env() -> Result<(String, PathBuf), String> {
     let handoff = env::var_os("PATCHBAY_HANDOFF")
         .filter(|handoff| !handoff.is_empty())
         .ok_or_else(|| missing("PATCHBAY_HANDOFF"))?;
-    Ok((run, PathBuf::from(handoff)))
+    let outcomes = env::var("PATCHBAY_OUTCOMES").map_err(|error| match error {
+        env::VarError::NotPresent => missing("PATCHBAY_OUTCOMES"),
+        env::VarError::NotUnicode(_) => "PATCHBAY_OUTCOMES is not a list of outcomes".to_string(),
+    })?;
+    Ok((
+        run,
+        PathBuf::from(handoff),
+        report_file::parse_outcomes(&outcomes)
+            .map_err(|error| format!("PATCHBAY_OUTCOMES: {error}"))?,
+    ))
 }
 
 fn fail(code: u8, message: &str) -> ExitCode {
