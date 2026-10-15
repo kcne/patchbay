@@ -13,6 +13,7 @@ mod resume;
 mod shell;
 mod start;
 mod stop;
+mod workflow_file;
 
 use std::process::ExitCode;
 

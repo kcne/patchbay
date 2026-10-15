@@ -3,24 +3,21 @@
 //! typed on stdin, until it closes or stdin ends (D34).
 
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::Args;
-use pb_core::{
-    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
-    ValidWorkflow, WorkdirSpec, Workflow, WorkflowId,
-};
+use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
 use pb_git::{Git, GitCli, GitError, default_worktree_path};
 
 use crate::answering::carry_answering;
 use crate::carry::{CarriedPatch, Clock, Ids, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
-use crate::log::PatchLog;
+use crate::log::{PatchLog, data_dir};
 use crate::name;
 use crate::shell::ForegroundShell;
+use crate::workflow_file::{WorkflowFileError, load, shell_steps_only, warn};
 
 /// What `patchbayd start` takes.
 #[derive(Args)]
@@ -45,12 +42,11 @@ pub(crate) enum StartError {
     Other(anyhow::Error),
 }
 
-impl StartError {
-    /// What went wrong, as `run` prints it.
-    pub(crate) fn message(self) -> String {
-        match self {
-            Self::Invalid(message) => message,
-            Self::Other(error) => format!("{error:#}"),
+impl From<WorkflowFileError> for StartError {
+    fn from(error: WorkflowFileError) -> Self {
+        match error {
+            WorkflowFileError::Invalid(message) => Self::Invalid(message),
+            unreadable @ WorkflowFileError::Unreadable { .. } => Self::Other(unreadable.into()),
         }
     }
 }
@@ -97,34 +93,6 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(workflow, Brief::new(args.brief), &data, &repo, &name)?;
     Ok(())
-}
-
-/// Prints the workflow's warnings.
-pub(crate) fn warn(workflow: &ValidWorkflow) {
-    for diagnostic in workflow.diagnostics() {
-        if diagnostic.severity == Severity::Warning {
-            eprintln!("{}", diagnostic_line(diagnostic));
-        }
-    }
-}
-
-/// Only shell steps run yet: a patch that would reach another kind of step
-/// is refused before it opens, not stranded at that step (#128).
-pub(crate) fn shell_steps_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
-    let others: Vec<String> = workflow
-        .workflow()
-        .steps
-        .iter()
-        .filter(|step| step.kind() != StepKind::Shell)
-        .map(|step| format!("`{}` ({})", step.id(), step.kind()))
-        .collect();
-    if others.is_empty() {
-        return Ok(());
-    }
-    Err(StartError::Invalid(format!(
-        "patchbayd start runs only shell steps for now; this workflow also has {}",
-        others.join(", ")
-    )))
 }
 
 /// The first free name from `wanted` on: chosen before the patch opens, since
@@ -188,54 +156,4 @@ fn open_and_carry(
 /// `pb/<name>`.
 fn branch(name: &PatchName) -> Branch {
     Branch::new(format!("pb/{name}"))
-}
-
-/// `PATCHBAY_HOME`, else `~/Library/Application Support/Patchbay`.
-pub(crate) fn data_dir() -> anyhow::Result<PathBuf> {
-    if let Some(home) = env::var_os("PATCHBAY_HOME") {
-        return Ok(PathBuf::from(home));
-    }
-    let home = env::var_os("HOME").context("neither PATCHBAY_HOME nor HOME is set")?;
-    Ok(PathBuf::from(home)
-        .join("Library")
-        .join("Application Support")
-        .join("Patchbay"))
-}
-
-/// Reads and validates the workflow file; its id is the file stem.
-pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, StartError> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let invalid = |message: String| StartError::Invalid(format!("{}: {message}", path.display()));
-    let id = WorkflowId::new(stem).map_err(|error| invalid(error.to_string()))?;
-    let workflow = Workflow::from_toml(id, &text).map_err(|error| invalid(error.to_string()))?;
-    workflow.validate().map_err(|diagnostics| {
-        let lines: Vec<String> = diagnostics.iter().map(diagnostic_line).collect();
-        invalid(format!(
-            "the workflow doesn't validate:\n{}",
-            lines.join("\n")
-        ))
-    })
-}
-
-/// `error MissingStart (step): message`.
-fn diagnostic_line(diagnostic: &Diagnostic) -> String {
-    let severity = match diagnostic.severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        _ => "info",
-    };
-    let step = diagnostic
-        .step
-        .as_ref()
-        .map(|step| format!(" ({step})"))
-        .unwrap_or_default();
-    format!(
-        "{severity} {:?}{step}: {}",
-        diagnostic.id, diagnostic.message
-    )
 }
