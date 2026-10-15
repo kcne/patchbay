@@ -212,4 +212,21 @@ mod tests {
 
         assert_eq!(plain, "red and plain");
     }
+
+    #[test]
+    fn a_stop_during_a_spawn_that_fails_is_a_stop() {
+        // The signal lands before the spawn fails: the daemon must stop, not
+        // record a failure and carry on deaf to further signals.
+        let _ = stop::on_signal();
+        let mut shell = ForegroundShell {
+            login_env: Some(Vec::new()),
+        };
+
+        let done = shell.run(ShellRun {
+            command: "true",
+            workdir: std::path::Path::new("/no/such/workdir"),
+        });
+
+        assert_eq!(done.end, ShellEnd::Stopped);
+    }
 }
