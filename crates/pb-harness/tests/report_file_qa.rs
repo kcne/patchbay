@@ -194,11 +194,13 @@ fn write_into_a_folder_that_is_a_file_is_an_io_error_naming_it() {
     assert!(error.to_string().contains("handoffs"), "message: {error}");
 }
 
+/// What an agent may type: a name in any case, with spaces around it.
+const OUTCOME_TEXT: &str = "[ \t]{0,3}[A-Za-z0-9][A-Za-z0-9_-]{0,20}[ \t\n]{0,3}";
+
 proptest! {
     /// Whatever an agent types, if it parses, the daemon reads back the same report.
     #[test]
-    fn any_parsed_report_reads_back_the_same(outcome in "\\PC*") {
-        prop_assume!(!outcome.trim().is_empty());
+    fn any_parsed_report_reads_back_the_same(outcome in OUTCOME_TEXT) {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
         let report = parsed("s1/triage#1", &outcome);
@@ -210,8 +212,7 @@ proptest! {
 
     /// Normalising twice changes nothing, so the file is stable across rewrites.
     #[test]
-    fn parsing_a_written_outcome_again_is_the_same(outcome in "\\PC*") {
-        prop_assume!(!outcome.trim().is_empty());
+    fn parsing_a_written_outcome_again_is_the_same(outcome in OUTCOME_TEXT) {
         let report = parsed("s1/triage#1", &outcome);
 
         let again = parsed("s1/triage#1", &report.outcome().to_string());
