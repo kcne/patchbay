@@ -983,3 +983,51 @@ fn creating_again_after_a_kill_before_head_was_set_finishes_the_checkout() {
     );
     assert_eq!(fs::read_to_string(at.join("tracked")).unwrap(), "one");
 }
+
+#[test]
+#[ignore = "qa: Ctrl-C mid `worktree add`: git deletes the folder, keeps the branch; again → BranchExists"]
+fn qa_creating_again_after_git_cleaned_up_an_interrupted_add_makes_the_worktree() {
+    // Ctrl-C reaches `git worktree add` too (same process group) and the daemon exits
+    // before its rollback runs. git's own cleanup removes `at` and its metadata but keeps
+    // the branch `-b` made, still at the base.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    git(&repo, &["branch", "pb/x"]).unwrap();
+
+    let again = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    let again = again.unwrap();
+    assert_eq!(again.path, at);
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/x"
+    );
+}
+
+#[test]
+#[ignore = "qa: killed between `claim` and git: the empty folder makes every retry PathExists"]
+fn qa_creating_again_after_a_kill_before_git_ran_makes_the_worktree() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    fs::create_dir(&at).unwrap();
+
+    let again = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    let again = again.unwrap();
+    assert_eq!(again.path, at);
+    assert!(branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+#[ignore = "qa: killed after `-b` made the branch, before the folder got its .git: BranchExists forever"]
+fn qa_creating_again_after_a_kill_after_the_branch_was_made_makes_the_worktree() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let at = repo.parent().unwrap().join("wt");
+    fs::create_dir(&at).unwrap();
+    git(&repo, &["branch", "pb/x"]).unwrap();
+
+    let again = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    let again = again.unwrap();
+    assert_eq!(again.path, at);
+}
