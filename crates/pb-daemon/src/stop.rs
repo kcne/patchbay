@@ -26,6 +26,9 @@ const SPAWNING: i32 = -1;
 
 /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
 static STEP_GROUP: AtomicI32 = AtomicI32::new(NO_STEP);
+/// The login shell being read (`login_env`), or 0: it isn't in a process
+/// group of its own, so exiting kills it by pid.
+static LOGIN_SHELL: AtomicI32 = AtomicI32::new(0);
 /// Whether a signal asked the daemon to stop.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 /// The patch being carried, for the line that says how to resume it.
@@ -114,6 +117,16 @@ pub(crate) fn spawned(group: i32) {
     }
 }
 
+/// The login shell `pid` is being read; exiting kills it.
+pub(crate) fn login_shell_started(pid: u32) {
+    LOGIN_SHELL.store(i32::try_from(pid).unwrap_or_default(), Ordering::SeqCst);
+}
+
+/// The login shell has been read, or killed.
+pub(crate) fn login_shell_ended() {
+    LOGIN_SHELL.store(0, Ordering::SeqCst);
+}
+
 /// The step has ended. True if a signal asked the daemon to stop; from here
 /// on a signal finds no step and exits, so none is left unanswered.
 pub(crate) fn ended() -> bool {
@@ -164,6 +177,11 @@ fn kill_step(signal: Signal) {
 
 /// Nothing is running: the patch is open and the log is on disk.
 fn exit_stopped() -> ! {
+    let login_shell = LOGIN_SHELL.load(Ordering::SeqCst);
+    if login_shell > 0 {
+        // KILL: an interactive shell ignores TERM. One that already ended is the goal.
+        let _ = nix::sys::signal::kill(Pid::from_raw(login_shell), Signal::SIGKILL);
+    }
     let mut out = io::stdout().lock();
     // Ctrl-C leaves the cursor after `^C` or the prompt.
     let _ = writeln!(out);
