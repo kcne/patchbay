@@ -1502,18 +1502,23 @@ fn close_with_delete_keeps_the_handoffs() {
 fn delete_with_unfinished_work_asks_to_confirm() {
     let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\ny\n");
+    // The step records its tip: the branch is gone once the delete is confirmed.
+    let tip_file = fixture.root.join("tip");
+    let step = format!(
+        "{LEAVES_WORK} && git rev-parse --short=7 HEAD > {}",
+        tip_file.display()
+    );
+    let output = fixture.answer(&one_step("test", &step), "x", "close delete\ny\n");
 
     assert_closed(&fixture, &output);
     let printed = stdout(&output);
-    let tip = git_stdout(
-        &fixture.repo,
-        &["rev-parse", "--short=7", "refs/heads/pb/x"],
-    );
+    let tip = or_panic(std::fs::read_to_string(&tip_file), "tip file");
+    let tip = tip.trim();
+    assert_eq!(tip.len(), 7, "{tip}");
     assert!(printed.contains(CONFIRM), "{printed}");
     assert!(printed.contains("untracked.txt"), "{printed}");
     assert!(printed.contains("1 commit"), "{printed}");
-    assert!(printed.contains(&tip), "{printed}");
+    assert!(printed.contains(tip), "{printed}");
     let log = fixture.log();
     assert_eq!(of_type(&log, "WorkdirRemoved").len(), 1, "{log:?}");
 }
