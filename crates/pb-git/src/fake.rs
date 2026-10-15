@@ -41,6 +41,9 @@ impl Git for FakeGit {
         at: &Path,
     ) -> Result<Worktree, GitError> {
         let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(made) = created.iter().find(|w| &w.branch == branch && w.path == at) {
+            return Ok(made.clone());
+        }
         if created.iter().any(|w| &w.branch == branch) {
             return Err(GitError::BranchExists {
                 branch: branch.clone(),

@@ -34,6 +34,9 @@ impl Git for GitCli {
         exclude_handoffs(&common_dir)?;
         let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
         if branch_exists(repo, branch)? {
+            if let Some(worktree) = made_before(repo, &common_dir, branch, at)? {
+                return Ok(worktree);
+            }
             return Err(GitError::BranchExists {
                 branch: branch.clone(),
                 stderr: String::new(),
@@ -158,6 +161,34 @@ fn claim(at: &Path) -> Result<(), GitError> {
         }),
         Err(source) => Err(folder_error(source)),
     }
+}
+
+/// The worktree an earlier call made at `at` on `branch` of this repo, so a caller that
+/// died before recording it can make it again harmlessly (D11). Its base is where the
+/// branch leaves the repo's HEAD: the HEAD it was made from, unless that has moved back.
+fn made_before(
+    repo: &Path,
+    repo_common_dir: &Path,
+    branch: &Branch,
+    at: &Path,
+) -> Result<Option<Worktree>, GitError> {
+    let ours = checked_out_on(at, branch)
+        && git(at, &["rev-parse", "--show-toplevel"])
+            .is_ok_and(|run| run.success && Path::new(&run.stdout) == at)
+        && common_dir(at).is_ok_and(|theirs| same_path(&theirs, repo_common_dir));
+    if !ours {
+        return Ok(None);
+    }
+    let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
+    Ok(Some(Worktree {
+        path: at.to_path_buf(),
+        branch: branch.clone(),
+        base: CommitSha::new(base),
+    }))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Whether `at` is a checkout whose HEAD is `branch`.
