@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::log::PatchLog;
+use crate::stop;
 
 /// The time, which comes in through commands (D21).
 pub(crate) trait Clock {
@@ -77,7 +78,8 @@ pub(crate) enum ShellEnd {
 pub(crate) enum Carried {
     /// The patch waits on these asks; none once it is closed.
     Waits(Vec<AskView>),
-    /// The daemon was asked to stop during a step, whose end isn't recorded.
+    /// The daemon was asked to stop during a step, whose end isn't recorded,
+    /// or while the workdir was made, which is.
     Stopped,
 }
 
@@ -211,7 +213,11 @@ impl CarriedPatch {
                 ));
             }
             match &wants[0] {
-                PatchWant::Workdir => self.make_workdir(log, world)?,
+                PatchWant::Workdir => {
+                    if self.make_workdir(log, world)? {
+                        return Ok(Carried::Stopped);
+                    }
+                }
                 // Wanted until the run's first terminal, so the run starts
                 // right after.
                 PatchWant::Restore { key, to } => {
@@ -263,11 +269,14 @@ impl CarriedPatch {
         }
     }
 
-    /// Creates the worktree, or records why it couldn't be.
-    fn make_workdir(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
+    /// Creates the worktree, or records why it couldn't be. True if the
+    /// daemon was asked to stop meanwhile: it stops once that is recorded.
+    fn make_workdir(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<bool> {
         let branch = self.branch.clone().context("the patch has no branch")?;
         let plan = self.plan.clone().context("the patch has no workdir plan")?;
+        stop::making_workdir();
         let made = world.git.create_worktree(&plan.repo, &branch, &plan.path);
+        let stopped = stop::workdir_made();
         let now = world.clock.now();
         let cmd = match made {
             Ok(worktree) => PatchCommand::WorkdirReady {
@@ -283,7 +292,8 @@ impl CarriedPatch {
                 now,
             },
         };
-        self.record(log, world, cmd)
+        self.record(log, world, cmd)?;
+        Ok(stopped)
     }
 
     /// Puts the workdir back at `to` before run `key` starts (Rerun from

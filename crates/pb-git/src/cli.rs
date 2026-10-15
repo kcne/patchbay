@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -112,6 +113,9 @@ fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
 pub(crate) fn run(command: &mut Command, stdin: &[u8]) -> Result<Output, GitError> {
     let git_missing = |source| GitError::GitMissing { source };
     let mut child = command
+        // Its own process group: the terminal's Ctrl-C reaches only the caller,
+        // which decides when to stop, and never cuts a `worktree add` in half.
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

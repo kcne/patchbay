@@ -3,7 +3,8 @@
 //! flight is asked to stop and its end is never recorded, so `resume` finds
 //! its run live and exits it. Shell steps run in their own process group, so
 //! the terminal's Ctrl-C reaches only the daemon, which forwards it: one
-//! path for Ctrl-C and `kill -INT`.
+//! path for Ctrl-C and `kill -INT`. git runs in its own process group too,
+//! and a stop while it makes the workdir waits for the workdir's event.
 
 use std::env;
 use std::io::{self, Write};
@@ -21,7 +22,8 @@ use signal_hook::iterator::Signals;
 
 /// No step is running.
 const NO_STEP: i32 = 0;
-/// A step is being spawned: its process group isn't known yet.
+/// A step is being spawned, its process group not known yet, or the workdir
+/// is being made: the busy side acts on the flag when it is done.
 const SPAWNING: i32 = -1;
 
 /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
@@ -65,7 +67,7 @@ pub(crate) enum OnSignal {
     StopStep,
     /// A second signal: kill the step now.
     KillStep,
-    /// A step is being spawned; the spawning side acts on the flag.
+    /// A step is being spawned or the workdir made; that side acts on the flag.
     Wait,
 }
 
@@ -115,6 +117,19 @@ pub(crate) fn spawned(group: i32) {
     if stopping() {
         stop_step();
     }
+}
+
+/// The workdir is about to be made. Exiting mid-way would leave git's half,
+/// which a retry can't take as this patch's, so a stop waits for its end.
+pub(crate) fn making_workdir() {
+    STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
+}
+
+/// The workdir is made, or failed. True if a signal asked the daemon to stop;
+/// from here on a signal finds nothing running and exits.
+pub(crate) fn workdir_made() -> bool {
+    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
+    stopping()
 }
 
 /// The login shell `pid` is being read; exiting kills it.
