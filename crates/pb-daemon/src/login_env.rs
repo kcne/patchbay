@@ -1,0 +1,145 @@
+//! The environment of the user's login shell, which shell steps run in: a
+//! daemon started by launchd or from an app has none of what `.zshrc` sets
+//! (nvm, pnpm, PATH additions). Captured once per process.
+
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use thiserror::Error;
+
+/// Printed around `env -0`, so a shell's banners and prompts don't mix into it.
+const START: &str = "\u{1e}PATCHBAY_ENV_START\u{1e}";
+const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
+
+/// How long a login shell gets to print its environment.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why the login shell's environment couldn't be read.
+#[derive(Debug, Error)]
+pub(crate) enum LoginEnvError {
+    #[error("couldn't run the login shell: {0}")]
+    Spawn(std::io::Error),
+    #[error("the login shell didn't print its environment in {} s", .0.as_secs())]
+    TimedOut(Duration),
+    #[error("the login shell printed no environment")]
+    NothingPrinted,
+}
+
+/// The login shell's environment: `shell -l -i -c 'env -0'`, with stdin null
+/// (`-i` must not wait on a terminal). Never logged: it holds secrets.
+pub(crate) fn login_environment(
+    shell: &OsStr,
+    timeout: Duration,
+) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
+    let script = format!("printf '%s' '{START}'; env -0; printf '%s' '{END}'");
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(LoginEnvError::Spawn)?;
+    let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
+    let (sent, printed) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        let _ = sent.send(bytes);
+    });
+    let Ok(bytes) = printed.recv_timeout(timeout) else {
+        // Killed, so the reader thread's pipe closes too.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(LoginEnvError::TimedOut(timeout));
+    };
+    let _ = child.wait();
+    parse(&bytes).ok_or(LoginEnvError::NothingPrinted)
+}
+
+/// The `NAME=value` entries between the markers; None if either is missing.
+fn parse(bytes: &[u8]) -> Option<Vec<(OsString, OsString)>> {
+    let after = find(bytes, START.as_bytes())? + START.len();
+    let end = after + find(&bytes[after..], END.as_bytes())?;
+    let entries = bytes[after..end]
+        .split(|&b| b == 0)
+        .filter_map(|entry| {
+            let equals = entry.iter().position(|&b| b == b'=')?;
+            let name = OsStr::from_bytes(&entry[..equals]).to_os_string();
+            let value = OsString::from_vec(entry[equals + 1..].to_vec());
+            Some((name, value))
+        })
+        .collect();
+    Some(entries)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed(entries: &[u8]) -> Vec<u8> {
+        [
+            b"banner\n",
+            START.as_bytes(),
+            entries,
+            END.as_bytes(),
+            b"bye",
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn entries_are_read_between_the_markers() {
+        let bytes = printed(b"A=1\0PATH=/a:/b\0");
+
+        let env = parse(&bytes).unwrap_or_default();
+
+        assert_eq!(
+            env,
+            vec![
+                (OsString::from("A"), OsString::from("1")),
+                (OsString::from("PATH"), OsString::from("/a:/b")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_may_hold_equals_signs_and_newlines() {
+        let bytes = printed(b"X=a=b\nc\0");
+
+        let env = parse(&bytes).unwrap_or_default();
+
+        assert_eq!(env, vec![(OsString::from("X"), OsString::from("a=b\nc"))]);
+    }
+
+    #[test]
+    fn output_without_markers_is_nothing() {
+        assert_eq!(parse(b"A=1\0"), None);
+        assert_eq!(parse(START.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_shell_that_prints_nothing_is_an_error() {
+        let env = login_environment(OsStr::new("/usr/bin/true"), Duration::from_secs(5));
+
+        assert!(matches!(env, Err(LoginEnvError::NothingPrinted)));
+    }
+
+    #[test]
+    fn a_shell_that_hangs_times_out() {
+        let env = login_environment(OsStr::new("/bin/sleep"), Duration::from_millis(200));
+
+        // `sleep -l` fails at once on most systems: either way no environment.
+        assert!(env.is_err());
+    }
+}

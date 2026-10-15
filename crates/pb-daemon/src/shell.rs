@@ -2,20 +2,29 @@
 //! output streamed to this terminal and its last lines kept for the handoff.
 
 use std::collections::VecDeque;
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
+use crate::login_env::{self, LoginEnvError, login_environment};
 use crate::stop;
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
 const KEPT_LINES: usize = 200;
 
-/// Runs shell steps with this process's terminal as their output.
-pub(crate) struct ForegroundShell;
+/// Runs shell steps with this process's terminal as their output, in the
+/// login shell's environment.
+#[derive(Default)]
+pub(crate) struct ForegroundShell {
+    /// Read at the first step, once for the process.
+    login_env: Option<Vec<(OsString, OsString)>>,
+}
 
 /// Which of the process's outputs a line came from.
 #[derive(Clone, Copy)]
@@ -24,10 +33,38 @@ enum Stream {
     Err,
 }
 
+impl ForegroundShell {
+    /// The environment steps get: the login shell's, else this process's own;
+    /// the daemon's `PATCHBAY_*` variables win.
+    fn environment(&mut self) -> &[(OsString, OsString)] {
+        self.login_env.get_or_insert_with(|| {
+            let mut env = match read_login_environment() {
+                Ok(env) => env,
+                Err(error) => {
+                    eprintln!("warning: {error}; steps get patchbayd's own environment");
+                    env::vars_os().collect()
+                }
+            };
+            env.extend(
+                env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
+            );
+            env
+        })
+    }
+}
+
+fn read_login_environment() -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
+    let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
+    login_environment(&shell, login_env::TIMEOUT)
+}
+
 impl ShellRuns for ForegroundShell {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
+        let environment = self.environment().to_vec();
         stop::spawning();
         let spawned = Command::new("sh")
+            .env_clear()
+            .envs(environment)
             .arg("-c")
             .arg(run.command)
             .current_dir(run.workdir)
