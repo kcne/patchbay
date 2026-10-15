@@ -1503,3 +1503,27 @@ fn remove_worktree_folder_left_names_a_branch_checked_out_elsewhere() {
     );
     assert!(branch_exists(&repo, "pb/x").unwrap());
 }
+
+#[test]
+#[ignore = "qa: a relative gitdir in a pruned worktree's .git file hides the branch's commits"]
+fn qa_unfinished_work_of_a_pruned_worktree_with_a_relative_gitdir_counts_commits() {
+    // `worktree.useRelativePaths` (git 2.48+) writes the `.git` file relative to the worktree.
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("done.txt"), "1").unwrap();
+    git(&at, &["add", "done.txt"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "done"]).unwrap();
+    let name = repo.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::write(
+        at.join(".git"),
+        format!("gitdir: ../../{name}/.git/worktrees/wt\n"),
+    )
+    .unwrap();
+    fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt")).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 1);
+}
