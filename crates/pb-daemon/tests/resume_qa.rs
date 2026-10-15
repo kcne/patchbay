@@ -492,7 +492,6 @@ fn qa_resume_of_an_invalid_id_exits_2() {
 }
 
 #[test]
-#[ignore = "qa: a daemon killed after `git worktree add`, before WorkdirReady, can never make its workdir again"]
 fn qa_killed_between_worktree_and_workdir_ready_recovers() {
     let fixture = Fixture::new();
     let output = fixture.start(&Fixture::workflow("echo ran"), "");
