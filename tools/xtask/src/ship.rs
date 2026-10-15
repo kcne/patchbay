@@ -663,7 +663,9 @@ mod tests {
 
         for stage in Stage::ALL {
             let args = stage_args(stage, |_| None);
-            assert_eq!(pair(&args, "--model").as_deref(), Some("opus"), "{args:?}");
+            // Build follows a reviewed plan, so it runs on the cheaper model.
+            let model = if stage == Stage::Build { "sonnet" } else { "opus" };
+            assert_eq!(pair(&args, "--model").as_deref(), Some(model), "{args:?}");
             assert_eq!(
                 pair(&args, "--effort").as_deref(),
                 Some("medium"),
