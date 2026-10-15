@@ -199,6 +199,17 @@ mod tests {
     }
 
     #[test]
+    fn ended_input_after_a_prompt_ends_the_prompt_line() {
+        let mut out = Vec::new();
+
+        let line = read_line(&mut "".as_bytes(), Some(&mut out)).unwrap();
+
+        // Ctrl-D echoes nothing, so what prints next would follow `> `.
+        assert_eq!(out, b"> \n");
+        assert_eq!(line, None);
+    }
+
+    #[test]
     fn a_failed_read_is_an_error_not_the_end() {
         let read = read_line(&mut BufReader::new(Broken), None);
 
