@@ -721,7 +721,6 @@ fn qa_cleanup_after_the_repo_was_deleted_finishes() {
 }
 
 #[test]
-#[ignore = "qa: a repo folder without .git makes every cleanup fail (worktree prune)"]
 fn qa_cleanup_after_the_repo_lost_its_git_dir_finishes() {
     let fixture = Fixture::new();
     qa_failed_cleanup(&fixture);
