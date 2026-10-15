@@ -67,7 +67,7 @@ pub(crate) enum OnSignal {
     StopStep,
     /// A second signal: kill the step now.
     KillStep,
-    /// A step is being spawned or the workdir made; that side acts on the flag.
+    /// A step is being spawned or the workdir made or removed; that side acts on the flag.
     Wait,
 }
 
@@ -130,6 +130,17 @@ pub(crate) fn making_workdir() {
 pub(crate) fn workdir_made() -> bool {
     STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
     stopping()
+}
+
+/// The workdir is about to be removed. Exiting mid-way would leave the removal
+/// unrecorded, so a stop waits for its end and the patch finishes closing.
+pub(crate) fn removing_workdir() {
+    STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
+}
+
+/// The workdir is removed, or failed to be; from here on a signal exits.
+pub(crate) fn workdir_removed() {
+    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
 }
 
 /// The login shell `pid` is being read; exiting kills it.
