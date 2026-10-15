@@ -569,6 +569,7 @@ pub enum WantKind {
     Workdir,
     Run,
     Ask,
+    Restore,
 }
 
 impl fmt::Display for WantKind {
@@ -577,6 +578,7 @@ impl fmt::Display for WantKind {
             Self::Workdir => "workdir",
             Self::Run => "run",
             Self::Ask => "ask",
+            Self::Restore => "restore",
         })
     }
 }
@@ -1070,6 +1072,7 @@ impl PatchState {
         self.sweep()?;
         let text = match want {
             WantKind::Workdir => format!("the workdir couldn't be made: {error}"),
+            WantKind::Restore => todo!(),
             WantKind::Run | WantKind::Ask => return Err(PatchError::CantFail(want)),
         };
         if !self.wants_workdir() {

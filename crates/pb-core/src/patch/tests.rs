@@ -5314,3 +5314,226 @@ fn qa_continue_with_text_on_a_reopened_patch_without_a_workdir_is_the_first_runs
     assert_eq!(by, SpawnedBy::Answer { ask: ask_id() });
     assert_eq!(note, Some("t".to_string()));
 }
+
+// A Rerun from start whose restore fails (#192): a `next` ask, why
+// `failed(restore)`, about the pending run, which holds its Restore and Run
+// back.
+
+const RESTORE_ERROR: &str = "checkout failed";
+
+fn from_start() -> Option<Action> {
+    Some(Action::Rerun { from_start: true })
+}
+
+fn restore_failed_command() -> PatchCommand {
+    PatchCommand::EffectFailed {
+        want: WantKind::Restore,
+        error: RESTORE_ERROR.to_string(),
+        ask: ask_id(),
+        now: at(2),
+    }
+}
+
+/// `EffectFailed` for impl#2's restore, and the `next` ask it opens.
+fn restore_failed_events() -> [PatchEvent; 2] {
+    [
+        PatchEvent::EffectFailed {
+            want: WantKind::Restore,
+            error: RESTORE_ERROR.to_string(),
+            at: at(2),
+        },
+        PatchEvent::AskOpened {
+            ask: ask_id(),
+            kind: AskKind::Next,
+            run: Some(key("impl", 2)),
+            why: Some(Why::Failed(WantKind::Restore)),
+            text: format!(
+                "{} didn't start: the workdir couldn't be restored to {}: {RESTORE_ERROR}",
+                key("impl", 2),
+                base().as_str()
+            ),
+            choices: vec![],
+            at: at(2),
+        },
+    ]
+}
+
+/// impl#1 ended; a Rerun from start with `note` spawned impl#2, which wants
+/// its Restore.
+fn restore_pending(note: Option<&str>) -> Vec<PatchEvent> {
+    let mut history = impl_ended();
+    history.extend([
+        answered(note, from_start()),
+        answer_spawned("impl", 2, 2, note, None),
+    ]);
+    history
+}
+
+fn restore_failed(note: Option<&str>) -> Vec<PatchEvent> {
+    let mut history = restore_pending(note);
+    history.extend(restore_failed_events());
+    history
+}
+
+fn restore_want(n: u32) -> PatchWant {
+    PatchWant::Restore {
+        key: key("impl", n),
+        to: base(),
+    }
+}
+
+#[test]
+fn failed_restore_opens_next_ask() {
+    let when = given::<Patch>(restore_pending(None)).when(restore_failed_command());
+
+    when.then(restore_failed_events())
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn failed_restore_holds_the_run_back() {
+    given::<Patch>(restore_failed(Some("again"))).then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn failed_restore_without_a_standing_restore_is_not_wanted() {
+    for history in [impl_ended(), restore_failed(None)] {
+        given::<Patch>(history)
+            .when(restore_failed_command())
+            .then_err(PatchError::NotWanted(WantKind::Restore));
+    }
+}
+
+#[test]
+fn failed_workdir_still_holds_only_the_workdir() {
+    given::<Patch>(workdir_failed(AGENT)).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(workdir_failed(AGENT))
+        .when(restore_failed_command())
+        .then_err(PatchError::NotWanted(WantKind::Restore));
+    given::<Patch>(restore_failed(None))
+        .when(workdir_ready())
+        .then_err(PatchError::WorkdirAlreadyReady);
+}
+
+#[test]
+fn continue_on_failed_restore_retries_then_runs() {
+    let mut retried = restore_failed(None);
+    retried.push(answered(None, continue_()));
+
+    given::<Patch>(restore_failed(None))
+        .when(answer(None, continue_()))
+        .then([answered(None, continue_())])
+        .then_wants([restore_want(2), run_want("impl", 2)]);
+    given::<Patch>(retried)
+        .when(terminal_started("impl", 2, other_terminal_id()))
+        .then([live_in("impl", 2, other_terminal_id())])
+        .then_wants([run_want("impl", 2)]);
+}
+
+#[test]
+fn continue_text_on_failed_restore_follows_the_note() {
+    given::<Patch>(restore_failed(Some("smaller")))
+        .when(answer(Some("go on"), continue_()))
+        .then([answered(Some("go on"), continue_())])
+        .then_wants([
+            restore_want(2),
+            resume_want("impl", 2, None, Some("smaller\n\ngo on")),
+        ]);
+    // Text alone continues; without a note it is the first message.
+    given::<Patch>(restore_failed(None))
+        .when(answer(Some("go on"), None))
+        .then([answered(Some("go on"), None)])
+        .then_wants([restore_want(2), resume_want("impl", 2, None, Some("go on"))]);
+}
+
+#[test]
+fn rerun_without_from_start_skips_the_restore() {
+    given::<Patch>(restore_failed(None))
+        .when(answer(None, rerun()))
+        .then([
+            answered(None, rerun()),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, None, None),
+        ])
+        .then_wants([run_want("impl", 3)]);
+}
+
+#[test]
+fn rerun_from_start_on_failed_restore_spawns_a_new_run_with_the_same_target() {
+    given::<Patch>(restore_failed(None))
+        .when(answer(Some("again"), from_start()))
+        .then([
+            answered(Some("again"), from_start()),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, Some("again"), None),
+        ])
+        .then_wants([
+            restore_want(3),
+            resume_want("impl", 3, None, Some("again")),
+        ]);
+}
+
+#[test]
+fn close_on_failed_restore_leaves_no_pending_run() {
+    let close = close(Resolution::Dropped, Cleanup::Keep);
+
+    given::<Patch>(restore_failed(None))
+        .when(answer(None, close.clone()))
+        .then([
+            answered(None, close),
+            left_done("impl", 2),
+            sweep_ended(1),
+            PatchEvent::PatchClosed {
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Keep,
+                by: By::Person,
+                at: at(6),
+            },
+        ]);
+}
+
+#[test]
+fn go_to_step_on_failed_restore_leaves_the_pending_run_done() {
+    given::<Patch>(restore_failed(None))
+        .when(answer(Some("t"), go_to("impl")))
+        .then([
+            answered(Some("t"), go_to("impl")),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, Some("t"), None),
+        ])
+        .then_wants([resume_want("impl", 3, None, Some("t"))]);
+}
+
+#[test]
+fn follow_up_on_failed_restore_leaves_the_pending_run_done() {
+    let mut history = restore_failed(None);
+
+    let events = act(&mut history, answer(None, follow_up("agent", AGENT)));
+
+    assert_eq!(events[1..3], [left_done("impl", 2), sweep_ended(1)]);
+}
+
+#[test]
+fn failed_restore_retries_share_the_automatic_cap_with_workdir() {
+    let mut history = opened(AGENT);
+    for _ in 0..2 {
+        history.extend(workdir_failed_events());
+        history.push(answered_by(None, continue_(), By::Patchbay));
+    }
+    history.extend(impl_ended().into_iter().skip(opened(AGENT).len()));
+    history.extend([
+        answered(None, from_start()),
+        answer_spawned("impl", 2, 2, None, None),
+    ]);
+    history.extend(restore_failed_events());
+    history.push(answered_by(None, continue_(), By::Patchbay));
+    history.extend(restore_failed_events());
+
+    given::<Patch>(history.clone())
+        .when(answer_by(None, continue_(), By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+    given::<Patch>(history)
+        .when(answer(None, continue_()))
+        .then([answered(None, continue_())])
+        .then_wants([restore_want(2), run_want("impl", 2)]);
+}
