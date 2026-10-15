@@ -894,3 +894,54 @@ fn qa_close_delete_after_the_repo_was_deleted_asks_then_removes() {
     );
     assert!(qa_worktrees_left(&fixture).is_empty());
 }
+
+#[test]
+fn cleanup_skips_a_handoffs_folder_that_is_a_symlink() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside");
+    or_panic(fs::create_dir(&outside), "outside folder");
+    or_panic(fs::write(outside.join("secret.md"), "x"), "outside file");
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "mkdir -p .patchbay && rm -rf .patchbay/handoffs && ln -s {} .patchbay/handoffs",
+            outside.display()
+        )),
+        "close delete\ny\n",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    let patch_dir = fixture.home.join("patches").join(fixture.patch_id());
+    assert!(!patch_dir.join("handoffs").join("secret.md").exists());
+}
+
+#[test]
+fn cleanup_skips_a_patchbay_folder_that_is_a_symlink() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside");
+    or_panic(fs::create_dir_all(outside.join("handoffs")), "outside folder");
+    or_panic(
+        fs::write(outside.join("handoffs").join("secret.md"), "x"),
+        "outside file",
+    );
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "rm -rf .patchbay && ln -s {} .patchbay",
+            outside.display()
+        )),
+        "close delete\ny\n",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    let patch_dir = fixture.home.join("patches").join(fixture.patch_id());
+    assert!(!patch_dir.join("handoffs").join("secret.md").exists());
+}
