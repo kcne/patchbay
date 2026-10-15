@@ -93,21 +93,195 @@ impl Git for GitCli {
 
     fn unfinished_work(
         &self,
-        _at: &Path,
-        _branch: &Branch,
+        at: &Path,
+        branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError> {
-        todo!("unfinished_work")
+        let is_worktree = fs::symlink_metadata(at).is_ok()
+            && git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success);
+        if !is_worktree {
+            // Nothing there to lose.
+            return Ok(None);
+        }
+        let status = git_ok(
+            at,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
+        let changed = changed_paths(&status);
+        let (commits, tip) = commits_no_other_ref_has(at, branch)?;
+        let locked = lock_of(at, at)?;
+        if changed.is_empty() && commits == 0 && locked.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(UnfinishedWork {
+            changed,
+            commits,
+            tip,
+            locked,
+        }))
     }
 
     fn remove_worktree(
         &self,
-        _repo: &Path,
-        _at: &Path,
-        _branch: &Branch,
-        _workdirs: &Path,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+        workdirs: &Path,
     ) -> Result<Removed, GitError> {
-        todo!("remove_worktree")
+        // Every step is harmless to repeat, so a call cut short is made again (D11).
+        let registered = repo.is_dir() && worktree_entry(repo, at).is_some();
+        if registered {
+            // `-f -f` also removes a locked worktree and one with changes.
+            let at_arg = [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("-f"),
+                OsStr::new("-f"),
+                OsStr::new("--"),
+                at.as_os_str(),
+            ];
+            let run = git(repo, &at_arg)?;
+            if !run.success && fs::symlink_metadata(at).is_err() {
+                // The folder is gone and git still knows it: `prune` below.
+            } else if !run.success && !is_under(at, workdirs) {
+                return Err(GitError::Failed {
+                    command: format!("worktree remove -f -f -- {}", at.display()),
+                    stderr: run.stderr,
+                });
+            }
+        }
+        if fs::symlink_metadata(at).is_ok() {
+            if !is_under(at, workdirs) {
+                return Ok(Removed::FolderLeft {
+                    at: at.to_path_buf(),
+                });
+            }
+            // git forgot the folder, or could not finish removing it.
+            fs::remove_dir_all(at).map_err(|source| GitError::RemoveFolder {
+                path: at.to_path_buf(),
+                source,
+            })?;
+        }
+        if !repo.is_dir() {
+            return Ok(Removed::All);
+        }
+        git_ok(repo, &["worktree", "prune"])?;
+        if !branch_exists(repo, branch)? {
+            return Ok(Removed::All);
+        }
+        if let Some(other) = checked_out_elsewhere(repo, branch) {
+            return Ok(Removed::BranchInUse { at: other });
+        }
+        git_ok(repo, &["branch", "-D", "--", branch.as_str()])?;
+        Ok(Removed::All)
     }
+}
+
+/// Whether `path` is inside `dir`, and not `dir` itself.
+fn is_under(path: &Path, dir: &Path) -> bool {
+    path != dir && path.starts_with(dir)
+}
+
+/// The paths of `git status --porcelain=v1 -z`: `XY path`, and a rename or copy
+/// is followed by the path it came from.
+fn changed_paths(status: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut fields = status.split('\0').filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        let Some(path) = field.get(3..) else { continue };
+        paths.push(PathBuf::from(path));
+        if field.starts_with(['R', 'C']) || field[1..].starts_with(['R', 'C']) {
+            fields.next();
+        }
+    }
+    paths
+}
+
+/// The commits of HEAD and `branch` that no other branch, tag or remote-tracking ref has,
+/// and the newest of them. Restore points don't count: they are Patchbay's own.
+fn commits_no_other_ref_has(
+    at: &Path,
+    branch: &Branch,
+) -> Result<(u32, Option<CommitSha>), GitError> {
+    let own = format!("refs/heads/{}", branch.as_str());
+    // `--exclude` globs are relative to `refs/heads/`.
+    let exclude = format!("--exclude={}", branch.as_str());
+    let mut args = vec!["rev-list", "HEAD"];
+    if git(at, &["show-ref", "--verify", "--quiet", &own])?.success {
+        args.push(&own);
+    }
+    args.extend(["--not", &exclude, "--branches", "--remotes", "--tags"]);
+    let run = git(at, &args)?;
+    if !run.success {
+        // An unborn HEAD has no commits to lose.
+        return Ok((0, None));
+    }
+    let commits: Vec<&str> = run.stdout.lines().collect();
+    let tip = commits.first().map(|sha| CommitSha::new(*sha));
+    Ok((u32::try_from(commits.len()).unwrap_or(u32::MAX), tip))
+}
+
+/// One worktree `git worktree list --porcelain` printed.
+struct WorktreeEntry {
+    path: PathBuf,
+    branch: Option<String>,
+    /// `Some` when locked: the reason, empty when none was given.
+    locked: Option<String>,
+}
+
+fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
+    let Ok(run) = git(repo, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    if !run.success {
+        return Vec::new();
+    }
+    let mut entries: Vec<WorktreeEntry> = Vec::new();
+    for line in run.stdout.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            entries.push(WorktreeEntry {
+                path: PathBuf::from(path),
+                branch: None,
+                locked: None,
+            });
+        } else if let Some(entry) = entries.last_mut() {
+            if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                entry.branch = Some(branch.to_owned());
+            } else if line == "locked" {
+                entry.locked = Some(String::new());
+            } else if let Some(reason) = line.strip_prefix("locked ") {
+                entry.locked = Some(reason.to_owned());
+            }
+        }
+    }
+    entries
+}
+
+/// `at` as git prints it: its folder may be gone, so only the parent is resolved.
+fn as_git_prints(at: &Path) -> PathBuf {
+    match (at.parent().map(Path::canonicalize), at.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => at.to_path_buf(),
+    }
+}
+
+fn worktree_entry(repo: &Path, at: &Path) -> Option<WorktreeEntry> {
+    let wanted = as_git_prints(at);
+    worktree_entries(repo)
+        .into_iter()
+        .find(|entry| entry.path == wanted || entry.path == at)
+}
+
+/// Why the worktree `at` is locked, found through the repo `from` belongs to.
+fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
+    Ok(worktree_entry(from, at).and_then(|entry| entry.locked))
+}
+
+/// The worktree that has `branch` checked out, if any.
+fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<PathBuf> {
+    worktree_entries(repo)
+        .into_iter()
+        .find(|entry| entry.branch.as_deref() == Some(branch.as_str()))
+        .map(|entry| entry.path)
 }
 
 /// What one `git` invocation printed.
@@ -122,7 +296,7 @@ fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
     let output = run(Command::new("git").arg("-C").arg(repo).args(args), &[])?;
     Ok(GitRun {
         success: output.status.success(),
-        stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim_end().to_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
 }

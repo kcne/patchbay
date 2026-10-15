@@ -72,17 +72,20 @@ impl Git for FakeGit {
         _at: &Path,
         _branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError> {
-        todo!("unfinished_work")
+        // A made-up worktree is never touched, so nothing is unfinished.
+        Ok(None)
     }
 
     fn remove_worktree(
         &self,
         _repo: &Path,
-        _at: &Path,
-        _branch: &Branch,
+        at: &Path,
+        branch: &Branch,
         _workdirs: &Path,
     ) -> Result<Removed, GitError> {
-        todo!("remove_worktree")
+        let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
+        created.retain(|w| w.path != at && &w.branch != branch);
+        Ok(Removed::All)
     }
 }
 
