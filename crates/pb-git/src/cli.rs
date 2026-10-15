@@ -290,3 +290,27 @@ fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitE
         .join(" ");
     GitError::Failed { command, stderr }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_racer_holding_the_branch_ref_is_branch_exists() {
+        // Git reports a racer that made the branch first in either of two ways; both
+        // must keep the rollback from deleting the racer's branch.
+        let stderr = "Preparing worktree (new branch 'pb/x')\n\
+                      fatal: cannot lock ref 'refs/heads/pb/x': reference already exists";
+        let args = [OsStr::new("worktree"), OsStr::new("add")];
+        let err = worktree_add_failed(&Branch::new("pb/x"), &args, stderr.to_string());
+        assert!(matches!(err, GitError::BranchExists { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn another_branchs_locked_ref_is_no_branch_exists() {
+        let stderr = "fatal: cannot lock ref 'refs/heads/pb/y': reference already exists";
+        let args = [OsStr::new("worktree"), OsStr::new("add")];
+        let err = worktree_add_failed(&Branch::new("pb/x"), &args, stderr.to_string());
+        assert!(matches!(err, GitError::Failed { .. }), "{err:?}");
+    }
+}
