@@ -248,7 +248,8 @@
     },
     "Outcome": {
       "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
-      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
       "type": "string"
     },
     "PermissionRule": {

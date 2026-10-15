@@ -194,23 +194,14 @@ fn numeric_ids_order_by_their_number() {
 }
 
 #[test]
-fn outcome_is_case_sensitive_and_keeps_any_text() {
-    assert_eq!(
-        Outcome::from_str("Success").unwrap(),
-        Outcome::Custom(CustomOutcome::new("Success").unwrap())
-    );
-    assert_eq!(
-        Outcome::from_str("").unwrap(),
-        Outcome::Custom(CustomOutcome::new("").unwrap())
-    );
-    assert_eq!(
-        from_json::<Outcome>(json!("")),
-        Outcome::Custom(CustomOutcome::new("").unwrap())
-    );
-    assert_eq!(
-        from_json::<Outcome>(json!(" success")),
-        Outcome::Custom(CustomOutcome::new(" success").unwrap())
-    );
+fn outcome_is_case_sensitive_and_rejects_anything_but_a_name() {
+    for on in ["Success", "", " success", "success ", "FAIL", "acp:gemini"] {
+        assert!(Outcome::from_str(on).is_err(), "{on:?}");
+        assert!(
+            serde_json::from_value::<Outcome>(json!(on)).is_err(),
+            "{on:?}"
+        );
+    }
     assert!(serde_json::from_value::<Outcome>(json!(1)).is_err());
 }
 
@@ -291,18 +282,7 @@ fn unknown_harness_error_names_the_text() {
 
 #[test]
 fn every_custom_outcome_roundtrips_through_outcome() {
-    for on in [
-        "small",
-        "",
-        " ",
-        "Success",
-        "success ",
-        "FAIL",
-        "needs-you",
-        "acp:gemini",
-        "größer",
-        "a\"b\\c",
-    ] {
+    for on in ["small", "needs-you", "big_fix", "2x", "success2"] {
         let outcome = Outcome::Custom(CustomOutcome::new(on).unwrap());
 
         assert_eq!(to_json(&outcome), json!(on), "{on:?}");
