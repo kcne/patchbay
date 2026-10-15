@@ -28,6 +28,8 @@ pub(crate) fn carry_answering(
         let asks = match carried.carry(log, world)? {
             Carried::Waits(asks) => asks,
             Carried::Stopped => {
+                // Ctrl-C leaves the cursor after `^C`, as `stop` does with no step.
+                say("");
                 say(&stop::resume_text(patch));
                 return Ok(());
             }
