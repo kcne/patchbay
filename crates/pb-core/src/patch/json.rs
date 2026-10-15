@@ -492,7 +492,7 @@ impl From<WantKind> for StoredWantKind {
             WantKind::Workdir => Self::Workdir,
             WantKind::Run => Self::Run,
             WantKind::Ask => Self::Ask,
-            WantKind::Restore => todo!(),
+            WantKind::Restore => Self::Restore,
         }
     }
 }

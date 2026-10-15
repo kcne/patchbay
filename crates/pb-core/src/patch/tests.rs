@@ -5467,10 +5467,7 @@ fn rerun_from_start_on_failed_restore_spawns_a_new_run_with_the_same_target() {
             left_done("impl", 2),
             answer_spawned("impl", 3, 3, Some("again"), None),
         ])
-        .then_wants([
-            restore_want(3),
-            resume_want("impl", 3, None, Some("again")),
-        ]);
+        .then_wants([restore_want(3), resume_want("impl", 3, None, Some("again"))]);
 }
 
 #[test]
