@@ -1,12 +1,26 @@
 //! A patch's event log: one JSON event per line in `<data>/patches/<id>/log.jsonl`
 //! (D34), appended before anything acts on an event.
 
+use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use pb_core::{PatchEvent, PatchId};
 use thiserror::Error;
+
+/// `PATCHBAY_HOME`, else `~/Library/Application Support/Patchbay`.
+pub(crate) fn data_dir() -> anyhow::Result<PathBuf> {
+    if let Some(home) = env::var_os("PATCHBAY_HOME") {
+        return Ok(PathBuf::from(home));
+    }
+    let home = env::var_os("HOME").context("neither PATCHBAY_HOME nor HOME is set")?;
+    Ok(PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("Patchbay"))
+}
 
 /// A patch's event log, one JSON event per line; appended before anything acts on an event.
 pub(crate) struct PatchLog {

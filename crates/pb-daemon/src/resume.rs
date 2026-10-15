@@ -15,9 +15,8 @@ use uuid::Uuid;
 use crate::answering::carry_answering;
 use crate::carry::{CarriedPatch, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
-use crate::log::{LogError, PatchLog};
+use crate::log::{LogError, PatchLog, data_dir};
 use crate::shell::ForegroundShell;
-use crate::start::data_dir;
 use pb_git::GitCli;
 
 /// What `patchbayd resume` takes.
