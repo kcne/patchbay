@@ -1541,6 +1541,20 @@ fn declined_delete_leaves_the_ask_open() {
 }
 
 #[test]
+fn declining_the_delete_says_the_ask_is_still_open() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\nn\n");
+
+    let out = stdout(&output);
+    let confirm = out.find(CONFIRM).unwrap_or(usize::MAX);
+    let declined = out
+        .find("not deleted; the ask is still open")
+        .unwrap_or_default();
+    assert!(declined > confirm && confirm != usize::MAX, "{out}");
+}
+
+#[test]
 fn stdin_ending_at_the_confirmation_records_nothing() {
     let fixture = Fixture::new();
 
