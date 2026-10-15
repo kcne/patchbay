@@ -78,9 +78,14 @@ pub enum Outcome {
 pub struct CustomOutcome(String);
 
 impl CustomOutcome {
-    /// Parses a custom outcome; fails on `success`, `fail` and `changes`.
+    /// Parses a custom outcome: a lowercase name of at most 63 characters
+    /// (letters, digits, `-`, `_`, not starting with `-` or `_`) that is not a
+    /// built-in name.
     pub fn new(on: impl Into<String>) -> Result<Self, ParseError> {
         let on = on.into();
+        if !is_outcome_name(&on) {
+            return Err(ParseError::OutcomeName(on));
+        }
         if built_in_outcome(&on).is_some() {
             return Err(ParseError::BuiltInOutcome(on));
         }
@@ -121,6 +126,17 @@ impl fmt::Display for CustomOutcome {
     }
 }
 
+/// `[a-z0-9][a-z0-9_-]*`, at most 63 characters (a DNS label's length).
+fn is_outcome_name(on: &str) -> bool {
+    let mut chars = on.chars();
+    let starts_well = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    starts_well
+        && on.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
 fn built_in_outcome(on: &str) -> Option<Outcome> {
     match on {
         "success" => Some(Outcome::Success),
@@ -142,7 +158,10 @@ impl TryFrom<String> for Outcome {
     type Error = ParseError;
 
     fn try_from(on: String) -> Result<Self, Self::Error> {
-        Ok(built_in_outcome(&on).unwrap_or(Self::Custom(CustomOutcome(on))))
+        match built_in_outcome(&on) {
+            Some(built_in) => Ok(built_in),
+            None => CustomOutcome::new(on).map(Self::Custom),
+        }
     }
 }
 
@@ -173,7 +192,8 @@ impl JsonSchema for Outcome {
         json_schema!({
             "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
             "type": "string",
-            "minLength": 1
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "maxLength": 63
         })
     }
 }
