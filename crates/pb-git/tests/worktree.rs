@@ -914,3 +914,23 @@ fn another_repos_checkout_of_the_branch_is_still_branch_exists() {
 
     assert!(matches!(&err, GitError::BranchExists { .. }), "{err:?}");
 }
+
+#[test]
+#[ignore = "qa: made_before compares a non-canonical `at` with git's canonical toplevel"]
+fn qa_creating_again_through_a_symlinked_folder_returns_the_worktree() {
+    // PATCHBAY_HOME (or HOME) reached through a symlink, e.g. /tmp on macOS:
+    // `at` isn't canonical, git's `--show-toplevel` is.
+    let (tmp, repo) = repo_with_one_commit().unwrap();
+    let real = tmp.path().canonicalize().unwrap().join("home");
+    std::fs::create_dir(&real).unwrap();
+    let link = tmp.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let at = link.join("wt");
+    let first = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    let again = GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at);
+
+    assert_eq!(again.ok(), Some(first));
+}
