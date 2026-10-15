@@ -1,5 +1,6 @@
 //! `patchbayd start <workflow.toml> "<brief>"`: validates the workflow, opens
-//! a patch and carries it in the foreground until it waits on an ask (D34).
+//! a patch and carries it in the foreground, answering its asks with lines
+//! typed on stdin, until it closes or stdin ends (D34).
 
 use std::env;
 use std::fs;
@@ -9,13 +10,16 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{
-    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
-    ValidWorkflow, WorkdirSpec, Workflow, WorkflowId,
+    Action, Autonomy, Branch, Brief, By, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
+    ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
 };
 use pb_git::{Git, GitCli, GitError, default_worktree_path};
 
-use crate::carry::{CarriedPatch, Clock, Ids, WorkdirPlan, World};
-use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock, TerminalLines, ask_text, say};
+use crate::answer::{Answers, LineAction, read_answer};
+use crate::carry::{AskView, CarriedPatch, Clock, Ids, WorkdirPlan, World};
+use crate::foreground::{
+    RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines, ask_text, say,
+};
 use crate::log::PatchLog;
 use crate::name;
 use crate::shell::ForegroundShell;
@@ -35,12 +39,22 @@ pub(crate) struct StartArgs {
     name: Option<String>,
 }
 
-/// Why `start` ended before the patch waited on an ask.
+/// Why `start` ended before the patch closed or stdin ended.
 enum StartError {
     /// The workflow or the arguments are wrong; nothing was written. Exit 2.
     Invalid(String),
     /// Anything else. Exit 1.
     Other(anyhow::Error),
+}
+
+impl StartError {
+    /// What went wrong, as `run` prints it.
+    fn message(self) -> String {
+        match self {
+            Self::Invalid(message) => message,
+            Self::Other(error) => format!("{error:#}"),
+        }
+    }
 }
 
 impl From<anyhow::Error> for StartError {
@@ -49,7 +63,7 @@ impl From<anyhow::Error> for StartError {
     }
 }
 
-/// Runs `start`: exit 0 once the patch waits on an ask, 2 for an invalid
+/// Runs `start`: exit 0 once the patch is closed or stdin ends at an ask, 2 for an invalid
 /// workflow or bad arguments, 1 for any other error.
 pub(crate) fn run(args: StartArgs) -> ExitCode {
     match start(args) {
@@ -68,11 +82,7 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
     shell_steps_only(&workflow)?;
-    for diagnostic in workflow.diagnostics() {
-        if diagnostic.severity == Severity::Warning {
-            eprintln!("{}", diagnostic_line(diagnostic));
-        }
-    }
+    warn(&workflow);
     let wanted = match &args.name {
         Some(name) => PatchName::new(name.as_str())
             .map_err(|error| StartError::Invalid(format!("--name: {error}")))?,
@@ -89,6 +99,15 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(workflow, Brief::new(args.brief), &data, &repo, &name)?;
     Ok(())
+}
+
+/// Prints the workflow's warnings.
+fn warn(workflow: &ValidWorkflow) {
+    for diagnostic in workflow.diagnostics() {
+        if diagnostic.severity == Severity::Warning {
+            eprintln!("{}", diagnostic_line(diagnostic));
+        }
+    }
 }
 
 /// Only shell steps run yet: a patch that would reach another kind of step
@@ -127,8 +146,8 @@ fn free_name(data: &Path, repo: &Path, wanted: &PatchName) -> Result<PatchName, 
     })
 }
 
-/// Opens the patch as `name` and carries it until it waits on an ask, which
-/// it prints.
+/// Opens the patch as `name` and carries it, printing each ask it waits on
+/// and answering it with a line from stdin, until it closes or stdin ends.
 fn open_and_carry(
     workflow: ValidWorkflow,
     brief: Brief,
@@ -170,13 +189,122 @@ fn open_and_carry(
     };
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;
-    for ask in &carried.carry(&mut log, &mut world)? {
-        say(&ask_text(ask));
+    let mut answers = StdinAnswers;
+    loop {
+        let asks = carried.carry(&mut log, &mut world)?;
+        // Only a closed patch waits on nothing (D43).
+        let Some(ask) = asks.into_iter().next() else {
+            say(&format!("patch {patch} is closed."));
+            return Ok(());
+        };
+        say(&ask_text(&ask));
+        if !answer(&mut carried, &mut log, &mut world, &mut answers, &ask, repo)? {
+            say(&format!(
+                "patch {patch} still needs you; its ask stays open."
+            ));
+            return Ok(());
+        }
     }
-    say(&format!(
-        "patch {patch} needs you; answering asks comes with `patchbayd resume`."
-    ));
-    Ok(())
+}
+
+/// Reads lines from `answers` until one answers `ask`, saying why each
+/// other line doesn't; false once the answers end.
+fn answer(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    answers: &mut dyn Answers,
+    ask: &AskView,
+    repo: &Path,
+) -> anyhow::Result<bool> {
+    while let Some(line) = answers.line() {
+        let cmd = match answer_command(world, ask, &line, repo) {
+            Ok(cmd) => cmd,
+            Err(reason) => {
+                say(&format!("not an answer: {reason}"));
+                continue;
+            }
+        };
+        match carried.decide(&cmd) {
+            Ok(events) => {
+                carried.append(log, world, &events)?;
+                return Ok(true);
+            }
+            Err(reason) => say(&format!("can't answer that: {reason}")),
+        }
+    }
+    Ok(false)
+}
+
+/// The command a person's `line` makes of an answer to `ask`.
+fn answer_command(
+    world: &mut World<'_>,
+    ask: &AskView,
+    line: &str,
+    repo: &Path,
+) -> Result<PatchCommand, String> {
+    let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
+    let action = match read.action {
+        Some(LineAction::Action(action)) => Some(action),
+        Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
+            workflow: Box::new(follow_up_workflow(repo, &workflow)?),
+        }),
+        None => None,
+    };
+    Ok(PatchCommand::Answer {
+        ask: ask.ask,
+        choice: None,
+        text: read.text,
+        action,
+        review: read.review,
+        next: world.ids.ask(),
+        by: By::Person,
+        via: Via::Cli,
+        now: world.clock.now(),
+    })
+}
+
+/// The workflow a Follow up names: a path when it has a `/` or ends in
+/// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
+/// `start` checks its own.
+fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String> {
+    let path = if named.contains('/') || named.ends_with(".toml") {
+        PathBuf::from(named)
+    } else {
+        let dir = repo.join(".patchbay").join("workflows");
+        let path = dir.join(format!("{named}.toml"));
+        if !path.is_file() {
+            return Err(format!(
+                "no workflow `{named}` in {}; it has: {}",
+                dir.display(),
+                workflow_names(&dir)
+            ));
+        }
+        path
+    };
+    let workflow = load(&path).map_err(StartError::message)?;
+    shell_steps_only(&workflow).map_err(StartError::message)?;
+    warn(&workflow);
+    Ok(workflow)
+}
+
+/// The workflows in `dir` by name, or `none`.
+fn workflow_names(dir: &Path) -> String {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+                .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    names.join(", ")
 }
 
 /// `pb/<name>`.

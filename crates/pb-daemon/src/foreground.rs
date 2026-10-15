@@ -1,7 +1,7 @@
 //! The world `start` carries a patch in: the system clock, random IDs, the
-//! user's repo, and this terminal for the human lines.
+//! user's repo, and this terminal for the human lines and the answers.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -10,6 +10,7 @@ use pb_git::{GitError, RestorePoints, RestoreRepo};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::answer::Answers;
 use crate::carry::{AskView, Clock, EventSink, Ids, OpenRestorePoints};
 
 pub(crate) struct SystemClock;
@@ -46,6 +47,25 @@ pub(crate) struct RepoRestorePoints {
 impl OpenRestorePoints for RepoRestorePoints {
     fn open(&self, workdir: &Path) -> Result<Box<dyn RestorePoints>, GitError> {
         Ok(Box::new(RestoreRepo::open(workdir, &self.private_git_dir)?))
+    }
+}
+
+/// Answers typed on stdin, after a `> ` prompt when stdin is a terminal.
+pub(crate) struct StdinAnswers;
+
+impl Answers for StdinAnswers {
+    fn line(&mut self) -> Option<String> {
+        let stdin = io::stdin();
+        if stdin.is_terminal() {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(b"> ").and_then(|()| out.flush());
+        }
+        // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
+        let mut line = Vec::new();
+        match stdin.lock().read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(String::from_utf8_lossy(&line).into_owned()),
+        }
     }
 }
 

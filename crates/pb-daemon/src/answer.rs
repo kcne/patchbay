@@ -6,6 +6,11 @@
 use pb_core::{Action, AskKind, Cleanup, Resolution, ReviewAnswer, StepId};
 use thiserror::Error;
 
+/// Where answers come from: one line per ask, `None` once the input has ended.
+pub(crate) trait Answers {
+    fn line(&mut self) -> Option<String>;
+}
+
 /// What a line said: an action, a review answer and text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AnswerLine {

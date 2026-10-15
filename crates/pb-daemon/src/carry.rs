@@ -11,8 +11,8 @@ use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, Branch, CommitSha, Decider, HandoffRef, HandoffSha, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step, TerminalId,
-    ValidWorkflow, WantKind, Why, handoff_path,
+    PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step,
+    TerminalId, ValidWorkflow, WantKind, Why, handoff_path,
 };
 use pb_git::{Git, GitError, RestorePointName, RestorePoints, RunBoundary};
 use sha2::{Digest, Sha256};
@@ -128,14 +128,30 @@ impl CarriedPatch {
         world: &mut World<'_>,
         cmd: PatchCommand,
     ) -> anyhow::Result<()> {
-        let events =
-            Patch::decide(&self.state, &cmd).with_context(|| format!("rejected {cmd:?}"))?;
+        let events = self
+            .decide(&cmd)
+            .with_context(|| format!("rejected {cmd:?}"))?;
         if events.is_empty() {
             // Carrying would make the same want true forever.
             bail!("{cmd:?} changed nothing");
         }
-        log.append(&events)?;
-        for event in &events {
+        self.append(log, world, &events)
+    }
+
+    /// What `cmd` would record, or why the patch refuses it; nothing is written.
+    pub(crate) fn decide(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
+        Patch::decide(&self.state, cmd)
+    }
+
+    /// Appends events `decide` gave to the log, then folds and shows them.
+    pub(crate) fn append(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        events: &[PatchEvent],
+    ) -> anyhow::Result<()> {
+        log.append(events)?;
+        for event in events {
             self.apply(event);
             world.events.event(event);
         }
