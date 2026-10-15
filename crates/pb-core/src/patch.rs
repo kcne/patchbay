@@ -957,12 +957,15 @@ impl PatchState {
     }
 
     /// `by` reopens the closed patch while its workdir exists: a `next` ask
-    /// about its last run, why `reopened` (D39), in its last sweep. A pending
-    /// cleanup is off. Past 3 automatic reopens, only a person reopens (D43).
+    /// about its last run, why `reopened` (D39), in its last sweep. A Close with
+    /// `delete` is final. Past 3 automatic reopens, only a person reopens (D43).
     fn reopen(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
-        self.closed()?;
+        let closed = self.closed()?;
         if self.workdir_removed {
             return Err(PatchError::WorkdirRemoved);
+        }
+        if closed.cleanup == Cleanup::Delete {
+            return Err(PatchError::Deleted);
         }
         if by != By::Person && self.automatic_reopens >= MAX_AUTOMATIC_REOPENS {
             return Err(PatchError::ReopenCapNeedsPerson);
@@ -1763,12 +1766,12 @@ impl Run {
 }
 
 impl Closed {
-    /// Cleanup until the workdir is removed.
+    /// Cleanup from the close until the workdir is removed.
     fn wants(&self, workdir_removed: bool) -> Vec<PatchWant> {
         if self.cleanup == Cleanup::Keep || workdir_removed {
             return vec![];
         }
-        todo!("Cleanup at close")
+        vec![PatchWant::Cleanup]
     }
 }
 

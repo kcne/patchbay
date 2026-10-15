@@ -3402,7 +3402,7 @@ fn replay_of_follow_up_close_and_reopen_equals_live_state() {
             ask: ask_id(),
             now: at(3),
         },
-        answer(None, close(Resolution::Done, Cleanup::Delete)),
+        answer(None, close(Resolution::Done, Cleanup::Keep)),
         reopen(),
         answer(None, close(Resolution::Dropped, Cleanup::Delete)),
         workdir_removed(),
