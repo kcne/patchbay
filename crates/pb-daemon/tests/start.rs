@@ -45,7 +45,7 @@ impl Fixture {
     fn start(&self, workflow: &str, brief: &str, args: &[&str]) -> Output {
         let file = self.root.join("check.toml");
         or_panic(fs::write(&file, workflow), "workflow file");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+        let mut command = patchbayd();
         command
             .arg("start")
             .arg(&file)
@@ -61,7 +61,7 @@ impl Fixture {
         let file = self.root.join("check.toml");
         or_panic(fs::write(&file, workflow), "workflow file");
         let mut child = or_panic(
-            Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+            patchbayd()
                 .arg("start")
                 .arg(&file)
                 .arg(brief)
@@ -99,6 +99,14 @@ impl Fixture {
             .map(|json| or_panic(PatchEvent::from_json(json), "a patch event"))
             .collect()
     }
+}
+
+/// `patchbayd` with `/bin/sh` as the login shell, so steps don't run the
+/// developer's own shell startup files.
+fn patchbayd() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+    command.env("SHELL", "/bin/sh");
+    command
 }
 
 fn or_panic<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> T {
@@ -423,7 +431,7 @@ fn reviewed_shell_step_stops_at_its_review_ask() {
 fn start_from(fixture: &Fixture, cwd: &Path, workflow: &str, brief: &str, args: &[&str]) -> Output {
     let file = fixture.root.join("check.toml");
     or_panic(fs::write(&file, workflow), "workflow file");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+    let mut command = patchbayd();
     command
         .arg("start")
         .arg(&file)
@@ -961,7 +969,7 @@ fn closed_stdout_doesnt_stop_the_patch() {
         "workflow file",
     );
     let mut child = or_panic(
-        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+        patchbayd()
             .arg("start")
             .arg(&file)
             .arg("x")
@@ -1138,7 +1146,7 @@ fn failed_workdir_opens_next_ask_and_continue_retries() {
     let file = fixture.root.join("check.toml");
     or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
     let mut child = or_panic(
-        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+        patchbayd()
             .arg("start")
             .arg(&file)
             .arg("x")
@@ -1605,7 +1613,7 @@ fn goto_on_a_failed_workdir_ask_starts_that_step_once_ready() {
     let file = fixture.root.join("check.toml");
     or_panic(fs::write(&file, TWO_STEPS), "workflow file");
     let mut child = or_panic(
-        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+        patchbayd()
             .arg("start")
             .arg(&file)
             .arg("x")
@@ -1744,7 +1752,7 @@ fn non_utf8_line_is_refused_not_the_end() {
     let file = fixture.root.join("check.toml");
     or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
     let mut child = or_panic(
-        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+        patchbayd()
             .arg("start")
             .arg(&file)
             .arg("x")
@@ -2012,7 +2020,7 @@ fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
     let stdin = or_panic(fs::File::open(&fixture.root), "a directory as stdin");
 
     let output = or_panic(
-        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+        patchbayd()
             .arg("start")
             .arg(&file)
             .arg("x")

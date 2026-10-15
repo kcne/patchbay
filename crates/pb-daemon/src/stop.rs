@@ -89,7 +89,7 @@ pub(crate) fn resume_text(patch: PatchId) -> String {
 }
 
 /// Whether a signal asked the daemon to stop.
-pub(crate) fn stopping() -> bool {
+fn stopping() -> bool {
     STOPPING.load(Ordering::SeqCst)
 }
 
