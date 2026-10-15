@@ -545,7 +545,6 @@ fn qa_daemon_patchbay_variables_win_over_the_login_shells() {
 }
 
 #[test]
-#[ignore = "qa: a login shell leaving a background job on stdout costs 10 s and its environment"]
 fn qa_login_shell_with_a_background_job_still_gives_its_environment() {
     let fixture = Fixture::new();
     let shell = fixture.root.join("fake-shell");
