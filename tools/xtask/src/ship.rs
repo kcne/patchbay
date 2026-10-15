@@ -267,7 +267,8 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
 ///
 /// A stage loads only the project's settings: no user MCP servers, plugins or
 /// skills, which cost tokens on every turn. The user's model and effort are not
-/// loaded either, so they are set here, [`DEFAULT_MODEL`] / [`DEFAULT_EFFORT`]
+/// loaded either, so they are set here, [`DEFAULT_MODEL`] ([`BUILD_MODEL`] for
+/// build) / [`DEFAULT_EFFORT`]
 /// unless overridden. Not `--bare`: that needs an API key.
 pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
     // A blank value is a shell slip, not a model named "".
@@ -275,7 +276,7 @@ pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec
         setting(&format!("SHIP_{}_{what}", stage.name().to_uppercase()))
             .filter(|value| !value.trim().is_empty())
     };
-    let model = env("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let model = env("MODEL").unwrap_or_else(|| default_model(stage).into());
     let effort = env("EFFORT").unwrap_or_else(|| DEFAULT_EFFORT.into());
     [
         // --mcp-config takes several values; the next flag ends them.
@@ -294,8 +295,19 @@ pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec
     .to_vec()
 }
 
-/// A stage's model when `SHIP_<STAGE>_MODEL` is unset.
+/// A stage's model when `SHIP_<STAGE>_MODEL` is unset, except build's.
 pub const DEFAULT_MODEL: &str = "opus";
+/// Build's model when `SHIP_BUILD_MODEL` is unset: it follows a plan the owner
+/// approved, and costs the most turns, so it runs on the cheaper model.
+pub const BUILD_MODEL: &str = "sonnet";
+
+/// The model `stage` runs on when nothing overrides it.
+fn default_model(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Build => BUILD_MODEL,
+        _ => DEFAULT_MODEL,
+    }
+}
 /// A stage's effort when `SHIP_<STAGE>_EFFORT` is unset.
 pub const DEFAULT_EFFORT: &str = "medium";
 
@@ -664,7 +676,11 @@ mod tests {
         for stage in Stage::ALL {
             let args = stage_args(stage, |_| None);
             // Build follows a reviewed plan, so it runs on the cheaper model.
-            let model = if stage == Stage::Build { "sonnet" } else { "opus" };
+            let model = if stage == Stage::Build {
+                "sonnet"
+            } else {
+                "opus"
+            };
             assert_eq!(pair(&args, "--model").as_deref(), Some(model), "{args:?}");
             assert_eq!(
                 pair(&args, "--effort").as_deref(),
@@ -673,19 +689,20 @@ mod tests {
             );
         }
         let qa = stage_args(Stage::Qa, overrides);
-        let build = stage_args(Stage::Build, overrides);
+        // Inspect, not build: build's own default is sonnet, which would hide a leak.
+        let inspect = stage_args(Stage::Inspect, overrides);
 
         assert_eq!(pair(&qa, "--model").as_deref(), Some("sonnet"), "{qa:?}");
         assert_eq!(pair(&qa, "--effort").as_deref(), Some("high"), "{qa:?}");
         assert_eq!(
-            pair(&build, "--model").as_deref(),
+            pair(&inspect, "--model").as_deref(),
             Some("opus"),
-            "{build:?}"
+            "{inspect:?}"
         );
         assert_eq!(
-            pair(&build, "--effort").as_deref(),
+            pair(&inspect, "--effort").as_deref(),
             Some("medium"),
-            "{build:?}"
+            "{inspect:?}"
         );
     }
 
