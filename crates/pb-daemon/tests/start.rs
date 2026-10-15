@@ -2,10 +2,14 @@
 //! repo with its own `PATCHBAY_HOME` (#127).
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-use pb_core::{Decider, Patch, PatchEvent, PatchState, PatchStatus, PatchWant};
+use pb_core::{
+    ActionTaken, By, Cleanup, Decider, Outcome, Patch, PatchEvent, PatchState, PatchStatus,
+    PatchWant, Resolution, ReviewAnswer, Via,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -50,6 +54,29 @@ impl Fixture {
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home);
         or_panic(command.output(), "patchbayd did not run")
+    }
+
+    /// Like `start`, with `input` as stdin: one answer per line, then its end.
+    fn answer(&self, workflow: &str, brief: &str, input: &str) -> Output {
+        let file = self.root.join("check.toml");
+        or_panic(fs::write(&file, workflow), "workflow file");
+        let mut child = or_panic(
+            Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+                .arg("start")
+                .arg(&file)
+                .arg(brief)
+                .current_dir(&self.repo)
+                .env("PATCHBAY_HOME", &self.home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "patchbayd did not run",
+        );
+        let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
+        or_panic(stdin.write_all(input.as_bytes()), "write stdin");
+        drop(stdin);
+        or_panic(child.wait_with_output(), "patchbayd exit")
     }
 
     /// The one patch's `log.jsonl`, one JSON value per line.
@@ -997,4 +1024,338 @@ on = "success"
         "{}",
         stderr(&output)
     );
+}
+
+// #186: answering asks on stdin.
+
+/// The answers in the log, in order.
+fn answers(events: &[PatchEvent]) -> Vec<PatchEvent> {
+    events
+        .iter()
+        .filter(|event| matches!(event, PatchEvent::Answered { .. }))
+        .cloned()
+        .collect()
+}
+
+/// Exit 0 and a closed patch, or a panic showing what the daemon printed.
+fn assert_closed(fixture: &Fixture, output: &Output) {
+    assert_waits_on_ask(output);
+    let state = fold(&fixture.events());
+    assert_eq!(
+        state.status(),
+        Some(PatchStatus::Closed),
+        "stdout:\n{}",
+        stdout(output)
+    );
+}
+
+/// One shell step `test` running `command`, with no edges, reviewed by a person.
+fn reviewed_step(command: &str) -> String {
+    format!(
+        "{}review = {{ by = \"human\" }}\n",
+        one_step("test", command)
+    )
+}
+
+#[test]
+fn shell_workflow_reaches_next_ask_and_closes() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "close\n");
+
+    assert_closed(&fixture, &output);
+    let events = fixture.events();
+    let answered = answers(&events);
+    let [
+        PatchEvent::Answered {
+            action,
+            text,
+            by,
+            via,
+            ..
+        },
+    ] = answered.as_slice()
+    else {
+        panic!("one answer: {answered:?}");
+    };
+    assert_eq!(
+        action,
+        &Some(ActionTaken::Close {
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Keep,
+        })
+    );
+    assert_eq!(text, &None);
+    assert_eq!(by, &By::Person);
+    assert_eq!(via, &Via::Cli);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "SweepEnded").len(), 1, "{log:?}");
+    let closed = of_type(&log, "PatchClosed");
+    assert_eq!(closed.len(), 1, "{log:?}");
+    assert_eq!(closed[0]["resolution"], "done");
+    assert_eq!(closed[0]["cleanup"], "keep");
+}
+
+#[test]
+fn answer_with_action_and_text_from_stdin() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(
+        &one_step("test", "true"),
+        "x",
+        "close dropped -- flaky, not worth it\n",
+    );
+
+    assert_closed(&fixture, &output);
+    let answered = answers(&fixture.events());
+    let [PatchEvent::Answered { action, text, .. }] = answered.as_slice() else {
+        panic!("one answer: {answered:?}");
+    };
+    assert_eq!(
+        action,
+        &Some(ActionTaken::Close {
+            resolution: Resolution::Dropped,
+            cleanup: Cleanup::Keep,
+        })
+    );
+    assert_eq!(text.as_deref(), Some("flaky, not worth it"));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "PatchClosed")[0]["resolution"], "dropped");
+}
+
+#[test]
+fn failed_workdir_opens_next_ask_and_continue_retries() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    // A file where the worktrees folder goes: the worktree can't be made.
+    or_panic(fs::create_dir_all(&fixture.home), "home");
+    let blocker = fixture.home.join("worktrees");
+    or_panic(fs::write(&blocker, "in the way"), "blocker");
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
+    let mut child = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+            .arg("start")
+            .arg(&file)
+            .arg("x")
+            .current_dir(&fixture.repo)
+            .env("PATCHBAY_HOME", &fixture.home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn(),
+        "patchbayd did not run",
+    );
+    let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
+    let (lines, received) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    // Lines until the printed ask that `matches`; a hang fails the test.
+    let mut seen = Vec::new();
+    let mut wait_for_ask = |matches: &str| loop {
+        let line = match received.recv_timeout(Duration::from_secs(30)) {
+            Ok(line) => line,
+            Err(error) => panic!("no ask with {matches} ({error}); saw:\n{}", seen.join("\n")),
+        };
+        seen.push(line.clone());
+        if line.starts_with("ask ") && line.contains(matches) {
+            return;
+        }
+    };
+    let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
+
+    wait_for_ask("failed(workdir)");
+    or_panic(fs::remove_file(&blocker), "remove blocker");
+    or_panic(stdin.write_all(b"continue\n"), "write stdin");
+    or_panic(stdin.flush(), "flush stdin");
+    wait_for_ask("ended(success)");
+    drop(stdin);
+    let status = or_panic(child.wait(), "patchbayd exit");
+
+    assert_eq!(status.code(), Some(0));
+    let log = fixture.log();
+    let types: Vec<&str> = log
+        .iter()
+        .map(|event| event["type"].as_str().unwrap_or_default())
+        .collect();
+    let at = |event_type: &str| {
+        types
+            .iter()
+            .position(|t| *t == event_type)
+            .unwrap_or_else(|| panic!("no {event_type}: {types:?}"))
+    };
+    assert!(at("EffectFailed") < at("Answered"), "{types:?}");
+    assert!(at("Answered") < at("WorkdirReady"), "{types:?}");
+    assert!(at("WorkdirReady") < at("RunDone"), "{types:?}");
+    assert_eq!(of_type(&log, "Answered")[0]["action"]["kind"], "continue");
+    assert_eq!(of_type(&log, "RunDone")[0]["key"], "s1/test#1");
+    assert!(workdir(&log).is_dir());
+    let state = fold(&fixture.events());
+    assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn rerun_from_start_restores_the_workdir() {
+    let fixture = Fixture::new();
+    // Succeeds only if the first run's file is still there.
+    let command = "test -f made && exit 0; touch made; exit 1";
+
+    let output = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
+
+    assert_waits_on_ask(&output);
+    let log = fixture.log();
+    let done = of_type(&log, "RunDone");
+    let ends: Vec<(&Value, &Value)> = done.iter().map(|d| (&d["key"], &d["outcome"])).collect();
+    assert_eq!(
+        ends,
+        [
+            (&Value::from("s1/test#1"), &Value::from("fail")),
+            (&Value::from("s1/test#2"), &Value::from("fail")),
+        ],
+        "the second run started without the file: {log:?}"
+    );
+    let patch = or_panic(
+        of_type(&log, "PatchOpened")[0]["patch"]
+            .as_str()
+            .ok_or("none"),
+        "patch id",
+    )
+    .to_owned();
+    let replaced = git_out(
+        &fixture.repo,
+        &[
+            "rev-parse",
+            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+        ],
+    );
+    let files = git_out(&fixture.repo, &["ls-tree", "--name-only", &replaced]);
+    assert!(files.lines().any(|f| f == "made"), "{files}");
+}
+
+#[test]
+fn rejected_answer_asks_again() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(
+        &one_step("test", "true"),
+        "x",
+        "continue some text\nclose dleete\ngoto\n\nclose\n",
+    );
+
+    assert_closed(&fixture, &output);
+    let printed = stdout(&output);
+    assert!(printed.contains("takes no text"), "{printed}");
+    assert!(printed.contains("dleete"), "{printed}");
+    assert!(printed.contains("goto needs a step"), "{printed}");
+    let answered = answers(&fixture.events());
+    assert_eq!(answered.len(), 1, "{answered:?}");
+}
+
+#[test]
+fn stdin_closed_at_an_ask_exits_0() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "");
+
+    assert_waits_on_ask(&output);
+    let events = fixture.events();
+    assert!(answers(&events).is_empty(), "{events:?}");
+    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn review_ask_takes_approve_and_changes() {
+    let cases = [
+        ("approve\n", Outcome::Success, ReviewAnswer::Approve, None),
+        (
+            "changes rename the flag\n",
+            Outcome::Changes,
+            ReviewAnswer::Changes { fresh: false },
+            Some("rename the flag"),
+        ),
+        (
+            "rename the flag\n",
+            Outcome::Changes,
+            ReviewAnswer::Changes { fresh: false },
+            Some("rename the flag"),
+        ),
+    ];
+    for (input, outcome, review_answer, comments) in cases {
+        let fixture = Fixture::new();
+
+        let output = fixture.answer(&reviewed_step("true"), "x", input);
+
+        assert_waits_on_ask(&output);
+        let events = fixture.events();
+        let answered = answers(&events);
+        let [PatchEvent::Answered { review, text, .. }] = answered.as_slice() else {
+            panic!("{input}: one answer: {answered:?}");
+        };
+        assert_eq!(review, &Some(review_answer), "{input}");
+        assert_eq!(text.as_deref(), comments, "{input}");
+        let done: Vec<&PatchEvent> = events
+            .iter()
+            .filter(|event| matches!(event, PatchEvent::RunDone { .. }))
+            .collect();
+        let [PatchEvent::RunDone { outcome: ended, .. }] = done.as_slice() else {
+            panic!("{input}: one RunDone: {events:?}");
+        };
+        assert_eq!(ended, &Some(outcome), "{input}");
+    }
+}
+
+#[test]
+fn followup_by_name_starts_a_new_sweep() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    or_panic(
+        fs::write(workflows.join("lint.toml"), one_step("lint", "true")),
+        "lint.toml",
+    );
+
+    let output = fixture.answer(
+        &one_step("test", "true"),
+        "x",
+        "followup nope\nfollowup lint\nclose\n",
+    );
+
+    assert_closed(&fixture, &output);
+    let printed = stdout(&output);
+    assert!(printed.contains("nope"), "{printed}");
+    assert!(printed.contains("lint"), "{printed}");
+    let log = fixture.log();
+    let answered = of_type(&log, "Answered");
+    assert_eq!(answered.len(), 2, "{log:?}");
+    assert_eq!(answered[0]["action"]["kind"], "follow-up");
+    assert_eq!(answered[0]["action"]["workflow"], "lint");
+    let types: Vec<&str> = log
+        .iter()
+        .map(|event| event["type"].as_str().unwrap_or_default())
+        .collect();
+    let first_end = types.iter().position(|t| *t == "SweepEnded");
+    let second_start = types
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| **t == "SweepStarted")
+        .map(|(i, _)| i)
+        .nth(1);
+    assert!(
+        matches!((first_end, second_start), (Some(end), Some(start)) if end < start),
+        "{types:?}"
+    );
+    let keys: Vec<&Value> = of_type(&log, "RunDone")
+        .iter()
+        .map(|done| &done["key"])
+        .collect();
+    assert_eq!(keys, ["s1/test#1", "s2/lint#1"], "{log:?}");
 }

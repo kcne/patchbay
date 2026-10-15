@@ -1,6 +1,7 @@
 //! patchbayd: RPC server, patch actors and wiring. For now `patchbayd start`
 //! carries one patch in the foreground (D34).
 
+mod answer;
 mod carry;
 mod foreground;
 mod handoff;
