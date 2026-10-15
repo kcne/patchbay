@@ -190,3 +190,10 @@ fn custom_outcome_longer_than_63_is_rejected() {
     assert!(CustomOutcome::new("a".repeat(63)).is_ok());
     assert!(CustomOutcome::new("a".repeat(64)).is_err());
 }
+
+#[test]
+fn outcome_name_error_states_the_length_in_characters() {
+    let message = Outcome::from_str("Big").unwrap_err().to_string();
+
+    assert!(message.contains("at most 63 characters"), "{message}");
+}
