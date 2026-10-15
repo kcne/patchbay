@@ -2086,3 +2086,29 @@ fn a_failed_restore_opens_an_ask() {
         .count();
     assert_eq!(Patch::wants(&state).len(), asks, "only the ask is wanted");
 }
+
+#[test]
+fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
+    let fixture = Fixture::new();
+    let command = "test -d out && exit 0; mkdir out; touch out/made; chmod 555 out; exit 1";
+
+    fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
+
+    let log = fixture.log();
+    or_panic(
+        fs::set_permissions(
+            workdir(&log).join("out"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        ),
+        "make out writable again",
+    );
+    let asks = of_type(&log, "AskOpened");
+    let text = asks[1]["text"].as_str().unwrap_or_default();
+    assert_eq!(text.matches("didn't start").count(), 1, "{text}");
+    assert_eq!(text.matches("couldn't restore").count(), 0, "{text}");
+    assert!(
+        text.contains("held before s1/test#2's first restore is kept in")
+            && text.contains("/s1/test#2/replaced"),
+        "says where the state before the first attempt is: {text}"
+    );
+}
