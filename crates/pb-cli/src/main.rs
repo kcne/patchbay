@@ -20,7 +20,7 @@ struct Cli {
 enum Command {
     /// Report this run's outcome; works only inside a run Patchbay started.
     Report {
-        /// One of the step's outcomes, or `fail` when the work couldn't be done.
+        /// One of the run's outcomes (`PATCHBAY_OUTCOMES`).
         #[arg(long)]
         outcome: String,
     },
