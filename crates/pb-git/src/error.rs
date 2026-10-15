@@ -56,6 +56,14 @@ pub enum GitError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// A folder git no longer knows could not be read.
+    #[error("could not read `{}`: {source}", path.display())]
+    ReadFolder {
+        /// The folder.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// The repo's `info/exclude` could not be read or written.
     #[error("could not update `{}`: {source}", path.display())]
     Exclude {

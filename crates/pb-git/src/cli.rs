@@ -96,18 +96,19 @@ impl Git for GitCli {
         at: &Path,
         branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError> {
-        let is_worktree = fs::symlink_metadata(at).is_ok()
-            && git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success);
-        if !is_worktree {
+        if fs::symlink_metadata(at).is_err() {
             // Nothing there to lose.
             return Ok(None);
+        }
+        if !git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success) {
+            return unfinished_work_git_forgot(at, branch);
         }
         let status = git_ok(
             at,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
         let changed = changed_paths(&status);
-        let (commits, tip) = commits_no_other_ref_has(at, branch)?;
+        let (commits, tip) = commits_no_other_ref_has(at, branch, true)?;
         let locked = lock_of(at, at)?;
         if changed.is_empty() && commits == 0 && locked.is_none() {
             return Ok(None);
@@ -198,16 +199,79 @@ fn changed_paths(status: &str) -> Vec<PathBuf> {
     paths
 }
 
-/// The commits of HEAD and `branch` that no other branch, tag or remote-tracking ref has,
-/// and the newest of them. Restore points don't count: they are Patchbay's own.
+/// What removing `at` would lose when git no longer reads it as a worktree (its admin dir
+/// was pruned): every file in it, since git can't tell the committed ones, and the
+/// branch's own commits in the repo its `.git` file still names.
+fn unfinished_work_git_forgot(
+    at: &Path,
+    branch: &Branch,
+) -> Result<Option<UnfinishedWork>, GitError> {
+    let mut changed = Vec::new();
+    files_under(at, Path::new(""), &mut changed).map_err(|source| GitError::ReadFolder {
+        path: at.to_path_buf(),
+        source,
+    })?;
+    let (commits, tip) = match named_common_dir(at) {
+        Some(common_dir) => commits_no_other_ref_has(&common_dir, branch, false)?,
+        None => (0, None),
+    };
+    if changed.is_empty() && commits == 0 {
+        return Ok(None);
+    }
+    Ok(Some(UnfinishedWork {
+        changed,
+        commits,
+        tip,
+        locked: None,
+    }))
+}
+
+/// The files under `dir`, as paths relative to the worktree. Its `.git` and Patchbay's
+/// `.patchbay` aren't the person's work; a symlink is listed, not followed.
+fn files_under(dir: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = relative.join(entry.file_name());
+        if relative.as_os_str().is_empty()
+            && (name == Path::new(".git") || name == Path::new(".patchbay"))
+        {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            files_under(&entry.path(), &name, files)?;
+        } else {
+            files.push(name);
+        }
+    }
+    Ok(())
+}
+
+/// The common dir a worktree's `.git` file names (`gitdir: <common>/worktrees/<name>`),
+/// if that repo is still there.
+fn named_common_dir(at: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(at.join(".git")).ok()?;
+    let admin = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    let common_dir = admin.parent()?.parent()?.to_path_buf();
+    git(&common_dir, &["rev-parse", "--git-dir"])
+        .is_ok_and(|run| run.success)
+        .then_some(common_dir)
+}
+
+/// The commits of `branch`, and of HEAD when `with_head`, that no other branch, tag or
+/// remote-tracking ref has, and the newest of them. Restore points don't count: they are
+/// Patchbay's own.
 fn commits_no_other_ref_has(
     at: &Path,
     branch: &Branch,
+    with_head: bool,
 ) -> Result<(u32, Option<CommitSha>), GitError> {
     let own = format!("refs/heads/{}", branch.as_str());
     // `--exclude` globs are relative to `refs/heads/`.
     let exclude = format!("--exclude={}", branch.as_str());
-    let mut args = vec!["rev-list", "HEAD"];
+    let mut args = vec!["rev-list"];
+    if with_head {
+        args.push("HEAD");
+    }
     if git(at, &["show-ref", "--verify", "--quiet", &own])?.success {
         args.push(&own);
     }
