@@ -9,13 +9,13 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{
-    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, ValidWorkflow,
-    WorkdirSpec, Workflow, WorkflowId,
+    Autonomy, Branch, Brief, Diagnostic, PatchCommand, PatchName, Severity, StepKind,
+    ValidWorkflow, WorkdirSpec, Workflow, WorkflowId,
 };
-use pb_git::{Git, GitCli, default_worktree_path};
+use pb_git::{Git, GitCli, GitError, default_worktree_path};
 
 use crate::carry::{CarriedPatch, Clock, Ids, WorkdirPlan, World};
-use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock, TerminalLines, ask_text};
+use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock, TerminalLines, ask_text, say};
 use crate::log::PatchLog;
 use crate::name;
 use crate::shell::ForegroundShell;
@@ -67,6 +67,7 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
+    shell_steps_only(&workflow)?;
     for diagnostic in workflow.diagnostics() {
         if diagnostic.severity == Severity::Warning {
             eprintln!("{}", diagnostic_line(diagnostic));
@@ -84,30 +85,62 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
-    open_and_carry(workflow, Brief::new(args.brief), &repo, &wanted)?;
+    let data = data_dir()?;
+    let name = free_name(&data, &repo, &wanted)?;
+    open_and_carry(workflow, Brief::new(args.brief), &data, &repo, &name)?;
     Ok(())
 }
 
-/// Opens the patch under the first free name and carries it until it waits
-/// on an ask, which it prints.
+/// Only shell steps run yet: a patch that would reach another kind of step
+/// is refused before it opens, not stranded at that step (#128).
+fn shell_steps_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
+    let others: Vec<String> = workflow
+        .workflow()
+        .steps
+        .iter()
+        .filter(|step| step.kind() != StepKind::Shell)
+        .map(|step| format!("`{}` ({})", step.id(), step.kind()))
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(StartError::Invalid(format!(
+        "patchbayd start runs only shell steps for now; this workflow also has {}",
+        others.join(", ")
+    )))
+}
+
+/// The first free name from `wanted` on: chosen before the patch opens, since
+/// a taken name in the log would fail the same way on every retry. A repo
+/// outside git is a bad argument, refused before anything is written.
+fn free_name(data: &Path, repo: &Path, wanted: &PatchName) -> Result<PatchName, StartError> {
+    let git = GitCli;
+    name::first_free(wanted, |candidate| {
+        let path = default_worktree_path(data, repo, candidate);
+        Ok(git.branch_exists(repo, &branch(candidate))? || path.exists())
+    })
+    .map_err(|error| match error.downcast_ref::<GitError>() {
+        Some(not_a_repo @ GitError::NotARepo { .. }) => {
+            StartError::Invalid(format!("--repo {}: {not_a_repo}", repo.display()))
+        }
+        _ => StartError::Other(error),
+    })
+}
+
+/// Opens the patch as `name` and carries it until it waits on an ask, which
+/// it prints.
 fn open_and_carry(
     workflow: ValidWorkflow,
     brief: Brief,
+    data: &Path,
     repo: &Path,
-    wanted: &PatchName,
+    name: &PatchName,
 ) -> anyhow::Result<()> {
-    let data = data_dir()?;
     let git = GitCli;
-    // Chosen before the patch opens: a taken name in the log would fail the
-    // same way on every retry.
-    let name = name::first_free(wanted, |candidate| {
-        let path = default_worktree_path(&data, repo, candidate);
-        Ok(git.branch_exists(repo, &branch(candidate))? || path.exists())
-    })?;
     let clock = SystemClock;
     let mut ids = RandomIds;
     let patch = ids.patch();
-    let mut log = PatchLog::create(&data, patch)?;
+    let mut log = PatchLog::create(data, patch)?;
     let restore_points = RepoRestorePoints {
         private_git_dir: data
             .join("patches")
@@ -119,7 +152,7 @@ fn open_and_carry(
         workflow,
         brief,
         workdir: WorkdirSpec::Worktree,
-        branch: branch(&name),
+        branch: branch(name),
         autonomy: Autonomy::Manual,
         now: clock.now(),
     };
@@ -129,7 +162,7 @@ fn open_and_carry(
         git: &git,
         workdir: WorkdirPlan {
             repo: repo.to_path_buf(),
-            path: default_worktree_path(&data, repo, &name),
+            path: default_worktree_path(data, repo, name),
         },
         restore_points: &restore_points,
         shells: &mut ForegroundShell,
@@ -138,9 +171,11 @@ fn open_and_carry(
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;
     for ask in &carried.carry(&mut log, &mut world)? {
-        println!("{}", ask_text(ask));
+        say(&ask_text(ask));
     }
-    println!("patch {patch} needs you; answering asks comes with `patchbayd resume`.");
+    say(&format!(
+        "patch {patch} needs you; answering asks comes with `patchbayd resume`."
+    ));
     Ok(())
 }
 
