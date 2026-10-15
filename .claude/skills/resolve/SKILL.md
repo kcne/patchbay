@@ -17,7 +17,7 @@ disable-model-invocation: true
 1. Commit qa's uncommitted tests as they are: `test(<crate>): edge cases from qa`.
 2. For each case under qa's **Failing**: remove its `#[ignore = "qa: …"]`, fix the code until it passes, commit `fix(<crate>): <what>`.
 3. For each inspect finding marked **blocking** or **fix-now**: fix it and commit `fix(<crate>): …` or `refactor(<crate>): …`. Small defects (wording, a typo, a missing doc line) are always fixed here, never left as notes. A **follow-up** goes into the PR's **Notes** with the issue or epic it belongs to; comment it on that issue only if the owner's plan says so. If a finding is wrong, leave it and say why in **Notes**.
-   qa's **Known gaps** are not fixed here; they go into the PR's **Known gaps** as they are.
+   **Small gaps are fixed here, not left as notes.** Any qa known gap or inspect follow-up whose fix is small (about 30 lines or less, inside this issue's crates, no design question, no change to stored events or file formats) is fixed in this PR, test first: commit the failing test, then the fix. Only what needs a design decision, changes something stored, or is another issue's behaviour goes into **Known gaps** or **Notes**, each with the reason it couldn't be fixed now and the issue it belongs to.
 4. Never edit, skip or weaken a test to make it pass.
 5. `just lint` and `just test` must pass, and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
 6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
