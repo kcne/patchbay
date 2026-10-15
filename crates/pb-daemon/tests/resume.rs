@@ -443,3 +443,120 @@ fn resume_of_unknown_patch_exits_2() {
         stderr(&output)
     );
 }
+
+/// A step whose first run leaves `out/made` in a folder it makes read-only,
+/// so a restore can't remove it until `out` is writable again.
+const LOCKS_OUT: &str = "test -d out && exit 0; mkdir out; touch out/made; chmod 555 out; exit 1";
+
+fn set_mode(path: &Path, mode: u32) {
+    or_panic(
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)),
+        "set mode",
+    );
+}
+
+#[test]
+fn qa_resume_waits_on_a_failed_restore_then_continue_runs_on_the_restored_tree() {
+    let fixture = Fixture::new();
+    let output = fixture.start(&Fixture::workflow(LOCKS_OUT), "rerun from-start\n");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = workdir(&fixture.log()).join("out");
+
+    // Nobody answers: resume waits on the ask, it doesn't retry the restore.
+    let output = fixture.resume(&fixture.patch_id(), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "EffectFailed").len(), 1, "{:?}", types(&log));
+
+    set_mode(&out, 0o755);
+    let output = fixture.resume(&fixture.patch_id(), "continue\n");
+    if out.exists() {
+        set_mode(&out, 0o755);
+    }
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "EffectFailed").len(), 1, "{:?}", types(&log));
+    let started: Vec<&Value> = of_type(&log, "TerminalStarted")
+        .into_iter()
+        .map(|event| &event["key"])
+        .collect();
+    assert_eq!(
+        started,
+        [&Value::from("s1/test#1"), &Value::from("s1/test#2")]
+    );
+    let patch = fixture.patch_id();
+    let replaced = git_out(
+        &fixture.repo,
+        &[
+            "rev-parse",
+            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+        ],
+    );
+    let files = git_out(&fixture.repo, &["ls-tree", "-r", "--name-only", &replaced]);
+    assert!(files.lines().any(|f| f == "out/made"), "{files}");
+}
+
+#[test]
+fn qa_a_restore_that_fails_again_opens_another_ask_and_keeps_the_first_save() {
+    let fixture = Fixture::new();
+    let output = fixture.start(
+        &Fixture::workflow(LOCKS_OUT),
+        "rerun from-start\ncontinue\nclose\n",
+    );
+    let log = fixture.log();
+    let out = workdir(&log).join("out");
+    set_mode(&out, 0o755);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let failed = of_type(&log, "EffectFailed");
+    assert_eq!(failed.len(), 2, "{:?}", types(&log));
+    assert!(
+        failed.iter().all(|event| event["want"] == "restore"),
+        "{failed:?}"
+    );
+    assert_eq!(of_type(&log, "AskOpened").len(), 3, "{:?}", types(&log));
+    assert_eq!(
+        of_type(&log, "TerminalStarted").len(),
+        1,
+        "{:?}",
+        types(&log)
+    );
+    assert_eq!(of_type(&log, "PatchClosed").len(), 1, "{:?}", types(&log));
+    let done: Vec<(&Value, &Value)> = of_type(&log, "RunDone")
+        .into_iter()
+        .map(|event| (&event["key"], &event["outcome"]))
+        .collect();
+    assert_eq!(
+        done[1],
+        (&Value::from("s1/test#2"), &Value::Null),
+        "{done:?}"
+    );
+    let patch = fixture.patch_id();
+    let replaced = git_out(
+        &fixture.repo,
+        &[
+            "rev-parse",
+            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+        ],
+    );
+    let files = git_out(&fixture.repo, &["ls-tree", "-r", "--name-only", &replaced]);
+    assert!(files.lines().any(|f| f == "out/made"), "{files}");
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = or_panic(
+        Command::new("git").arg("-C").arg(dir).args(args).output(),
+        "git did not run",
+    );
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn workdir(log: &[Value]) -> PathBuf {
+    let ready = of_type(log, "WorkdirReady");
+    PathBuf::from(or_panic(
+        ready[0]["path"].as_str().ok_or("none"),
+        "WorkdirReady path",
+    ))
+}
