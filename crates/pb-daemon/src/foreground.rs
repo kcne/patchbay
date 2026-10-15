@@ -1,6 +1,7 @@
 //! The world `start` carries a patch in: the system clock, random IDs, the
 //! user's repo, and this terminal for the human lines.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -53,12 +54,20 @@ pub(crate) struct TerminalLines;
 
 impl EventSink for TerminalLines {
     fn event(&mut self, event: &PatchEvent) {
-        println!("{}", human_line(event));
+        say(&human_line(event));
     }
 
     fn warning(&mut self, text: &str) {
-        eprintln!("warning: {text}");
+        // Like `say`, for stderr.
+        let _ = writeln!(io::stderr().lock(), "warning: {text}");
     }
+}
+
+/// Prints one line to stdout. A closed stdout (`| head`) doesn't stop the
+/// patch: its runs go on and the log is the record, so the error is dropped
+/// where `println!` would panic mid-run.
+pub(crate) fn say(text: &str) {
+    let _ = writeln!(io::stdout().lock(), "{text}");
 }
 
 /// `s1/test#1 · RunDone fail`: what the event is about, its type, and the

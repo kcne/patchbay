@@ -234,6 +234,9 @@ impl CarriedPatch {
             workdir: &workdir,
         });
         let finished = world.clock.now();
+        if let ShellEnd::NotStarted(reason) = &done.end {
+            world.events.warning(&format!("{key}: {reason}"));
+        }
         let restore_point = take_restore_point(world, &points, &point(RunBoundary::End));
         let outcome = match done.end {
             ShellEnd::Exit(0) => Outcome::Success,
@@ -249,7 +252,7 @@ impl CarriedPatch {
             finished,
         };
         let path = handoff_path(&workdir, seq, key);
-        let handoff = write_handoff(&path, &shell_handoff(&handoff))
+        let handoff = write_handoff(&workdir, &path, &shell_handoff(&handoff))
             .map_err(|error| world.events.warning(&format!("handoff: {error:#}")))
             .ok();
         let ask = world.ids.ask();
@@ -340,8 +343,12 @@ fn take_restore_point(
         .ok()
 }
 
-/// Writes a handoff Patchbay made and returns its place in the log.
-fn write_handoff(path: &Path, text: &str) -> anyhow::Result<HandoffRef> {
+/// Writes a handoff Patchbay made into `workdir` and returns its place in the
+/// log. A workdir that is gone isn't made again just to hold it.
+fn write_handoff(workdir: &Path, path: &Path, text: &str) -> anyhow::Result<HandoffRef> {
+    if !workdir.is_dir() {
+        bail!("the workdir {} is gone", workdir.display());
+    }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("couldn't create {}", dir.display()))?;
     }
