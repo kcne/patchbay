@@ -933,3 +933,53 @@ fn qa_creating_again_through_a_symlinked_folder_returns_the_worktree() {
 
     assert_eq!(again.ok(), Some(first));
 }
+
+/// The state `git worktree add` leaves when killed mid-way: the worktree still locked
+/// as "initializing", nothing checked out yet, HEAD as given.
+fn half_made_worktree(head: &str) -> Setup<(TempDir, PathBuf, PathBuf)> {
+    let (tmp, repo) = repo_with_one_commit()?;
+    fs::write(repo.join("tracked"), "one")?;
+    git(&repo, &["add", "tracked"])?;
+    git(&repo, &["commit", "-q", "-m", "tracked"])?;
+    let at = repo.parent().ok_or("no parent")?.join("wt");
+    let at_str = at.to_str().ok_or("path")?;
+    git(&repo, &["worktree", "add", "-q", "-b", "pb/x", at_str])?;
+    let git_dir = PathBuf::from(git(&at, &["rev-parse", "--absolute-git-dir"])?);
+    fs::write(git_dir.join("locked"), "initializing")?;
+    fs::write(git_dir.join("HEAD"), head)?;
+    fs::remove_file(at.join("tracked"))?;
+    git(&at, &["read-tree", "--empty"])?;
+    Ok((tmp, repo, at))
+}
+
+#[test]
+fn creating_again_after_a_kill_mid_checkout_finishes_the_checkout() {
+    let (_tmp, repo, at) = half_made_worktree("ref: refs/heads/pb/x\n").unwrap();
+
+    let again = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(again.path, at);
+    assert_eq!(fs::read_to_string(at.join("tracked")).unwrap(), "one");
+    assert_eq!(git(&at, &["status", "--porcelain"]).unwrap(), "");
+    let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+    assert!(!list.contains("locked"), "{list}");
+}
+
+#[test]
+fn creating_again_after_a_kill_before_head_was_set_finishes_the_checkout() {
+    let zero = "0".repeat(40);
+    let (_tmp, repo, at) = half_made_worktree(&format!("{zero}\n")).unwrap();
+
+    let again = GitCli
+        .create_worktree(&repo, &Branch::new("pb/x"), &at)
+        .unwrap();
+
+    assert_eq!(again.path, at);
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/x"
+    );
+    assert_eq!(fs::read_to_string(at.join("tracked")).unwrap(), "one");
+}
