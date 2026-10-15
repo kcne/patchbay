@@ -223,3 +223,118 @@ proptest! {
         prop_assert_eq!(again, report);
     }
 }
+
+// ---- the run's outcomes (#184, qa) ----
+
+fn outcomes(list: &str) -> Vec<Outcome> {
+    match report_file::parse_outcomes(list) {
+        Ok(outcomes) => outcomes,
+        Err(error) => panic!("{list:?} is not a list of outcomes: {error}"),
+    }
+}
+
+#[test]
+fn built_in_outcomes_fold_before_matching_the_runs_list() {
+    let allowed = outcomes("success,fail");
+
+    for (typed, expected) in [("FAIL", Outcome::Fail), (" Success\n", Outcome::Success)] {
+        let report = Report::parse("s1/impl#1", typed, &allowed).unwrap();
+
+        assert_eq!(report.outcome(), &expected, "typed {typed:?}");
+    }
+    assert!(matches!(
+        Report::parse("s1/impl#1", "changes", &allowed),
+        Err(ReportError::NotForRun { .. })
+    ));
+}
+
+#[test]
+fn outcome_longer_than_63_is_malformed_even_when_its_prefix_is_listed() {
+    let name = "a".repeat(63);
+    let allowed = outcomes(&name);
+
+    assert!(Report::parse("s1/triage#1", &name.to_uppercase(), &allowed).is_ok());
+    assert!(matches!(
+        Report::parse("s1/triage#1", &format!("{name}a"), &allowed),
+        Err(ReportError::MalformedOutcome(_))
+    ));
+}
+
+#[test]
+fn malformed_run_wins_over_an_outcome_the_run_lacks() {
+    assert!(matches!(
+        Report::parse("not a key", "smal", &outcomes("small")),
+        Err(ReportError::MalformedRun(_))
+    ));
+}
+
+#[test]
+fn empty_list_allows_no_outcome() {
+    let allowed = outcomes("");
+
+    assert!(allowed.is_empty());
+    for typed in ["success", "fail", "small"] {
+        assert!(
+            matches!(
+                Report::parse("s1/triage#1", typed, &allowed),
+                Err(ReportError::NotForRun { .. })
+            ),
+            "typed {typed:?}"
+        );
+    }
+}
+
+#[test]
+fn outcomes_list_keeps_order_and_built_ins() {
+    assert_eq!(
+        outcomes("big,success,small"),
+        vec![
+            Outcome::from_str("big").unwrap(),
+            Outcome::Success,
+            Outcome::from_str("small").unwrap(),
+        ]
+    );
+}
+
+#[test]
+fn outcomes_list_with_a_gap_space_or_capital_is_malformed() {
+    for list in [
+        "small,",
+        ",small",
+        "small,,big",
+        "small, big",
+        " small",
+        "Small",
+        ",",
+    ] {
+        assert!(report_file::parse_outcomes(list).is_err(), "list {list:?}");
+    }
+}
+
+#[test]
+fn file_outcome_is_read_as_written_not_folded() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+    fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+
+    for body in [
+        r#"{"run": "s1/triage#1", "outcome": " big"}"#,
+        r#"{"run": "s1/triage#1", "outcome": "FAIL"}"#,
+        &format!(
+            r#"{{"run": "s1/triage#1", "outcome": "{}"}}"#,
+            "a".repeat(64)
+        ),
+    ] {
+        fs::write(report_file::path(&handoff), body).unwrap();
+
+        assert!(report_file::read(&handoff).is_err(), "body {body:?}");
+    }
+
+    fs::write(
+        report_file::path(&handoff),
+        r#"{"run": "s1/impl#1", "outcome": "fail"}"#,
+    )
+    .unwrap();
+    let report = report_file::read(&handoff).unwrap().unwrap();
+    assert_eq!(report.outcome(), &Outcome::Fail);
+}
