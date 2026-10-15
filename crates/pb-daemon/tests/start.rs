@@ -872,3 +872,121 @@ fn stdin_of_a_shell_step_is_empty() {
     let (text, _) = handoff(&fixture.log());
     assert_eq!(output_lines(&text), ["done"]);
 }
+
+#[test]
+fn repo_that_isnt_git_exits_2_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let plain = fixture.root.join("plain");
+    or_panic(fs::create_dir(&plain), "plain dir");
+    let plain = plain.to_string_lossy().into_owned();
+
+    let output = fixture.start(&one_step("test", "true"), "x", &["--repo", &plain]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("not a git repository"), "{}", stderr(&output));
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn workflow_with_an_agent_step_exits_2_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let workflow = r#"name = "Check"
+start = "test"
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "true"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+prompt = "fix it"
+
+[[edge]]
+from = "test"
+to = "impl"
+on = "success"
+"#;
+
+    let output = fixture.start(workflow, "x", &[]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("impl"), "{}", stderr(&output));
+    assert!(nothing_written(&fixture));
+    assert_eq!(git_out(&fixture.repo, &["branch", "--list", "pb/*"]), "");
+}
+
+#[test]
+fn closed_stdout_doesnt_stop_the_patch() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let fixture = Fixture::new();
+    let file = fixture.root.join("check.toml");
+    or_panic(
+        fs::write(&file, one_step("test", "sleep 1; seq 1 50")),
+        "workflow file",
+    );
+    let mut child = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbayd"))
+            .arg("start")
+            .arg(&file)
+            .arg("x")
+            .current_dir(&fixture.repo)
+            .env("PATCHBAY_HOME", &fixture.home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn(),
+        "patchbayd did not run",
+    );
+    // `| head -1`: read one line, then close the pipe.
+    let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
+    let mut first = String::new();
+    or_panic(BufReader::new(out).read_line(&mut first), "first line");
+    let status = or_panic(child.wait(), "patchbayd exit");
+
+    assert_eq!(status.code(), Some(0), "first line: {first}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{log:?}");
+    assert_eq!(
+        log.last().map(|event| &event["type"]),
+        Some(&Value::from("AskOpened"))
+    );
+}
+
+#[test]
+fn shell_step_that_cant_start_fails() {
+    let fixture = Fixture::new();
+    let workflow = r#"name = "Check"
+start = "wipe"
+
+[[step]]
+id = "wipe"
+kind = "shell"
+command = 'rm -rf "$PWD"'
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "wipe"
+to = "test"
+on = "success"
+"#;
+
+    let output = fixture.start(workflow, "x", &[]);
+
+    assert_waits_on_ask(&output);
+    let log = fixture.log();
+    let done = of_type(&log, "RunDone");
+    assert_eq!(done.len(), 2, "{log:?}");
+    assert_eq!(done[1]["key"], "s1/test#1");
+    assert_eq!(done[1]["outcome"], "fail");
+    // The workdir isn't brought back to hold a handoff.
+    assert!(!workdir(&log).exists());
+    assert!(stderr(&output).contains("couldn't start"), "{}", stderr(&output));
+}

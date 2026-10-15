@@ -130,6 +130,18 @@ fn branch_exists_sees_local_branches() {
 }
 
 #[test]
+fn branch_exists_outside_a_repo_is_not_a_repo() {
+    let tmp = TempDir::new().unwrap();
+    let plain = tmp.path().canonicalize().unwrap();
+
+    let err = GitCli
+        .branch_exists(&plain, &Branch::new("pb/x"))
+        .unwrap_err();
+
+    assert!(matches!(err, GitError::NotARepo { .. }), "{err:?}");
+}
+
+#[test]
 fn not_a_repo_is_error() {
     let tmp = TempDir::new().unwrap();
     let plain = tmp.path().canonicalize().unwrap();
