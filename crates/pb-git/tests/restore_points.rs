@@ -1880,7 +1880,11 @@ fn restore_that_cant_remove_a_file_fails_and_names_it() {
 
     fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
     match result {
-        Err(GitError::RestoreLeftFiles { paths }) => {
+        Err(error @ GitError::RestoreLeftFiles { .. }) => {
+            assert_eq!(error.to_string(), "the restore couldn't remove out/made");
+            let GitError::RestoreLeftFiles { paths } = error else {
+                unreachable!()
+            };
             assert_eq!(paths, vec![PathBuf::from("out/made")]);
         }
         other => panic!("expected RestoreLeftFiles: {other:?}"),
