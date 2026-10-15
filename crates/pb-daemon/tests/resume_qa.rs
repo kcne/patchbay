@@ -605,3 +605,43 @@ fn qa_ctrl_c_while_reading_the_login_environment_exits_0() {
     let log = fixture.log();
     assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
 }
+
+#[test]
+fn ctrl_c_while_reading_the_login_environment_ends_the_login_shell() {
+    let fixture = Fixture::new();
+    let shell = fixture.root.join("slow-shell");
+    let pid_file = fixture.root.join("login-shell-pid");
+    script(
+        &shell,
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\necho $$ > {}.tmp; mv {0}.tmp {0}\nsleep 5\nexec /bin/sh -c \"$last\"\n",
+            pid_file.display()
+        ),
+    );
+    let mut running = fixture.spawn_start(&Fixture::workflow("echo again"), Some(&shell));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() {
+        assert!(Instant::now() < deadline, "the login shell never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let pid = or_panic(fs::read_to_string(&pid_file), "pid file")
+        .trim()
+        .to_owned();
+
+    running.signal("INT");
+
+    assert_eq!(
+        running.exit_code_within(Duration::from_secs(3)),
+        Some(0),
+        "{:?}",
+        running.seen
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while alive(&pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the login shell {pid} outlived the daemon"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
