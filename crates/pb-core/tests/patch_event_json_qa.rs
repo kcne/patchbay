@@ -849,3 +849,63 @@ fn worktree_spec() -> WorkdirSpec {
         path: PathBuf::from("/worktrees/rate-limit"),
     }
 }
+
+// Outcome names (#184, qa): a stored outcome keeps the name rule wherever it sits.
+
+#[test]
+fn non_name_outcome_is_malformed_in_every_event_that_holds_one() {
+    let long = "a".repeat(64);
+    for bad in ["Big", "needs work", " small", "", long.as_str()] {
+        let done = PatchEvent::RunDone {
+            key: key("route", 1),
+            outcome: Some(custom("small")),
+            handoff: None,
+            restore_point: None,
+            at: at(1),
+        };
+        let taken = PatchEvent::EdgeTaken {
+            from: key("route", 1),
+            edge: EdgeId::new(2),
+            outcome: custom("small"),
+            at: at(1),
+        };
+        for event in [done, taken] {
+            let mut json = event.to_json();
+            object(&mut json).insert("outcome".to_string(), json!(bad));
+
+            let message = malformed_message(read_error(json));
+
+            assert!(message.contains("outcome"), "{bad:?}: {message}");
+        }
+
+        let mut ended = ask_opened(Some(Why::Ended(custom("small")))).to_json();
+        object(&mut ended).insert("why".to_string(), json!({"kind": "ended", "outcome": bad}));
+
+        assert!(PatchEvent::from_json(ended).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn stored_workflow_with_non_name_on_is_malformed() {
+    let mut json = sweep_started(FEATURE).to_json();
+    let Some(Value::Array(edges)) = json.pointer_mut("/workflow/edges") else {
+        panic!("no edges in {json}");
+    };
+    object(&mut edges[4]).insert("on".to_string(), json!("Changes"));
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.starts_with("`workflow"), "{message}");
+}
+
+#[test]
+fn outcome_of_63_characters_round_trips_in_a_log_line() {
+    let event = PatchEvent::EdgeTaken {
+        from: key("route", 1),
+        edge: EdgeId::new(2),
+        outcome: custom(&"z".repeat(63)),
+        at: at(1),
+    };
+
+    assert_eq!(through_a_line(&event), event);
+}

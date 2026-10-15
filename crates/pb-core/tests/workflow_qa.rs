@@ -1028,3 +1028,45 @@ fn old_permissions_device_points_to_step_permissions() {
         "{error}"
     );
 }
+
+// ---- outcome names (#184, qa) ----
+
+#[test]
+fn non_name_on_fails_at_its_own_edge() {
+    let long = format!("on = \"{}\"", "a".repeat(64));
+    for (from, to, path) in [
+        ("on = \"fail\"", "on = \"Fail\"", "edge[3].on"),
+        ("on = \"changes\"", "on = \"\"", "edge[4].on"),
+        ("on = \"changes\"", "on = \"a,b\"", "edge[4].on"),
+        ("on = \"changes\"", long.as_str(), "edge[4].on"),
+    ] {
+        let text = replace_once(FEATURE, from, to);
+
+        let error = parse_error(&text);
+
+        assert_eq!(shape_path(&error), path, "{to}");
+    }
+}
+
+#[test]
+fn non_name_on_error_names_the_text() {
+    let text = replace_once(FEATURE, "on = \"changes\"", "on = \"Big Fix\"");
+
+    let error = parse_error(&text);
+
+    assert!(error.to_string().contains("Big Fix"), "{error}");
+}
+
+#[test]
+fn on_of_63_characters_loads_and_roundtrips() {
+    let name = "a".repeat(63);
+    let text = replace_once(FEATURE, "on = \"changes\"", &format!("on = \"{name}\""));
+
+    let workflow = parse(&text);
+    let back = roundtrip(&workflow);
+
+    assert_eq!(
+        back.edges[4].on,
+        Some(Outcome::Custom(CustomOutcome::new(name).unwrap()))
+    );
+}

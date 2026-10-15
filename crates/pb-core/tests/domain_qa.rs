@@ -392,3 +392,95 @@ fn acp_name_rejects_non_strings_and_names_its_error() {
         "acp name must not be empty"
     );
 }
+
+// ---- outcome names (#184, qa) ----
+
+/// The rule as the docs state it, written apart from the code under test.
+fn is_documented_outcome_name(on: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    !on.is_empty()
+        && on.chars().count() <= 63
+        && on.chars().all(allowed)
+        && !on.starts_with(['-', '_'])
+}
+
+#[test]
+fn built_in_names_parse_to_built_ins_and_their_capitals_are_rejected() {
+    assert_eq!(Outcome::from_str("success").unwrap(), Outcome::Success);
+    assert_eq!(Outcome::from_str("fail").unwrap(), Outcome::Fail);
+    assert_eq!(Outcome::from_str("changes").unwrap(), Outcome::Changes);
+    for on in ["Changes", "FAIL", "sUccess"] {
+        assert!(
+            matches!(Outcome::from_str(on), Err(ParseError::OutcomeName(_))),
+            "{on:?}"
+        );
+    }
+    for on in ["success", "fail", "changes"] {
+        assert!(
+            matches!(CustomOutcome::new(on), Err(ParseError::BuiltInOutcome(_))),
+            "{on:?}"
+        );
+    }
+}
+
+#[test]
+fn outcome_name_error_names_the_text_and_the_rule() {
+    let message = Outcome::from_str("Needs Work").unwrap_err().to_string();
+
+    assert!(message.contains("Needs Work"), "{message}");
+    assert!(message.contains("lowercase"), "{message}");
+}
+
+#[test]
+fn custom_outcome_read_from_json_keeps_the_rule() {
+    for on in ["Big", "", "a b", &"a".repeat(64)] {
+        assert!(
+            serde_json::from_value::<CustomOutcome>(json!(on)).is_err(),
+            "{on:?}"
+        );
+    }
+    assert_eq!(
+        from_json::<CustomOutcome>(json!("a".repeat(63))).as_str(),
+        "a".repeat(63)
+    );
+}
+
+#[test]
+fn outcome_names_with_digits_dashes_and_underscores_inside_parse() {
+    for on in [
+        "0",
+        "9-",
+        "a_",
+        "a--b",
+        "a__b",
+        "x-_-y",
+        "success-2",
+        "fail_",
+    ] {
+        let outcome = Outcome::from_str(on).unwrap();
+
+        assert_eq!(outcome.to_string(), on);
+        assert!(matches!(outcome, Outcome::Custom(_)), "{on:?}");
+    }
+}
+
+proptest::proptest! {
+    /// Parsing accepts exactly the names the docs describe, and a parsed
+    /// outcome writes back the text it came from.
+    #[test]
+    fn outcome_parses_exactly_the_documented_names(on in "[a-zA-Z0-9_ ,.:é-]{0,66}") {
+        let parsed = Outcome::from_str(&on);
+
+        proptest::prop_assert_eq!(parsed.is_ok(), is_documented_outcome_name(&on), "{:?}", on);
+        if let Ok(outcome) = parsed {
+            proptest::prop_assert_eq!(outcome.to_string(), on.clone());
+            proptest::prop_assert_eq!(from_json::<Outcome>(to_json(&outcome)), outcome);
+        }
+    }
+
+    /// Any name up to the cap parses, and none above it.
+    #[test]
+    fn length_cap_is_63(on in "[a-z0-9][a-z0-9_-]{0,70}") {
+        proptest::prop_assert_eq!(Outcome::from_str(&on).is_ok(), on.len() <= 63, "{:?}", on);
+    }
+}
