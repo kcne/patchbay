@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -663,4 +664,61 @@ fn ctrl_c_mid_step_says_how_to_resume_on_a_line_of_its_own() {
         .position(|line| line.contains("patchbayd resume"))
         .unwrap_or_default();
     assert!(at > 0 && lines[at - 1].is_empty(), "{out}");
+}
+
+#[test]
+fn ctrl_c_while_the_worktree_is_made_finishes_it_and_resume_carries_on() {
+    // The terminal's Ctrl-C reaches the daemon's whole process group; a git
+    // that got it too would leave its branch without its folder.
+    let fixture = Fixture::new();
+    let bin = fixture.root.join("bin");
+    or_panic(fs::create_dir(&bin), "bin dir");
+    let real_git = or_panic(
+        Command::new("sh").args(["-c", "command -v git"]).output(),
+        "command -v git",
+    );
+    let real_git = stdout(&real_git).trim().to_owned();
+    let marker = fixture.root.join("add-began");
+    script(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) touch {}; sleep 1;; esac\nexec {real_git} \"$@\"\n",
+            marker.display()
+        ),
+    );
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, Fixture::workflow("echo ran")), "workflow");
+    let mut command = fixture.command(&["start", file.to_str().unwrap_or_default(), "x"]);
+    let path = std::env::var("PATH").unwrap_or_default();
+    command
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .process_group(0);
+    let mut running = Running::spawn(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "git worktree add never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let status = Command::new("kill")
+        .arg("-INT")
+        .arg(format!("-{}", running.pid()))
+        .status();
+    assert!(or_panic(status, "kill did not run").success());
+
+    assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
+    let out = running.rest();
+    let patch = fixture.patch_id();
+    assert!(out.contains(&format!("patchbayd resume {patch}")), "{out}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "WorkdirReady").len(), 1, "{:?}", types(&log));
+    let output = fixture.resume(&patch, "continue\n");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        of_type(&log, "EffectFailed").is_empty(),
+        "{:?}",
+        types(&log)
+    );
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
 }
