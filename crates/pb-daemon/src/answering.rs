@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use pb_core::{Action, By, PatchCommand, ValidWorkflow, Via};
+use pb_core::{Action, By, Cleanup, PatchCommand, ValidWorkflow, Via};
+use pb_git::UnfinishedWork;
 
 use crate::answer::{Answers, LineAction, read_answer};
 use crate::carry::{AskView, Carried, CarriedPatch, World};
@@ -72,6 +73,13 @@ fn answer(
         };
         match carried.decide(&cmd) {
             Ok(events) => {
+                if deletes(&cmd) {
+                    match confirmed(carried, world, answers)? {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => return Ok(false),
+                    }
+                }
                 if let PatchCommand::Answer {
                     action: Some(Action::FollowUp { workflow }),
                     ..
@@ -86,6 +94,93 @@ fn answer(
         }
     }
     Ok(false)
+}
+
+/// Whether `cmd` closes the patch and deletes its workdir.
+fn deletes(cmd: &PatchCommand) -> bool {
+    matches!(
+        cmd,
+        PatchCommand::Answer {
+            action: Some(Action::Close {
+                cleanup: Cleanup::Delete,
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+/// Asks before a delete loses work: none to lose, or a `y`, is a yes. `None` once the
+/// answers end, with nothing recorded. Not stored: the `y` only stands for the flag an RPC
+/// client will pass (D47).
+fn confirmed(
+    carried: &CarriedPatch,
+    world: &World<'_>,
+    answers: &mut dyn Answers,
+) -> anyhow::Result<Option<bool>> {
+    let Some(work) = carried.unfinished_work(world)? else {
+        return Ok(Some(true));
+    };
+    say(&format!("{}\ndelete anyway? [y/N]", unfinished_text(&work)));
+    let line = answers
+        .line()
+        .context("couldn't read an answer from stdin")?;
+    Ok(line.map(|line| matches!(line.trim().to_lowercase().as_str(), "y" | "yes")))
+}
+
+/// What a delete would lose, in one line: `2 uncommitted files (a, b), 1 commit no other
+/// branch has (tip 1a2b3c4), locked: <reason>`.
+fn unfinished_text(work: &UnfinishedWork) -> String {
+    let mut parts = Vec::new();
+    if !work.changed.is_empty() {
+        let shown: Vec<String> = work
+            .changed
+            .iter()
+            .take(5)
+            .map(|path| path.display().to_string())
+            .collect();
+        let more = work.changed.len() - shown.len();
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        parts.push(format!(
+            "{} uncommitted {} ({}{more})",
+            work.changed.len(),
+            plural(work.changed.len(), "file"),
+            shown.join(", ")
+        ));
+    }
+    if work.commits > 0 {
+        let tip = work
+            .tip
+            .as_ref()
+            .map(|tip| {
+                format!(
+                    " (tip {})",
+                    tip.as_str().chars().take(7).collect::<String>()
+                )
+            })
+            .unwrap_or_default();
+        parts.push(format!(
+            "{} {} no other branch has{tip}",
+            work.commits,
+            plural(work.commits as usize, "commit")
+        ));
+    }
+    if let Some(reason) = &work.locked {
+        parts.push(format!("locked: {reason}"));
+    }
+    parts.join(", ")
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        noun.to_owned()
+    } else {
+        format!("{noun}s")
+    }
 }
 
 /// The command a person's `line` makes of an answer to `ask`.
