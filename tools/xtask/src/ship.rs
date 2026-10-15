@@ -1070,6 +1070,24 @@ mod tests {
     }
 
     #[test]
+    fn build_model_override_beats_its_sonnet_default() {
+        let opus = |key: &str| (key == "SHIP_BUILD_MODEL").then(|| "opus".to_string());
+
+        let args = stage_args(Stage::Build, opus);
+
+        let value = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+        assert_eq!(value("--model").as_deref(), Some("opus"), "{args:?}");
+        assert_eq!(
+            stage_args(Stage::Build, |_| None)
+                .windows(2)
+                .find(|w| w[0] == "--model")
+                .map(|w| w[1].clone())
+                .as_deref(),
+            Some(BUILD_MODEL)
+        );
+    }
+
+    #[test]
     fn stage_args_treat_a_blank_override_as_unset() {
         let args = stage_args(Stage::Qa, |_| Some(" ".into()));
 
