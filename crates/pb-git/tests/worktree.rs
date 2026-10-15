@@ -1278,3 +1278,129 @@ fn unfinished_work_ignores_handoffs_and_ignored_files() {
     assert!(work.changed.is_empty(), "{work:?}");
     assert_eq!(work.commits, 1);
 }
+
+#[test]
+fn qa_remove_worktree_after_the_repo_was_deleted_removes_the_folder() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    fs::remove_dir_all(&repo).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+}
+
+#[test]
+fn qa_remove_worktree_after_a_worktree_move_keeps_the_moved_worktree_and_branch() {
+    let (tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    let moved = tmp.path().canonicalize().unwrap().join("moved");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "move",
+            at.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::BranchInUse { at: moved.clone() });
+    assert!(moved.join(".git").exists());
+    assert!(branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa_remove_worktree_through_a_symlinked_workdirs_path() {
+    let (tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    let link = tmp.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(repo.parent().unwrap(), &link).unwrap();
+    let workdirs = link.join("workdirs");
+
+    let removed = GitCli
+        .remove_worktree(&repo, &workdirs.join("wt"), &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn qa_remove_worktree_with_the_repo_given_as_a_subfolder() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    let sub = repo.join("sub");
+    fs::create_dir(&sub).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&sub, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa_unfinished_work_of_a_folder_that_is_gone_is_none() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    let work = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+
+    assert_eq!(work, None);
+}
+
+#[test]
+fn qa_unfinished_work_lists_a_rename_once_and_odd_names_whole() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("old.txt"), "1").unwrap();
+    git(&at, &["add", "old.txt"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "old"]).unwrap();
+    git(&repo, &["merge", "-q", "pb/x"]).unwrap();
+    git(&at, &["mv", "old.txt", "new.txt"]).unwrap();
+    fs::write(at.join(" lead and trail "), "s").unwrap();
+    fs::write(at.join("naïve\tname"), "u").unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    let mut changed = work.changed.clone();
+    changed.sort();
+    assert_eq!(
+        changed,
+        [
+            PathBuf::from(" lead and trail "),
+            PathBuf::from("naïve\tname"),
+            PathBuf::from("new.txt"),
+        ]
+    );
+}
+
+#[test]
+fn qa_unfinished_work_counts_branch_commits_after_a_switch_away() {
+    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("a"), "a").unwrap();
+    git(&at, &["add", "a"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "a"]).unwrap();
+    git(&at, &["checkout", "-q", "-b", "elsewhere", "main"]).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 1, "{work:?}");
+}

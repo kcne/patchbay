@@ -640,3 +640,135 @@ fn workdir(log: &[Value]) -> PathBuf {
         "WorkdirReady path",
     ))
 }
+
+/// Makes every folder in `<home>/worktrees` read-only (`0o555`) or writable again.
+fn qa_set_worktrees_mode(fixture: &Fixture, mode: u32) {
+    let folders = or_panic(
+        fs::read_dir(fixture.home.join("worktrees")),
+        "worktrees dir",
+    );
+    for folder in folders {
+        let path = or_panic(folder, "folder").path();
+        or_panic(
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)),
+            "chmod",
+        );
+    }
+}
+
+/// A Close with delete whose cleanup failed (read-only parent), then made writable again.
+fn qa_failed_cleanup(fixture: &Fixture) {
+    let output = fixture.start(
+        &Fixture::workflow("chmod 555 \"$(dirname \"$PWD\")\""),
+        "close delete\n",
+    );
+    qa_set_worktrees_mode(fixture, 0o755);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!types(&fixture.log()).contains(&"WorkdirRemoved".to_owned()));
+}
+
+/// The folders left under `<home>/worktrees/*/`.
+fn qa_worktrees_left(fixture: &Fixture) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    for folder in or_panic(
+        fs::read_dir(fixture.home.join("worktrees")),
+        "worktrees dir",
+    ) {
+        let folder = or_panic(folder, "folder").path();
+        for entry in or_panic(fs::read_dir(&folder), "repo folder") {
+            left.push(or_panic(entry, "entry").path());
+        }
+    }
+    left
+}
+
+#[test]
+#[ignore = "qa: a folder in .patchbay/handoffs makes every cleanup fail (fs::copy on a dir)"]
+fn qa_cleanup_with_a_folder_among_the_handoffs_still_removes() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(
+        &Fixture::workflow(
+            "mkdir -p .patchbay/handoffs/notes && echo n > .patchbay/handoffs/notes/a.md",
+        ),
+        "close delete\n",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    assert!(qa_worktrees_left(&fixture).is_empty());
+}
+
+#[test]
+fn qa_cleanup_after_the_repo_was_deleted_finishes() {
+    let fixture = Fixture::new();
+    qa_failed_cleanup(&fixture);
+    or_panic(fs::remove_dir_all(&fixture.repo), "remove repo");
+    let mut command = fixture.command(&["resume", &fixture.patch_id()]);
+    command.current_dir(&fixture.root);
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    assert!(qa_worktrees_left(&fixture).is_empty());
+}
+
+#[test]
+#[ignore = "qa: a repo folder without .git makes every cleanup fail (worktree prune)"]
+fn qa_cleanup_after_the_repo_lost_its_git_dir_finishes() {
+    let fixture = Fixture::new();
+    qa_failed_cleanup(&fixture);
+    or_panic(fs::remove_dir_all(fixture.repo.join(".git")), "remove .git");
+
+    let output = fixture.resume(&fixture.patch_id(), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+    assert!(qa_worktrees_left(&fixture).is_empty());
+}
+
+#[test]
+fn qa_uppercase_y_confirms_the_delete() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&Fixture::workflow("touch new.txt"), "close delete\nY\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("delete anyway? [y/N]"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+}
+
+#[test]
+fn qa_resume_answering_close_delete_asks_to_confirm() {
+    let fixture = Fixture::new();
+    let output = fixture.start(&Fixture::workflow("touch new.txt"), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let output = fixture.resume(&fixture.patch_id(), "close delete\n");
+
+    assert!(stdout(&output).contains("new.txt"), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("delete anyway? [y/N]"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!types(&fixture.log()).contains(&"PatchClosed".to_owned()));
+    assert_eq!(qa_worktrees_left(&fixture).len(), 1);
+}
