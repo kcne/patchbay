@@ -89,6 +89,14 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 
 The `gpui` skill holds them; it loads on its own when you touch `pb-ui`, `pb-term`, `pb-theme` or `design/`. In short: build on gpui-component, entities hold view state only, style only through `pb-theme` tokens.
 
+## Reading the code
+
+Every turn re-reads the whole conversation, so what you read stays a cost until the session ends.
+
+- `grep -n` first, then `sed -n '<from>,<to>p'` the lines you need. Never `cat` a file over about 300 lines.
+- Don't re-read a file you've read this session unless it changed.
+- Keep command output short: `| tail -20`, `just test-touched` over `just test` until the end, `git status -s`.
+
 ## Never
 
 - Edit generated files: `crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`. Change the input and run `just gen`.

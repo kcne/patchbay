@@ -17,9 +17,11 @@ Take issue #$issue from plan to PR. You plan with the owner here; the stages aft
 3. **`plan.md` exists:** show the owner its Goal and which handoffs exist in `.work/`. Ask where to start, recommending the stage after the newest handoff: none → `build`, `build.md` → `qa`, `qa.md` → `inspect`, `inspect.md` → `resolve`, `resolve.md` → `resolve`. Re-planning is also an option.
 4. From the main checkout, run `just ship-stages $issue <stage>` with Bash in the background (`run_in_background`). It runs each stage as a fresh headless `claude -p` and exits 0 only when the PR is open.
 5. Tell the owner it runs in the background, and that each stage streams into `<worktree>/.work/logs/run-<k>/<stage>-<round>.jsonl` (`tail -f` follows it). A fresh branch with no commits is moved to `origin/main` before `build`.
-6. When it exits, relay its last lines: the per-stage cost and time summary, and the PR URL, or the stage it stopped at, why, and what to do next. `/ship $issue` resumes.
+6. While it runs, read nothing more: this session's context is re-read on every turn, and the stages need none of it.
+7. When it exits, read only the output's last lines and relay them: the per-stage cost and time summary, and the PR URL, or the stage it stopped at, why, and what to do next. `/ship $issue` resumes. If findings are left, rerun `resolve` (`just ship-stages $issue resolve`) rather than fixing them here.
+8. Once the PR is open, suggest `/clear` before the next issue.
 
 ## Never
 
-- Run a stage yourself in this session: each stage gets a fresh agent.
+- Run a stage yourself in this session, or fix its findings here: each stage gets a fresh agent, and a fresh one starts at a fraction of this session's context.
 - Start the stages before the owner has approved the plan.
