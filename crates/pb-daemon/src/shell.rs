@@ -79,9 +79,13 @@ impl ShellRuns for ForegroundShell {
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                stop::not_spawned();
+                let end = if stop::not_spawned() {
+                    ShellEnd::Stopped
+                } else {
+                    ShellEnd::NotStarted(format!("couldn't start: {error}"))
+                };
                 return ShellDone {
-                    end: ShellEnd::NotStarted(format!("couldn't start: {error}")),
+                    end,
                     tail: Vec::new(),
                 };
             }
@@ -111,8 +115,7 @@ impl ShellRuns for ForegroundShell {
         });
         let waited = child.wait();
         // A step the daemon asked to stop ends however it ends; nothing is recorded of it.
-        let stopped = stop::stopping();
-        stop::ended();
+        let stopped = stop::ended();
         let end = match waited {
             _ if stopped => ShellEnd::Stopped,
             Ok(status) => match (status.code(), status.signal()) {
