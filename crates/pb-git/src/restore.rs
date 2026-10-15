@@ -95,6 +95,7 @@ pub trait RestorePoints {
     /// Records the workdir under `name`; an identical tree gives the same commit.
     fn take(&self, name: &RestorePointName) -> Result<CommitSha, GitError>;
     /// Records the workdir under `save_as`, then makes it match `point`; returns the saved point.
+    /// A `save_as` that exists keeps the point it has: a retry never overwrites the first save.
     fn restore(&self, point: &CommitSha, save_as: &RestorePointName)
     -> Result<CommitSha, GitError>;
     /// Per-file stat and unified diff from `from` to `to`.
@@ -293,6 +294,13 @@ impl RestoreRepo {
 
     /// Records the workdir under `name`; returns the commit and what it left out.
     fn record(&self, name: &RestorePointName) -> Result<(CommitSha, Vec<Vec<u8>>), GitError> {
+        let (commit, left_out) = self.commit_workdir()?;
+        self.workdir_git(&["update-ref", &name.to_string(), commit.as_str()], &[])?;
+        Ok((commit, left_out))
+    }
+
+    /// The commit of the workdir now, under no name; returns it and what it left out.
+    fn commit_workdir(&self) -> Result<(CommitSha, Vec<Vec<u8>>), GitError> {
         // Left-out paths leave the private index too, so the tree never holds a stale
         // copy and a restore, which removes what the index has, leaves them be.
         if !self.index.exists() {
@@ -325,8 +333,21 @@ impl RestoreRepo {
         }
         commit_tree.push(&tree);
         let commit = CommitSha::new(self.workdir_line(&commit_tree)?);
-        self.workdir_git(&["update-ref", &name.to_string(), commit.as_str()], &[])?;
         Ok((commit, left_out))
+    }
+
+    /// The commit `name` points at, if the ref exists.
+    fn point(&self, name: &RestorePointName) -> Result<Option<CommitSha>, GitError> {
+        ensure_workdir(&self.workdir)?;
+        let spec = format!("{name}^{{commit}}");
+        let output = run(
+            self.git().args(["rev-parse", "--verify", "--quiet", &spec]),
+            &[],
+        )?;
+        Ok(output
+            .status
+            .success()
+            .then(|| CommitSha::new(String::from_utf8_lossy(&output.stdout).trim().to_owned())))
     }
 
     /// Fills a new private index with the workdir's part of `HEAD`, so `add --all`
@@ -619,7 +640,16 @@ impl RestorePoints for RestoreRepo {
         point: &CommitSha,
         save_as: &RestorePointName,
     ) -> Result<CommitSha, GitError> {
-        let (saved, left_out) = self.record(save_as)?;
+        // A retry after a failed restore finds the workdir half restored: the first
+        // saved state stays, and only the files to remove are worked out from now.
+        let (now, left_out) = self.commit_workdir()?;
+        let saved = match self.point(save_as)? {
+            Some(first) => first,
+            None => {
+                self.workdir_git(&["update-ref", &save_as.to_string(), now.as_str()], &[])?;
+                now.clone()
+            }
+        };
         let tree = self.complete_tree(point)?;
         let target = self.target(&tree, &left_out)?;
         let removed = self.repo_git(&[
@@ -628,11 +658,11 @@ impl RestorePoints for RestoreRepo {
             "-z",
             "--name-only",
             "--diff-filter=D",
-            &format!("{}^{{tree}}", saved.as_str()),
+            &format!("{}^{{tree}}", now.as_str()),
             &target,
         ])?;
-        // The private index now matches `saved`, so git removes exactly the files
-        // `saved` has and the target lacks: left-out files are never in it and stay,
+        // The private index now matches `now`, so git removes exactly the files
+        // `now` has and the target lacks: left-out files are never in it and stay,
         // and so do files outside a subfolder workdir.
         self.workdir_git(&["read-tree", "-u", "--reset", &target], &[])?;
         self.check_removed(&removed)?;
