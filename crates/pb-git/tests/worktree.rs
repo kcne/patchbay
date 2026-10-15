@@ -1417,3 +1417,34 @@ fn remove_worktree_after_the_repo_lost_its_git_dir_removes_the_folder() {
     assert_eq!(removed, Removed::All);
     assert!(!at.exists());
 }
+
+#[test]
+fn unfinished_work_of_a_worktree_git_pruned_lists_its_files_and_commits() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("done.txt"), "1").unwrap();
+    git(&at, &["add", "done.txt"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "done"]).unwrap();
+    let tip = git(&at, &["rev-parse", "HEAD"]).unwrap();
+    fs::create_dir(at.join("notes")).unwrap();
+    fs::write(at.join("notes").join("draft.txt"), "2").unwrap();
+    fs::create_dir_all(at.join(".patchbay").join("handoffs")).unwrap();
+    fs::write(at.join(".patchbay").join("handoffs").join("h.md"), "h").unwrap();
+    fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt")).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    let mut changed = work.changed.clone();
+    changed.sort();
+    assert_eq!(
+        changed,
+        vec![PathBuf::from("done.txt"), PathBuf::from("notes/draft.txt")]
+    );
+    assert_eq!(work.commits, 1);
+    assert_eq!(
+        work.tip.map(|sha| sha.as_str().to_owned()),
+        Some(tip.trim().to_owned())
+    );
+}
