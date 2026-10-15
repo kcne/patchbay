@@ -70,7 +70,7 @@ An edge's `session` is `fresh` (the default: the next run starts a new conversat
 Code: `Edge`, `EdgeId`, `[[edge]]`, `session = "continue"` (`EdgeSession`); `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
 
 **Outcome**
-The named result a run ends with; it picks the edge to take next: `success`, `fail`, `changes` (from a review), or a custom outcome. An agent step's is `success` unless the agent reports `fail`; a route step's agent must report one.
+The named result a run ends with; it picks the edge to take next: `success`, `fail`, `changes` (from a review), or a custom outcome. An agent step's is `success` unless the agent reports `fail`; a route step's agent must report one. Spelled in lowercase letters, digits, `-` and `_`, at most 63 characters, the same in workflow, prompt, events and report files.
 Code: `Outcome`. _Avoid:_ result, exit, status, decision; `discard` and `approve` (close ends a patch; approving keeps the step's own outcome).
 
 **Report**
