@@ -883,7 +883,11 @@ fn repo_that_isnt_git_exits_2_and_writes_nothing() {
     let output = fixture.start(&one_step("test", "true"), "x", &["--repo", &plain]);
 
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert!(stderr(&output).contains("not a git repository"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not a git repository"),
+        "{}",
+        stderr(&output)
+    );
     assert!(nothing_written(&fixture));
 }
 
@@ -988,5 +992,9 @@ on = "success"
     assert_eq!(done[1]["outcome"], "fail");
     // The workdir isn't brought back to hold a handoff.
     assert!(!workdir(&log).exists());
-    assert!(stderr(&output).contains("couldn't start"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("couldn't start"),
+        "{}",
+        stderr(&output)
+    );
 }
