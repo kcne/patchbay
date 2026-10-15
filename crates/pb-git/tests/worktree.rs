@@ -1169,7 +1169,9 @@ fn remove_worktree_folder_git_forgot_outside_workdirs_is_left() {
 fn unfinished_work_of_a_clean_worktree_is_none() {
     let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
 
-    let work = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap();
 
     assert_eq!(work, None);
     drop(repo);
@@ -1222,7 +1224,9 @@ fn unfinished_work_counts_commits_no_other_ref_has() {
     );
     // Pushed: a remote-tracking ref has them.
     git(&repo, &["update-ref", "refs/remotes/origin/pb-x", &tip]).unwrap();
-    let pushed = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
+    let pushed = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap();
     assert_eq!(pushed, None);
 }
 
@@ -1362,7 +1366,9 @@ fn qa_unfinished_work_of_a_folder_that_is_gone_is_none() {
         .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
         .unwrap();
 
-    let work = GitCli.unfinished_work(&repo, &at, &Branch::new("pb/x")).unwrap();
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap();
 
     assert_eq!(work, None);
 }
@@ -1551,7 +1557,11 @@ fn remove_worktree_of_a_repo_that_lost_git_inside_another_repo_leaves_that_repo_
     git(&outer, &["init", "-q", "-b", "main"]).unwrap();
     git(&outer, &["commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
     git(&outer, &["branch", "pb/x"]).unwrap();
-    git(&outer, &["commit", "-q", "--allow-empty", "-m", "outer work"]).unwrap();
+    git(
+        &outer,
+        &["commit", "-q", "--allow-empty", "-m", "outer work"],
+    )
+    .unwrap();
     git(&outer, &["branch", "-f", "pb/x"]).unwrap();
     git(&outer, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
     fs::remove_dir_all(repo.join(".git")).unwrap();

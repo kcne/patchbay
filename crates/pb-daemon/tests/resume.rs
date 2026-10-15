@@ -923,7 +923,10 @@ fn cleanup_skips_a_handoffs_folder_that_is_a_symlink() {
 fn cleanup_skips_a_patchbay_folder_that_is_a_symlink() {
     let fixture = Fixture::new();
     let outside = fixture.root.join("outside");
-    or_panic(fs::create_dir_all(outside.join("handoffs")), "outside folder");
+    or_panic(
+        fs::create_dir_all(outside.join("handoffs")),
+        "outside folder",
+    );
     or_panic(
         fs::write(outside.join("handoffs").join("secret.md"), "x"),
         "outside file",

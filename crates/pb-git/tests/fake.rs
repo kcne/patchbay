@@ -52,7 +52,8 @@ fn fake_remove_worktree_forgets_the_worktree_and_its_branch() {
     assert!(git.created().is_empty());
     assert!(!git.branch_exists(repo, &branch).unwrap());
     assert_eq!(
-        git.unfinished_work(Path::new("/repo"), Path::new("/wt/a"), &branch).unwrap(),
+        git.unfinished_work(Path::new("/repo"), Path::new("/wt/a"), &branch)
+            .unwrap(),
         None
     );
 }
