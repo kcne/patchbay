@@ -170,11 +170,21 @@ impl CarriedPatch {
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
-            if waits || wants.is_empty() {
+            // A closed patch's Cleanup is days away; the foreground doesn't wait (#190).
+            let closed = wants
+                .iter()
+                .all(|want| matches!(want, PatchWant::Cleanup { .. }));
+            if waits || closed {
                 return Ok(wants.iter().filter_map(|want| self.ask(want)).collect());
             }
             match &wants[0] {
                 PatchWant::Workdir => self.make_workdir(log, world)?,
+                // Wanted until the run's first terminal, so the run starts
+                // right after.
+                PatchWant::Restore { key, to } => {
+                    self.restore(world, key, to)?;
+                    self.run(log, world, key)?;
+                }
                 PatchWant::Run {
                     key, resume: None, ..
                 } => self.run(log, world, key)?,
@@ -211,6 +221,26 @@ impl CarriedPatch {
             },
         };
         self.record(log, world, cmd)
+    }
+
+    /// Puts the workdir back at `to` before run `key` starts (Rerun from
+    /// start), keeping what it held as the run's `replaced` restore point. A
+    /// run on the wrong tree would look fine and mean nothing, so a failed
+    /// restore stops carrying.
+    fn restore(&self, world: &World<'_>, key: &RunKey, to: &CommitSha) -> anyhow::Result<()> {
+        let patch = self.patch.context("the patch has no id")?;
+        let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
+        let save_as = RestorePointName {
+            patch,
+            run: key.clone(),
+            at: RunBoundary::Replaced,
+        };
+        world
+            .restore_points
+            .open(workdir)
+            .and_then(|points| points.restore(to, &save_as))
+            .with_context(|| format!("{key}: couldn't restore the workdir to {}", to.as_str()))?;
+        Ok(())
     }
 
     /// Runs run `key`'s step in a new terminal, between its restore points,

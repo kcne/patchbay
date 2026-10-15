@@ -1359,3 +1359,16 @@ fn followup_by_name_starts_a_new_sweep() {
         .collect();
     assert_eq!(keys, ["s1/test#1", "s2/lint#1"], "{log:?}");
 }
+
+#[test]
+fn close_with_delete_exits_0_before_its_cleanup() {
+    let fixture = Fixture::new();
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
+
+    assert_closed(&fixture, &output);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "delete");
+    // Removing it is #190's.
+    assert!(workdir(&log).is_dir());
+}
