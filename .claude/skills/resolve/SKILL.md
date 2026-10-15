@@ -16,8 +16,13 @@ disable-model-invocation: true
 
 1. Commit qa's uncommitted tests as they are: `test(<crate>): edge cases from qa`.
 2. For each case under qa's **Failing**: remove its `#[ignore = "qa: …"]`, fix the code until it passes, commit `fix(<crate>): <what>`.
-3. For each inspect finding marked **blocking** or **fix-now**: fix it and commit `fix(<crate>): …` or `refactor(<crate>): …`. Small defects (wording, a typo, a missing doc line) are always fixed here, never left as notes. A **follow-up** goes into the PR's **Notes** with the issue or epic it belongs to; comment it on that issue only if the owner's plan says so. If a finding is wrong, leave it and say why in **Notes**.
-   **Small gaps are fixed here, not left as notes.** Any qa known gap or inspect follow-up whose fix is small (about 30 lines or less, inside this issue's crates, no design question, no change to stored events or file formats) is fixed in this PR, test first: commit the failing test, then the fix. Only what needs a design decision, changes something stored, or is another issue's behaviour goes into **Known gaps** or **Notes**, each with the reason it couldn't be fixed now and the issue it belongs to.
+3. **Every finding is fixed here unless it can't be.** Make a ledger of every item in `qa.md` (each **Failing** case, each **Known gap**, each **Manual** check) and in `inspect.md` (every finding, whatever its label: blocking, fix-now, follow-up, nit). Work through all of them, test first: commit the failing test (`test(<crate>): …`), then the fix (`fix(<crate>): …` or `refactor(<crate>): …`).
+   - **Only three reasons let an item stay unfixed:** it needs a decision from the owner that the plan doesn't settle; it changes stored events or a file format (D25); or it is the behaviour of another issue, which you name. Write the reason and the issue next to it.
+   - **Not reasons:** "hard to test", "needs a fake", "only seen by hand", "harmless", "matches the plan", "qa called it minor", "small". Build what the test needs: a seam over the I/O (a reader or writer passed in, a trait with a fake), a fixture that makes the failure real (a read-only folder, a directory as stdin, a file where a folder goes), or the `fake` feature of the adapter crate (D21).
+   - **Look past the symptom.** Reproduce each gap before fixing it; when the cause is in a crate this issue's crates depend on (e.g. `pb-git` under `pb-daemon`), fix it there with its own test, as long as the PR stays within two crates. A cause in a third crate is a new issue; open it and name it.
+   - **Manual checks you run yourself.** A TTY or interactive check is driven in a detached `tmux` session (`tmux new-session -d`, `send-keys`, `capture-pane`); a check that misbehaves becomes a finding with a test.
+   - **A finding that is wrong** stays unfixed, with why in **Notes**.
+   - Size alone never defers a fix: a large one goes through the recheck rule (step 7).
 4. Never edit, skip or weaken a test to make it pass.
 5. `just lint` and `just test` must pass, and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
 6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
@@ -27,7 +32,7 @@ disable-model-invocation: true
 8. **One PR at a time.** `gh pr list --state open`. If another PR is open, push the branch, write the handoff, and report `blocked`: the PR to wait for.
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
-   - Body: `Closes #<n>`; **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Known gaps**: qa's known gaps, one line each; **Notes**: findings left unfixed and why, follow-ups; then a collapsed `<details><summary>Plan and review</summary>` block with `plan.md`'s Design notes and the qa and inspect findings, so they outlive the worktree. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+   - Body: `Closes #<n>`; **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Findings**: the ledger, one line each (fixed, with its commit; or unfixed, with its reason and issue); **Notes**: wrong findings and why; then a collapsed `<details><summary>Plan and review</summary>` block with `plan.md`'s Design notes and the qa and inspect findings, so they outlive the worktree. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 10. Write the handoff and report the PR URL.
 
 ## Handoff
@@ -36,14 +41,18 @@ Write `.work/resolve.md` (overwrite):
 
 ```markdown
 ## What I did
+## Findings ledger
 ## Decisions and why
 ## Known gaps
 ## For the next step
 ```
+
+**Findings ledger** lists every item from step 3: `qa gap 2: stdin read error counts as EOF → fixed (a1b2c3d)` or `… → unfixed: changes a stored event (D25), #189`. **Known gaps** holds only the unfixed ones. Before you push, reread `qa.md` and `inspect.md` and check that each item is in the ledger.
 
 ## Never
 
 - Read `.work/logs/`: the runner's transcripts, for humans only. Hand over through the `.work/*.md` reports.
 - Force-push or rewrite history.
 - Widen scope beyond `plan.md` and the findings.
+- Leave a finding as a note for any reason step 3 doesn't allow.
 - Open a PR while another one is open, or with lint or tests red.
