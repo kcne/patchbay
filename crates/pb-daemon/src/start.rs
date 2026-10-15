@@ -176,7 +176,7 @@ fn open_and_carry(
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell,
+        shells: &mut ForegroundShell::default(),
         events: &mut TerminalLines,
     };
     let mut carried = CarriedPatch::fold(&log)?;

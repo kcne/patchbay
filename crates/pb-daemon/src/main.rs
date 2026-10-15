@@ -7,6 +7,7 @@ mod carry;
 mod foreground;
 mod handoff;
 mod log;
+mod login_env;
 mod name;
 mod resume;
 mod shell;
