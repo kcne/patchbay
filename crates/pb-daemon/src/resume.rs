@@ -1,0 +1,86 @@
+//! `patchbayd resume <patch-id>`: folds the patch's log and carries it on in
+//! the foreground, answering its asks with lines typed on stdin as `start`
+//! does. Ctrl-C and a killed daemon end the same way, with the patch open;
+//! this is how it goes on (D11: startup and recovery are the same).
+//!
+//! A step the killed daemon started may still run: its process isn't found
+//! again until `TerminalHost` owns the processes, so a Continue can run beside it.
+
+use std::process::ExitCode;
+
+use clap::Args;
+use pb_core::PatchId;
+use uuid::Uuid;
+
+use crate::answering::carry_answering;
+use crate::carry::{CarriedPatch, World};
+use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
+use crate::log::{LogError, PatchLog};
+use crate::shell::ForegroundShell;
+use crate::start::data_dir;
+use pb_git::GitCli;
+
+/// What `patchbayd resume` takes.
+#[derive(Args)]
+pub(crate) struct ResumeArgs {
+    /// The patch's id, as `start` printed it.
+    patch: String,
+}
+
+/// Why `resume` ended before it carried the patch.
+enum ResumeError {
+    /// The patch id is wrong or names no patch. Exit 2.
+    Invalid(String),
+    /// Anything else. Exit 1.
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ResumeError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// Runs `resume`: exit 0 once the patch is closed or stdin ends at an ask, 2
+/// for an unknown patch, 1 for any other error, including a patch another
+/// patchbayd is carrying.
+pub(crate) fn run(args: ResumeArgs) -> ExitCode {
+    match resume(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(ResumeError::Invalid(message)) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+        Err(ResumeError::Other(error)) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
+    let uuid = Uuid::parse_str(&args.patch)
+        .map_err(|_| ResumeError::Invalid(format!("{}: not a patch id", args.patch)))?;
+    let patch = PatchId::from_uuid(uuid);
+    let data = data_dir()?;
+    let mut log = PatchLog::open_locked(&data, patch).map_err(|error| match error {
+        LogError::NoSuchPatch { .. } => ResumeError::Invalid(error.to_string()),
+        other => ResumeError::Other(other.into()),
+    })?;
+    let git = GitCli;
+    let clock = SystemClock;
+    let mut ids = RandomIds;
+    let restore_points = RepoRestorePoints::of_patch(&data, patch);
+    let mut world = World {
+        clock: &clock,
+        ids: &mut ids,
+        git: &git,
+        restore_points: &restore_points,
+        shells: &mut ForegroundShell,
+        events: &mut TerminalLines,
+    };
+    let mut carried = CarriedPatch::fold(&log)?;
+    let mut answers = StdinAnswers;
+    carry_answering(&mut carried, &mut log, &mut world, &mut answers)?;
+    Ok(())
+}

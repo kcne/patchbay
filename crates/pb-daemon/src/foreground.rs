@@ -44,6 +44,18 @@ pub(crate) struct RepoRestorePoints {
     pub(crate) private_git_dir: PathBuf,
 }
 
+impl RepoRestorePoints {
+    /// The patch's own place for restore points outside git: `<data>/patches/<id>/restore.git`.
+    pub(crate) fn of_patch(data: &Path, patch: PatchId) -> Self {
+        Self {
+            private_git_dir: data
+                .join("patches")
+                .join(patch.to_string())
+                .join("restore.git"),
+        }
+    }
+}
+
 impl OpenRestorePoints for RepoRestorePoints {
     fn open(&self, workdir: &Path) -> Result<Box<dyn RestorePoints>, GitError> {
         Ok(Box::new(RestoreRepo::open(workdir, &self.private_git_dir)?))

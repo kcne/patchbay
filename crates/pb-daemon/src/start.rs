@@ -158,12 +158,7 @@ fn open_and_carry(
     let mut ids = RandomIds;
     let patch = ids.patch();
     let mut log = PatchLog::create(data, patch)?;
-    let restore_points = RepoRestorePoints {
-        private_git_dir: data
-            .join("patches")
-            .join(patch.to_string())
-            .join("restore.git"),
-    };
+    let restore_points = RepoRestorePoints::of_patch(data, patch);
     let open = PatchCommand::Open {
         patch,
         workflow,

@@ -1,5 +1,5 @@
 //! patchbayd: RPC server, patch actors and wiring. For now `patchbayd start`
-//! carries one patch in the foreground (D34).
+//! and `patchbayd resume` carry one patch in the foreground (D34).
 
 mod answer;
 mod answering;
@@ -8,6 +8,7 @@ mod foreground;
 mod handoff;
 mod log;
 mod name;
+mod resume;
 mod shell;
 mod start;
 
@@ -32,10 +33,13 @@ struct Cli {
 enum Command {
     /// Opens a patch on a workflow and carries it until it needs you.
     Start(start::StartArgs),
+    /// Carries on a patch that stopped: after Ctrl-C, a crash or a reboot.
+    Resume(resume::ResumeArgs),
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Start(args) => start::run(args),
+        Command::Resume(args) => resume::run(args),
     }
 }
