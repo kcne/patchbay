@@ -135,11 +135,52 @@ mod tests {
         assert!(matches!(env, Err(LoginEnvError::NothingPrinted)));
     }
 
+    /// A fake login shell running `body`, then the `-c` script it was given.
+    fn shell(dir: &tempfile::TempDir, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("shell");
+        let script =
+            format!("#!/bin/sh\nfor last; do :; done\n{body}\nexec /bin/sh -c \"$last\"\n");
+        let written = std::fs::write(&path, script)
+            .and_then(|()| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)));
+        assert!(written.is_ok(), "{written:?}");
+        path
+    }
+
     #[test]
     fn a_shell_that_hangs_times_out() {
-        let env = login_environment(OsStr::new("/bin/sleep"), Duration::from_millis(200));
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let shell = shell(&dir, "sleep 30");
 
-        // `sleep -l` fails at once on most systems: either way no environment.
-        assert!(env.is_err());
+        let env = login_environment(shell.as_os_str(), Duration::from_millis(300));
+
+        assert!(
+            matches!(env, Err(LoginEnvError::TimedOut(t)) if t == Duration::from_millis(300)),
+            "{env:?}"
+        );
+    }
+
+    #[test]
+    fn a_shell_leaving_a_background_job_gives_its_environment_at_once() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let shell = shell(&dir, "sleep 30 &\nexport PB_LOGIN_MARKER=yes");
+        let began = std::time::Instant::now();
+
+        let env = login_environment(shell.as_os_str(), Duration::from_secs(10));
+
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            began.elapsed()
+        );
+        let env = env.unwrap_or_default();
+        assert!(
+            env.contains(&(OsString::from("PB_LOGIN_MARKER"), OsString::from("yes"))),
+            "{env:?}"
+        );
     }
 }
