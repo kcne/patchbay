@@ -67,7 +67,8 @@ impl Answers for StdinAnswers {
 }
 
 /// Reads one line from `input`, after a `> ` prompt on `prompt` when there is
-/// one; `None` once the input has ended.
+/// one; `None` once the input has ended. A failed read is an error, not the
+/// end: the person didn't choose to stop answering.
 fn read_line(
     input: &mut dyn BufRead,
     prompt: Option<&mut dyn Write>,
@@ -78,8 +79,9 @@ fn read_line(
     // Bytes, so a line that isn't UTF-8 is still a line to refuse, not the end.
     let mut line = Vec::new();
     match input.read_until(b'\n', &mut line) {
-        Ok(0) | Err(_) => Ok(None),
+        Ok(0) => Ok(None),
         Ok(_) => Ok(Some(String::from_utf8_lossy(&line).into_owned())),
+        Err(error) => Err(error),
     }
 }
 
