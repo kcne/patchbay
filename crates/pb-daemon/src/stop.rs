@@ -23,7 +23,7 @@ use signal_hook::iterator::Signals;
 /// No step is running.
 const NO_STEP: i32 = 0;
 /// A step is being spawned, its process group not known yet, or the workdir
-/// is being made: the busy side acts on the flag when it is done.
+/// is being made or removed: the busy side acts on the flag when it is done.
 const SPAWNING: i32 = -1;
 
 /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
