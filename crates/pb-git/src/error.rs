@@ -89,7 +89,7 @@ pub enum GitError {
     /// A restore couldn't remove files it should have, e.g. in a read-only folder: git
     /// only warns, so the workdir would look restored and still hold them. What the
     /// workdir held before is the restore's saved point.
-    #[error("the restore left {} behind: {}", paths.len(), paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "))]
+    #[error("the restore couldn't remove {}", paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "))]
     RestoreLeftFiles {
         /// The files still there, relative to the workdir.
         paths: Vec<PathBuf>,
