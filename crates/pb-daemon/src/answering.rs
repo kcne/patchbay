@@ -1,0 +1,149 @@
+//! Answering a carried patch's asks from lines of text (D34): the loop `start`
+//! and `resume` share.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use pb_core::{Action, By, PatchCommand, ValidWorkflow, Via};
+
+use crate::answer::{Answers, LineAction, read_answer};
+use crate::carry::{AskView, CarriedPatch, World};
+use crate::foreground::{ask_text, say};
+use crate::log::PatchLog;
+use crate::start::{StartError, load, shell_steps_only, warn};
+
+/// Carries the patch, printing each ask it waits on and answering it with a
+/// line from `answers`, until it closes or the answers end.
+pub(crate) fn carry_answering(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    answers: &mut dyn Answers,
+) -> anyhow::Result<()> {
+    let patch = carried.patch()?;
+    loop {
+        let asks = carried.carry(log, world)?;
+        // Only a closed patch waits on nothing (D43).
+        let Some(ask) = asks.into_iter().next() else {
+            say(&format!("patch {patch} is closed."));
+            return Ok(());
+        };
+        say(&ask_text(&ask));
+        if !answer(carried, log, world, answers, &ask)? {
+            say(&format!(
+                "patch {patch} still needs you; its ask stays open."
+            ));
+            return Ok(());
+        }
+    }
+}
+
+/// Reads lines from `answers` until one answers `ask`, saying why each
+/// other line doesn't; false once the answers end.
+fn answer(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    answers: &mut dyn Answers,
+    ask: &AskView,
+) -> anyhow::Result<bool> {
+    let repo = carried.repo()?;
+    while let Some(line) = answers
+        .line()
+        .context("couldn't read an answer from stdin")?
+    {
+        let cmd = match answer_command(world, ask, &line, &repo) {
+            Ok(cmd) => cmd,
+            Err(reason) => {
+                say(&format!("not an answer: {reason}"));
+                continue;
+            }
+        };
+        match carried.decide(&cmd) {
+            Ok(events) => {
+                if let PatchCommand::Answer {
+                    action: Some(Action::FollowUp { workflow }),
+                    ..
+                } = &cmd
+                {
+                    warn(workflow);
+                }
+                carried.append(log, world, &events)?;
+                return Ok(true);
+            }
+            Err(reason) => say(&format!("can't answer that: {reason}")),
+        }
+    }
+    Ok(false)
+}
+
+/// The command a person's `line` makes of an answer to `ask`.
+fn answer_command(
+    world: &mut World<'_>,
+    ask: &AskView,
+    line: &str,
+    repo: &Path,
+) -> Result<PatchCommand, String> {
+    let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
+    let action = match read.action {
+        Some(LineAction::Action(action)) => Some(action),
+        Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
+            workflow: Box::new(follow_up_workflow(repo, &workflow)?),
+        }),
+        None => None,
+    };
+    Ok(PatchCommand::Answer {
+        ask: ask.ask,
+        choice: None,
+        text: read.text,
+        action,
+        review: read.review,
+        next: world.ids.ask(),
+        by: By::Person,
+        via: Via::Cli,
+        now: world.clock.now(),
+    })
+}
+
+/// The workflow a Follow up names: a path when it has a `/` or ends in
+/// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
+/// `start` checks its own; its warnings wait until the answer is taken.
+fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String> {
+    let path = if named.contains('/') || named.ends_with(".toml") {
+        PathBuf::from(named)
+    } else {
+        let dir = repo.join(".patchbay").join("workflows");
+        let path = dir.join(format!("{named}.toml"));
+        if !path.is_file() {
+            return Err(format!(
+                "no workflow `{named}` in {}; it has: {}",
+                dir.display(),
+                workflow_names(&dir)
+            ));
+        }
+        path
+    };
+    let workflow = load(&path).map_err(StartError::message)?;
+    shell_steps_only(&workflow).map_err(StartError::message)?;
+    Ok(workflow)
+}
+
+/// The workflows in `dir` by name, or `none`.
+fn workflow_names(dir: &Path) -> String {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+                .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    names.join(", ")
+}
