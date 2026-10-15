@@ -860,7 +860,10 @@ fn cleanup_keeps_handoffs_in_folders_and_skips_symlinks() {
         .join(fixture.patch_id())
         .join("handoffs");
     assert_eq!(
-        or_panic(fs::read_to_string(kept.join("notes").join("a.md")), "kept a.md"),
+        or_panic(
+            fs::read_to_string(kept.join("notes").join("a.md")),
+            "kept a.md"
+        ),
         "n\n"
     );
     assert!(fs::symlink_metadata(kept.join("link")).is_err());
