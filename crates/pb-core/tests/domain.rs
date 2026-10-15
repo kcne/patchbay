@@ -171,3 +171,22 @@ fn step_id_must_be_a_slug() {
         other => panic!("expected a shape error at `step[0].id`, got {other:?}"),
     }
 }
+
+#[test]
+fn custom_outcome_must_be_a_slug() {
+    for bad in ["Small", "needs work", "-x", "_x", "a,b", "", "naïve"] {
+        assert!(CustomOutcome::new(bad).is_err(), "{bad:?}");
+        assert!(bad.parse::<Outcome>().is_err(), "{bad:?}");
+    }
+
+    for good in ["small", "needs-work", "big_fix", "2x"] {
+        assert!(CustomOutcome::new(good).is_ok(), "{good:?}");
+        assert!(good.parse::<Outcome>().is_ok(), "{good:?}");
+    }
+}
+
+#[test]
+fn custom_outcome_longer_than_63_is_rejected() {
+    assert!(CustomOutcome::new("a".repeat(63)).is_ok());
+    assert!(CustomOutcome::new("a".repeat(64)).is_err());
+}

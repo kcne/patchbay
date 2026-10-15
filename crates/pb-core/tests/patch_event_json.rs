@@ -842,3 +842,13 @@ fn worktree_spec() -> WorkdirSpec {
         path: PathBuf::from("/worktrees/rate-limit"),
     }
 }
+
+#[test]
+fn stored_event_with_non_slug_outcome_fails_to_read() {
+    let mut json = handoff_events()[0].to_json();
+    object(&mut json).insert("outcome".to_string(), json!("Big"));
+
+    let result = PatchEvent::from_json(json);
+
+    assert!(result.is_err(), "{result:?}");
+}

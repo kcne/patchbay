@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use pb_core::Outcome;
 use pb_harness::report_file::{self, Report, ReportError};
@@ -12,10 +13,15 @@ fn handoff_in(dir: &Path) -> PathBuf {
 }
 
 fn parsed(run: &str, outcome: &str) -> Report {
-    match Report::parse(run, outcome) {
+    let allowed: Vec<Outcome> = outcome.trim().to_lowercase().parse().into_iter().collect();
+    match Report::parse(run, outcome, &allowed) {
         Ok(report) => report,
         Err(error) => panic!("{run:?} {outcome:?} did not parse: {error}"),
     }
+}
+
+fn big() -> Vec<Outcome> {
+    vec![Outcome::from_str("big").unwrap()]
 }
 
 fn names_in(folder: &Path) -> Vec<String> {
@@ -77,7 +83,10 @@ fn malformed_run_keys_are_rejected() {
         "s1/triage#0",
     ] {
         assert!(
-            matches!(Report::parse(run, "big"), Err(ReportError::MalformedRun(_))),
+            matches!(
+                Report::parse(run, "big", &big()),
+                Err(ReportError::MalformedRun(_))
+            ),
             "run {run:?}"
         );
     }
@@ -88,7 +97,7 @@ fn whitespace_only_outcomes_are_empty() {
     for outcome in ["", " ", "\n", "\t \r\n", "\u{3000}"] {
         assert!(
             matches!(
-                Report::parse("s1/triage#1", outcome),
+                Report::parse("s1/triage#1", outcome, &big()),
                 Err(ReportError::EmptyOutcome)
             ),
             "outcome {outcome:?}"

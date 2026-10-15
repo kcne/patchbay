@@ -22,7 +22,8 @@ pub struct Report {
 impl Report {
     /// Parses `PATCHBAY_RUN`'s run key and the outcome as typed: trimmed,
     /// lowercased, non-empty. Legality is the decider's job, not this.
-    pub fn parse(run: &str, outcome: &str) -> Result<Report, ReportError> {
+    pub fn parse(run: &str, outcome: &str, allowed: &[Outcome]) -> Result<Report, ReportError> {
+        let _ = allowed;
         let run = run.parse().map_err(ReportError::MalformedRun)?;
         let outcome = outcome.trim().to_lowercase();
         if outcome.is_empty() {
@@ -30,7 +31,7 @@ impl Report {
         }
         Ok(Report {
             run,
-            outcome: Outcome::from(outcome),
+            outcome: outcome.parse().map_err(ReportError::MalformedOutcome)?,
         })
     }
 
@@ -56,7 +57,7 @@ impl TryFrom<ReportJson> for Report {
     type Error = ReportError;
 
     fn try_from(json: ReportJson) -> Result<Self, Self::Error> {
-        Report::parse(&json.run, &json.outcome)
+        Report::parse(&json.run, &json.outcome, &[])
     }
 }
 
@@ -76,6 +77,20 @@ pub enum ReportError {
     /// `PATCHBAY_RUN` is not a run key.
     #[error(transparent)]
     MalformedRun(ParseError),
+    /// The outcome is not a lowercase name.
+    #[error(transparent)]
+    MalformedOutcome(ParseError),
+    /// The outcome is not one the run may report; lists them.
+    #[error(
+        "\"{outcome}\" is not an outcome of this step; report one of: {}",
+        list(allowed)
+    )]
+    NotForRun {
+        /// What was reported.
+        outcome: Outcome,
+        /// What the run may report.
+        allowed: Vec<Outcome>,
+    },
     /// The outcome was empty or only whitespace.
     #[error("outcome must not be empty")]
     EmptyOutcome,
@@ -95,6 +110,14 @@ pub enum ReportError {
         /// What went wrong.
         source: serde_json::Error,
     },
+}
+
+fn list(allowed: &[Outcome]) -> String {
+    allowed
+        .iter()
+        .map(Outcome::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `<handoff>.outcome.json`, next to the run's handoff.
@@ -163,7 +186,7 @@ mod tests {
     fn report_file_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
-        let report = Report::parse("s1/triage#1", "big").unwrap();
+        let report = Report::parse("s1/triage#1", "big", &outcomes(&["big"])).unwrap();
 
         write(&handoff, &report).unwrap();
 
@@ -174,6 +197,65 @@ mod tests {
             on_disk,
             serde_json::json!({"run": "s1/triage#1", "outcome": "big"})
         );
+    }
+
+    fn outcomes(names: &[&str]) -> Vec<Outcome> {
+        names.iter().map(|name| name.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn report_rejects_non_slug_outcome() {
+        let allowed = outcomes(&["needs-work"]);
+
+        let result = Report::parse("s1/triage#1", "needs work", &allowed);
+
+        assert!(
+            matches!(result, Err(ReportError::MalformedOutcome(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn report_rejects_outcome_the_step_lacks() {
+        let allowed = outcomes(&["small", "big"]);
+
+        let error = Report::parse("s1/triage#1", "smal", &allowed).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            r#""smal" is not an outcome of this step; report one of: small, big"#
+        );
+    }
+
+    #[test]
+    fn report_folds_case_and_whitespace_before_checking() {
+        let allowed = outcomes(&["small"]);
+
+        let report = Report::parse("s1/triage#1", "  Small ", &allowed).unwrap();
+
+        assert_eq!(report.outcome().to_string(), "small");
+    }
+
+    #[test]
+    fn report_file_reads_an_outcome_without_the_runs_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let handoff = handoff_in(dir.path());
+        std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+        std::fs::write(path(&handoff), r#"{"run":"s1/triage#1","outcome":"big"}"#).unwrap();
+
+        let report = read(&handoff).unwrap().unwrap();
+
+        assert_eq!(report.outcome().to_string(), "big");
+    }
+
+    #[test]
+    fn report_file_with_non_slug_outcome_fails_to_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let handoff = handoff_in(dir.path());
+        std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+        std::fs::write(path(&handoff), r#"{"run":"s1/triage#1","outcome":"Big"}"#).unwrap();
+
+        assert!(read(&handoff).is_err());
     }
 
     #[test]
@@ -189,7 +271,7 @@ mod tests {
     fn report_file_write_leaves_no_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
-        let report = Report::parse("s1/triage#1", "big").unwrap();
+        let report = Report::parse("s1/triage#1", "big", &outcomes(&["big"])).unwrap();
 
         write(&handoff, &report).unwrap();
 
