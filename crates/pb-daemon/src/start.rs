@@ -170,7 +170,10 @@ fn open_and_carry(
         patch,
         workflow,
         brief,
-        workdir: WorkdirSpec::Worktree,
+        workdir: WorkdirSpec::Worktree {
+            repo: repo.to_path_buf(),
+            path: default_worktree_path(data, repo, name),
+        },
         branch: branch(name),
         autonomy: Autonomy::Manual,
         now: clock.now(),

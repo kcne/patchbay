@@ -129,7 +129,7 @@ fn one_of_each() -> Vec<PatchEvent> {
         PatchEvent::PatchOpened {
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
             brief: Brief::new("brief"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: worktree_spec(),
             branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -584,7 +584,7 @@ proptest! {
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
             workflow: valid.clone(),
             brief: Brief::new("brief"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: worktree_spec(),
                 branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             now: at(0),
@@ -819,7 +819,7 @@ fn qa_a_stored_env_or_port_is_an_unknown_field() {
     let opened = PatchEvent::PatchOpened {
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         brief: Brief::new("brief"),
-        workdir: WorkdirSpec::Worktree,
+        workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         at: at(0),
@@ -840,4 +840,12 @@ fn qa_a_stored_env_or_port_is_an_unknown_field() {
 
     assert!(malformed_message(read_error(env)).contains("env"));
     assert!(malformed_message(read_error(port)).contains("port"));
+}
+
+/// Where the test patch's worktree goes.
+fn worktree_spec() -> WorkdirSpec {
+    WorkdirSpec::Worktree {
+        repo: PathBuf::from("/repo"),
+        path: PathBuf::from("/worktrees/rate-limit"),
+    }
 }

@@ -117,7 +117,7 @@ fn open(text: &str) -> PatchCommand {
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         workflow: workflow(text),
         brief: Brief::new("brief"),
-        workdir: WorkdirSpec::Worktree,
+        workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -602,5 +602,13 @@ proptest! {
                 }
             };
         }
+    }
+}
+
+/// Where the test patch's worktree goes.
+fn worktree_spec() -> WorkdirSpec {
+    WorkdirSpec::Worktree {
+        repo: PathBuf::from("/repo"),
+        path: PathBuf::from("/worktrees/rate-limit"),
     }
 }

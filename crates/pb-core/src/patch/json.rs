@@ -702,7 +702,7 @@ impl From<&PatchEvent> for StoredEvent {
                 patch: *patch,
                 brief: brief.clone(),
                 workdir: match workdir {
-                    WorkdirSpec::Worktree => StoredWorkdir::Worktree {},
+                    WorkdirSpec::Worktree { .. } => StoredWorkdir::Worktree {},
                 },
                 branch: branch.clone(),
                 autonomy: *autonomy,
@@ -943,7 +943,10 @@ impl StoredEvent {
                 patch,
                 brief,
                 workdir: match workdir {
-                    StoredWorkdir::Worktree {} => WorkdirSpec::Worktree,
+                    StoredWorkdir::Worktree {} => WorkdirSpec::Worktree {
+                        repo: PathBuf::new(),
+                        path: PathBuf::new(),
+                    },
                 },
                 branch,
                 autonomy,
@@ -1394,12 +1397,38 @@ mod tests {
     }
 
     #[test]
+    fn patch_opened_round_trips_the_worktrees_repo_and_planned_path() {
+        let opened = PatchEvent::PatchOpened {
+            patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+            brief: Brief::new("x"),
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/repo"),
+                path: PathBuf::from("/worktrees/x"),
+            },
+            branch: Branch::new("pb/x"),
+            autonomy: Autonomy::Manual,
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+        };
+
+        let json = opened.to_json();
+
+        assert_eq!(
+            json["workdir"],
+            json!({"kind": "worktree", "repo": "/repo", "path": "/worktrees/x"})
+        );
+        assert_eq!(PatchEvent::from_json(json), Ok(opened));
+    }
+
+    #[test]
     fn patch_opened_and_workdir_ready_round_trip_without_env_or_port() {
         let at = Timestamp::from_second(1_800_000_000).unwrap();
         let opened = PatchEvent::PatchOpened {
             patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
             brief: Brief::new("Rate-limit the API"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/repo"),
+                path: PathBuf::from("/worktrees/rate-limit"),
+            },
             branch: Branch::new("pb/rate-limit"),
             autonomy: Autonomy::Manual,
             at,

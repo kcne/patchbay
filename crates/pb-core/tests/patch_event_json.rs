@@ -402,7 +402,7 @@ fn first_events() -> Vec<PatchEvent> {
         PatchEvent::PatchOpened {
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: worktree_spec(),
             branch: branch(),
             autonomy: Autonomy::Manual,
             at: at(0),
@@ -747,7 +747,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             patch: patch_id(),
             workflow: feature(),
             brief: Brief::new("Rate-limit the API"),
-            workdir: WorkdirSpec::Worktree,
+            workdir: worktree_spec(),
             branch: branch(),
             autonomy: Autonomy::Manual,
             now: at(0),
@@ -833,4 +833,12 @@ fn replayed_json_log_equals_live_state() {
     );
     assert_eq!(replayed, live);
     assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
+}
+
+/// Where the test patch's worktree goes.
+fn worktree_spec() -> WorkdirSpec {
+    WorkdirSpec::Worktree {
+        repo: PathBuf::from("/repo"),
+        path: PathBuf::from("/worktrees/rate-limit"),
+    }
 }

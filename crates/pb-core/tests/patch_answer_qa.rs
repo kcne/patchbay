@@ -95,7 +95,7 @@ fn open() -> PatchCommand {
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         workflow: workflow(LOOP),
         brief: Brief::new("brief"),
-        workdir: WorkdirSpec::Worktree,
+        workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         now: at(0),
@@ -614,5 +614,13 @@ proptest! {
             prop_assert_eq!(Patch::wants(&back), Patch::wants(&state));
             prop_assert!(!Patch::wants(&state).is_empty());
         }
+    }
+}
+
+/// Where the test patch's worktree goes.
+fn worktree_spec() -> WorkdirSpec {
+    WorkdirSpec::Worktree {
+        repo: PathBuf::from("/repo"),
+        path: PathBuf::from("/worktrees/rate-limit"),
     }
 }
