@@ -24,7 +24,7 @@ impl Report {
     /// Parses `PATCHBAY_RUN`'s run key and the outcome as typed: trimmed,
     /// lowercased, a name, and one of `allowed` (the run's outcomes).
     pub fn parse(run: &str, outcome: &str, allowed: &[Outcome]) -> Result<Report, ReportError> {
-        let typed = outcome.trim().to_lowercase();
+        let typed = outcome.trim().to_ascii_lowercase();
         if typed.is_empty() {
             return Err(ReportError::EmptyOutcome);
         }
