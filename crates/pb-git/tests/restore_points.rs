@@ -1937,3 +1937,31 @@ fn restore_of_a_name_changed_only_in_case_is_not_a_file_left_behind() {
     assert!(!names.contains(&"readme.md".to_owned()), "{names:?}");
     assert_eq!(read(wt.join("README.md")), "hello\n");
 }
+
+#[test]
+fn qa_a_retried_restore_reaches_the_point_and_keeps_what_the_first_saved() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let start_point = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "edited after the run\n").unwrap();
+    fs::write(wt.join("added.txt"), "added\n").unwrap();
+    let first = points.restore(&start_point, &replaced()).unwrap();
+    // As if the first restore had stopped partway: some files back, others new.
+    fs::write(wt.join("added.txt"), "added\n").unwrap();
+    fs::write(wt.join("half.txt"), "half\n").unwrap();
+
+    points.restore(&start_point, &replaced()).unwrap();
+
+    assert!(!wt.join("added.txt").exists());
+    assert!(!wt.join("half.txt").exists());
+    assert_ne!(read(wt.join("README.md")), "edited after the run\n");
+    let saved = tree_paths(points.git_dir(), &first).unwrap();
+    assert!(saved.contains(&"added.txt".to_owned()), "{saved:?}");
+    assert!(!saved.contains(&"half.txt".to_owned()), "{saved:?}");
+    // Going back to the first save still gives the person's edits.
+    let back = point_name("s1/impl#2", RunBoundary::Replaced);
+    points.restore(&first, &back).unwrap();
+    assert_eq!(read(wt.join("README.md")), "edited after the run\n");
+    assert!(!wt.join("half.txt").exists());
+}
