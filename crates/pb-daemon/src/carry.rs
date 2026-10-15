@@ -568,18 +568,33 @@ fn take_restore_point(
 /// meaning something once the workdir is gone. Overwrites, as a repeat must; a workdir
 /// without handoffs, or already gone, has nothing to copy.
 fn keep_handoffs(workdir: &Path, patch_dir: &Path) -> anyhow::Result<()> {
-    let Ok(entries) = fs::read_dir(workdir.join(".patchbay").join("handoffs")) else {
+    let handoffs = workdir.join(".patchbay").join("handoffs");
+    if !handoffs.is_dir() {
         return Ok(());
-    };
-    let kept = patch_dir.join("handoffs");
-    fs::create_dir_all(&kept).with_context(|| format!("couldn't create {}", kept.display()))?;
+    }
+    copy_files(&handoffs, &patch_dir.join("handoffs"))
+}
+
+/// Copies the files under `from` to `to`, folders included. A step or an agent
+/// can write anything there, so a symlink or other special file is skipped:
+/// it isn't a handoff, and following it could copy from outside the workdir.
+fn copy_files(from: &Path, to: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("couldn't create {}", to.display()))?;
+    let entries =
+        fs::read_dir(from).with_context(|| format!("couldn't read {}", from.display()))?;
     for entry in entries {
-        let from = entry?.path();
-        let Some(name) = from.file_name() else {
-            continue;
-        };
-        let to = kept.join(name);
-        fs::copy(&from, &to).with_context(|| format!("couldn't copy {}", from.display()))?;
+        let entry = entry.with_context(|| format!("couldn't read {}", from.display()))?;
+        let source = entry.path();
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("couldn't read {}", source.display()))?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_files(&source, &target)?;
+        } else if kind.is_file() {
+            fs::copy(&source, &target)
+                .with_context(|| format!("couldn't copy {}", source.display()))?;
+        }
     }
     Ok(())
 }

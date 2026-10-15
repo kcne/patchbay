@@ -683,7 +683,6 @@ fn qa_worktrees_left(fixture: &Fixture) -> Vec<PathBuf> {
 }
 
 #[test]
-#[ignore = "qa: a folder in .patchbay/handoffs makes every cleanup fail (fs::copy on a dir)"]
 fn qa_cleanup_with_a_folder_among_the_handoffs_still_removes() {
     let fixture = Fixture::new();
 
