@@ -47,18 +47,32 @@ pub(crate) fn login_environment(
     let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
     let (sent, printed) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = out.read_to_end(&mut bytes);
-        let _ = sent.send(bytes);
+        let _ = sent.send(read_until_end(&mut out));
     });
-    let Ok(bytes) = printed.recv_timeout(timeout) else {
-        // Killed, so the reader thread's pipe closes too.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(LoginEnvError::TimedOut(timeout));
-    };
+    let printed = printed.recv_timeout(timeout);
+    // The shell is done or overdue; killing it also closes the reader's pipe
+    // unless a job it started in the background still holds it.
+    let _ = child.kill();
     let _ = child.wait();
+    let bytes = printed.map_err(|_| LoginEnvError::TimedOut(timeout))?;
     parse(&bytes).ok_or(LoginEnvError::NothingPrinted)
+}
+
+/// Reads until the END marker or EOF. Not to EOF alone: a background job the
+/// shell's startup files left running keeps the pipe open after the shell exits.
+fn read_until_end(out: &mut impl Read) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        match out.read(&mut chunk) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => return bytes,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+        }
+        if parse(&bytes).is_some() {
+            return bytes;
+        }
+    }
 }
 
 /// The `NAME=value` entries between the markers; None if either is missing.
