@@ -1577,3 +1577,136 @@ fn remove_worktree_of_a_repo_that_lost_git_inside_another_repo_leaves_that_repo_
     assert!(!at.exists());
     assert!(branch_exists(&outer, "pb/x").unwrap());
 }
+
+/// Makes a worktree with one commit on `pb/x` from `repo`, under `workdirs`.
+fn worktree_with_a_commit(repo: &Path, workdirs: &Path) -> Setup<PathBuf> {
+    let at = workdirs.join("wt");
+    GitCli.create_worktree(repo, &Branch::new("pb/x"), &at)?;
+    fs::write(at.join("done.txt"), "1")?;
+    git(&at, &["add", "done.txt"])?;
+    git(&at, &["commit", "-q", "-m", "done"])?;
+    Ok(at)
+}
+
+#[test]
+fn qa3_remove_worktree_of_a_bare_repo_deletes_the_branch() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let parent = repo.parent().unwrap().to_path_buf();
+    git(
+        &parent,
+        &["clone", "-q", "--bare", repo.to_str().unwrap(), "bare.git"],
+    )
+    .unwrap();
+    let bare = parent.join("bare.git");
+    let workdirs = parent.join("workdirs");
+    let at = worktree_with_a_commit(&bare, &workdirs).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&bare, &at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(work.commits, 1);
+    let removed = GitCli
+        .remove_worktree(&bare, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&bare, "pb/x").unwrap());
+}
+
+#[test]
+fn qa3_remove_worktree_whose_repo_is_a_linked_worktree_deletes_the_branch() {
+    let (_tmp, main) = repo_with_one_commit().unwrap();
+    let parent = main.parent().unwrap().to_path_buf();
+    let repo = parent.join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            repo.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    let workdirs = parent.join("workdirs");
+    let at = worktree_with_a_commit(&repo, &workdirs).unwrap();
+    // git pruned the admin dir: only the `.git` file still names the repo.
+    fs::remove_dir_all(main.join(".git/worktrees/wt")).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(work.commits, 1);
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&main, "pb/x").unwrap());
+    assert!(repo.exists(), "the user's linked worktree was removed");
+}
+
+#[test]
+fn qa3_remove_worktree_of_a_submodule_deletes_the_branch() {
+    let (_tmp, sub_src) = repo_with_one_commit().unwrap();
+    let parent = sub_src.parent().unwrap().to_path_buf();
+    let sup = parent.join("super");
+    fs::create_dir(&sup).unwrap();
+    git(&sup, &["init", "-q", "-b", "main"]).unwrap();
+    git(
+        &sup,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub_src.to_str().unwrap(),
+            "sub",
+        ],
+    )
+    .unwrap();
+    let repo = sup.join("sub");
+    assert!(repo.join(".git").is_file());
+    let workdirs = parent.join("workdirs");
+    let at = worktree_with_a_commit(&repo, &workdirs).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&repo, &at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(work.commits, 1);
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn qa3_pruned_worktree_of_a_repo_given_in_other_case_counts_commits() {
+    // macOS volumes are case-insensitive by default: the same repo under another case.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let workdirs = repo.parent().unwrap().join("workdirs");
+    let at = worktree_with_a_commit(&repo, &workdirs).unwrap();
+    fs::remove_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+    let upper = repo.parent().unwrap().join("REPO");
+    if !upper.exists() {
+        return; // A case-sensitive volume: no such alias.
+    }
+
+    let work = GitCli
+        .unfinished_work(&upper, &at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 1);
+}
