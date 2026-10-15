@@ -572,21 +572,34 @@ impl RestoreRepo {
 
     /// Fails when a file a restore removed, from `removed` (NUL-separated paths from
     /// the repo's top), is still there: git only warns when it can't unlink one. A
-    /// directory there now is a file the target turned into a folder.
+    /// directory there now is a file the target turned into a folder. Only the exact
+    /// name counts: on a case-insensitive filesystem `readme.md` also finds the
+    /// `README.md` the restore wrote.
     fn check_removed(&self, removed: &[u8]) -> Result<(), GitError> {
         let prefix = self.prefix().as_bytes();
         let paths: Vec<PathBuf> = nul_separated(removed)
             .filter_map(|path| path.strip_prefix(prefix))
             .map(|path| PathBuf::from(OsStr::from_bytes(path)))
-            .filter(|path| {
-                fs::symlink_metadata(self.workdir.join(path)).is_ok_and(|meta| !meta.is_dir())
-            })
+            .filter(|path| self.holds_exactly(path))
             .collect();
         if paths.is_empty() {
             Ok(())
         } else {
             Err(GitError::RestoreLeftFiles { paths })
         }
+    }
+
+    /// Whether the workdir holds a non-directory named exactly `path`, case included.
+    fn holds_exactly(&self, path: &Path) -> bool {
+        let full = self.workdir.join(path);
+        let (Some(parent), Some(name)) = (full.parent(), full.file_name()) else {
+            return false;
+        };
+        fs::read_dir(parent).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name() == name && entry.file_type().is_ok_and(|kind| !kind.is_dir())
+            })
+        })
     }
 
     /// Whether `path` is a regular file over the size limit.
