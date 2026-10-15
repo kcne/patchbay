@@ -1973,3 +1973,32 @@ fn log_after_answers_replays_to_the_live_state() {
     );
     assert_eq!(answers(&events).len(), 3);
 }
+
+#[test]
+fn a_refused_followup_prints_no_warnings_for_its_workflow() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    // Ships with no reviewed step: a warning.
+    or_panic(
+        fs::write(
+            workflows.join("ship.toml"),
+            one_step("ship", "true # git push"),
+        ),
+        "ship.toml",
+    );
+
+    let output = fixture.answer(
+        &one_step("test", "true"),
+        "x",
+        "followup ship with some input\nfollowup ship\nclose\n",
+    );
+
+    assert_closed(&fixture, &output);
+    assert_eq!(
+        stderr(&output).matches("no reviewed step").count(),
+        1,
+        "{}",
+        stderr(&output)
+    );
+}
