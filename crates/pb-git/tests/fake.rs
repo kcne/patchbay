@@ -4,7 +4,7 @@ use std::path::Path;
 
 use pb_core::{Branch, CommitSha, PatchId};
 use pb_git::{
-    Diff, FakeGit, FakeRestorePoints, Git, GitError, RestorePointCall, RestorePointName,
+    Diff, FakeGit, FakeRestorePoints, Git, GitError, Removed, RestorePointCall, RestorePointName,
     RestorePoints, RunBoundary,
 };
 use uuid::Uuid;
@@ -29,6 +29,31 @@ fn fake_records_created_worktrees() {
     assert!(
         matches!(&again, Err(GitError::BranchExists { branch, .. }) if branch.as_str() == "pb/a"),
         "{again:?}"
+    );
+}
+
+#[test]
+fn fake_remove_worktree_forgets_the_worktree_and_its_branch() {
+    let git = FakeGit::new();
+    let repo = Path::new("/code/api");
+    let branch = Branch::new("pb/a");
+    git.create_worktree(repo, &branch, Path::new("/wt/a"))
+        .unwrap();
+
+    let removed = git
+        .remove_worktree(repo, Path::new("/wt/a"), &branch, Path::new("/wt"))
+        .unwrap();
+    let again = git
+        .remove_worktree(repo, Path::new("/wt/a"), &branch, Path::new("/wt"))
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert_eq!(again, Removed::All);
+    assert!(git.created().is_empty());
+    assert!(!git.branch_exists(repo, &branch).unwrap());
+    assert_eq!(
+        git.unfinished_work(Path::new("/wt/a"), &branch).unwrap(),
+        None
     );
 }
 

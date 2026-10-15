@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pb_core::Branch;
-use pb_git::{FakeGit, Git, GitCli, GitError};
+use pb_git::{FakeGit, Git, GitCli, GitError, Removed};
 use tempfile::TempDir;
 
 /// Helpers fail with a message; the tests unwrap it.
@@ -1030,4 +1030,251 @@ fn qa_creating_again_after_a_kill_after_the_branch_was_made_makes_the_worktree()
 
     let again = again.unwrap();
     assert_eq!(again.path, at);
+}
+
+// Removing worktrees and reading what that would lose (#190).
+
+/// A repo with a worktree `wt` on `pb/x` under `workdirs/`; the workdirs folder is returned too.
+fn repo_with_worktree() -> Setup<(TempDir, PathBuf, PathBuf, PathBuf)> {
+    let (tmp, repo) = repo_with_one_commit()?;
+    let workdirs = repo.parent().ok_or("no parent")?.join("workdirs");
+    let at = workdirs.join("wt");
+    GitCli.create_worktree(&repo, &Branch::new("pb/x"), &at)?;
+    Ok((tmp, repo, workdirs, at))
+}
+
+#[test]
+fn remove_worktree_removes_folder_and_branch() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+    let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn remove_worktree_already_gone_is_ok() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    let again = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(again, Removed::All);
+}
+
+#[test]
+fn remove_worktree_keeps_branch_checked_out_elsewhere() {
+    let (tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    let elsewhere = tmp.path().canonicalize().unwrap().join("elsewhere");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--force",
+            elsewhere.to_str().unwrap(),
+            "pb/x",
+        ],
+    )
+    .unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert!(
+        matches!(&removed, Removed::BranchInUse { at } if at == &elsewhere),
+        "{removed:?}"
+    );
+    assert!(!at.exists());
+    assert!(branch_exists(&repo, "pb/x").unwrap());
+    assert!(elsewhere.exists());
+}
+
+#[test]
+fn remove_worktree_removes_a_locked_worktree() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a usb stick",
+            at.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn remove_worktree_folder_git_forgot_under_workdirs_is_removed() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+    fs::remove_file(at.join(".git")).unwrap();
+    fs::write(at.join("leftover.txt"), "x").unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert!(!branch_exists(&repo, "pb/x").unwrap());
+}
+
+#[test]
+fn remove_worktree_folder_git_forgot_outside_workdirs_is_left() {
+    let (_tmp, repo, workdirs, at) = repo_with_worktree().unwrap();
+    let other_workdirs = repo.parent().unwrap().join("not-ours");
+    fs::remove_file(at.join(".git")).unwrap();
+    git(&repo, &["worktree", "prune"]).unwrap();
+
+    let removed = GitCli
+        .remove_worktree(&repo, &at, &Branch::new("pb/x"), &other_workdirs)
+        .unwrap();
+
+    assert_eq!(removed, Removed::FolderLeft { at: at.clone() });
+    assert!(at.exists());
+    drop(workdirs);
+}
+
+#[test]
+fn unfinished_work_of_a_clean_worktree_is_none() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+
+    let work = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+
+    assert_eq!(work, None);
+    drop(repo);
+}
+
+#[test]
+fn unfinished_work_lists_uncommitted_and_untracked() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::write(at.join("tracked.txt"), "1").unwrap();
+    git(&at, &["add", "tracked.txt"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "tracked"]).unwrap();
+    git(&repo, &["merge", "-q", "pb/x"]).unwrap();
+    fs::write(at.join("tracked.txt"), "2").unwrap();
+    fs::write(at.join("new.txt"), "n").unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    let mut changed = work.changed.clone();
+    changed.sort();
+    assert_eq!(
+        changed,
+        [PathBuf::from("new.txt"), PathBuf::from("tracked.txt")]
+    );
+    assert_eq!(work.commits, 0);
+    assert_eq!(work.tip, None);
+}
+
+#[test]
+fn unfinished_work_counts_commits_no_other_ref_has() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    for n in ["a", "b"] {
+        fs::write(at.join(n), n).unwrap();
+        git(&at, &["add", n]).unwrap();
+        git(&at, &["commit", "-q", "-m", n]).unwrap();
+    }
+    let tip = git(&at, &["rev-parse", "HEAD"]).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 2);
+    assert_eq!(
+        work.tip.as_ref().map(|tip| tip.as_str()),
+        Some(tip.as_str())
+    );
+    // Pushed: a remote-tracking ref has them.
+    git(&repo, &["update-ref", "refs/remotes/origin/pb-x", &tip]).unwrap();
+    let pushed = GitCli.unfinished_work(&at, &Branch::new("pb/x")).unwrap();
+    assert_eq!(pushed, None);
+}
+
+#[test]
+fn unfinished_work_follows_a_detached_head() {
+    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    git(&at, &["checkout", "-q", "--detach"]).unwrap();
+    fs::write(at.join("a"), "a").unwrap();
+    git(&at, &["add", "a"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "a"]).unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.commits, 1);
+}
+
+#[test]
+fn unfinished_work_reports_a_lock() {
+    let (_tmp, repo, _workdirs, at) = repo_with_worktree().unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a usb stick",
+            at.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(work.locked.as_deref(), Some("on a usb stick"));
+}
+
+#[test]
+fn unfinished_work_ignores_handoffs_and_ignored_files() {
+    let (_tmp, _repo, _workdirs, at) = repo_with_worktree().unwrap();
+    fs::create_dir_all(at.join(".patchbay/handoffs")).unwrap();
+    fs::write(at.join(".patchbay/handoffs/a.md"), "h").unwrap();
+    fs::write(at.join(".gitignore"), "target/\n").unwrap();
+    git(&at, &["add", ".gitignore"]).unwrap();
+    git(&at, &["commit", "-q", "-m", "ignore"]).unwrap();
+    fs::create_dir(at.join("target")).unwrap();
+    fs::write(at.join("target/out"), "o").unwrap();
+
+    let work = GitCli
+        .unfinished_work(&at, &Branch::new("pb/x"))
+        .unwrap()
+        .unwrap();
+
+    assert!(work.changed.is_empty(), "{work:?}");
+    assert_eq!(work.commits, 1);
 }

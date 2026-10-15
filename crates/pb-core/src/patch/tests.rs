@@ -940,9 +940,7 @@ proptest! {
             // A closed patch waits for Reopen, or for its workdir's removal.
             if closed {
                 command = match wants.first() {
-                    Some(PatchWant::Cleanup { .. }) if pick % 2 == 0 => {
-                        PatchCommand::WorkdirRemoved { now: at(8) }
-                    }
+                    Some(PatchWant::Cleanup) => PatchCommand::WorkdirRemoved { now: at(8) },
                     _ if state.workdir_removed => break,
                     _ => PatchCommand::Reopen { by: By::Person, ask, now: at(7) },
                 };
@@ -2840,11 +2838,6 @@ fn removed() -> PatchEvent {
     PatchEvent::WorkdirRemoved { at: at(8) }
 }
 
-/// Seven days after second `second`.
-fn week_after(second: i64) -> Timestamp {
-    at(second + 7 * 24 * 3600)
-}
-
 /// `history`, then a person's Close of the open `next` ask with `cleanup`.
 fn closed_with(mut history: Vec<PatchEvent>, cleanup: Cleanup) -> Vec<PatchEvent> {
     history.extend([
@@ -2970,7 +2963,7 @@ fn follow_up_records_the_workflows_id_in_its_answer() {
 }
 
 #[test]
-fn close_delete_wants_cleanup_after_seven_days() {
+fn cleanup_is_wanted_at_close() {
     let when =
         given::<Patch>(plan_failed()).when(answer(None, close(Resolution::Done, Cleanup::Delete)));
 
@@ -2979,11 +2972,17 @@ fn close_delete_wants_cleanup_after_seven_days() {
         sweep_ended(1),
         closed(Resolution::Done, Cleanup::Delete),
     ])
-    .then_wants([PatchWant::Cleanup {
-        after: week_after(6),
-    }]);
+    .then_wants([PatchWant::Cleanup]);
     let state = fold(&closed_with(plan_failed(), Cleanup::Delete));
     assert_eq!(state.status(), Some(PatchStatus::Closed));
+    given::<Patch>(plan_failed())
+        .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
+        .then([
+            answered(None, close(Resolution::Done, Cleanup::Keep)),
+            sweep_ended(1),
+            closed(Resolution::Done, Cleanup::Keep),
+        ])
+        .then_wants([]);
 }
 
 #[test]
@@ -3149,22 +3148,12 @@ fn sweep_counts_survive_reopen() {
 }
 
 #[test]
-fn reopen_within_delete_window_cancels_cleanup() {
-    let mut history = closed_with(plan_failed(), Cleanup::Delete);
+fn reopen_after_close_with_delete_is_refused() {
+    let history = closed_with(plan_failed(), Cleanup::Delete);
 
-    given::<Patch>(history.clone())
-        .when(reopen())
-        .then([reopened(), reopen_ask(Some(key("plan", 1)))])
-        .then_wants([PatchWant::Ask { ask: ask_id() }]);
-    history.extend([reopened(), reopen_ask(Some(key("plan", 1)))]);
     given::<Patch>(history)
-        .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
-        .then([
-            answered(None, close(Resolution::Done, Cleanup::Keep)),
-            sweep_ended(1),
-            closed(Resolution::Done, Cleanup::Keep),
-        ])
-        .then_wants([]);
+        .when(reopen())
+        .then_err(PatchError::Deleted);
 }
 
 #[test]
@@ -3371,9 +3360,7 @@ fn close_by_patchbay_is_allowed() {
             at: at(6),
         },
     ])
-    .then_wants([PatchWant::Cleanup {
-        after: week_after(6),
-    }]);
+    .then_wants([PatchWant::Cleanup]);
 }
 
 #[test]
@@ -4846,9 +4833,7 @@ fn cleanup_wants_only_the_removal() {
         sweep_ended(1),
         closed(Resolution::Dropped, Cleanup::Delete),
     ])
-    .then_wants([PatchWant::Cleanup {
-        after: week_after(6),
-    }]);
+    .then_wants([PatchWant::Cleanup]);
 }
 
 #[test]

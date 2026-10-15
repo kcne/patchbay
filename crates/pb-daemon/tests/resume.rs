@@ -431,6 +431,86 @@ fn resume_of_closed_patch_does_nothing() {
 }
 
 #[test]
+fn cleanup_of_a_worktree_already_gone_still_records_removal() {
+    let fixture = Fixture::new();
+    let output = fixture.start(&Fixture::workflow("true"), "close delete\n");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // The daemon died after removing the workdir, before recording it.
+    let path = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("log.jsonl");
+    let text = or_panic(fs::read_to_string(&path), "log.jsonl");
+    let kept: Vec<&str> = text.lines().collect();
+    let (last, before) = or_panic(kept.split_last().ok_or("empty log"), "log lines");
+    assert!(last.contains("WorkdirRemoved"), "{last}");
+    or_panic(
+        fs::write(&path, format!("{}\n", before.join("\n"))),
+        "cut log",
+    );
+
+    let output = fixture.resume(&fixture.patch_id(), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+}
+
+#[test]
+fn failed_cleanup_exits_1_and_resume_finishes_it() {
+    let fixture = Fixture::new();
+    // The step makes the folder holding the worktree read-only: it can't be removed.
+    let output = fixture.start(
+        &Fixture::workflow("chmod 555 \"$(dirname \"$PWD\")\""),
+        "close delete\n",
+    );
+
+    let patch = fixture.patch_id();
+    let log = fixture.log();
+    let parent = fixture.home.join("worktrees");
+    let locked = types(&log);
+    let set_mode = |mode| {
+        let folders = or_panic(fs::read_dir(&parent), "worktrees dir");
+        for folder in folders {
+            let path = or_panic(folder, "folder").path();
+            or_panic(
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)),
+                "chmod",
+            );
+        }
+    };
+    set_mode(0o755);
+    let failed = (output.status.code(), stderr(&output), locked);
+    assert_eq!(failed.0, Some(1), "{}", failed.1);
+    assert!(
+        failed.1.contains(&format!("patchbayd resume {patch}")),
+        "{}",
+        failed.1
+    );
+    assert!(
+        !failed.2.contains(&"WorkdirRemoved".to_owned()),
+        "{:?}",
+        failed.2
+    );
+
+    let output = fixture.resume(&patch, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        !stdout(&output).contains("delete anyway"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        types(&fixture.log()).last().map(String::as_str),
+        Some("WorkdirRemoved")
+    );
+}
+
+#[test]
 fn resume_of_unknown_patch_exits_2() {
     let fixture = Fixture::new();
 

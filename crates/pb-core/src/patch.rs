@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -30,8 +30,6 @@ const MAX_AUTOMATIC_CHANGES: u32 = 3;
 const MAX_AUTOMATIC_RETRIES: u32 = 3;
 
 /// How long a patch closed with `delete` keeps its workdir (D39).
-const CLEANUP_DELAY: SignedDuration = SignedDuration::from_hours(7 * 24);
-
 mod answer;
 mod gate;
 mod handoff;
@@ -482,8 +480,8 @@ pub enum PatchWant {
     Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
-    /// The closed patch's workdir is removed, from `after` on.
-    Cleanup { after: Timestamp },
+    /// The closed patch's workdir is removed.
+    Cleanup,
 }
 
 /// How a run's next terminal continues it.
@@ -674,6 +672,9 @@ pub enum PatchError {
     /// The patch's workdir was removed, so it can't be reopened.
     #[error("the patch's workdir was removed")]
     WorkdirRemoved,
+    /// The patch was closed with `delete`, so it can't be reopened.
+    #[error("the patch was closed with delete")]
+    Deleted,
     /// The run's step has no edge or kind that ends with this outcome.
     #[error("`{step}` can't end with `{outcome}`; report one of: {}", gate::listed(.legal))]
     OutcomeNotLegal {
@@ -1762,13 +1763,12 @@ impl Run {
 }
 
 impl Closed {
-    /// Cleanup from 7 days after the close, until the workdir is removed.
+    /// Cleanup until the workdir is removed.
     fn wants(&self, workdir_removed: bool) -> Vec<PatchWant> {
         if self.cleanup == Cleanup::Keep || workdir_removed {
             return vec![];
         }
-        let after = self.at.checked_add(CLEANUP_DELAY).unwrap_or(Timestamp::MAX);
-        vec![PatchWant::Cleanup { after }]
+        todo!("Cleanup at close")
     }
 }
 

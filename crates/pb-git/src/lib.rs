@@ -47,6 +47,55 @@ pub trait Git {
     /// Whether `repo` has a local branch named `branch`; `NotARepo` when
     /// `repo` isn't in a git repository.
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;
+
+    /// What removing the worktree `at` would lose: none when it is clean.
+    fn unfinished_work(
+        &self,
+        at: &Path,
+        branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError>;
+
+    /// Removes the worktree `at` and `branch` from `repo`; what is already gone is
+    /// fine (D11). `workdirs` is Patchbay's own folder: a folder git forgot is
+    /// deleted only under it.
+    fn remove_worktree(
+        &self,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+        workdirs: &Path,
+    ) -> Result<Removed, GitError>;
+}
+
+/// What removing a worktree would lose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnfinishedWork {
+    /// Files with uncommitted changes, or not yet tracked, relative to the worktree.
+    pub changed: Vec<PathBuf>,
+    /// Commits on the branch (or a detached HEAD) that no other branch, tag or remote has.
+    pub commits: u32,
+    /// The tip of those commits.
+    pub tip: Option<CommitSha>,
+    /// Why the worktree is locked, if it is.
+    pub locked: Option<String>,
+}
+
+/// How far `remove_worktree` got; the person's own leftovers are kept, not an error.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    /// The worktree and the branch are gone.
+    All,
+    /// The branch is checked out in another worktree, so it was kept.
+    BranchInUse {
+        /// The other worktree.
+        at: PathBuf,
+    },
+    /// git no longer knew the folder and it lies outside Patchbay's workdirs, so it was left.
+    FolderLeft {
+        /// The folder.
+        at: PathBuf,
+    },
 }
 
 /// A worktree Patchbay created.
