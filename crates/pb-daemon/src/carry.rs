@@ -111,6 +111,8 @@ pub(crate) struct CarriedPatch {
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
     asks: HashMap<AskId, AskView>,
+    /// The terminal each live run is in, from `TerminalStarted` until the run's end.
+    live: BTreeMap<RunKey, TerminalId>,
 }
 
 impl CarriedPatch {
@@ -182,6 +184,9 @@ impl CarriedPatch {
         world: &mut World<'_>,
     ) -> anyhow::Result<Vec<AskView>> {
         loop {
+            if self.end_live_terminal(log, world)? {
+                continue;
+            }
             let wants = Patch::wants(&self.state);
             let waits = wants
                 .iter()
@@ -207,6 +212,30 @@ impl CarriedPatch {
                 want => bail!("patchbayd can't make {want:?} true yet"),
             }
         }
+    }
+
+    /// Ends a terminal the log says is live, as a restart does (D11): this
+    /// process ends every terminal it starts, so a live one is a dead
+    /// process's. Its run is exited, no outcome known (D37); true if one ended.
+    fn end_live_terminal(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+    ) -> anyhow::Result<bool> {
+        let Some((key, terminal)) = self.live.iter().next() else {
+            return Ok(false);
+        };
+        let cmd = PatchCommand::TerminalExited {
+            key: key.clone(),
+            terminal: *terminal,
+            outcome: None,
+            handoff: None,
+            restore_point: None,
+            ask: world.ids.ask(),
+            now: world.clock.now(),
+        };
+        self.record(log, world, cmd)?;
+        Ok(true)
     }
 
     fn ask(&self, want: &PatchWant) -> Option<AskView> {
@@ -377,6 +406,12 @@ impl CarriedPatch {
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
             PatchEvent::RunSpawned { key, seq, .. } => {
                 self.seqs.insert(key.clone(), *seq);
+            }
+            PatchEvent::TerminalStarted { key, terminal, .. } => {
+                self.live.insert(key.clone(), *terminal);
+            }
+            PatchEvent::RunExited { key, .. } | PatchEvent::RunDone { key, .. } => {
+                self.live.remove(key);
             }
             PatchEvent::AskOpened {
                 ask,

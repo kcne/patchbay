@@ -283,19 +283,15 @@ fn ctrl_c_exits_and_resume_continues_same_run() {
     assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
     let log = fixture.log();
     assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
-    assert!(
-        of_type(&log, "TerminalExited").is_empty(),
-        "{:?}",
-        types(&log)
-    );
+    assert!(of_type(&log, "RunExited").is_empty(), "{:?}", types(&log));
     let output = fixture.resume(&fixture.patch_id(), "continue\n");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     let started = of_type(&log, "TerminalStarted");
     assert_eq!(started.len(), 2, "{:?}", types(&log));
     assert_eq!(started[0]["key"], started[1]["key"]);
-    let exited = of_type(&log, "TerminalExited");
-    assert_eq!(exited[0]["outcome"], Value::Null, "{:?}", exited[0]);
+    let exited = of_type(&log, "RunExited");
+    assert_eq!(exited.len(), 1, "{:?}", types(&log));
     let asks = of_type(&log, "AskOpened");
     assert_eq!(asks[0]["why"]["kind"], "exited", "{:?}", asks[0]);
     assert_eq!(of_type(&log, "RunDone")[0]["key"], started[0]["key"]);
@@ -314,9 +310,8 @@ fn killed_daemon_recovers_by_folding_the_log() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
-    let exited = of_type(&log, "TerminalExited");
+    let exited = of_type(&log, "RunExited");
     assert_eq!(exited.len(), 1, "{:?}", types(&log));
-    assert_eq!(exited[0]["outcome"], Value::Null);
     assert_eq!(of_type(&log, "AskOpened")[0]["why"]["kind"], "exited");
     assert!(stdout(&output).contains("exited"), "{}", stdout(&output));
 }
@@ -400,11 +395,7 @@ fn step_ignoring_sigint_is_killed_after_escalation() {
     assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
     let log = fixture.log();
     assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
-    assert!(
-        of_type(&log, "TerminalExited").is_empty(),
-        "{:?}",
-        types(&log)
-    );
+    assert!(of_type(&log, "RunExited").is_empty(), "{:?}", types(&log));
 }
 
 #[test]
