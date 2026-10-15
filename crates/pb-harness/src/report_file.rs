@@ -132,6 +132,11 @@ pub fn parse_outcomes(list: &str) -> Result<Vec<Outcome>, ParseError> {
     list.split(',').map(str::parse).collect()
 }
 
+/// What a run may report, for an agent that reported something else.
+pub fn what_to_report(_allowed: &[Outcome]) -> String {
+    String::new()
+}
+
 fn list(allowed: &[Outcome]) -> String {
     allowed
         .iter()
@@ -245,6 +250,25 @@ mod tests {
             error.to_string(),
             r#""smal" is not an outcome of this step; report one of: small, big"#
         );
+    }
+
+    #[test]
+    fn report_in_a_run_with_no_outcomes_says_so() {
+        let error = Report::parse("s1/triage#1", "big", &[]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            r#""big" is not an outcome of this step; this run may report no outcome"#
+        );
+    }
+
+    #[test]
+    fn what_to_report_lists_the_runs_outcomes() {
+        assert_eq!(
+            what_to_report(&outcomes(&["small", "big"])),
+            "report one of: small, big"
+        );
+        assert_eq!(what_to_report(&[]), "this run may report no outcome");
     }
 
     #[test]

@@ -206,6 +206,34 @@ fn report_lists_the_outcomes_the_run_has() {
     let output = in_run("needs work", RUN, &handoff);
 
     assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("report one of: small, big"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_in_a_run_with_no_outcomes_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = report(
+        "big",
+        &[
+            ("PATCHBAY_RUN", Path::new(RUN)),
+            ("PATCHBAY_HANDOFF", &handoff),
+            ("PATCHBAY_OUTCOMES", Path::new("")),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("this run may report no outcome"),
+        "stderr: {}",
+        stderr(&output)
+    );
     assert!(!report_file(&handoff).exists());
 }
 
