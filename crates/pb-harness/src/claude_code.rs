@@ -391,10 +391,11 @@ pub fn signal(line: &str) -> Result<Option<Signal>, StreamError> {
             .as_str()
             .and_then(|session| SessionId::new(session).ok())
             .ok_or(StreamError::Missing("session_id"))?;
-        return Ok(Some(Signal::SessionStarted {
-            session,
-            version: String::new(),
-        }));
+        let version = value["claude_code_version"]
+            .as_str()
+            .ok_or(StreamError::Missing("claude_code_version"))?
+            .to_string();
+        return Ok(Some(Signal::SessionStarted { session, version }));
     }
     if kind == Some("rate_limit_event") {
         let info = &value["rate_limit_info"];
