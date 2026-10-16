@@ -2,6 +2,7 @@
 //! daemon started by launchd or from an app has none of what `.zshrc` sets
 //! (nvm, pnpm, PATH additions). Captured once per process.
 
+use std::cell::OnceCell;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -23,17 +24,17 @@ const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The environment steps and agents get, read at the first one, once for the
-/// process.
+/// process: shell and agent runners share one.
 #[derive(Default)]
 pub(crate) struct StepEnvironment {
-    login_env: Option<Vec<(OsString, OsString)>>,
+    login_env: OnceCell<Vec<(OsString, OsString)>>,
 }
 
 impl StepEnvironment {
     /// The login shell's environment, else this process's own; the daemon's
     /// `PATCHBAY_*` variables win.
-    pub(crate) fn get(&mut self) -> &[(OsString, OsString)] {
-        self.login_env.get_or_insert_with(|| {
+    pub(crate) fn get(&self) -> &[(OsString, OsString)] {
+        self.login_env.get_or_init(|| {
             let mut env = match read_login_environment() {
                 Ok(env) => env,
                 Err(error) => {
@@ -52,7 +53,7 @@ impl StepEnvironment {
     #[cfg(test)]
     pub(crate) fn fixed(env: Vec<(OsString, OsString)>) -> Self {
         Self {
-            login_env: Some(env),
+            login_env: OnceCell::from(env),
         }
     }
 }

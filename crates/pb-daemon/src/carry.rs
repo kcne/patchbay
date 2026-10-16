@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::log::PatchLog;
 use crate::stop;
+use crate::workflow_file::runs_claude;
 
 mod agent;
 
@@ -167,13 +168,16 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
-    /// The harness session each run is bound to.
-    sessions: BTreeMap<RunKey, SessionId>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
 }
 
 impl CarriedPatch {
+    /// Whether the patch's workflow has steps `claude` runs.
+    pub(crate) fn runs_claude(&self) -> bool {
+        self.workflow.as_ref().is_some_and(runs_claude)
+    }
+
     /// Folds the log.
     pub(crate) fn fold(log: &PatchLog) -> anyhow::Result<Self> {
         let mut patch = Self::default();
@@ -610,9 +614,6 @@ impl CarriedPatch {
             }
             PatchEvent::TerminalStarted { key, terminal, .. } => {
                 self.live.insert(key.clone(), *terminal);
-            }
-            PatchEvent::SessionBound { key, session, .. } => {
-                self.sessions.insert(key.clone(), session.clone());
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);

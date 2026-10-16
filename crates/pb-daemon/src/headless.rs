@@ -20,15 +20,18 @@ use crate::stop;
 
 /// Runs agent and route steps with this process's terminal as their output,
 /// in the login shell's environment.
-#[derive(Default)]
-pub(crate) struct ForegroundClaude {
-    environment: StepEnvironment,
+pub(crate) struct ForegroundClaude<'a> {
+    environment: &'a StepEnvironment,
 }
 
-impl ForegroundClaude {
+impl<'a> ForegroundClaude<'a> {
+    pub(crate) fn new(environment: &'a StepEnvironment) -> Self {
+        Self { environment }
+    }
+
     /// The `claude` program: `PATCHBAY_CLAUDE`, else `claude` on the login
     /// shell's PATH, as an absolute path. The error says what to set.
-    pub(crate) fn find(&mut self) -> Result<PathBuf, String> {
+    pub(crate) fn find(&self) -> Result<PathBuf, String> {
         let named = claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref());
         let found = if named.to_string_lossy().contains('/') {
             named.canonicalize().ok().filter(|path| is_program(path))
@@ -44,7 +47,7 @@ impl ForegroundClaude {
         })
     }
 
-    fn on_path(&mut self, name: &PathBuf) -> Option<PathBuf> {
+    fn on_path(&self, name: &PathBuf) -> Option<PathBuf> {
         let path = self
             .environment
             .get()
@@ -63,7 +66,7 @@ fn is_program(path: &std::path::Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-impl AgentRuns for ForegroundClaude {
+impl AgentRuns for ForegroundClaude<'_> {
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
         let environment = self.environment.get().to_vec();
         let spec = run.spec;

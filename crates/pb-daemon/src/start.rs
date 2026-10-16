@@ -17,6 +17,7 @@ use crate::carry::{CarriedPatch, Clock, Ids, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
 use crate::headless::ForegroundClaude;
 use crate::log::{PatchLog, data_dir};
+use crate::login_env::StepEnvironment;
 use crate::name;
 use crate::shell::ForegroundShell;
 use crate::workflow_file::{WorkflowFileError, load, no_skill_steps, runs_claude, warn};
@@ -78,10 +79,12 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
     no_skill_steps(&workflow)?;
-    let mut claude = ForegroundClaude::default();
+    let environment = StepEnvironment::default();
     // Found now, so a workflow that can't run is refused before it opens.
     let program = if runs_claude(&workflow) {
-        claude.find().map_err(StartError::Invalid)?
+        ForegroundClaude::new(&environment)
+            .find()
+            .map_err(StartError::Invalid)?
     } else {
         claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
     };
@@ -106,7 +109,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         &data,
         &repo,
         &name,
-        (&mut claude, &program),
+        (&environment, &program),
     )?;
     Ok(())
 }
@@ -136,7 +139,7 @@ fn open_and_carry(
     data: &Path,
     repo: &Path,
     name: &PatchName,
-    (claude, program): (&mut ForegroundClaude, &Path),
+    (environment, program): (&StepEnvironment, &Path),
 ) -> anyhow::Result<()> {
     let git = GitCli;
     let clock = SystemClock;
@@ -161,8 +164,8 @@ fn open_and_carry(
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::default(),
-        agents: claude,
+        shells: &mut ForegroundShell::new(environment),
+        agents: &mut ForegroundClaude::new(environment),
         claude: program,
         events: &mut TerminalLines,
         data,
