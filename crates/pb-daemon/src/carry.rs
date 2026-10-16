@@ -140,8 +140,9 @@ pub(crate) struct World<'a> {
     pub(crate) events: &'a mut dyn EventSink,
     /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
     pub(crate) data: &'a Path,
-    /// The person's home folder: their skill library is in it.
-    pub(crate) home: &'a Path,
+    /// The person's home folder: their skill library is in it. None when
+    /// `HOME` isn't set.
+    pub(crate) home: Option<&'a Path>,
 }
 
 /// An open ask, as `AskOpened` put it.

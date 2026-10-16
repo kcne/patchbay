@@ -66,7 +66,7 @@ fn answer(
         .line()
         .context("couldn't read an answer from stdin")?
     {
-        let cmd = match answer_command(world, ask, &line, (&repo, workdir.as_deref(), world.home)) {
+        let cmd = match answer_command(world, ask, &line, &repo, workdir.as_deref()) {
             Ok(cmd) => cmd,
             Err(reason) => {
                 say(&format!("not an answer: {reason}"));
@@ -193,13 +193,14 @@ fn answer_command(
     world: &mut World<'_>,
     ask: &AskView,
     line: &str,
-    places: (&Path, Option<&Path>, &Path),
+    repo: &Path,
+    workdir: Option<&Path>,
 ) -> Result<PatchCommand, String> {
     let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
-            workflow: Box::new(follow_up_workflow(places, &workflow)?),
+            workflow: Box::new(follow_up_workflow(repo, workdir, world.home, &workflow)?),
         }),
         None => None,
     };
@@ -220,7 +221,9 @@ fn answer_command(
 /// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
 /// `start` checks its own; its warnings wait until the answer is taken.
 fn follow_up_workflow(
-    (repo, workdir, home): (&Path, Option<&Path>, &Path),
+    repo: &Path,
+    workdir: Option<&Path>,
+    home: Option<&Path>,
     named: &str,
 ) -> Result<ValidWorkflow, String> {
     let path = if named.contains('/') || named.ends_with(".toml") {

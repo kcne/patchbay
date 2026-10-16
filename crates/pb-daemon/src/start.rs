@@ -109,7 +109,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         _ => StartError::Other(error.into()),
     })?;
     let home = user_home();
-    skills_present(&workflow, None, &repo, &home)?;
+    skills_present(&workflow, None, &repo, home.as_deref())?;
     let data = data_dir()?;
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(
@@ -119,7 +119,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         &repo,
         &name,
         (&environment, &program),
-        &home,
+        home.as_deref(),
     )?;
     Ok(())
 }
@@ -150,7 +150,7 @@ fn open_and_carry(
     repo: &Path,
     name: &PatchName,
     (environment, program): (&StepEnvironment, &Path),
-    home: &Path,
+    home: Option<&Path>,
 ) -> anyhow::Result<()> {
     let git = GitCli;
     let clock = SystemClock;

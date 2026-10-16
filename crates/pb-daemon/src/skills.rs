@@ -15,10 +15,15 @@ use crate::workflow_file::WorkflowFileError;
 
 /// A skill with no `SKILL.md` where it should be.
 #[derive(Debug, Error)]
-#[error("skill `{skill}` isn't there: no SKILL.md in {}", looked_at(.looked))]
-pub(crate) struct MissingSkill {
-    pub(crate) skill: SkillRef,
-    pub(crate) looked: Vec<PathBuf>,
+pub(crate) enum MissingSkill {
+    #[error("skill `{skill}` isn't there: no SKILL.md in {}", looked_at(.looked))]
+    NotThere {
+        skill: SkillRef,
+        looked: Vec<PathBuf>,
+    },
+    /// Without a home there is no skill library, rather than one under the cwd.
+    #[error("skill `{skill}` isn't there: HOME isn't set, so there is no skill library")]
+    NoHome { skill: SkillRef },
 }
 
 fn looked_at(paths: &[PathBuf]) -> String {
@@ -36,11 +41,16 @@ pub(crate) fn skill_folder(
     skill: &SkillRef,
     workdir: Option<&Path>,
     repo: &Path,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<PathBuf, MissingSkill> {
     let name = skill.name().as_str();
     let candidates: Vec<PathBuf> = match skill.source() {
-        SkillSource::Library => vec![home.join(".patchbay").join("skills").join(name)],
+        SkillSource::Library => {
+            let home = home.ok_or_else(|| MissingSkill::NoHome {
+                skill: skill.clone(),
+            })?;
+            vec![home.join(".patchbay").join("skills").join(name)]
+        }
         // The worktree is made from HEAD, so an uncommitted skill is only in the checkout.
         _ => workdir
             .into_iter()
@@ -53,7 +63,7 @@ pub(crate) fn skill_folder(
         .find(|folder| folder.join("SKILL.md").is_file())
     {
         Some(folder) => Ok(folder.clone()),
-        None => Err(MissingSkill {
+        None => Err(MissingSkill::NotThere {
             skill: skill.clone(),
             looked: candidates,
         }),
@@ -70,9 +80,11 @@ pub(crate) fn skill_of(step: &Step) -> Option<&SkillRef> {
 }
 
 /// The person's home folder, where the skill library is; read once by the
-/// command that carries a patch.
-pub(crate) fn user_home() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+/// command that carries a patch. None when `HOME` is unset or empty.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Whether every agent and route step's skill resolves.
@@ -80,7 +92,7 @@ pub(crate) fn skills_present(
     workflow: &ValidWorkflow,
     workdir: Option<&Path>,
     repo: &Path,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<(), WorkflowFileError> {
     for step in &workflow.workflow().steps {
         if let Some(skill) = skill_of(step) {
@@ -167,8 +179,8 @@ mod tests {
         let review = skill_in(&repo, ".claude/skills", "review");
         let tidy = skill_in(&home, ".patchbay/skills", "tidy");
 
-        let project = skill_folder(&skill("project:review"), None, &repo, &home);
-        let library = skill_folder(&skill("library:tidy"), None, &repo, &home);
+        let project = skill_folder(&skill("project:review"), None, &repo, Some(&home));
+        let library = skill_folder(&skill("library:tidy"), None, &repo, Some(&home));
 
         assert_eq!(project.expect("project skill"), review);
         assert_eq!(library.expect("library skill"), tidy);
@@ -181,7 +193,7 @@ mod tests {
         skill_in(&repo, ".claude/skills", "review");
         let edited = skill_in(&workdir, ".claude/skills", "review");
 
-        let found = skill_folder(&skill("project:review"), Some(&workdir), &repo, &home);
+        let found = skill_folder(&skill("project:review"), Some(&workdir), &repo, Some(&home));
 
         assert_eq!(found.expect("a skill"), edited);
     }
@@ -193,7 +205,7 @@ mod tests {
         let only_here = skill_in(&repo, ".claude/skills", "review");
         fs::create_dir_all(&workdir).expect("workdir");
 
-        let found = skill_folder(&skill("project:review"), Some(&workdir), &repo, &home);
+        let found = skill_folder(&skill("project:review"), Some(&workdir), &repo, Some(&home));
 
         assert_eq!(found.expect("a skill"), only_here);
     }
@@ -204,7 +216,7 @@ mod tests {
         let (repo, home) = (root.join("repo"), root.join("home"));
         fs::create_dir_all(repo.join(".claude/skills/review")).expect("empty folder");
 
-        let found = skill_folder(&skill("project:review"), None, &repo, &home);
+        let found = skill_folder(&skill("project:review"), None, &repo, Some(&home));
 
         let error = found.expect_err("no SKILL.md");
         assert!(
