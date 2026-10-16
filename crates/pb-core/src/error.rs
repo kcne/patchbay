@@ -56,6 +56,14 @@ pub enum ParseError {
         /// The text that was given.
         name: String,
     },
+    /// A skill is written `<source>:<name>`, and the source is one Patchbay knows.
+    #[error(
+        "invalid skill `{reference}`: name its source, `project:<name>` or `library:<name>`"
+    )]
+    UnknownSkillSource {
+        /// The text that was given.
+        reference: String,
+    },
     /// A permission rule was empty or only whitespace.
     #[error("a permission rule must not be blank")]
     BlankPermissionRule,
