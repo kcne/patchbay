@@ -141,8 +141,8 @@ text_id!(
 );
 
 text_id!(
-    /// A skill's name as a step names it (`skill = "plan"`): the Agent Skills
-    /// rule, 1–64 of lowercase ASCII letters, digits and `-`, never leading,
+    /// A skill's name, the part of a step's [`SkillRef`] after its source
+    /// (`skill = "project:plan"`, D51): the Agent Skills rule, 1–64 of lowercase ASCII letters, digits and `-`, never leading,
     /// trailing or doubled (D49).
     SkillName,
     "skill",
@@ -180,6 +180,12 @@ impl SkillRef {
             "library" => SkillSource::Library,
             _ => return Err(ParseError::UnknownSkillSource { reference: text }),
         };
+        // An empty name breaks the naming rule; say so rather than "empty id".
+        if name.is_empty() {
+            return Err(ParseError::InvalidSkillName {
+                name: String::new(),
+            });
+        }
         let name = SkillName::new(name)?;
         Ok(Self { source, name })
     }
