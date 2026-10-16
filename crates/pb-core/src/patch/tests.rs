@@ -5756,3 +5756,182 @@ proptest! {
         prop_assert_eq!(replayed, state);
     }
 }
+
+// A harness that won't start (#208): a `next` ask, why `failed(run)`, about
+// the pending run, which holds it back like a failed restore does.
+
+const RUN_ERROR: &str = "claude not found";
+
+fn run_failed_command() -> PatchCommand {
+    PatchCommand::EffectFailed {
+        want: WantKind::Run,
+        error: RUN_ERROR.to_string(),
+        ask: ask_id(),
+        now: at(2),
+    }
+}
+
+/// `EffectFailed` for impl#2's run, and the `next` ask it opens.
+fn run_failed_events() -> [PatchEvent; 2] {
+    [
+        PatchEvent::EffectFailed {
+            want: WantKind::Run,
+            error: RUN_ERROR.to_string(),
+            at: at(2),
+        },
+        PatchEvent::AskOpened {
+            ask: ask_id(),
+            kind: AskKind::Next,
+            run: Some(key("impl", 2)),
+            why: Some(Why::Failed(WantKind::Run)),
+            text: format!("{} didn't start: {RUN_ERROR}", key("impl", 2)),
+            choices: vec![],
+            at: at(2),
+        },
+    ]
+}
+
+/// impl#1 ended; a Rerun with `note` spawned impl#2, which wants its Run.
+fn run_pending(note: Option<&str>) -> Vec<PatchEvent> {
+    let mut history = impl_ended();
+    history.extend([
+        answered(note, rerun()),
+        answer_spawned("impl", 2, 2, note, None),
+    ]);
+    history
+}
+
+fn run_failed(note: Option<&str>) -> Vec<PatchEvent> {
+    let mut history = run_pending(note);
+    history.extend(run_failed_events());
+    history
+}
+
+#[test]
+fn run_effect_failed_opens_a_failed_run_ask() {
+    given::<Patch>(run_pending(None))
+        .when(run_failed_command())
+        .then(run_failed_events())
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn run_effect_failed_without_a_wanted_run_is_rejected() {
+    for history in [impl_ended(), run_failed(None)] {
+        given::<Patch>(history)
+            .when(run_failed_command())
+            .then_err(PatchError::NotWanted(WantKind::Run));
+    }
+}
+
+#[test]
+fn failed_run_ask_holds_the_run_back() {
+    let mut retried = run_failed(None);
+    retried.push(answered(None, continue_()));
+
+    given::<Patch>(run_failed(None)).then_wants([PatchWant::Ask { ask: ask_id() }]);
+    given::<Patch>(retried).then_wants([run_want("impl", 2)]);
+}
+
+#[test]
+fn continue_on_failed_run_retries_with_the_text() {
+    given::<Patch>(run_failed(Some("smaller")))
+        .when(answer(Some("go on"), continue_()))
+        .then([answered(Some("go on"), continue_())])
+        .then_wants([resume_want("impl", 2, None, Some("smaller\n\ngo on"))]);
+    given::<Patch>(run_failed(None))
+        .when(answer(Some("go on"), None))
+        .then([answered(Some("go on"), None)])
+        .then_wants([resume_want("impl", 2, None, Some("go on"))]);
+}
+
+#[test]
+fn rerun_on_failed_run_leaves_the_pending_run_done() {
+    given::<Patch>(run_failed(None))
+        .when(answer(Some("again"), rerun()))
+        .then([
+            answered(Some("again"), rerun()),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, Some("again"), None),
+        ])
+        .then_wants([resume_want("impl", 3, None, Some("again"))]);
+}
+
+#[test]
+fn failed_run_retries_by_patchbay_stop_after_three() {
+    let mut history = run_pending(None);
+    for _ in 0..3 {
+        history.extend(run_failed_events());
+        history.push(answered_by(None, continue_(), By::Patchbay));
+    }
+    history.extend(run_failed_events());
+
+    given::<Patch>(history.clone())
+        .when(answer_by(None, continue_(), By::Patchbay))
+        .then_err(PatchError::RetryCapNeedsPerson);
+    given::<Patch>(history)
+        .when(answer(None, continue_()))
+        .then([answered(None, continue_())])
+        .then_wants([run_want("impl", 2)]);
+}
+
+#[test]
+fn rerun_from_start_on_failed_run_uses_its_own_target() {
+    let mut history = restore_pending(None);
+    history.extend(run_failed_events());
+
+    given::<Patch>(history)
+        .when(answer(None, from_start()))
+        .then([
+            answered(None, from_start()),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, None, None),
+        ])
+        .then_wants([restore_want(3), run_want("impl", 3)]);
+}
+
+#[test]
+fn rerun_from_start_on_failed_run_uses_the_last_start() {
+    let mut started = impl_ended_from(Some(restore_point()));
+    started.extend([
+        answered(None, rerun()),
+        answer_spawned("impl", 2, 2, None, None),
+    ]);
+    started.extend(run_failed_events());
+    let mut never_started = impl_ended_from(None);
+    never_started.extend([
+        answered(None, rerun()),
+        answer_spawned("impl", 2, 2, None, None),
+    ]);
+    never_started.extend(run_failed_events());
+
+    given::<Patch>(started)
+        .when(answer(None, from_start()))
+        .then([
+            answered(None, from_start()),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, None, None),
+        ])
+        .then_wants([
+            PatchWant::Restore {
+                key: key("impl", 3),
+                to: restore_point(),
+            },
+            run_want("impl", 3),
+        ]);
+    given::<Patch>(never_started)
+        .when(answer(None, from_start()))
+        .then_err(PatchError::NoRestorePoint(key("impl", 2)));
+}
+
+#[test]
+fn go_to_step_on_failed_run_leaves_the_pending_run_done() {
+    given::<Patch>(run_failed(None))
+        .when(answer(Some("t"), go_to("impl")))
+        .then([
+            answered(Some("t"), go_to("impl")),
+            left_done("impl", 2),
+            answer_spawned("impl", 3, 3, Some("t"), None),
+        ])
+        .then_wants([resume_want("impl", 3, None, Some("t"))]);
+}
