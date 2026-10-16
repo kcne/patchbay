@@ -6315,3 +6315,48 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_sweeps_start() {
         },
     ]);
 }
+
+// qa #210
+
+/// AGENT's impl run 1 bound `session(1)` and hit a usage limit.
+fn impl_limited() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([
+        session_bound("impl", 1, session(1)),
+        run_exited("impl", 1),
+        limit_ask(),
+    ]);
+    history
+}
+
+#[test]
+fn qa_continue_on_a_limit_ask_resumes_the_session() {
+    given::<Patch>(impl_limited())
+        .when(answer(Some("Go on"), Some(Action::Continue)))
+        .then([
+            answered(Some("Go on"), Some(Action::Continue)),
+            continued("impl", 1, Some("Go on")),
+        ])
+        .then_wants([resume_want("impl", 1, Some(session(1)), Some("Go on"))]);
+}
+
+#[test]
+fn qa_limit_reached_in_another_terminal_is_rejected() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(limit_reached(other_terminal_id()))
+        .then_err(PatchError::WrongTerminal(other_terminal_id()));
+}
+
+#[test]
+fn qa_limit_reached_after_close_from_the_left_terminal_changes_nothing() {
+    given::<Patch>(closed_with(impl_limited(), Cleanup::Keep))
+        .when(limit_reached(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn qa_limit_reached_twice_from_the_same_terminal_changes_nothing() {
+    given::<Patch>(impl_limited())
+        .when(limit_reached(terminal_id()))
+        .then([]);
+}
