@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use pb_core::{AgentStep, Autonomy, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use pb_harness::claude_code::{
-    self, FirstMessage, HeadlessRun, LaunchSpec, PluginFile, ReportRule, Signal, StepRef,
+    self, FirstMessage, HeadlessRun, LaunchSpec, PluginFile, ReportRule, Resume, Signal, StepRef,
     StreamError,
 };
 use serde_json::{Value, json};
@@ -69,17 +69,33 @@ impl Fixture {
 
     fn spec(&self, step: StepRef<'_>, autonomy: Autonomy, plugin_dir: Option<&Path>) -> LaunchSpec {
         claude_code::headless(&HeadlessRun {
+            plugin_dir,
+            ..self.run(step, autonomy, "do the thing")
+        })
+    }
+
+    fn run<'a>(&'a self, step: StepRef<'a>, autonomy: Autonomy, message: &'a str) -> HeadlessRun<'a> {
+        HeadlessRun {
             step,
-            message: "do the thing",
+            message,
             workdir: &self.workdir,
             session: &self.session,
             autonomy,
             run: &self.run,
             handoff: &self.handoff,
             outcomes: &self.outcomes,
-            plugin_dir,
+            plugin_dir: None,
             claude: &self.claude,
-        })
+        }
+    }
+
+    /// Continues the fixture's run of a plain agent step, in its own session.
+    fn continued(&self, message: &str) -> LaunchSpec {
+        let step = agent(json!({}));
+        claude_code::continue_session(
+            &self.run(StepRef::Agent(&step), Autonomy::Manual, message),
+            Resume::Same,
+        )
     }
 }
 
@@ -127,7 +143,6 @@ fn headless_spec_passes_message_session_and_model() {
 
     let wanted = [
         "-p",
-        "do the thing",
         "--session-id",
         "11111111-1111-4111-8111-111111111111",
         "--output-format",
@@ -143,6 +158,7 @@ fn headless_spec_passes_message_session_and_model() {
         args.windows(wanted.len()).any(|window| window == wanted),
         "{args:?}"
     );
+    assert!(args.ends_with(&["--", "do the thing"]), "{args:?}");
     assert_eq!(spec.cwd, fx.workdir);
     assert_eq!(spec.program, PathBuf::from("claude"));
 }
@@ -151,13 +167,26 @@ fn headless_spec_passes_message_session_and_model() {
 fn continue_spec_resumes_the_session_from_the_runs_workdir() {
     let fx = Fixture::new();
 
-    let plain = claude_code::continue_session(&fx.session, None, &fx.workdir, false, &fx.claude);
-    let forked =
-        claude_code::continue_session(&fx.session, Some("go on"), &fx.workdir, true, &fx.claude);
+    let old = ok(SessionId::new("22222222-2222-4222-8222-222222222222"));
+    let step = agent(json!({}));
+
+    let plain = fx.continued("");
+    let forked = claude_code::continue_session(
+        &fx.run(StepRef::Agent(&step), Autonomy::Manual, "go on"),
+        Resume::Fork { from: &old },
+    );
 
     assert!(has_pair(&plain.args, "--resume", fx.session.as_str()));
     assert!(!plain.args.contains(&"--fork-session".to_string()));
+    assert!(!plain.args.contains(&"--session-id".to_string()));
+    // Without a message it is still headless, never an interactive `claude`.
+    assert!(plain.args.contains(&"-p".to_string()), "{:?}", plain.args);
+    assert!(!plain.args.contains(&String::new()), "{:?}", plain.args);
+    assert!(has_pair(&forked.args, "--resume", old.as_str()));
     assert!(forked.args.contains(&"--fork-session".to_string()));
+    // Patchbay picks the fork's id, as it does a fresh session's.
+    assert!(has_pair(&forked.args, "--session-id", fx.session.as_str()));
+    assert!(forked.args.contains(&"-p".to_string()));
     assert_eq!(forked.args.last().map(String::as_str), Some("go on"));
     assert_eq!(forked.cwd, fx.workdir);
     assert_eq!(plain.cwd, fx.workdir);
@@ -276,6 +305,7 @@ fn first_message_points_at_earlier_runs_after_the_first() {
 
     assert!(!first.contains(".patchbay/handoffs"), "{first}");
     assert!(later.contains(".patchbay/handoffs"), "{later}");
+    assert!(later.contains("message.md"), "{later}");
 }
 
 #[test]
@@ -420,7 +450,6 @@ fn reads_as_the_prompt(args: &[String], message: &str) -> bool {
 }
 
 #[test]
-#[ignore = "qa: a first message starting with `-` is read by claude as an unknown option"]
 fn headless_message_starting_with_a_dash_stays_the_prompt() {
     let fx = Fixture::new();
     let step = agent(json!({}));
@@ -446,29 +475,30 @@ fn headless_message_starting_with_a_dash_stays_the_prompt() {
 }
 
 #[test]
-#[ignore = "qa: a continue message starting with `-` is read by claude as an unknown option"]
 fn continue_message_starting_with_a_dash_stays_the_prompt() {
     let fx = Fixture::new();
     let note = "- also check the logout";
 
-    let spec =
-        claude_code::continue_session(&fx.session, Some(note), &fx.workdir, false, &fx.claude);
+    let spec = fx.continued(note);
 
     assert!(reads_as_the_prompt(&spec.args, note), "{:?}", spec.args);
 }
 
 #[test]
-#[ignore = "qa: continue passes no --permission-mode, so the user's own defaultMode applies"]
 fn continue_spec_always_passes_the_permission_mode() {
     let fx = Fixture::new();
 
     for fork in [false, true] {
+        let old = ok(SessionId::new("22222222-2222-4222-8222-222222222222"));
+        let step = agent(json!({}));
+        let resume = if fork {
+            Resume::Fork { from: &old }
+        } else {
+            Resume::Same
+        };
         let spec = claude_code::continue_session(
-            &fx.session,
-            Some("go on"),
-            &fx.workdir,
-            fork,
-            &fx.claude,
+            &fx.run(StepRef::Agent(&step), Autonomy::Manual, "go on"),
+            resume,
         );
 
         assert!(
@@ -485,12 +515,10 @@ fn continue_spec_always_passes_the_permission_mode() {
 }
 
 #[test]
-#[ignore = "qa: continue sets no PATCHBAY_RUN or PATCHBAY_HANDOFF, so the continued run cannot hand off or report"]
 fn continue_spec_env_holds_the_run_and_handoff() {
     let fx = Fixture::new();
 
-    let spec =
-        claude_code::continue_session(&fx.session, Some("go on"), &fx.workdir, false, &fx.claude);
+    let spec = fx.continued("go on");
 
     assert!(env_of(&spec, "PATCHBAY_RUN").is_some(), "{:?}", spec.env);
     assert!(
@@ -677,4 +705,44 @@ fn stream_lines_with_a_trailing_newline_still_parse() {
         ok(claude_code::signal(&line)),
         Some(Signal::SessionStarted { .. })
     ));
+}
+
+// resolve (#128): findings.
+
+#[test]
+fn an_empty_patchbay_claude_is_unset() {
+    let empty = std::ffi::OsString::new();
+
+    assert_eq!(
+        claude_code::claude_program(Some(&empty)),
+        PathBuf::from("claude")
+    );
+}
+
+#[test]
+fn continue_spec_keeps_the_steps_rules_model_and_plugin() {
+    let fx = Fixture::new();
+    let step = route(json!({
+        "model": "m",
+        "effort": "low",
+        "skill": "project:triage",
+        "permissions": {"allow": ["Read"], "deny": ["Bash(git push *)"]},
+    }));
+    let plugin = PathBuf::from("/runs/r1/plugin");
+
+    let spec = claude_code::continue_session(
+        &HeadlessRun {
+            plugin_dir: Some(&plugin),
+            ..fx.run(StepRef::Route(&step), Autonomy::Bypass, "go on")
+        },
+        Resume::Same,
+    );
+
+    assert!(has_pair(&spec.args, "--permission-mode", "bypassPermissions"));
+    assert!(has_pair(&spec.args, "--model", "m"));
+    assert!(has_pair(&spec.args, "--effort", "low"));
+    assert!(has_pair(&spec.args, "--allowedTools", "Read"));
+    assert!(has_pair(&spec.args, "--disallowedTools", "Bash(git push *)"));
+    assert!(has_pair(&spec.args, "--plugin-dir", "/runs/r1/plugin"));
+    assert_eq!(env_of(&spec, "PATCHBAY_OUTCOMES"), Some("success,fail"));
 }
