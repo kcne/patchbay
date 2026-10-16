@@ -2,17 +2,14 @@
 //! output streamed to this terminal and its last lines kept for the handoff.
 
 use std::collections::VecDeque;
-use std::env;
-use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
-use crate::login_env::{self, LoginEnvError, login_environment};
+use crate::login_env::StepEnvironment;
 use crate::stop;
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
@@ -22,45 +19,19 @@ const KEPT_LINES: usize = 200;
 /// login shell's environment.
 #[derive(Default)]
 pub(crate) struct ForegroundShell {
-    /// Read at the first step, once for the process.
-    login_env: Option<Vec<(OsString, OsString)>>,
+    environment: StepEnvironment,
 }
 
 /// Which of the process's outputs a line came from.
 #[derive(Clone, Copy)]
-enum Stream {
+pub(crate) enum Stream {
     Out,
     Err,
 }
 
-impl ForegroundShell {
-    /// The environment steps get: the login shell's, else this process's own;
-    /// the daemon's `PATCHBAY_*` variables win.
-    fn environment(&mut self) -> &[(OsString, OsString)] {
-        self.login_env.get_or_insert_with(|| {
-            let mut env = match read_login_environment() {
-                Ok(env) => env,
-                Err(error) => {
-                    eprintln!("warning: {error}; steps get patchbayd's own environment");
-                    env::vars_os().collect()
-                }
-            };
-            env.extend(
-                env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
-            );
-            env
-        })
-    }
-}
-
-fn read_login_environment() -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
-    let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
-    login_environment(&shell, login_env::TIMEOUT)
-}
-
 impl ShellRuns for ForegroundShell {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
-        let environment = self.environment().to_vec();
+        let environment = self.environment.get().to_vec();
         stop::spawning();
         let spawned = Command::new("sh")
             .env_clear()
@@ -133,7 +104,7 @@ impl ShellRuns for ForegroundShell {
 }
 
 /// Sends each line `pipe` prints, newline included, until it closes.
-fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Vec<u8>)>) {
+pub(crate) fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Vec<u8>)>) {
     let mut reader = BufReader::new(pipe);
     loop {
         let mut line = Vec::new();
@@ -151,7 +122,7 @@ fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Vec<u8>)>) {
 /// Echoes a line as the process printed it, to the same stream. An
 /// unterminated last line gets a newline, so the next human line starts its
 /// own line.
-fn show(stream: Stream, line: &[u8]) {
+pub(crate) fn show(stream: Stream, line: &[u8]) {
     let end: &[u8] = if line.ends_with(b"\n") { b"" } else { b"\n" };
     // A closed terminal doesn't stop the run.
     let _ = match stream {
@@ -222,7 +193,7 @@ mod tests {
         // record a failure and carry on deaf to further signals.
         let _ = stop::on_signal();
         let mut shell = ForegroundShell {
-            login_env: Some(Vec::new()),
+            environment: StepEnvironment::fixed(Vec::new()),
         };
 
         let done = shell.run(ShellRun {

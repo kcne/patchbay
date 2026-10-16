@@ -2,6 +2,7 @@
 //! daemon started by launchd or from an app has none of what `.zshrc` sets
 //! (nvm, pnpm, PATH additions). Captured once per process.
 
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -20,6 +21,46 @@ const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
 
 /// How long a login shell gets to print its environment.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The environment steps and agents get, read at the first one, once for the
+/// process.
+#[derive(Default)]
+pub(crate) struct StepEnvironment {
+    login_env: Option<Vec<(OsString, OsString)>>,
+}
+
+impl StepEnvironment {
+    /// The login shell's environment, else this process's own; the daemon's
+    /// `PATCHBAY_*` variables win.
+    pub(crate) fn get(&mut self) -> &[(OsString, OsString)] {
+        self.login_env.get_or_insert_with(|| {
+            let mut env = match read_login_environment() {
+                Ok(env) => env,
+                Err(error) => {
+                    eprintln!("warning: {error}; steps get patchbayd's own environment");
+                    env::vars_os().collect()
+                }
+            };
+            env.extend(
+                env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
+            );
+            env
+        })
+    }
+
+    /// An environment given, not read.
+    #[cfg(test)]
+    pub(crate) fn fixed(env: Vec<(OsString, OsString)>) -> Self {
+        Self {
+            login_env: Some(env),
+        }
+    }
+}
+
+fn read_login_environment() -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
+    let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
+    login_environment(&shell, TIMEOUT)
+}
 
 /// Why the login shell's environment couldn't be read.
 #[derive(Debug, Error)]

@@ -5,7 +5,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use pb_core::{AskId, PatchEvent, PatchId, TerminalId, Why};
+use pb_core::{AskId, ParseError, PatchEvent, PatchId, SessionId, TerminalId, Why};
 use pb_git::{GitError, RestorePoints, RestoreRepo};
 use serde_json::Value;
 use uuid::Uuid;
@@ -35,6 +35,10 @@ impl Ids for RandomIds {
 
     fn ask(&mut self) -> AskId {
         AskId::from_uuid(Uuid::new_v4())
+    }
+
+    fn session(&mut self) -> Result<SessionId, ParseError> {
+        SessionId::new(Uuid::new_v4().to_string())
     }
 }
 

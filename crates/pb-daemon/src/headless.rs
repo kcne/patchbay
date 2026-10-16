@@ -1,0 +1,201 @@
+//! Agent and route steps in the foreground: `claude -p` in the run's workdir,
+//! its `stream-json` read for the session and shown as the assistant's text
+//! and one line per tool call, its stderr passed through.
+
+use std::env;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+
+use pb_harness::claude_code::{StreamError, claude_program, signal};
+use serde_json::Value;
+
+use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ShellEnd};
+use crate::login_env::StepEnvironment;
+use crate::shell::{Stream, forward, show};
+use crate::stop;
+
+/// Runs agent and route steps with this process's terminal as their output,
+/// in the login shell's environment.
+#[derive(Default)]
+pub(crate) struct ForegroundClaude {
+    environment: StepEnvironment,
+}
+
+impl ForegroundClaude {
+    /// The `claude` program: `PATCHBAY_CLAUDE`, else `claude` on the login
+    /// shell's PATH, as an absolute path. The error says what to set.
+    pub(crate) fn find(&mut self) -> Result<PathBuf, String> {
+        let named = claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref());
+        let found = if named.to_string_lossy().contains('/') {
+            named.canonicalize().ok().filter(|path| is_program(path))
+        } else {
+            self.on_path(&named)
+        };
+        found.ok_or_else(|| {
+            format!(
+                "agent steps run `{}`, which isn't there; put claude on your PATH or set \
+                 PATCHBAY_CLAUDE",
+                named.display()
+            )
+        })
+    }
+
+    fn on_path(&mut self, name: &PathBuf) -> Option<PathBuf> {
+        let path = self
+            .environment
+            .get()
+            .iter()
+            .find(|(variable, _)| variable == "PATH")
+            .map(|(_, path)| path.clone())?;
+        env::split_paths(&path)
+            .map(|folder| folder.join(name))
+            .find(|candidate| is_program(candidate))
+    }
+}
+
+/// Whether `path` is a file someone may run.
+fn is_program(path: &std::path::Path) -> bool {
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+impl AgentRuns for ForegroundClaude {
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        let environment = self.environment.get().to_vec();
+        let spec = run.spec;
+        stop::spawning();
+        let spawned = Command::new(&spec.program)
+            .env_clear()
+            .envs(environment)
+            .envs(spec.env)
+            .args(&spec.args)
+            .current_dir(&spec.cwd)
+            // Claude must not wait for a person: answers come in through ours.
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own process group, as a shell step's: see `stop`.
+            .process_group(0)
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                let end = if stop::not_spawned() {
+                    ShellEnd::Stopped
+                } else {
+                    ShellEnd::NotStarted(format!(
+                        "couldn't start {}: {error}",
+                        spec.program.display()
+                    ))
+                };
+                return AgentDone { end };
+            }
+        };
+        stop::spawned(i32::try_from(child.id()).unwrap_or_default());
+        on(AgentSignal::Spawned);
+        let (lines, received) = mpsc::channel();
+        thread::scope(|scope| {
+            if let Some(out) = child.stdout.take() {
+                let lines = lines.clone();
+                scope.spawn(move || forward(out, Stream::Out, lines));
+            }
+            if let Some(err) = child.stderr.take() {
+                let lines = lines.clone();
+                scope.spawn(move || forward(err, Stream::Err, lines));
+            }
+            drop(lines);
+            for (stream, line) in received {
+                match stream {
+                    Stream::Err => show(stream, &line),
+                    Stream::Out => stream_line(&String::from_utf8_lossy(&line), on),
+                }
+            }
+        });
+        let waited = child.wait();
+        // A run the daemon asked to stop ends however it ends; nothing is recorded of it.
+        let stopped = stop::ended();
+        let end = match waited {
+            _ if stopped => ShellEnd::Stopped,
+            Ok(status) => match (status.code(), status.signal()) {
+                (Some(code), _) => ShellEnd::Exit(code),
+                (None, Some(signal)) => ShellEnd::Signal(signal),
+                (None, None) => ShellEnd::NotStarted("ended with no exit code".to_string()),
+            },
+            Err(error) => ShellEnd::NotStarted(format!("couldn't wait for it: {error}")),
+        };
+        AgentDone { end }
+    }
+}
+
+/// Handles one line of `claude`'s stdout: a used signal goes to `on`, the
+/// readable part to this terminal. A line that isn't JSON is shown as it is.
+fn stream_line(line: &str, on: &mut dyn FnMut(AgentSignal)) {
+    let line = line.trim_end_matches(['\n', '\r']);
+    match signal(line) {
+        Ok(Some(signal)) => on(AgentSignal::Stream(signal)),
+        Ok(None) => {}
+        Err(StreamError::NotJson(_)) => show(Stream::Out, line.as_bytes()),
+        Err(error) => eprintln!("warning: {error}"),
+    }
+    if let Some(text) = shown(line) {
+        show(Stream::Out, text.as_bytes());
+    }
+}
+
+/// What a stream line shows a person: an assistant message's text as written
+/// and a line per tool call, `▸ Edit src/main.rs`. Nothing for the rest.
+fn shown(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["type"].as_str() != Some("assistant") {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for block in value["message"]["content"].as_array()? {
+        match block["type"].as_str() {
+            Some("text") => lines.extend(block["text"].as_str().map(str::to_string)),
+            Some("tool_use") => lines.push(tool_line(block)),
+            _ => {}
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `▸ <tool> <main argument>`: the file, command, pattern or url, if it has one.
+fn tool_line(block: &Value) -> String {
+    let name = block["name"].as_str().unwrap_or("tool");
+    let main = ["file_path", "command", "pattern", "url"]
+        .iter()
+        .find_map(|key| block["input"][key].as_str())
+        .and_then(|text| text.lines().next());
+    match main {
+        Some(main) => format!("▸ {name} {main}"),
+        None => format!("▸ {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_text_and_tool_calls_are_shown() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it"},{"type":"tool_use","name":"Bash","input":{"command":"ls\nwc"}},{"type":"tool_use","name":"Task","input":{}}]}}"#;
+
+        assert_eq!(shown(line).as_deref(), Some("On it\n▸ Bash ls\n▸ Task"));
+    }
+
+    #[test]
+    fn other_lines_show_nothing() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"s"}"#;
+        let result = r#"{"type":"result","result":"done"}"#;
+
+        assert_eq!(
+            (shown(init), shown(result), shown("not json")),
+            (None, None, None)
+        );
+    }
+}

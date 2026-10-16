@@ -1,0 +1,288 @@
+//! Agent and route steps' runs: headless `claude -p` in the run's workdir.
+//! The session is recorded while the process runs; a clean exit lets the
+//! handoff gate decide, any other exit makes the run exited (D36, D37).
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::Context;
+use pb_core::{
+    CommitSha, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, Resume, RunKey, Step,
+    TerminalId, WantKind, Workflow, handoff_path,
+};
+use pb_git::{RestorePointName, RunBoundary};
+use pb_harness::claude_code::{
+    FirstMessage, HeadlessRun, LaunchSpec, ReportRule, Resume as SessionResume, Signal, StepRef,
+    continue_session, first_message, headless,
+};
+use pb_harness::report_file;
+use sha2::{Digest, Sha256};
+
+use super::{AgentRun, AgentSignal, CarriedPatch, RunEnd, ShellEnd, World, take_restore_point};
+use crate::log::PatchLog;
+
+impl CarriedPatch {
+    /// Runs agent or route step `step` as run `key`: starts `claude`, records
+    /// `TerminalStarted` once it runs and the session from its `init` line,
+    /// then how it ended. A `claude` that never starts is a failed `run` want;
+    /// one stopped with the daemon is recorded as nothing past what it said.
+    pub(super) fn run_agent(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+        step: &Step,
+        resume: Option<Resume>,
+        message: Option<String>,
+    ) -> anyhow::Result<RunEnd> {
+        let patch = self.patch.context("the patch has no id")?;
+        let workdir = self.workdir.clone().context("the patch has no workdir")?;
+        let seq = *self.seqs.get(key).context("the run was never spawned")?;
+        let handoff = handoff_path(&workdir, seq, key);
+        let spec = self.launch_spec(world, key, step, &resume, message, &handoff)?;
+        let points = world.restore_points.open(&workdir);
+        let point = |at| RestorePointName {
+            patch,
+            run: key.clone(),
+            at,
+        };
+        let start_point = take_restore_point(world, &points, &point(RunBoundary::Start));
+        let terminal = world.ids.terminal();
+
+        let mut spawned = false;
+        let mut failure: Option<anyhow::Error> = None;
+        let clock = world.clock;
+        let events = &mut *world.events;
+        let done = world.agents.run(AgentRun { spec }, &mut |signal| {
+            if failure.is_some() {
+                return;
+            }
+            let now = clock.now();
+            let cmd = match signal {
+                AgentSignal::Spawned => {
+                    spawned = true;
+                    PatchCommand::TerminalStarted {
+                        key: key.clone(),
+                        terminal,
+                        restore_point: start_point.clone(),
+                        now,
+                    }
+                }
+                AgentSignal::Stream(Signal::SessionStarted { session, version }) => {
+                    PatchCommand::SessionStarted {
+                        key: key.clone(),
+                        session,
+                        harness: HarnessId::ClaudeCode,
+                        version,
+                        cwd: workdir.clone(),
+                        now,
+                    }
+                }
+                _ => return,
+            };
+            if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
+                failure = Some(error);
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if done.end == ShellEnd::Stopped {
+            return Ok(RunEnd::Stopped);
+        }
+        if !spawned {
+            let error = match done.end {
+                ShellEnd::NotStarted(reason) => reason,
+                other => format!("{other:?}"),
+            };
+            let cmd = PatchCommand::EffectFailed {
+                want: WantKind::Run,
+                error,
+                ask: world.ids.ask(),
+                now: world.clock.now(),
+            };
+            self.record(log, world, cmd)?;
+            return Ok(RunEnd::Ended);
+        }
+        if let ShellEnd::NotStarted(reason) = &done.end {
+            world.events.warning(&format!("{key}: {reason}"));
+        }
+        let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
+        if done.end == ShellEnd::Exit(0) {
+            self.turn_ended(log, world, key, terminal, &handoff, end_point)?;
+            return Ok(RunEnd::Ended);
+        }
+        let cmd = PatchCommand::TerminalExited {
+            key: key.clone(),
+            terminal,
+            outcome: None,
+            handoff: None,
+            restore_point: end_point,
+            ask: world.ids.ask(),
+            now: world.clock.now(),
+        };
+        self.record(log, world, cmd)?;
+        Ok(RunEnd::Ended)
+    }
+
+    /// What starts `claude` for run `key`: a fresh session, or `resume`.
+    fn launch_spec(
+        &self,
+        world: &mut World<'_>,
+        key: &RunKey,
+        step: &Step,
+        resume: &Option<Resume>,
+        message: Option<String>,
+        handoff: &Path,
+    ) -> anyhow::Result<LaunchSpec> {
+        let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
+        let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
+        let autonomy = self.autonomy.context("the patch has no autonomy")?;
+        let step_ref = match step {
+            Step::Agent(step) => StepRef::Agent(step),
+            Step::Route(step) => StepRef::Route(step),
+            other => anyhow::bail!("{key}: {} steps don't run headless", other.kind()),
+        };
+        let outcomes = outcomes_of(workflow.workflow(), step);
+        // A resumed session keeps its id; a fresh or forked one gets a new one.
+        let session = match resume {
+            Some(Resume::Session(session)) => session.clone(),
+            _ => world.ids.session()?,
+        };
+        let first = match resume {
+            Some(_) => String::new(),
+            None => self.first_message(step_ref, message.as_deref(), &outcomes),
+        };
+        let run = HeadlessRun {
+            step: step_ref,
+            message: match resume {
+                Some(_) => message.as_deref().unwrap_or_default(),
+                None => &first,
+            },
+            workdir,
+            session: &session,
+            autonomy,
+            run: key,
+            handoff,
+            outcomes: &outcomes,
+            plugin_dir: None,
+            claude: world.claude,
+        };
+        Ok(match resume {
+            None => headless(&run),
+            Some(Resume::Session(_)) => continue_session(&run, SessionResume::Same),
+            Some(Resume::Fork(from)) => continue_session(&run, SessionResume::Fork { from }),
+            Some(_) => anyhow::bail!("{key}: patchbayd can't resume that way yet"),
+        })
+    }
+
+    /// The first message of a fresh session.
+    fn first_message(&self, step: StepRef<'_>, note: Option<&str>, outcomes: &[Outcome]) -> String {
+        let brief = self.brief.as_ref().map(|brief| brief.as_str());
+        let previous = self
+            .last_handoff
+            .as_ref()
+            .and_then(|handoff| fs::read_to_string(&handoff.path).ok());
+        let (prompt, report) = match step {
+            StepRef::Agent(step) => (step.prompt.as_deref(), ReportRule::Agent),
+            StepRef::Route(step) => (step.prompt.as_deref(), ReportRule::Route(outcomes)),
+            _ => (None, ReportRule::Agent),
+        };
+        first_message(&FirstMessage {
+            skill: None,
+            prompt,
+            brief: brief.unwrap_or_default(),
+            previous_handoff: previous.as_deref(),
+            note,
+            earlier_runs: self.seqs.len() > 1,
+            report,
+        })
+    }
+
+    /// A clean exit: the handoff file and any report for this run go to the
+    /// decider, which finishes the run or opens a `no report` ask (D36).
+    fn turn_ended(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+        terminal: TerminalId,
+        handoff: &Path,
+        restore_point: Option<CommitSha>,
+    ) -> anyhow::Result<()> {
+        let check = read_handoff(world, handoff);
+        match report_file::read(handoff) {
+            Ok(Some(report)) if report.run() == key => {
+                let cmd = PatchCommand::Report {
+                    key: key.clone(),
+                    outcome: report.outcome().clone(),
+                    now: world.clock.now(),
+                };
+                match self.decide(&cmd) {
+                    Ok(events) => self.append(log, world, &events)?,
+                    Err(error) => world
+                        .events
+                        .warning(&format!("{key}: report ignored: {error}")),
+                }
+            }
+            Ok(_) => {}
+            Err(error) => world.events.warning(&format!("{key}: no report: {error}")),
+        }
+        let cmd = PatchCommand::TurnEnded {
+            key: key.clone(),
+            terminal,
+            handoff: check,
+            can_block: false,
+            restore_point,
+            ask: world.ids.ask(),
+            now: world.clock.now(),
+        };
+        self.record(log, world, cmd)
+    }
+}
+
+/// The handoff file as the decider reads it, if the run wrote one. Anything
+/// but a plain file counts as none: it could point outside the workdir.
+fn read_handoff(world: &mut World<'_>, path: &Path) -> Option<HandoffCheck> {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| {
+            world
+                .events
+                .warning(&format!("handoff {}: {error}", path.display()));
+        })
+        .ok()?;
+    let sha: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(HandoffCheck {
+        path: path.to_path_buf(),
+        sha: HandoffSha::new(sha),
+        text,
+    })
+}
+
+/// The outcomes `step`'s run may report, as `PATCHBAY_OUTCOMES` lists them.
+fn outcomes_of(workflow: &Workflow, step: &Step) -> Vec<Outcome> {
+    let mut outcomes = match step {
+        Step::Route(route) => {
+            let mut custom: Vec<Outcome> = Vec::new();
+            for edge in workflow.edges.iter().filter(|edge| edge.from == route.id) {
+                if let Some(outcome) = workflow.edge_outcome(edge)
+                    && !custom.contains(&outcome)
+                {
+                    custom.push(outcome);
+                }
+            }
+            custom
+        }
+        _ => vec![Outcome::Success, Outcome::Fail],
+    };
+    if step.review().is_some() {
+        outcomes.push(Outcome::Changes);
+    }
+    outcomes
+}

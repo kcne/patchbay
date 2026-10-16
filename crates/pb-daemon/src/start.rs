@@ -10,14 +10,16 @@ use anyhow::Context;
 use clap::Args;
 use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
 use pb_git::{Git, GitCli, GitError, default_worktree_path};
+use pb_harness::claude_code::claude_program;
 
 use crate::answering::carry_answering;
 use crate::carry::{CarriedPatch, Clock, Ids, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
+use crate::headless::ForegroundClaude;
 use crate::log::{PatchLog, data_dir};
 use crate::name;
 use crate::shell::ForegroundShell;
-use crate::workflow_file::{WorkflowFileError, load, shell_steps_only, warn};
+use crate::workflow_file::{WorkflowFileError, load, no_skill_steps, runs_claude, warn};
 
 /// What `patchbayd start` takes.
 #[derive(Args)]
@@ -75,7 +77,14 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
-    shell_steps_only(&workflow)?;
+    no_skill_steps(&workflow)?;
+    let mut claude = ForegroundClaude::default();
+    // Found now, so a workflow that can't run is refused before it opens.
+    let program = if runs_claude(&workflow) {
+        claude.find().map_err(StartError::Invalid)?
+    } else {
+        claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
+    };
     warn(&workflow);
     let wanted = match &args.name {
         Some(name) => PatchName::new(name.as_str())
@@ -91,7 +100,14 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
     let data = data_dir()?;
     let name = free_name(&data, &repo, &wanted)?;
-    open_and_carry(workflow, Brief::new(args.brief), &data, &repo, &name)?;
+    open_and_carry(
+        workflow,
+        Brief::new(args.brief),
+        &data,
+        &repo,
+        &name,
+        (&mut claude, &program),
+    )?;
     Ok(())
 }
 
@@ -120,6 +136,7 @@ fn open_and_carry(
     data: &Path,
     repo: &Path,
     name: &PatchName,
+    (claude, program): (&mut ForegroundClaude, &Path),
 ) -> anyhow::Result<()> {
     let git = GitCli;
     let clock = SystemClock;
@@ -145,6 +162,8 @@ fn open_and_carry(
         git: &git,
         restore_points: &restore_points,
         shells: &mut ForegroundShell::default(),
+        agents: claude,
+        claude: program,
         events: &mut TerminalLines,
         data,
     };
