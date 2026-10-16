@@ -125,7 +125,13 @@ pub(crate) fn write_run_plugin(plugin: &Path, skill: &SkillRef, folder: &Path) -
                 make_parent(&path)?;
                 symlink(target, path)?;
             }
-            _ => {}
+            // A run must not start without part of its plugin (hooks, #204).
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("a plugin file this daemon can't write: {other:?}"),
+                ));
+            }
         }
     }
     Ok(())
