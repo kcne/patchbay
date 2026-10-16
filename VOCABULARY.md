@@ -45,8 +45,12 @@ What a step asks of whoever does it: the agent's prompt for an agent step, the t
 _Avoid:_ check, look_for.
 
 **Skill**
-What an agent step runs: a `SKILL.md` the harness loads (`.claude/skills/<name>/` for Claude Code), shared with plain use of the harness. One that keeps to the shared frontmatter runs in Claude Code and Codex alike (Agent Skills). A step names a skill, a prompt, both (the prompt is the skill's arguments) or neither. Its name follows the Agent Skills rule: lowercase letters, digits and single `-`, at most 64.
-Code: `skill = "plan"`, `SkillName`. _Avoid:_ recipe, template, playbook.
+What an agent step runs: a `SKILL.md`, from the repo (`project:`, `.claude/skills/<name>/` for Claude Code) or the person's skill library (`library:`), shared with plain use of the harness. One that keeps to the shared frontmatter runs in Claude Code and Codex alike (Agent Skills). A step names a skill, a prompt, both (the prompt is the skill's arguments) or neither. A step writes it `<source>:<name>`; a bare name does not load. The name follows the Agent Skills rule: lowercase letters, digits and single `-`, at most 64.
+Code: `skill = "project:plan"`, `SkillRef`, `SkillSource`, `SkillName`. _Avoid:_ recipe, template, playbook.
+
+**Skill library**
+The person's own skills, in `~/.patchbay/skills/`, shared across projects and harnesses; a step calls one as `library:<name>`.
+Code: `SkillSource::Library`. _Avoid:_ skill store, marketplace.
 
 **`command`**
 The shell command a shell step or a service runs.
