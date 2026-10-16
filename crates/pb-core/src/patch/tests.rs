@@ -5937,7 +5937,6 @@ fn go_to_step_on_failed_run_leaves_the_pending_run_done() {
 // qa (#208): attacks on the failed(run) ask.
 
 #[test]
-#[ignore = "qa: a live run is wanted, so EffectFailed{Run} opens a failed(run) ask about it"]
 fn qa_run_effect_failed_on_a_live_run_is_rejected() {
     given::<Patch>(start_live(AGENT, "impl"))
         .when(run_failed_command())
