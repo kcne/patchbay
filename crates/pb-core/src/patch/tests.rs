@@ -1181,11 +1181,71 @@ fn exited_run_wants_no_terminal_until_continued() {
 }
 
 #[test]
-fn continue_on_an_agent_run_without_a_session_is_rejected() {
+fn continue_without_a_session_starts_afresh() {
     let when =
         given::<Patch>(impl_exited(None)).when(answer(Some("Go on"), Some(Action::Continue)));
 
-    when.then_err(PatchError::NoSessionToContinue(key("impl", 1)));
+    when.then([
+        answered(Some("Go on"), Some(Action::Continue)),
+        continued("impl", 1, Some("Go on")),
+    ])
+    .then_wants([resume_want("impl", 1, None, Some("Go on"))]);
+}
+
+fn limit_reached(terminal: TerminalId) -> PatchCommand {
+    PatchCommand::LimitReached {
+        key: key("impl", 1),
+        terminal,
+        resets_at: at(1000),
+        restore_point: Some(restore_point()),
+        ask: ask_id(),
+        now: at(5),
+    }
+}
+
+fn limit_ask() -> PatchEvent {
+    let why = Why::Limit {
+        resets_at: at(1000),
+    };
+    ask_about("impl", 1, why, "run `impl#1` hit a usage limit", 5)
+}
+
+#[test]
+fn limit_reached_exits_the_run_with_a_limit_ask() {
+    let when = given::<Patch>(start_live(AGENT, "impl")).when(limit_reached(terminal_id()));
+
+    when.then([run_exited("impl", 1), limit_ask()])
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn limit_reached_in_a_stale_terminal_changes_nothing() {
+    let mut moved = impl_exited(Some(session(1)));
+    moved.extend([
+        answered(None, Some(Action::Continue)),
+        continued("impl", 1, None),
+        live_in("impl", 1, other_terminal_id()),
+    ]);
+
+    given::<Patch>(moved)
+        .when(limit_reached(terminal_id()))
+        .then([]);
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(limit_reached(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn limit_reached_with_a_next_ask_open_opens_no_second() {
+    let mut live_again = impl_exited(Some(session(1)));
+    live_again.extend([
+        continued("impl", 1, Some("Go on")),
+        live_in("impl", 1, other_terminal_id()),
+    ]);
+
+    let when = given::<Patch>(live_again).when(limit_reached(other_terminal_id()));
+
+    when.then([run_exited("impl", 1)]);
 }
 
 #[test]
