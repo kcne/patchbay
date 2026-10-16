@@ -1274,6 +1274,34 @@ fn skill_gone_later_fails_the_run_want() {
     assert_eq!(fixture.calls(), 0);
 }
 
+#[test]
+fn unwritable_plugin_folder_fails_the_run_want() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    fixture.library_skill("tidy");
+    // A file where the patch's `runs/` folder goes: the plugin can't be written.
+    let flow = format!(
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"for d in {}/patches/*; do : > $d/runs; done\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        fixture.home.display()
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    let failed = of_type(&log, "EffectFailed");
+    assert_eq!(failed.len(), 1, "{:?}", types(&log));
+    assert_eq!(failed[0]["want"], "run");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("couldn't write the plugin"), "{error}");
+    let asks = of_type(&log, "AskOpened");
+    assert_eq!(
+        asks.last().map(|ask| &ask["why"]["kind"]),
+        Some(&Value::from("failed"))
+    );
+    assert_eq!(fixture.calls(), 0);
+}
+
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = or_panic(
         Command::new("git").arg("-C").arg(dir).args(args).output(),
