@@ -984,7 +984,7 @@ fn qa_killed_daemon_then_continue_resumes_the_bound_session() {
 }
 
 #[test]
-#[ignore = "qa: Continue on an agent run exited before its init line is refused: no session to continue"]
+#[ignore = "#210: a run stopped or exited before its init line has no session; Continue should start it afresh"]
 fn qa_stop_before_init_then_continue_runs_the_step_again() {
     let fixture = Fixture::new();
     fixture.fake(&format!(
