@@ -435,12 +435,15 @@ fn qa_stopping_twice_exits_the_run_twice() {
     running.signal("INT");
     assert_eq!(running.exit_code(), Some(0));
 
-    // Resume carries the run on by itself, and Ctrl-C stops it again.
     let mut resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
+    resumed.wait_for("exited");
+    resumed.write("continue\n");
     resumed.wait_for("ready");
     resumed.signal("INT");
     assert_eq!(resumed.exit_code(), Some(0), "{:?}", resumed.seen);
 
+    let output = fixture.resume(&fixture.patch_id(), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     assert_eq!(
         of_type(&log, "TerminalStarted").len(),
@@ -448,9 +451,11 @@ fn qa_stopping_twice_exits_the_run_twice() {
         "{:?}",
         types(&log)
     );
-    assert_eq!(of_type(&log, "RunExited").len(), 1, "{:?}", types(&log));
-    assert_eq!(of_type(&log, "Answered").len(), 1, "{:?}", types(&log));
+    assert_eq!(of_type(&log, "RunExited").len(), 2, "{:?}", types(&log));
     assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
+    let asks = of_type(&log, "AskOpened");
+    assert_eq!(asks.len(), 2, "{:?}", types(&log));
+    assert!(asks.iter().all(|ask| ask["why"]["kind"] == "exited"));
 }
 
 #[test]
@@ -463,7 +468,8 @@ fn qa_resume_from_outside_the_repo_runs_in_the_worktree() {
 
     let mut command = fixture.command(&["resume", &fixture.patch_id()]);
     command.current_dir(&fixture.root);
-    let resumed = Running::spawn(command);
+    let mut resumed = Running::spawn(command);
+    resumed.write("continue\n");
     let output = resumed.finish();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -595,7 +601,7 @@ fn qa_ctrl_c_while_reading_the_login_environment_exits_0() {
         "{:?}",
         running.seen
     );
-    let output = fixture.resume(&fixture.patch_id(), "");
+    let output = fixture.resume(&fixture.patch_id(), "continue\n");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
