@@ -1077,3 +1077,30 @@ fn resume_of_a_shell_only_patch_looks_for_no_claude() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(logins(&counted), 0, "nothing ran, so no login shell");
 }
+
+#[test]
+fn qa_resume_of_an_agent_patch_finds_claude_on_the_path_with_one_login_read() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then exit 1; fi\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+    let output = fixture.start(AGENT, "");
+    assert_eq!(ask_kinds(&fixture.log()), ["exited"], "{}", stderr(&output));
+    let (shell, counted) = counting_shell(&fixture);
+
+    let mut command = fixture.command(&["resume", &fixture.patch_id()]);
+    let path = format!("{}:/usr/bin:/bin", fixture.root.display());
+    command
+        .env_remove("PATCHBAY_CLAUDE")
+        .env("PATH", path)
+        .env("SHELL", &shell);
+    let mut resumed = Running::spawn(command);
+    resumed.write("continue\n");
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 2);
+    assert_eq!(of_type(&fixture.log(), "RunDone").len(), 1);
+    assert_eq!(logins(&counted), 1);
+}
