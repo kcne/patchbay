@@ -562,6 +562,7 @@ dependencies = [
 name = "pb-harness"
 version = "0.0.0"
 dependencies = [
+ "jiff",
  "pb-core",
  "pb-proto",
  "proptest",
