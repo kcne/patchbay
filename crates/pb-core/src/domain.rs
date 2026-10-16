@@ -275,7 +275,7 @@ impl fmt::Display for AskKind {
 pub enum Autonomy {
     /// Ask for every permission that no permission rule explicitly allows.
     Manual,
-    /// Manual plus a small built-in set of safe rules.
+    /// The harness's own auto mode: it decides what is safe. Claude Code's `auto` for now.
     Auto,
     /// Allow everything except what a permission rule explicitly denies.
     Bypass,
