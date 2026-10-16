@@ -24,7 +24,7 @@ One brief becomes one patch: a workdir, one or more **sweeps** (a workflow carri
 
 ## Decisions
 
-D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct; D49 and the v4 rewrites (D15, D22, D23, D35–D38, D40, D42, D43) from the thin-core review on 10 Oct.
+D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct; D51 from the skill source change (#205); D49 and the v4 rewrites (D15, D22, D23, D35–D38, D40, D42, D43) from the thin-core review on 10 Oct.
 
 | # | Decision | Why |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D22 | **Edges route on outcomes** (`on`). Every step has `max_runs` per sweep (default 3); entering it once more opens a `next` ask (`cap`). Only a person goes past a cap: an automatic answer that would is refused. Sweeps are capped the same way: a workflow's `max_sweeps` (default 1, counting the patch's first sweep) bounds how many sweeps of it a patch has, and a patch has at most 10; only a person follows up past either. An outcome with no edge is an end (D36). | Route steps have more than two exits; every graph is finite, with no search for loop edges; automatic work stays bounded without a budget |
 | D23 | **Handoff gate cap:** at most 2 blocks per run, counted across its terminals, for missing handoff sections or a route step's missing outcome; then the agent may stop and a `next` ask opens (`no report`). | Claude Code caps Stop blocks only at 8 in a row |
 | D24 | **Workdirs.** A patch works in one workdir from a provider: `worktree` (the default in a repo; branch `pb/<patch-name>`; under App Support in `worktrees/<repo-dir>-<hash6>/<patch-name>`), `copy` (an APFS clone) or `dir` (a new folder, or an existing one in place: chosen explicitly at start, locked to one patch, with a restore point first). The path is fixed when the patch opens. Handoffs live in `.patchbay/handoffs/`, excluded in `$GIT_COMMON_DIR/info/exclude` for worktrees; deleting the workdir first copies them to `<data>/patches/<patch>/handoffs/`. | Projects without git or from scratch; no changes to the user's committed files; Claude Code finds sessions by directory |
-| D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. `PatchOpened` v1 gained the worktree's `repo` and planned `path` in place (#189), before any real log existed. | Schema can evolve without rewriting history |
+| D25 | **Events are versioned** (`type` + `v`). `pb-store` upcasts old versions on read; stored events are never rewritten. `PatchOpened` v1 gained the worktree's `repo` and planned `path` in place (#189), before any real log existed; so did `SweepStarted` v1's workflow when a step's `skill` gained its source (#205). | Schema can evolve without rewriting history |
 | D26 | **Docs stay lean.** Markdown in the repo: `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` (`AGENTS.md` is a symlink), `.claude/skills/*/SKILL.md`. No ADR folder. Protocol and formats are documented by JSON Schema and rustdoc. | Fewer files to drift |
 | D27 | **The plan lives on GitHub.** Milestones M0–M3; epic issues with native sub-issues; blocked-by links; a Projects board with Status (Todo, Ready, In progress, Review, Done), Workstream (Engine, UI) and Size (S, M, L). Issues are self-contained: spec, types, acceptance test names; how far ahead they are written is D33. Open questions are settled by the issue that needs the answer, which edits this table. | One place to see what's next; agents need no private links |
 | D28 | **Two workstreams.** Engine and UI run in parallel. The UI workstream starts once `pb-proto` lands, against a mock daemon. | UI and protocol meet early |
@@ -77,6 +77,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | D47 | **Every surface is a client.** The daemon's RPC is the only API. The app, the CLI, the MCP server (`patchbay mcp`, for Claude Code, Codex or any MCP host), a Claude Code plugin and the A2A server are clients of it, and no feature lives in only one. `initialize` carries a run token (a **worker**: `run.*` for its own run), the user's session (an **operator**), or a read-only token (an **observer**: patches, asks and History, no answers). Reading natural language is the client's job; answers that aren't auto-safe need a person's confirmation. CLI commands in M0; the operator MCP server and plugin as M1's first epic. | Usable from the terminal and from Claude Code before the app; a worker can never act as an operator |
 | D48 | **Remote is a daemon elsewhere.** The daemon runs where the agents run: on the Mac, or on a Linux machine in the cloud. Clients reach it over a byte stream: the Unix socket locally; remotely first `ssh <host> patchbay proxy` (stdio bridged to the remote socket; SSH login authenticates the operator), then pairing tokens over a private network, then an outbound relay for phones. RPC frames assume nothing about the transport. The app never reads the daemon's filesystem: paths, files, diffs and handoffs come through RPC. The daemon and the CLI stay Linux-clean, with macOS specifics behind ports (D21). | Many people run agents in the cloud; the client is a window, as in Orca and Zed; nothing to undo later |
 | D49 | **Harness primitives first.** Patchbay reuses each harness's sessions, interrupt, live steering, rewind, limit waits, permission rules and questions, and adds only what no harness does: the graph, handoffs, run caps, restore points, workdirs, the review page and one queue. A step runs a **skill** (a `SKILL.md`, portable between Claude Code and Codex when it keeps to the shared frontmatter), a prompt, both (the prompt is the skill's arguments) or neither (a bare session the person types into). Patchbay reaches the agent through one plugin per harness, passed per run: hooks to observe and answer, the `patchbay` MCP server (`report`, earlier handoffs) and skills. | Parallel-agent tools users keep are thin wrappers over the harness; the harness's own primitives keep improving for free; Patchbay's value is less to review, not more agents |
+| D51 | **A step's skill names its source.** `skill = "<source>:<name>"`: `project:` is the repo's own skill, `library:` the person's skill library (`~/.patchbay/skills/`, shared across projects and harnesses). A bare name or an unknown source fails to load. The adapter runs exactly the selected skill; for Claude Code through a per-run plugin, called as `/patchbay:<name>`. Third-party skills (a harness's plugins) are a later source, listed by each harness adapter; the text after the first `:` leaves room for `plugin:<plugin>:<name>`. | Today the harness runs whichever skill of that name it finds first; a source makes the run reproducible and lets one skill serve every project |
 
 ## Process model
 
@@ -210,7 +211,7 @@ A reviewed step (D46) can also end with `changes`.
 
 - `max_runs` (default 3 for every step, set per workflow or per step) is how many runs a step may have in one sweep (D22). Entering it once more opens a `next` ask (`cap`); only a person goes past it.
 - `max_sweeps` (default 1) is how many sweeps of this workflow a patch may have, counting its first; past it only a person follows up into the workflow (D22). Set, it enters the fingerprint; absent, it doesn't.
-- An agent or route step names a `skill` (loaded by the harness from `.claude/skills/` or the harness's own folder), a `prompt`, both, or neither (D49). The session's first message is `/<skill>`, `/<skill> <prompt>` (the prompt is the skill's arguments, `$ARGUMENTS`) or the prompt, with the previous handoff and the note; with neither, it is only the handoff and note (nothing for a start step), and the person types into the terminal. A skill name follows the Agent Skills rule: 1–64 lowercase letters, digits and single `-` inside, no plugin prefix yet. Whether the skill exists is checked when the run spawns.
+- An agent or route step names a `skill` written `<source>:<name>`, `project:` for the repo's or `library:` for the person's skill library (D51), a `prompt` (text only; long or reusable prompts are skills), both, or neither (D49). The session's first message is the skill's call (`/patchbay:<name>` in Claude Code, D51), that call followed by `<prompt>` (the prompt is the skill's arguments, `$ARGUMENTS`) or the prompt, with the previous handoff and the note; with neither, it is only the handoff and note (nothing for a start step), and the person types into the terminal. A bare name or an unknown source fails to load at the step's `skill`. The name follows the Agent Skills rule: 1–64 lowercase letters, digits and single `-` inside. Whether the skill exists is checked when the run spawns.
 - An outcome name is a lowercase name: letters, digits, `-` and `_`, not starting with `-` or `_`, at most 63 characters (`[a-z0-9][a-z0-9_-]*`). A workflow with another spelling (`Needs Work`) is refused at load, at `edge[N].on`, and stored events and report files are read the same way; nothing folds case.
 - A route step's agent gets the step's custom outcomes in its prompt and reports one (D36). An outcome outside them makes the handoff invalid.
 - `permissions = { allow = [...], ask = [...], deny = [...] }` on an agent or route step, each list optional, in the harness's own rule syntax (`"Bash(pnpm *)"`), compiled into the per-run settings on top of the user's own settings, where deny wins (D15). Autonomy is a patch setting, not this (D38).
@@ -240,7 +241,7 @@ label = "Plan"
 harness = "claude-code"
 model = "opus"
 effort = "high"
-skill = "plan"                            # .claude/skills/plan/SKILL.md
+skill = "project:plan"                    # .claude/skills/plan/SKILL.md
 handoff.required = ["What I did", "Decisions and why", "Known gaps", "For the next step"]
 
 [[step]]
@@ -250,7 +251,7 @@ label = "Implement"
 harness = "claude-code"
 model = "sonnet"
 effort = "high"
-skill = "build"
+skill = "project:build"
 max_runs = 4
 permissions = { allow = ["Edit", "Bash(pnpm *)"], deny = ["Bash(git push *)"] }
 
