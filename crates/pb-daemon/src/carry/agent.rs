@@ -108,7 +108,8 @@ impl CarriedPatch {
         }
         // The limit wins over how the process ended: its handoff, report and
         // exit code count for nothing. Recorded once the process is gone, so
-        // the run's end restore point is there to take.
+        // the run's end restore point is there to take. A stop still stops
+        // patchbayd: the limit ask waits for the next resume.
         if let Some(resets_at) = limit.filter(|_| spawned) {
             let cmd = PatchCommand::LimitReached {
                 key: key.clone(),
@@ -119,6 +120,9 @@ impl CarriedPatch {
                 now: world.clock.now(),
             };
             self.record(log, world, cmd)?;
+            if done.end == ShellEnd::Stopped {
+                return Ok(RunEnd::Stopped);
+            }
             return Ok(RunEnd::Ended);
         }
         if done.end == ShellEnd::Stopped {

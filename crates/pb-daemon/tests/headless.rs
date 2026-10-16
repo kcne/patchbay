@@ -1814,7 +1814,6 @@ fn resume_after_stop_without_a_session_starts_afresh() {
 // qa #210
 
 #[test]
-#[ignore = "qa: Ctrl-C after a rejected limit line leaves patchbayd waiting at the limit prompt instead of exiting"]
 fn qa_ctrl_c_after_a_limit_line_exits_with_the_limit_ask_open() {
     let fixture = Fixture::new();
     fixture.fake(&format!(
