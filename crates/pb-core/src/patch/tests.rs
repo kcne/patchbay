@@ -5944,6 +5944,13 @@ fn qa_run_effect_failed_on_a_live_run_is_rejected() {
 }
 
 #[test]
+fn terminal_started_for_a_run_held_by_a_failed_run_ask_is_rejected() {
+    given::<Patch>(run_failed(None))
+        .when(terminal_started("impl", 2, terminal_id()))
+        .then_err(PatchError::NotWanted(WantKind::Run));
+}
+
+#[test]
 fn qa_rerun_from_start_on_failed_run_ignores_earlier_sweeps() {
     let mut history = impl_ended();
     act(&mut history, answer(None, follow_up("ship", AGENT)));
