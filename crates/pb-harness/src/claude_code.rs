@@ -360,6 +360,8 @@ pub enum Signal {
     SessionStarted {
         /// Claude Code's session id.
         session: SessionId,
+        /// Claude Code's version, the init line's `claude_code_version`.
+        version: String,
     },
     /// A usage limit was hit.
     LimitReached {
@@ -389,7 +391,10 @@ pub fn signal(line: &str) -> Result<Option<Signal>, StreamError> {
             .as_str()
             .and_then(|session| SessionId::new(session).ok())
             .ok_or(StreamError::Missing("session_id"))?;
-        return Ok(Some(Signal::SessionStarted { session }));
+        return Ok(Some(Signal::SessionStarted {
+            session,
+            version: String::new(),
+        }));
     }
     if kind == Some("rate_limit_event") {
         let info = &value["rate_limit_info"];

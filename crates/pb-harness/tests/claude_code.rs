@@ -408,9 +408,24 @@ fn stream_init_gives_the_session() {
     assert_eq!(
         signal,
         Some(Signal::SessionStarted {
-            session: ok(SessionId::new("44444444-4444-4444-8444-444444444444"))
+            session: ok(SessionId::new("44444444-4444-4444-8444-444444444444")),
+            version: "2.1.296".to_string(),
         })
     );
+}
+
+#[test]
+fn stream_init_without_a_version_is_an_error() {
+    let mut init: Value = ok(serde_json::from_str(INIT));
+    init.as_object_mut()
+        .map(|init| init.remove("claude_code_version"));
+
+    let result = claude_code::signal(&init.to_string());
+
+    assert!(matches!(
+        result,
+        Err(StreamError::Missing("claude_code_version"))
+    ));
 }
 
 #[test]
