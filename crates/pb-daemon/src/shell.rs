@@ -17,9 +17,14 @@ const KEPT_LINES: usize = 200;
 
 /// Runs shell steps with this process's terminal as their output, in the
 /// login shell's environment.
-#[derive(Default)]
-pub(crate) struct ForegroundShell {
-    environment: StepEnvironment,
+pub(crate) struct ForegroundShell<'a> {
+    environment: &'a StepEnvironment,
+}
+
+impl<'a> ForegroundShell<'a> {
+    pub(crate) fn new(environment: &'a StepEnvironment) -> Self {
+        Self { environment }
+    }
 }
 
 /// Which of the process's outputs a line came from.
@@ -29,7 +34,7 @@ pub(crate) enum Stream {
     Err,
 }
 
-impl ShellRuns for ForegroundShell {
+impl ShellRuns for ForegroundShell<'_> {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
         let environment = self.environment.get().to_vec();
         stop::spawning();
@@ -192,9 +197,8 @@ mod tests {
         // The signal lands before the spawn fails: the daemon must stop, not
         // record a failure and carry on deaf to further signals.
         let _ = stop::on_signal();
-        let mut shell = ForegroundShell {
-            environment: StepEnvironment::fixed(Vec::new()),
-        };
+        let environment = StepEnvironment::fixed(Vec::new());
+        let mut shell = ForegroundShell::new(&environment);
 
         let done = shell.run(ShellRun {
             command: "true",

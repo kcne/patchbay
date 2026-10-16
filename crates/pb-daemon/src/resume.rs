@@ -18,6 +18,7 @@ use crate::carry::{CarriedPatch, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
 use crate::headless::ForegroundClaude;
 use crate::log::{LogError, PatchLog, data_dir};
+use crate::login_env::StepEnvironment;
 use crate::shell::ForegroundShell;
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -73,23 +74,29 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
     let clock = SystemClock;
     let mut ids = RandomIds;
     let restore_points = RepoRestorePoints::of_patch(&data, patch);
-    let mut claude = ForegroundClaude::default();
-    // A `claude` that isn't there fails the run's want when it is needed (D38).
-    let program = claude
-        .find()
-        .unwrap_or_else(|_| claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref()));
+    let mut carried = CarriedPatch::fold(&log)?;
+    let environment = StepEnvironment::default();
+    let named = || claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref());
+    // A `claude` that isn't there fails the run's want when it is needed (D38);
+    // a patch with no agent steps doesn't look for it.
+    let program = if carried.runs_claude() {
+        ForegroundClaude::new(&environment)
+            .find()
+            .unwrap_or_else(|_| named())
+    } else {
+        named()
+    };
     let mut world = World {
         clock: &clock,
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::default(),
-        agents: &mut claude,
+        shells: &mut ForegroundShell::new(&environment),
+        agents: &mut ForegroundClaude::new(&environment),
         claude: &program,
         events: &mut TerminalLines,
         data: &data,
     };
-    let mut carried = CarriedPatch::fold(&log)?;
     let mut answers = StdinAnswers;
     carry_answering(&mut carried, &mut log, &mut world, &mut answers)?;
     Ok(())
