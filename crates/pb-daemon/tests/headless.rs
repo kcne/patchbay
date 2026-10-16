@@ -1281,3 +1281,228 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
     );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
+
+// qa (#209): attacks on the skill invariants beyond the acceptance tests.
+
+/// The folder after `--plugin-dir` in `argv`, if any.
+fn plugin_arg(argv: &[String]) -> Option<PathBuf> {
+    let at = argv.iter().position(|arg| arg == "--plugin-dir")?;
+    argv.get(at + 1).map(PathBuf::from)
+}
+
+#[test]
+fn qa_retry_after_the_skill_is_put_back_runs_it() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    let skill = fixture.library_skill("tidy");
+    let kept = fixture.root.join("tidy.kept");
+    let flow = format!(
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        skill.display(),
+        kept.display()
+    );
+    let mut running = fixture.spawn_start(&flow);
+    running.wait_for("failed(run)");
+    or_panic(fs::rename(&kept, &skill), "put the skill back");
+
+    running.write("continue\n");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+    let argv = fixture.argv(1);
+    let plugin = or_panic(plugin_arg(&argv).ok_or("no --plugin-dir"), "argv");
+    let linked = or_panic(fs::read_link(plugin.join("skills/tidy")), "skill link");
+    assert_eq!(linked, skill);
+    let message = &argv[argv.len() - 1];
+    assert!(message.starts_with("/patchbay:tidy"), "{message}");
+}
+
+#[test]
+fn qa_continue_on_an_exited_skill_run_passes_its_plugin_again() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then exit 1; fi\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+    fixture.committed_skill("review");
+
+    let output = fixture.start(&skill_flow("project:review"), "continue\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 2);
+    let first = or_panic(plugin_arg(&fixture.argv(1)).ok_or("no plugin 1"), "argv 1");
+    let second = or_panic(plugin_arg(&fixture.argv(2)).ok_or("no plugin 2"), "argv 2");
+    assert_eq!(first, second, "a Continue is the same run");
+    assert!(fs::read_link(second.join("skills/review")).is_ok());
+}
+
+#[test]
+fn qa_fork_of_a_done_skill_run_gets_a_plugin_of_its_own() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+
+    let output = fixture.start(&skill_flow("project:review"), "continue\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 2);
+    let first = or_panic(plugin_arg(&fixture.argv(1)).ok_or("no plugin 1"), "argv 1");
+    let second = or_panic(plugin_arg(&fixture.argv(2)).ok_or("no plugin 2"), "argv 2");
+    assert_ne!(first, second, "a fork is a new run");
+    assert!(fs::read_link(first.join("skills/review")).is_ok());
+    assert!(fs::read_link(second.join("skills/review")).is_ok());
+}
+
+#[test]
+fn qa_continue_after_the_skill_went_fails_the_run_want() {
+    let fixture = Fixture::new();
+    let skill = fixture.library_skill("tidy");
+    fixture.fake(&format!(
+        "{}\nrm -rf {}\nexit 1",
+        init_line(SESSION),
+        skill.display()
+    ));
+
+    let output = fixture.start(&skill_flow("library:tidy"), "continue\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fixture.calls(),
+        1,
+        "claude is not resumed without its skill"
+    );
+    let log = fixture.log();
+    let failed = of_type(&log, "EffectFailed");
+    assert_eq!(failed.len(), 1, "{:?}", types(&log));
+    assert_eq!(failed[0]["want"], "run");
+    assert_eq!(ask_kinds(&log).last().map(String::as_str), Some("failed"));
+}
+
+#[test]
+fn qa_route_step_skill_runs_through_the_plugin() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "small")
+    ));
+    fixture.committed_skill("triage");
+    let flow = ROUTE.replace(
+        "kind = \"route\"\nharness = \"claude-code\"",
+        "kind = \"route\"\nharness = \"claude-code\"\nskill = \"project:triage\"",
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let argv = fixture.argv(1);
+    let plugin = or_panic(plugin_arg(&argv).ok_or("no --plugin-dir"), "argv");
+    assert!(fs::read_link(plugin.join("skills/triage")).is_ok());
+    let message = &argv[argv.len() - 1];
+    assert!(message.starts_with("/patchbay:triage"), "{message}");
+}
+
+#[test]
+fn qa_start_refuses_a_missing_library_skill_naming_the_library() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+
+    let output = fixture.start(&skill_flow("library:tidy"), "");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("work"), "{message}");
+    assert!(message.contains(".patchbay/skills/tidy"), "{message}");
+    assert!(!fixture.home.join("patches").exists());
+}
+
+#[test]
+fn qa_library_skill_is_linked_from_the_library() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    let skill = fixture.library_skill("tidy");
+
+    let output = fixture.start(&skill_flow("library:tidy"), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let plugin = or_panic(plugin_arg(&fixture.argv(1)).ok_or("no plugin"), "argv");
+    let linked = or_panic(fs::read_link(plugin.join("skills/tidy")), "skill link");
+    assert_eq!(linked, skill);
+}
+
+#[test]
+fn qa_run_plugin_is_never_written_into_the_workdir() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+
+    let output = fixture.start(&skill_flow("project:review"), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let plugin = or_panic(plugin_arg(&fixture.argv(1)).ok_or("no plugin"), "argv");
+    assert!(plugin.starts_with(&fixture.home), "{plugin:?}");
+    assert!(
+        !plugin.starts_with(fixture.home.join("worktrees")),
+        "{plugin:?}"
+    );
+    assert!(!plugin.starts_with(&fixture.repo), "{plugin:?}");
+}
+
+#[test]
+fn qa_follow_up_takes_a_skill_the_patch_made_in_its_workdir() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    let impl_flow = fixture.root.join("impl.toml");
+    or_panic(
+        fs::write(&impl_flow, skill_flow("project:fix")),
+        "impl.toml",
+    );
+    let flow = "name = \"Make\"\nstart = \"make\"\n\n[[step]]\nid = \"make\"\nkind = \"shell\"\ncommand = \"mkdir -p .claude/skills/fix && echo '# fix' > .claude/skills/fix/SKILL.md\"\n";
+
+    let output = fixture.start(flow, &format!("followup {}\nclose\n", impl_flow.display()));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1, "{}", stdout(&output));
+    let plugin = or_panic(plugin_arg(&fixture.argv(1)).ok_or("no plugin"), "argv");
+    let linked = or_panic(fs::read_link(plugin.join("skills/fix")), "skill link");
+    assert!(
+        linked.starts_with(fixture.home.join("worktrees")),
+        "{linked:?}"
+    );
+}
+
+#[test]
+#[ignore = "qa: start from a repo subfolder looks for project skills in <subfolder>/.claude/skills, not the repo's top"]
+fn qa_start_from_a_repo_subfolder_finds_a_committed_project_skill() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let sub = fixture.repo.join("crates");
+    or_panic(fs::create_dir(&sub), "subfolder");
+    let mut command = fixture.start_command(&skill_flow("project:review"));
+    command.current_dir(&sub);
+
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[test]
+fn qa_start_from_a_repo_subfolder_runs_shell_steps() {
+    let fixture = Fixture::new();
+    let sub = fixture.repo.join("crates");
+    or_panic(fs::create_dir(&sub), "subfolder");
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let mut command = fixture.start_command(flow);
+    command.current_dir(&sub);
+
+    let mut running = Running::spawn(command);
+    running.write("close\n");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
