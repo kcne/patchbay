@@ -24,7 +24,7 @@ One brief becomes one patch: a workdir, one or more **sweeps** (a workflow carri
 
 ## Decisions
 
-D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct; D51 from the skill source change (#205); D49 and the v4 rewrites (D15, D22, D23, D35–D38, D40, D42, D43) from the thin-core review on 10 Oct.
+D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session the same day; D32 from the vocabulary review on 6 Oct; D33–D34 from the re-plan on 7 Oct; D35–D39 from the patch lifecycle review on 7 Oct; D48 from the remote hosts research on 9 Oct; D49 and the v4 rewrites (D15, D22, D23, D35–D38, D40, D42, D43) from the thin-core review on 10 Oct; D51 from the skill source change on 16 Oct (#205).
 
 | # | Decision | Why |
 | --- | --- | --- |
