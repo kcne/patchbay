@@ -98,7 +98,7 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
         claude: &program,
         events: &mut TerminalLines,
         data: &data,
-        home: &home,
+        home: home.as_deref(),
     };
     let mut answers = StdinAnswers;
     carry_answering(&mut carried, &mut log, &mut world, &mut answers)?;
