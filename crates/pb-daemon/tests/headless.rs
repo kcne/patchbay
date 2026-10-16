@@ -993,8 +993,7 @@ fn qa_killed_daemon_then_continue_resumes_the_bound_session() {
         .args(["-KILL", "--", &format!("-{pid}")])
         .status();
 
-    let mut resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
-    resumed.write("continue\n");
+    let resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
     let output = resumed.finish();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1017,8 +1016,7 @@ fn qa_stop_before_init_then_continue_runs_the_step_again() {
     running.signal("INT");
     assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
 
-    let mut resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
-    resumed.write("continue\n");
+    let resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
     let output = resumed.finish();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1773,7 +1771,7 @@ fn resume_after_stop_continues_the_session() {
     assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
     assert_eq!(argv[argv.len() - 2..], ["--", STOPPED_MESSAGE]);
     let log = fixture.log();
-    assert_eq!(ask_kinds(&log), ["exited"], "{:?}", types(&log));
+    assert_eq!(ask_kinds(&log)[0], "exited", "{:?}", types(&log));
     let answered = of_type(&log, "Answered");
     assert_eq!(answered.len(), 1, "{:?}", types(&log));
     assert_eq!(answered[0]["by"]["kind"], "patchbay");

@@ -172,7 +172,7 @@ fn why_text(why: &Why) -> String {
         Why::Ended(outcome) => format!("ended({outcome})"),
         Why::Cap => "cap".to_string(),
         Why::Exited => "exited".to_string(),
-        Why::Limit { .. } => "limit".to_string(),
+        Why::Limit { resets_at } => format!("limit, resets {resets_at}"),
         Why::NoReport => "no report".to_string(),
         Why::Failed(want) => format!("failed({want})"),
         Why::Reopened => "reopened".to_string(),
