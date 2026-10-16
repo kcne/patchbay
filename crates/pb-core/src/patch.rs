@@ -226,6 +226,17 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
+    /// Run `key`'s harness rejected a usage limit in `terminal`: the run
+    /// exits and a `next` ask opens with why `limit` (D37, D38). A stale
+    /// terminal changes nothing.
+    LimitReached {
+        key: RunKey,
+        terminal: TerminalId,
+        resets_at: Timestamp,
+        restore_point: Option<CommitSha>,
+        ask: AskId,
+        now: Timestamp,
+    },
     /// `by` interrupted live run `key`'s turn through the harness; the run
     /// stays live (D37).
     Interrupted { key: RunKey, by: By, now: Timestamp },
@@ -840,6 +851,7 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
+            PatchCommand::LimitReached { .. } => todo!(),
             PatchCommand::SessionStarted {
                 key,
                 session,

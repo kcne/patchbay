@@ -1006,7 +1006,6 @@ fn qa_killed_daemon_then_continue_resumes_the_bound_session() {
 }
 
 #[test]
-#[ignore = "#210: a run stopped or exited before its init line has no session; Continue should start it afresh"]
 fn qa_stop_before_init_then_continue_runs_the_step_again() {
     let fixture = Fixture::new();
     fixture.fake(&format!(
@@ -1698,4 +1697,118 @@ fn qa_follow_up_into_a_library_skill_with_home_unset_is_refused() {
     assert!(out.contains("not an answer"), "{out}");
     assert!(out.contains("HOME isn't set"), "{out}");
     assert_eq!(fixture.calls(), 0);
+}
+
+// #210: Ctrl-C carries on, and a usage limit is its own ask.
+
+const STOPPED_MESSAGE: &str = "Patchbay was stopped during your turn; carry on where you left off.";
+
+/// 1_800_000_000 seconds after the epoch.
+const RESETS_AT: &str = "2027-01-15T08:00:00Z";
+
+/// Shell that prints a `rate_limit_event` the plan refuses, resetting at `RESETS_AT`.
+const REJECTED_LIMIT: &str = "printf '%s\\n' '{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1800000000}}'";
+
+/// The shell of a fake `claude` that works on call 1 until it is stopped
+/// (after `before` has run), and finishes on any later call.
+fn stoppable(before: &str) -> String {
+    format!("{before}\nif [ $n = 1 ]; then echo working; exec sleep 30; fi\n{WRITE_HANDOFF}")
+}
+
+fn stopped_with_ctrl_c(fixture: &Fixture) {
+    let mut running = fixture.spawn_start(AGENT);
+    running.wait_for("working");
+    running.signal("INT");
+    assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
+}
+
+#[test]
+fn rejected_rate_limit_event_becomes_limit_reached() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{REJECTED_LIMIT}\nexit 1", init_line(SESSION)));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunExited").len(), 1, "{:?}", types(&log));
+    let asks = of_type(&log, "AskOpened");
+    assert_eq!(asks.len(), 1, "no second ask: {:?}", types(&log));
+    assert_eq!(asks[0]["why"]["kind"], "limit");
+    assert_eq!(asks[0]["why"]["resets_at"], RESETS_AT);
+    let shown = stdout(&output);
+    assert!(shown.contains("limit"), "{shown}");
+    assert!(shown.contains(RESETS_AT), "{shown}");
+}
+
+#[test]
+fn exit_after_limit_reached_records_nothing() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{REJECTED_LIMIT}\n{WRITE_HANDOFF}\n{}\nexit 0",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "success")
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(ask_kinds(&log), ["limit"], "{:?}", types(&log));
+    assert_eq!(of_type(&log, "RunExited").len(), 1, "{:?}", types(&log));
+    assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
+}
+
+#[test]
+fn resume_after_stop_continues_the_session() {
+    let fixture = Fixture::new();
+    fixture.fake(&stoppable(&init_line(SESSION)));
+    stopped_with_ctrl_c(&fixture);
+
+    let resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    assert_eq!(argv[argv.len() - 2..], ["--", STOPPED_MESSAGE]);
+    let log = fixture.log();
+    assert_eq!(ask_kinds(&log), ["exited"], "{:?}", types(&log));
+    let answered = of_type(&log, "Answered");
+    assert_eq!(answered.len(), 1, "{:?}", types(&log));
+    assert_eq!(answered[0]["by"]["kind"], "patchbay");
+    assert_eq!(answered[0]["action"]["kind"], "continue");
+    assert_eq!(answered[0]["text"], STOPPED_MESSAGE);
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
+}
+
+#[test]
+fn resume_after_stop_without_a_session_starts_afresh() {
+    let fixture = Fixture::new();
+    fixture.fake(&stoppable(""));
+    stopped_with_ctrl_c(&fixture);
+
+    let resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let (first, again) = (fixture.argv(1), fixture.argv(2));
+    assert!(!again.contains(&"--resume".to_string()), "{again:?}");
+    let id = again.iter().position(|arg| arg == "--session-id");
+    let id = id.unwrap_or_else(|| panic!("no --session-id: {again:?}"));
+    assert_ne!(
+        again[id + 1],
+        first[first
+            .iter()
+            .position(|arg| arg == "--session-id")
+            .unwrap_or(0)
+            + 1]
+    );
+    assert_eq!(
+        again.last(),
+        first.last(),
+        "the plain first message, with no note"
+    );
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "Answered")[0]["text"], Value::Null);
 }
