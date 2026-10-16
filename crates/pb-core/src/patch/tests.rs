@@ -5933,3 +5933,253 @@ fn go_to_step_on_failed_run_leaves_the_pending_run_done() {
         ])
         .then_wants([resume_want("impl", 3, None, Some("t"))]);
 }
+
+// qa (#208): attacks on the failed(run) ask.
+
+#[test]
+#[ignore = "qa: a live run is wanted, so EffectFailed{Run} opens a failed(run) ask about it"]
+fn qa_run_effect_failed_on_a_live_run_is_rejected() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(run_failed_command())
+        .then_err(PatchError::NotWanted(WantKind::Run));
+}
+
+#[test]
+#[ignore = "qa: Rerun from start restores to an earlier sweep's start of the same step id"]
+fn qa_rerun_from_start_on_failed_run_ignores_earlier_sweeps() {
+    let mut history = impl_ended();
+    act(&mut history, answer(None, follow_up("ship", AGENT)));
+    act(&mut history, run_failed_command());
+
+    given::<Patch>(history)
+        .when(answer(None, from_start()))
+        .then_err(PatchError::NoRestorePoint(key_in(2, "impl", 1)));
+}
+
+#[test]
+fn qa_continue_with_text_on_a_failed_shell_run_is_rejected() {
+    let mut history = with_workdir(SHELL);
+    history.push(spawned("tc", 1, 1, 1));
+    act(&mut history, run_failed_command());
+
+    given::<Patch>(history.clone())
+        .when(answer(Some("faster"), continue_()))
+        .then_err(PatchError::TextOnShellStep(key("tc", 1)));
+    given::<Patch>(history)
+        .when(answer(None, continue_()))
+        .then([answered(None, continue_())])
+        .then_wants([run_want("tc", 1)]);
+}
+
+#[test]
+fn qa_first_run_that_wont_start_has_no_restore_point() {
+    let mut history = with_workdir(AGENT);
+    history.push(spawned("impl", 1, 1, 1));
+    let events = act(&mut history, run_failed_command());
+    assert_eq!(
+        events[1],
+        PatchEvent::AskOpened {
+            ask: ask_id(),
+            kind: AskKind::Next,
+            run: Some(key("impl", 1)),
+            why: Some(Why::Failed(WantKind::Run)),
+            text: format!("{} didn't start: {RUN_ERROR}", key("impl", 1)),
+            choices: vec![],
+            at: at(2),
+        }
+    );
+
+    given::<Patch>(history)
+        .when(answer(None, from_start()))
+        .then_err(PatchError::NoRestorePoint(key("impl", 1)));
+}
+
+#[test]
+fn qa_close_and_follow_up_on_failed_run_leave_the_pending_run_done() {
+    let close = close(Resolution::Dropped, Cleanup::Keep);
+    given::<Patch>(run_failed(None))
+        .when(answer(None, close.clone()))
+        .then([
+            answered(None, close),
+            left_done("impl", 2),
+            sweep_ended(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ])
+        .then_wants([]);
+
+    let mut history = run_failed(None);
+    let events = act(&mut history, answer(None, follow_up("agent", AGENT)));
+    assert_eq!(events[1..3], [left_done("impl", 2), sweep_ended(1)]);
+}
+
+#[test]
+fn qa_close_on_failed_run_by_patchbay_is_no_retry() {
+    let mut history = run_pending(None);
+    for _ in 0..3 {
+        history.extend(run_failed_events());
+        history.push(answered_by(None, continue_(), By::Patchbay));
+    }
+    history.extend(run_failed_events());
+    let close = close(Resolution::Dropped, Cleanup::Keep);
+
+    act(&mut history, answer_by(None, close, By::Patchbay));
+}
+
+#[test]
+fn qa_continue_on_an_exited_run_that_wont_start_again() {
+    // impl#1 had a terminal, exited, was continued with text; its harness
+    // then won't start.
+    let mut history = impl_exited(Some(session(1)));
+    act(&mut history, answer(Some("first"), continue_()));
+    let events = act(&mut history, run_failed_command());
+    assert_eq!(
+        events[1],
+        PatchEvent::AskOpened {
+            ask: ask_id(),
+            kind: AskKind::Next,
+            run: Some(key("impl", 1)),
+            why: Some(Why::Failed(WantKind::Run)),
+            text: format!("{} didn't start: {RUN_ERROR}", key("impl", 1)),
+            choices: vec![],
+            at: at(2),
+        }
+    );
+    given::<Patch>(history.clone()).then_wants([PatchWant::Ask { ask: ask_id() }]);
+
+    given::<Patch>(history.clone())
+        .when(answer(Some("second"), continue_()))
+        .then([answered(Some("second"), continue_())])
+        .then_wants([resume_want(
+            "impl",
+            1,
+            Some(session(1)),
+            Some("first\n\nsecond"),
+        )]);
+    given::<Patch>(history.clone())
+        .when(answer(None, rerun()))
+        .then([
+            answered(None, rerun()),
+            left_done("impl", 1),
+            answer_spawned("impl", 2, 2, None, None),
+        ]);
+    // impl#1 started at restore_point(): a Rerun from start goes back there.
+    let mut rerun_from_start = history;
+    act(&mut rerun_from_start, answer(None, from_start()));
+    assert!(
+        Patch::wants(&fold(&rerun_from_start)).contains(&PatchWant::Restore {
+            key: key("impl", 2),
+            to: restore_point(),
+        })
+    );
+}
+
+proptest! {
+    /// From a failed run, any sequence of answers, harness failures and
+    /// starts keeps: wants for an open patch, no Restore or Run for a run
+    /// a failed(run) ask holds, at most one `next` ask, an ended sweep with
+    /// only done runs, at most 3 automatic retries, and a log that reads
+    /// back the same.
+    #[test]
+    fn qa_failed_run_sequences_keep_the_patch_whole(picks in prop::collection::vec(any::<u8>(), 1..40)) {
+        let mut history = run_failed(Some("note"));
+        let mut state = history.iter().fold(Patch::initial(), Patch::evolve);
+        let mut terminals = 0u128;
+        for (i, pick) in picks.iter().enumerate() {
+            if state.status() == Some(PatchStatus::Closed) {
+                break;
+            }
+            let wants = Patch::wants(&state);
+            let id = u128::try_from(i).unwrap() + 100;
+            let ask = AskId::from_uuid(Uuid::from_u128(id));
+            let live = state.runs.iter().find_map(|(key, run)| match run.state {
+                RunState::Live { terminal, .. } => Some((key.clone(), terminal)),
+                _ => None,
+            });
+            let restore = wants.iter().any(|w| matches!(w, PatchWant::Restore { .. }));
+            let pending = wants.iter().find_map(|want| match want {
+                PatchWant::Run { key, .. } => Some(key.clone()),
+                _ => None,
+            });
+            let command = if let Some((key, terminal)) = live {
+                PatchCommand::TerminalExited {
+                    outcome: Some(Outcome::Success),
+                    handoff: None,
+                    key,
+                    terminal,
+                    restore_point: Some(restore_point()),
+                    ask,
+                    now: at(3),
+                }
+            } else if let Some(key) = pending {
+                if pick % 2 == 0 {
+                    let want = if restore && pick % 4 == 0 { WantKind::Restore } else { WantKind::Run };
+                    PatchCommand::EffectFailed { want, error: "e".to_string(), ask, now: at(2) }
+                } else {
+                    terminals += 1;
+                    PatchCommand::TerminalStarted {
+                        key,
+                        terminal: TerminalId::from_uuid(Uuid::from_u128(terminals + 10_000)),
+                        restore_point: Some(base()),
+                        now: at(2),
+                    }
+                }
+            } else {
+                let Some(open) = state.asks.first() else { break };
+                let action = match pick % 7 {
+                    0 => Action::Continue,
+                    1 => Action::Rerun { from_start: false },
+                    2 | 3 => Action::Rerun { from_start: true },
+                    4 => Action::GoToStep { step: step("impl") },
+                    5 => Action::FollowUp { workflow: Box::new(workflow(AGENT)) },
+                    _ => Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep },
+                };
+                PatchCommand::Answer {
+                    ask: open.ask,
+                    choice: None,
+                    text: (pick % 3 == 0).then(|| "t".to_string()),
+                    action: Some(action),
+                    review: None,
+                    next: ask,
+                    by: if pick % 5 == 0 { By::Person } else { By::Patchbay },
+                    via: Via::App,
+                    now: at(6),
+                }
+            };
+            let events = match Patch::decide(&state, &command) {
+                Ok(events) => events,
+                Err(error) => {
+                    prop_assert!(matches!(command, PatchCommand::Answer { .. }), "{command:?}: {error:?}");
+                    continue;
+                }
+            };
+            for event in &events {
+                prop_assert_eq!(&PatchEvent::from_json(event.to_json()).unwrap(), event);
+                state = Patch::evolve(state, event);
+                history.push(event.clone());
+                if let PatchEvent::SweepEnded { sweep, .. } = event {
+                    for (key, run) in &state.runs {
+                        if key.sweep == *sweep {
+                            prop_assert!(matches!(run.state, RunState::Done), "{key} not done after {events:?}");
+                        }
+                    }
+                }
+            }
+            prop_assert!(state.automatic_retries <= 3);
+            let wants = Patch::wants(&state);
+            let closed = state.status() == Some(PatchStatus::Closed);
+            prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
+            let nexts = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
+            prop_assert!(nexts <= 1, "{nexts} next asks after {events:?}");
+            for open in state.asks.iter().filter(|open| open.holds_run()) {
+                let held = open.run.clone().unwrap();
+                prop_assert!(
+                    wants.iter().all(|want| !matches!(want,
+                        PatchWant::Restore { key, .. } | PatchWant::Run { key, .. } if *key == held)),
+                    "{held} wanted while held: {wants:?}"
+                );
+            }
+        }
+        let replayed = history.iter().fold(Patch::initial(), Patch::evolve);
+        prop_assert_eq!(replayed, state);
+    }
+}
