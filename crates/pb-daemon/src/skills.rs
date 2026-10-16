@@ -1,9 +1,14 @@
 //! A step's skill (D51): where its folder is, whether it is there, and the
 //! per-run `patchbay` plugin that links it for Claude Code.
 
+use std::env;
+use std::fs;
+use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use pb_core::{RunKey, SkillRef, ValidWorkflow};
+use pb_core::{RunKey, SkillRef, SkillSource, Step, ValidWorkflow, handoff_path};
+use pb_harness::claude_code::{PluginFile, run_plugin};
 use thiserror::Error;
 
 use crate::workflow_file::WorkflowFileError;
@@ -33,8 +38,41 @@ pub(crate) fn skill_folder(
     repo: &Path,
     home: &Path,
 ) -> Result<PathBuf, MissingSkill> {
-    let _ = (skill, workdir, repo, home);
-    todo!()
+    let name = skill.name().as_str();
+    let candidates: Vec<PathBuf> = match skill.source() {
+        SkillSource::Library => vec![home.join(".patchbay").join("skills").join(name)],
+        // The worktree is made from HEAD, so an uncommitted skill is only in the checkout.
+        _ => workdir
+            .into_iter()
+            .chain([repo])
+            .map(|root| root.join(".claude").join("skills").join(name))
+            .collect(),
+    };
+    match candidates
+        .iter()
+        .find(|folder| folder.join("SKILL.md").is_file())
+    {
+        Some(folder) => Ok(folder.clone()),
+        None => Err(MissingSkill {
+            skill: skill.clone(),
+            looked: candidates,
+        }),
+    }
+}
+
+/// The skill an agent or route step names.
+pub(crate) fn skill_of(step: &Step) -> Option<&SkillRef> {
+    match step {
+        Step::Agent(agent) => agent.skill.as_ref(),
+        Step::Route(route) => route.skill.as_ref(),
+        _ => None,
+    }
+}
+
+/// The person's home folder, where the skill library is; read once by the
+/// command that carries a patch.
+pub(crate) fn user_home() -> PathBuf {
+    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
 /// Whether every agent and route step's skill resolves.
@@ -44,25 +82,56 @@ pub(crate) fn skills_present(
     repo: &Path,
     home: &Path,
 ) -> Result<(), WorkflowFileError> {
-    let _ = (workflow, workdir, repo, home);
-    todo!()
+    for step in &workflow.workflow().steps {
+        if let Some(skill) = skill_of(step) {
+            skill_folder(skill, workdir, repo, home).map_err(|missing| {
+                WorkflowFileError::Invalid(format!("step `{}`: {missing}", step.id()))
+            })?;
+        }
+    }
+    Ok(())
 }
 
-/// Writes run `key`'s `patchbay` plugin to `plugin`, linking `skill`'s
-/// `folder`, over whatever an earlier launch of the run left there.
-pub(crate) fn write_run_plugin(
-    plugin: &Path,
-    skill: &SkillRef,
-    folder: &Path,
-) -> std::io::Result<()> {
-    let _ = (plugin, skill, folder);
-    todo!()
+/// Writes the run's `patchbay` plugin to `plugin`, linking `skill`'s `folder`,
+/// over whatever an earlier launch of the run left there.
+pub(crate) fn write_run_plugin(plugin: &Path, skill: &SkillRef, folder: &Path) -> io::Result<()> {
+    // A relative link would resolve from inside the plugin folder.
+    let folder = folder.canonicalize()?;
+    match fs::remove_dir_all(plugin) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    for file in run_plugin(skill, &folder).files {
+        match file {
+            PluginFile::Text { path, text } => {
+                let path = plugin.join(path);
+                make_parent(&path)?;
+                fs::write(path, text)?;
+            }
+            PluginFile::Link { path, target } => {
+                let path = plugin.join(path);
+                make_parent(&path)?;
+                symlink(target, path)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn make_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) => fs::create_dir_all(parent),
+        None => Ok(()),
+    }
 }
 
 /// `<patch dir>/runs/<seq>-<step>-r<n>/plugin`, the run's own plugin folder.
 pub(crate) fn run_plugin_dir(patch_dir: &Path, seq: u32, key: &RunKey) -> PathBuf {
-    let _ = (patch_dir, seq, key);
-    todo!()
+    // The handoff's file name already tells the run apart, lane and all.
+    let handoff = handoff_path(Path::new(""), seq, key);
+    let run = handoff.file_stem().unwrap_or_default();
+    patch_dir.join("runs").join(run).join("plugin")
 }
 
 #[cfg(test)]
@@ -72,6 +141,13 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    /// A temp dir and its canonical path (macOS temp dirs sit behind a symlink).
+    fn temp() -> (TempDir, PathBuf) {
+        let tmp = TempDir::new().expect("temp dir");
+        let root = tmp.path().canonicalize().expect("canonical temp dir");
+        (tmp, root)
+    }
 
     fn skill(text: &str) -> SkillRef {
         SkillRef::new(text).expect("a skill ref")
@@ -86,8 +162,8 @@ mod tests {
 
     #[test]
     fn skill_ref_resolves_to_project_or_library_folder() {
-        let tmp = TempDir::new().expect("temp dir");
-        let (repo, home) = (tmp.path().join("repo"), tmp.path().join("home"));
+        let (_tmp, root) = temp();
+        let (repo, home) = (root.join("repo"), root.join("home"));
         let review = skill_in(&repo, ".claude/skills", "review");
         let tidy = skill_in(&home, ".patchbay/skills", "tidy");
 
@@ -100,12 +176,8 @@ mod tests {
 
     #[test]
     fn workdir_copy_of_a_skill_wins() {
-        let tmp = TempDir::new().expect("temp dir");
-        let (repo, workdir, home) = (
-            tmp.path().join("repo"),
-            tmp.path().join("work"),
-            tmp.path().join("home"),
-        );
+        let (_tmp, root) = temp();
+        let (repo, workdir, home) = (root.join("repo"), root.join("work"), root.join("home"));
         skill_in(&repo, ".claude/skills", "review");
         let edited = skill_in(&workdir, ".claude/skills", "review");
 
@@ -116,12 +188,8 @@ mod tests {
 
     #[test]
     fn uncommitted_project_skill_falls_back_to_the_checkout() {
-        let tmp = TempDir::new().expect("temp dir");
-        let (repo, workdir, home) = (
-            tmp.path().join("repo"),
-            tmp.path().join("work"),
-            tmp.path().join("home"),
-        );
+        let (_tmp, root) = temp();
+        let (repo, workdir, home) = (root.join("repo"), root.join("work"), root.join("home"));
         let only_here = skill_in(&repo, ".claude/skills", "review");
         fs::create_dir_all(&workdir).expect("workdir");
 
@@ -132,8 +200,8 @@ mod tests {
 
     #[test]
     fn folder_without_skill_md_is_missing() {
-        let tmp = TempDir::new().expect("temp dir");
-        let (repo, home) = (tmp.path().join("repo"), tmp.path().join("home"));
+        let (_tmp, root) = temp();
+        let (repo, home) = (root.join("repo"), root.join("home"));
         fs::create_dir_all(repo.join(".claude/skills/review")).expect("empty folder");
 
         let found = skill_folder(&skill("project:review"), None, &repo, &home);
@@ -147,10 +215,10 @@ mod tests {
 
     #[test]
     fn plugin_links_the_skill_and_is_rewritten_for_a_new_launch() {
-        let tmp = TempDir::new().expect("temp dir");
-        let first = skill_in(tmp.path(), "a", "review");
-        let second = skill_in(tmp.path(), "b", "review");
-        let plugin = tmp.path().join("run").join("plugin");
+        let (_tmp, root) = temp();
+        let first = skill_in(&root, "a", "review");
+        let second = skill_in(&root, "b", "review");
+        let plugin = root.join("run").join("plugin");
         let review = skill("project:review");
 
         write_run_plugin(&plugin, &review, &first).expect("first write");

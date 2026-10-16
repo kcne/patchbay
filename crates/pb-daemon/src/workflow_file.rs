@@ -1,11 +1,11 @@
 //! Workflow files as `start` and a `go to workflow` answer read them:
-//! parsed, validated, and limited to the steps that can run yet.
+//! parsed and validated.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pb_core::{Diagnostic, Severity, Step, StepKind, ValidWorkflow, Workflow, WorkflowId};
+use pb_core::{Diagnostic, Severity, StepKind, ValidWorkflow, Workflow, WorkflowId};
 use thiserror::Error;
 
 /// Why a workflow file can't be used.
@@ -40,29 +40,6 @@ pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, WorkflowFileError> {
             lines.join("\n")
         ))
     })
-}
-
-/// Steps with a skill don't run yet (#209): a patch that would reach one is
-/// refused before it opens, not stranded at that step (#128).
-pub(crate) fn no_skill_steps(workflow: &ValidWorkflow) -> Result<(), WorkflowFileError> {
-    let skilled: Vec<String> = workflow
-        .workflow()
-        .steps
-        .iter()
-        .filter(|step| match step {
-            Step::Agent(agent) => agent.skill.is_some(),
-            Step::Route(route) => route.skill.is_some(),
-            _ => false,
-        })
-        .map(|step| format!("`{}`", step.id()))
-        .collect();
-    if skilled.is_empty() {
-        return Ok(());
-    }
-    Err(WorkflowFileError::Invalid(format!(
-        "patchbayd start doesn't run skills yet; step {} has one",
-        skilled.join(", ")
-    )))
 }
 
 /// Whether the workflow has a step that runs `claude`.

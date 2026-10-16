@@ -12,8 +12,9 @@ use crate::answer::{Answers, LineAction, read_answer};
 use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
+use crate::skills::skills_present;
 use crate::stop;
-use crate::workflow_file::{load, no_skill_steps, warn};
+use crate::workflow_file::{load, warn};
 
 /// Carries the patch, printing each ask it waits on and answering it with a
 /// line from `answers`, until it closes or the answers end.
@@ -60,11 +61,12 @@ fn answer(
     ask: &AskView,
 ) -> anyhow::Result<bool> {
     let repo = carried.repo()?;
+    let workdir = carried.workdir();
     while let Some(line) = answers
         .line()
         .context("couldn't read an answer from stdin")?
     {
-        let cmd = match answer_command(world, ask, &line, &repo) {
+        let cmd = match answer_command(world, ask, &line, (&repo, workdir.as_deref(), world.home)) {
             Ok(cmd) => cmd,
             Err(reason) => {
                 say(&format!("not an answer: {reason}"));
@@ -191,13 +193,13 @@ fn answer_command(
     world: &mut World<'_>,
     ask: &AskView,
     line: &str,
-    repo: &Path,
+    places: (&Path, Option<&Path>, &Path),
 ) -> Result<PatchCommand, String> {
     let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
-            workflow: Box::new(follow_up_workflow(repo, &workflow)?),
+            workflow: Box::new(follow_up_workflow(places, &workflow)?),
         }),
         None => None,
     };
@@ -217,7 +219,10 @@ fn answer_command(
 /// The workflow a Follow up names: a path when it has a `/` or ends in
 /// `.toml`, else `<repo>/.patchbay/workflows/<name>.toml`. Checked as
 /// `start` checks its own; its warnings wait until the answer is taken.
-fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String> {
+fn follow_up_workflow(
+    (repo, workdir, home): (&Path, Option<&Path>, &Path),
+    named: &str,
+) -> Result<ValidWorkflow, String> {
     let path = if named.contains('/') || named.ends_with(".toml") {
         PathBuf::from(named)
     } else {
@@ -233,7 +238,7 @@ fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String>
         path
     };
     let workflow = load(&path).map_err(|error| error.to_string())?;
-    no_skill_steps(&workflow).map_err(|error| error.to_string())?;
+    skills_present(&workflow, workdir, repo, home).map_err(|error| error.to_string())?;
     Ok(workflow)
 }
 

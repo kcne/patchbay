@@ -20,7 +20,8 @@ use crate::log::{PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
 use crate::name;
 use crate::shell::ForegroundShell;
-use crate::workflow_file::{WorkflowFileError, load, no_skill_steps, runs_claude, warn};
+use crate::skills::{skills_present, user_home};
+use crate::workflow_file::{WorkflowFileError, load, runs_claude, warn};
 
 /// What `patchbayd start` takes.
 #[derive(Args)]
@@ -78,7 +79,6 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
-    no_skill_steps(&workflow)?;
     let environment = StepEnvironment::default();
     // Found now, so a workflow that can't run is refused before it opens.
     let program = if runs_claude(&workflow) {
@@ -101,6 +101,8 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
+    let home = user_home();
+    skills_present(&workflow, None, &repo, &home)?;
     let data = data_dir()?;
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(
@@ -110,6 +112,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         &repo,
         &name,
         (&environment, &program),
+        &home,
     )?;
     Ok(())
 }
@@ -140,6 +143,7 @@ fn open_and_carry(
     repo: &Path,
     name: &PatchName,
     (environment, program): (&StepEnvironment, &Path),
+    home: &Path,
 ) -> anyhow::Result<()> {
     let git = GitCli;
     let clock = SystemClock;
@@ -169,6 +173,7 @@ fn open_and_carry(
         claude: program,
         events: &mut TerminalLines,
         data,
+        home,
     };
     let mut carried = CarriedPatch::fold(&log)?;
     carried.record(&mut log, &mut world, open)?;

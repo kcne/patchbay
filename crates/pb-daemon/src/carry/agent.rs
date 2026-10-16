@@ -3,12 +3,12 @@
 //! handoff gate decide, any other exit makes the run exited (D36, D37).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use pb_core::{
-    CommitSha, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, Resume, RunKey, Step,
-    TerminalId, WantKind, Workflow, handoff_path,
+    CommitSha, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, Resume, RunKey,
+    SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
 };
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::{AgentRun, AgentSignal, CarriedPatch, RunEnd, ShellEnd, World, take_restore_point};
 use crate::log::PatchLog;
+use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
 
 impl CarriedPatch {
     /// Runs agent or route step `step` as run `key`: starts `claude`, records
@@ -39,7 +40,19 @@ impl CarriedPatch {
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let seq = *self.seqs.get(key).context("the run was never spawned")?;
         let handoff = handoff_path(&workdir, seq, key);
-        let spec = self.launch_spec(world, key, step, &resume, message, &handoff)?;
+        let plugin = match self.write_plugin(world, key, step) {
+            Ok(plugin) => plugin,
+            Err(error) => {
+                self.fail_run(log, world, format!("{error:#}"))?;
+                return Ok(RunEnd::Ended);
+            }
+        };
+        let spec = self.launch_spec(
+            world,
+            (key, step),
+            (&resume, message),
+            (&handoff, plugin.as_deref()),
+        )?;
         let points = world.restore_points.open(&workdir);
         let point = |at| RestorePointName {
             patch,
@@ -95,13 +108,7 @@ impl CarriedPatch {
                 ShellEnd::NotStarted(reason) => reason,
                 other => format!("{other:?}"),
             };
-            let cmd = PatchCommand::EffectFailed {
-                want: WantKind::Run,
-                error,
-                ask: world.ids.ask(),
-                now: world.clock.now(),
-            };
-            self.record(log, world, cmd)?;
+            self.fail_run(log, world, error)?;
             return Ok(RunEnd::Ended);
         }
         if let ShellEnd::NotStarted(reason) = &done.end {
@@ -125,15 +132,52 @@ impl CarriedPatch {
         Ok(RunEnd::Ended)
     }
 
+    /// Records that run `key`'s `run` want failed: a failed(run) ask follows.
+    fn fail_run(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        error: String,
+    ) -> anyhow::Result<()> {
+        let cmd = PatchCommand::EffectFailed {
+            want: WantKind::Run,
+            error,
+            ask: world.ids.ask(),
+            now: world.clock.now(),
+        };
+        self.record(log, world, cmd)
+    }
+
+    /// The run's own `patchbay` plugin, written fresh for this launch so a
+    /// Continue sees where the skill is now; none for a step with no skill.
+    /// The skill missing now is an error, as it is a failed `run` want.
+    fn write_plugin(
+        &self,
+        world: &World<'_>,
+        key: &RunKey,
+        step: &Step,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(skill) = skill_of(step) else {
+            return Ok(None);
+        };
+        let patch = self.patch.context("the patch has no id")?;
+        let seq = *self.seqs.get(key).context("the run was never spawned")?;
+        let repo = self.repo()?;
+        let folder = skill_folder(skill, self.workdir.as_deref(), &repo, world.home)?;
+        let patch_dir = world.data.join("patches").join(patch.to_string());
+        let plugin = run_plugin_dir(&patch_dir, seq, key);
+        write_run_plugin(&plugin, skill, &folder)
+            .with_context(|| format!("couldn't write the plugin at {}", plugin.display()))?;
+        Ok(Some(plugin))
+    }
+
     /// What starts `claude` for run `key`: a fresh session, or `resume`.
     fn launch_spec(
         &self,
         world: &mut World<'_>,
-        key: &RunKey,
-        step: &Step,
-        resume: &Option<Resume>,
-        message: Option<String>,
-        handoff: &Path,
+        (key, step): (&RunKey, &Step),
+        (resume, message): (&Option<Resume>, Option<String>),
+        (handoff, plugin_dir): (&Path, Option<&Path>),
     ) -> anyhow::Result<LaunchSpec> {
         let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
@@ -151,7 +195,7 @@ impl CarriedPatch {
         };
         let first = match resume {
             Some(_) => String::new(),
-            None => self.first_message(step_ref, message.as_deref(), &outcomes),
+            None => self.first_message(step_ref, skill_of(step), message.as_deref(), &outcomes),
         };
         let run = HeadlessRun {
             step: step_ref,
@@ -165,7 +209,7 @@ impl CarriedPatch {
             run: key,
             handoff,
             outcomes: &outcomes,
-            plugin_dir: None,
+            plugin_dir,
             claude: world.claude,
         };
         Ok(match resume {
@@ -177,7 +221,13 @@ impl CarriedPatch {
     }
 
     /// The first message of a fresh session.
-    fn first_message(&self, step: StepRef<'_>, note: Option<&str>, outcomes: &[Outcome]) -> String {
+    fn first_message(
+        &self,
+        step: StepRef<'_>,
+        skill: Option<&SkillRef>,
+        note: Option<&str>,
+        outcomes: &[Outcome],
+    ) -> String {
         let brief = self.brief.as_ref().map(|brief| brief.as_str());
         let previous = self
             .last_handoff
@@ -189,7 +239,7 @@ impl CarriedPatch {
             _ => (None, ReportRule::Agent),
         };
         first_message(&FirstMessage {
-            skill: None,
+            skill,
             prompt,
             brief: brief.unwrap_or_default(),
             previous_handoff: previous.as_deref(),

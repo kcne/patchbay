@@ -20,6 +20,7 @@ use crate::headless::ForegroundClaude;
 use crate::log::{LogError, PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
 use crate::shell::ForegroundShell;
+use crate::skills::user_home;
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 
@@ -86,6 +87,7 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
     } else {
         named()
     };
+    let home = user_home();
     let mut world = World {
         clock: &clock,
         ids: &mut ids,
@@ -96,6 +98,7 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
         claude: &program,
         events: &mut TerminalLines,
         data: &data,
+        home: &home,
     };
     let mut answers = StdinAnswers;
     carry_answering(&mut carried, &mut log, &mut world, &mut answers)?;
