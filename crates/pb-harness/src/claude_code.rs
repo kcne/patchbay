@@ -40,7 +40,7 @@ pub struct HeadlessRun<'a> {
     /// The step being run.
     pub step: StepRef<'a>,
     /// The first message, see [`first_message`]; on [`continue_session`], the
-    /// message sent on, empty for none.
+    /// message sent on, empty for [`CARRY_ON`].
     pub message: &'a str,
     /// The run's workdir.
     pub workdir: &'a Path,
@@ -93,10 +93,23 @@ pub enum Resume<'a> {
     },
 }
 
+/// The message a continued run is sent when the person types none:
+/// `claude -p --resume` without a prompt exits at once.
+pub const CARRY_ON: &str = "Carry on where you left off.";
+
 /// Continues a session from the run's own workdir, with the run's flags and
 /// env, so the run stays under its step's autonomy and rules and can still hand
-/// off and report.
+/// off and report. An empty message sends [`CARRY_ON`].
 pub fn continue_session(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec {
+    let message = if run.message.trim().is_empty() {
+        CARRY_ON
+    } else {
+        run.message
+    };
+    let run = &HeadlessRun {
+        message,
+        ..run.clone()
+    };
     let mut args = vec!["-p".to_string()];
     match resume {
         Resume::Same => args.extend(strings(&["--resume", run.session.as_str()])),
@@ -138,9 +151,7 @@ fn run_flags(run: &HeadlessRun<'_>) -> Vec<String> {
     // Last, after `--`: a message starting with `-` (a markdown list) would
     // otherwise be read as an option, and a list flag like `--allowedTools`
     // would take it as one of its own.
-    if !run.message.is_empty() {
-        args.extend(strings(&["--", run.message]));
-    }
+    args.extend(strings(&["--", run.message]));
     args
 }
 

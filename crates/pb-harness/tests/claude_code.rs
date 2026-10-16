@@ -761,7 +761,6 @@ fn continue_spec_keeps_the_steps_rules_model_and_plugin() {
 }
 
 #[test]
-#[ignore = "qa: continue without a message passes `-p` and no prompt; claude 2.1.301 exits with \"Provide a prompt to continue\""]
 fn continue_without_a_message_still_gives_claude_a_prompt() {
     let fx = Fixture::new();
 
