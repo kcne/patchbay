@@ -12,7 +12,7 @@ label = "Plan"
 harness = "claude-code"
 model = "opus"
 effort = "medium"
-skill = "plan"
+skill = "project:plan"
 prompt = "Write the plan"
 handoff.required = ["Decisions"]
 permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["Bash(git push *)"] }
@@ -34,7 +34,7 @@ label = "Route"
 harness = "codex"
 model = "gpt-5.3"
 effort = "low"
-skill = "triage"
+skill = "library:triage"
 prompt = "Pick a size"
 permissions = { deny = ["Write"] }
 max_runs = 7

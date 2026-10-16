@@ -7,7 +7,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use super::file::table;
-use crate::{HarnessId, Outcome, ParseError, SkillName, StepId, StepKind};
+use crate::{HarnessId, Outcome, ParseError, SkillRef, StepId, StepKind};
 
 /// One step, per kind (`kind = "agent"` …), with that kind's settings.
 // Written with its `kind` tag, but read by `Workflow::from_toml`, which picks
@@ -138,8 +138,8 @@ pub struct AgentStep {
     pub effort: Option<Effort>,
     /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skill: Option<SkillName>,
-    /// The prompt, or a path to a prompt file.
+    pub skill: Option<SkillRef>,
+    /// The prompt text. Long or reusable prompts are skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// The handoff sections the run must write.
@@ -203,8 +203,8 @@ pub struct RouteStep {
     pub effort: Option<Effort>,
     /// The skill the run starts with; a `prompt` alongside it is the skill's arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skill: Option<SkillName>,
-    /// The prompt, or a path to a prompt file.
+    pub skill: Option<SkillRef>,
+    /// The prompt text. Long or reusable prompts are skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// What the agent may do, must ask about and may never do, in the

@@ -332,9 +332,9 @@ expression: schema
         }
       ]
     },
-    "SkillName": {
-      "maxLength": 64,
-      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+    "SkillRef": {
+      "maxLength": 72,
+      "pattern": "^(project|library):[a-z0-9]+(-[a-z0-9]+)*$",
       "type": "string"
     },
     "Step": {
@@ -387,7 +387,7 @@ expression: schema
               "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
             },
             "prompt": {
-              "description": "The prompt, or a path to a prompt file.",
+              "description": "The prompt text. Long or reusable prompts are skills.",
               "type": "string"
             },
             "review": {
@@ -395,7 +395,7 @@ expression: schema
               "description": "Who approves a run before it is done."
             },
             "skill": {
-              "$ref": "#/$defs/SkillName",
+              "$ref": "#/$defs/SkillRef",
               "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
             }
           },
@@ -483,7 +483,7 @@ expression: schema
               "description": "What the agent may do, must ask about and may never do, in the\nharness's rule syntax (D15)."
             },
             "prompt": {
-              "description": "The prompt, or a path to a prompt file.",
+              "description": "The prompt text. Long or reusable prompts are skills.",
               "type": "string"
             },
             "review": {
@@ -491,7 +491,7 @@ expression: schema
               "description": "Who approves a run before it is done."
             },
             "skill": {
-              "$ref": "#/$defs/SkillName",
+              "$ref": "#/$defs/SkillRef",
               "description": "The skill the run starts with; a `prompt` alongside it is the skill's arguments."
             }
           },
