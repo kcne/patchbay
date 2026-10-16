@@ -80,14 +80,6 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
 fn start(args: StartArgs) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
     let environment = StepEnvironment::default();
-    // Found now, so a workflow that can't run is refused before it opens.
-    let program = if runs_claude(&workflow) {
-        ForegroundClaude::new(&environment)
-            .find()
-            .map_err(StartError::Invalid)?
-    } else {
-        claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
-    };
     warn(&workflow);
     let wanted = match &args.name {
         Some(name) => PatchName::new(name.as_str())
@@ -110,6 +102,15 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     })?;
     let home = user_home();
     skills_present(&workflow, None, &repo, home.as_deref())?;
+    // Found now, so a workflow that can't run is refused before it opens; after
+    // the skills, so a missing skill is named even where `claude` isn't there.
+    let program = if runs_claude(&workflow) {
+        ForegroundClaude::new(&environment)
+            .find()
+            .map_err(StartError::Invalid)?
+    } else {
+        claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
+    };
     let data = data_dir()?;
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(
