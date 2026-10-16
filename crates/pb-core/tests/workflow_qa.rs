@@ -1261,7 +1261,6 @@ proptest::proptest! {
 }
 
 #[test]
-#[ignore = "qa: `project:` reports `skill id must not be empty`, not InvalidSkillName"]
 fn known_source_without_a_name_is_an_invalid_skill_name() {
     let error = parse_error(&one_step(
         "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = \"project:\"",
