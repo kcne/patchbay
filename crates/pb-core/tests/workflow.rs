@@ -393,7 +393,7 @@ fn every_field_changes_fingerprint() {
             r#"["Decisions"]"#,
             r#"["Decisions", "Risks"]"#,
         ),
-        ("agent skill", r#"skill = "plan""#, r#"skill = "draft""#),
+        ("agent skill", r#"skill = "project:plan""#, r#"skill = "project:draft""#),
         (
             "agent permissions allow",
             r#"allow = ["Edit"]"#,
@@ -449,7 +449,7 @@ fn every_field_changes_fingerprint() {
             r#"prompt = "Pick a size""#,
             r#"prompt = "Size it""#,
         ),
-        ("route skill", r#"skill = "triage""#, r#"skill = "size""#),
+        ("route skill", r#"skill = "library:triage""#, r#"skill = "library:size""#),
         (
             "route permissions",
             r#"deny = ["Write"]"#,
@@ -601,12 +601,13 @@ fn edge_shape_fingerprints_match_main() {
 }
 
 // Re-pinned by #168: the fixture swapped `devices.permissions` for the new
-// fields. Re-pinned by #163: the fixture sets `max_sweeps`.
+// fields. Re-pinned by #163: the fixture sets `max_sweeps`. Re-pinned by
+// #205: the fixture's skills name their source.
 #[test]
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "171a5631a42077813638a8d70d3feea7f9dd4189a77ece539a4609418fa8bf02"
+        "59a3467a0ee2ef31d658dbde0f85e19956f694cef12fb199800b1ccd03becd85"
     );
 }
 
@@ -967,17 +968,14 @@ fn two_agents(edge: &str) -> String {
 
 #[test]
 fn agent_step_with_a_skill_round_trips() {
-    let workflow = parse(&agent_with("", "skill = \"plan\""));
+    let workflow = parse(&agent_with("", "skill = \"project:plan\""));
 
     let text = to_toml(&workflow);
 
-    assert!(text.contains("skill = \"plan\""), "{text}");
+    assert!(text.contains("skill = \"project:plan\""), "{text}");
     assert_eq!(
-        agent_step(&workflow, "a")
-            .skill
-            .as_ref()
-            .map(SkillName::as_str),
-        Some("plan")
+        agent_step(&workflow, "a").skill.as_ref().map(SkillRef::to_string),
+        Some("project:plan".to_string())
     );
     assert_eq!(roundtrip(&workflow), workflow);
     assert_eq!(json_roundtrip(&workflow), workflow);
@@ -987,7 +985,7 @@ fn agent_step_with_a_skill_round_trips() {
 fn skill_with_a_prompt_round_trips() {
     let workflow = parse(&agent_with(
         "",
-        "skill = \"review\"\nprompt = \"focus on the migration\"",
+        "skill = \"project:review\"\nprompt = \"focus on the migration\"",
     ));
 
     let back = roundtrip(&workflow);
@@ -995,7 +993,10 @@ fn skill_with_a_prompt_round_trips() {
     assert_eq!(back, workflow);
     assert_eq!(json_roundtrip(&workflow), workflow);
     let step = agent_step(&back, "a");
-    assert_eq!(step.skill.as_ref().map(SkillName::as_str), Some("review"));
+    assert_eq!(
+        step.skill.as_ref().map(SkillRef::to_string),
+        Some("project:review".to_string())
+    );
     assert_eq!(step.prompt.as_deref(), Some("focus on the migration"));
     assert!(workflow.validate().is_ok());
 }
@@ -1030,15 +1031,21 @@ fn skill_name_must_be_an_agent_skills_slug() {
     let good = ["code-review", "plan", "a1-b2", longest.as_str()];
 
     for name in bad {
-        let error = parse_error(&agent_with("", &format!("skill = \"{name}\"")));
+        let error = parse_error(&agent_with("", &format!("skill = \"project:{name}\"")));
 
         assert_eq!(shape_path(&error), "step[0].skill", "{name}");
         assert!(SkillName::new(name).is_err(), "{name}");
     }
     for name in good {
-        let step = agent_step(&parse(&agent_with("", &format!("skill = \"{name}\""))), "a");
+        let step = agent_step(
+            &parse(&agent_with("", &format!("skill = \"project:{name}\""))),
+            "a",
+        );
 
-        assert_eq!(step.skill.as_ref().map(SkillName::as_str), Some(name));
+        assert_eq!(
+            step.skill.as_ref().map(|skill| skill.name().as_str()),
+            Some(name)
+        );
     }
 }
 
@@ -1081,7 +1088,7 @@ start = "size"
 id = "size"
 kind = "route"
 harness = "claude-code"
-skill = "triage"
+skill = "library:triage"
 prompt = "size the change"
 permissions = { allow = ["Read"], deny = ["Edit", "Write"] }
 
@@ -1111,7 +1118,10 @@ on = "big"
     let Some(Step::Route(route)) = workflow.step(&step_id("size")) else {
         panic!("size is not a route step");
     };
-    assert_eq!(route.skill.as_ref().map(SkillName::as_str), Some("triage"));
+    assert_eq!(
+        route.skill.as_ref().map(SkillRef::to_string),
+        Some("library:triage".to_string())
+    );
     assert_eq!(route.prompt.as_deref(), Some("size the change"));
     let Some(permissions) = &route.permissions else {
         panic!("permissions went missing");
@@ -1166,7 +1176,7 @@ start = "a"
 id = "a"
 kind = "agent"
 harness = "codex"
-skill = "plan"
+skill = "project:plan"
 permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["WebFetch"] }
 
 [[step]]
@@ -1183,8 +1193,8 @@ session = "continue"
 #[test]
 fn fingerprint_changes_with_skill_session_and_permissions() {
     let edits = [
-        ("skill", r#"skill = "plan""#, r#"skill = "draft""#),
-        ("no skill", "skill = \"plan\"\n", ""),
+        ("skill", r#"skill = "project:plan""#, r#"skill = "project:draft""#),
+        ("no skill", "skill = \"project:plan\"\n", ""),
         ("session", r#"session = "continue""#, r#"session = "fresh""#),
         ("allow", r#"allow = ["Edit"]"#, r#"allow = ["Write"]"#),
         ("ask", r#"ask = ["Bash(rm *)"]"#, r#"ask = ["Bash"]"#),

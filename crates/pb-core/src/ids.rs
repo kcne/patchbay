@@ -171,8 +171,17 @@ pub struct SkillRef {
 impl SkillRef {
     /// Parses `<source>:<name>`; splits at the first `:`, the source reads the rest.
     pub fn new(text: impl Into<String>) -> Result<Self, ParseError> {
-        let _ = text.into();
-        todo!()
+        let text = text.into();
+        let Some((source, name)) = text.split_once(':') else {
+            return Err(ParseError::UnknownSkillSource { reference: text });
+        };
+        let source = match source {
+            "project" => SkillSource::Project,
+            "library" => SkillSource::Library,
+            _ => return Err(ParseError::UnknownSkillSource { reference: text }),
+        };
+        let name = SkillName::new(name)?;
+        Ok(Self { source, name })
     }
 
     /// Where the skill comes from.
@@ -201,8 +210,12 @@ impl From<SkillRef> for String {
 }
 
 impl fmt::Display for SkillRef {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source = match self.source {
+            SkillSource::Project => "project",
+            SkillSource::Library => "library",
+        };
+        write!(f, "{source}:{}", self.name.as_str())
     }
 }
 

@@ -712,7 +712,7 @@ start = "a"
 id = "a"
 kind = "agent"
 harness = "codex"
-skill = "plan"
+skill = "project:plan"
 prompt = "the auth module"
 permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["Bash(git push *)"] }
 
@@ -768,7 +768,7 @@ fn bad_stored_skill_names_its_path_under_workflow() {
     let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
         panic!("no steps");
     };
-    object(&mut steps[0]).insert("skill".to_string(), json!("Plan"));
+    object(&mut steps[0]).insert("skill".to_string(), json!("project:Plan"));
 
     let message = malformed_message(read_error(json));
 

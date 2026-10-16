@@ -788,7 +788,7 @@ fn rule_strings(rules: &[PermissionRule]) -> Vec<String> {
 
 #[test]
 fn bad_skill_on_a_route_step_reports_its_path() {
-    let text = one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"Triage\"");
+    let text = one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"project:Triage\"");
 
     assert_eq!(shape_path(&parse_error(&text)), "step[0].skill");
 }
@@ -805,9 +805,9 @@ fn skill_and_permissions_on_shell_and_fanout_steps_are_unknown() {
     let shell = "id = \"a\"\nkind = \"shell\"\ncommand = \"true\"";
     let fanout = "id = \"a\"\nkind = \"fanout\"\nmode = \"takes\"\nlanes = [{ harness = \"codex\" }]\njoin = { pick = \"human\" }";
     for (base, key, line) in [
-        (shell, "skill", "skill = \"plan\""),
+        (shell, "skill", "skill = \"project:plan\""),
         (shell, "permissions", "permissions = { deny = [\"Edit\"] }"),
-        (fanout, "skill", "skill = \"plan\""),
+        (fanout, "skill", "skill = \"project:plan\""),
         (fanout, "permissions", "permissions = { deny = [\"Edit\"] }"),
     ] {
         let text = one_step(&format!("{base}\n{line}"));
