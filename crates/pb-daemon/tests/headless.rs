@@ -1015,3 +1015,65 @@ fn qa_stop_before_init_then_continue_runs_the_step_again() {
     assert_eq!(started[0]["key"], started[1]["key"]);
     assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
 }
+
+/// A login shell that counts its runs in `logins` before it reads the
+/// environment as `/bin/sh` would.
+fn counting_shell(fixture: &Fixture) -> (PathBuf, PathBuf) {
+    let shell = fixture.root.join("login-sh");
+    let logins = fixture.root.join("logins");
+    script(
+        &shell,
+        &format!(
+            "#!/bin/sh\necho x >> {}\nexec /bin/sh \"$@\"\n",
+            logins.display()
+        ),
+    );
+    (shell, logins)
+}
+
+fn logins(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn shell_and_agent_steps_read_the_login_shell_once() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    let (shell, counted) = counting_shell(&fixture);
+    let mut command = fixture.start_command(
+        "name = \"Both\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+    );
+    command.env("SHELL", &shell);
+
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(of_type(&fixture.log(), "RunDone").len(), 2);
+    assert_eq!(logins(&counted), 1);
+}
+
+#[test]
+fn resume_of_a_shell_only_patch_looks_for_no_claude() {
+    let fixture = Fixture::new();
+    let (shell, counted) = counting_shell(&fixture);
+    let mut command = fixture.start_command(
+        "name = \"Sh\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"exit 1\"\n",
+    );
+    command.env_remove("PATCHBAY_CLAUDE");
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+    assert_eq!(ask_kinds(&fixture.log()).len(), 1, "{}", stderr(&output));
+    let _ = fs::remove_file(&counted);
+
+    let mut command = fixture.command(&["resume", &fixture.patch_id()]);
+    command.env_remove("PATCHBAY_CLAUDE").env("SHELL", &shell);
+    let mut resumed = Running::spawn(command);
+    resumed.write("");
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(logins(&counted), 0, "nothing ran, so no login shell");
+}
