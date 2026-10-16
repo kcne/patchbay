@@ -6188,3 +6188,69 @@ proptest! {
         prop_assert_eq!(replayed, state);
     }
 }
+
+#[test]
+fn qa_terminal_started_for_a_run_held_by_a_failed_restore_ask_is_rejected() {
+    given::<Patch>(restore_failed(None))
+        .when(terminal_started("impl", 2, terminal_id()))
+        .then_err(PatchError::NotWanted(WantKind::Run));
+}
+
+#[test]
+fn qa_a_retried_failed_run_starts_its_terminal() {
+    let mut history = run_failed(None);
+    act(&mut history, answer(None, continue_()));
+
+    given::<Patch>(history)
+        .when(terminal_started("impl", 2, terminal_id()))
+        .then([PatchEvent::TerminalStarted {
+            key: key("impl", 2),
+            terminal: terminal_id(),
+            restore_point: Some(restore_point()),
+            at: at(2),
+        }]);
+}
+
+#[test]
+fn qa_rerun_from_start_on_failed_run_restores_to_this_sweeps_start() {
+    // s1/impl#1 started at base(); in s2, impl#1 started at restore_point().
+    let mut history = impl_ended();
+    act(&mut history, answer(None, follow_up("ship", AGENT)));
+    act(
+        &mut history,
+        PatchCommand::TerminalStarted {
+            key: key_in(2, "impl", 1),
+            terminal: other_terminal_id(),
+            restore_point: Some(restore_point()),
+            now: at(3),
+        },
+    );
+    act(
+        &mut history,
+        PatchCommand::TerminalExited {
+            key: key_in(2, "impl", 1),
+            terminal: other_terminal_id(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: Some(restore_point()),
+            ask: ask_id(),
+            now: at(4),
+        },
+    );
+    act(&mut history, answer(None, rerun()));
+    act(&mut history, run_failed_command());
+    act(&mut history, answer(None, from_start()));
+
+    // The stuck impl#2 is left done; impl#3 restores to s2's start.
+    given::<Patch>(history).then_wants([
+        PatchWant::Restore {
+            key: key_in(2, "impl", 3),
+            to: restore_point(),
+        },
+        PatchWant::Run {
+            key: key_in(2, "impl", 3),
+            resume: None,
+            message: None,
+        },
+    ]);
+}
