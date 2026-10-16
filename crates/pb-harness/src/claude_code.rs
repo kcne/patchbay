@@ -6,7 +6,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use pb_core::{AgentStep, Autonomy, Outcome, RouteStep, RunKey, SessionId, SkillRef};
+use pb_core::{
+    AgentStep, Autonomy, Effort, Outcome, Permissions, RouteStep, RunKey, SessionId, SkillRef,
+};
+use serde_json::Value;
 
 /// What to start: program, arguments, environment and working directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,14 +60,121 @@ pub struct HeadlessRun<'a> {
 
 /// The `claude` program: `PATCHBAY_CLAUDE` when set, else `claude` on the PATH.
 pub fn claude_program(patchbay_claude: Option<&OsStr>) -> PathBuf {
-    let _ = patchbay_claude;
-    todo!()
+    match patchbay_claude {
+        Some(program) => PathBuf::from(program),
+        None => PathBuf::from("claude"),
+    }
 }
 
 /// The launch spec of a headless run of an agent or route step.
 pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
-    let _ = run;
-    todo!()
+    let step = run.step;
+    let mut args = strings(&[
+        "-p",
+        run.message,
+        "--session-id",
+        run.session.as_str(),
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]);
+    if let Some(model) = step.model() {
+        args.extend(strings(&["--model", model]));
+    }
+    if let Some(effort) = step.effort() {
+        args.extend(strings(&["--effort", effort_name(effort)]));
+    }
+    // Always passed: without it the user's own default mode applies.
+    args.extend(strings(&[
+        "--permission-mode",
+        permission_mode(run.autonomy),
+    ]));
+    // Nobody is there to approve; whatever would prompt is denied.
+    args.extend(strings(&["--permission-prompts", "none"]));
+    if let Some(permissions) = step.permissions() {
+        args.extend(tool_flags(permissions));
+    }
+    if let (Some(_), Some(dir)) = (step.skill(), run.plugin_dir) {
+        args.extend(strings(&["--plugin-dir", &dir.to_string_lossy()]));
+    }
+    let outcomes: Vec<String> = run.outcomes.iter().map(Outcome::to_string).collect();
+    LaunchSpec {
+        program: run.claude.to_path_buf(),
+        args,
+        env: vec![
+            ("PATCHBAY_RUN".to_string(), run.run.to_string()),
+            (
+                "PATCHBAY_HANDOFF".to_string(),
+                run.handoff.to_string_lossy().into_owned(),
+            ),
+            ("PATCHBAY_OUTCOMES".to_string(), outcomes.join(",")),
+        ],
+        cwd: run.workdir.to_path_buf(),
+    }
+}
+
+impl<'a> StepRef<'a> {
+    fn model(&self) -> Option<&'a str> {
+        match self {
+            Self::Agent(step) => step.model.as_deref(),
+            Self::Route(step) => step.model.as_deref(),
+        }
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        match self {
+            Self::Agent(step) => step.effort,
+            Self::Route(step) => step.effort,
+        }
+    }
+
+    fn skill(&self) -> Option<&'a SkillRef> {
+        match self {
+            Self::Agent(step) => step.skill.as_ref(),
+            Self::Route(step) => step.skill.as_ref(),
+        }
+    }
+
+    fn permissions(&self) -> Option<&'a Permissions> {
+        match self {
+            Self::Agent(step) => step.permissions.as_ref(),
+            Self::Route(step) => step.permissions.as_ref(),
+        }
+    }
+}
+
+fn strings(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| part.to_string()).collect()
+}
+
+fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        _ => "high",
+    }
+}
+
+/// Patchbay's autonomy by name onto Claude Code's own permission modes.
+fn permission_mode(autonomy: Autonomy) -> &'static str {
+    match autonomy {
+        Autonomy::Auto => "auto",
+        Autonomy::Bypass => "bypassPermissions",
+        _ => "manual",
+    }
+}
+
+/// `allow` rules are allowed; `deny` and `ask` rules are disallowed, since a
+/// headless run has nobody to ask.
+fn tool_flags(permissions: &Permissions) -> Vec<String> {
+    let mut flags = Vec::new();
+    for rule in &permissions.allow {
+        flags.extend(strings(&["--allowedTools", rule.as_str()]));
+    }
+    for rule in permissions.deny.iter().chain(&permissions.ask) {
+        flags.extend(strings(&["--disallowedTools", rule.as_str()]));
+    }
+    flags
 }
 
 /// Continues a run's session from its own workdir; `fork` for a done run.
@@ -75,8 +185,20 @@ pub fn continue_session(
     fork: bool,
     claude: &Path,
 ) -> LaunchSpec {
-    let _ = (session, message, workdir, fork, claude);
-    todo!()
+    let mut args = strings(&["--resume", session.as_str()]);
+    if fork {
+        args.push("--fork-session".to_string());
+    }
+    args.extend(strings(&["--output-format", "stream-json", "--verbose"]));
+    if let Some(message) = message {
+        args.extend(strings(&["-p", message]));
+    }
+    LaunchSpec {
+        program: claude.to_path_buf(),
+        args,
+        env: Vec::new(),
+        cwd: workdir.to_path_buf(),
+    }
 }
 
 /// A file of the per-run plugin.
@@ -107,8 +229,19 @@ pub struct PluginSpec {
 
 /// The per-run `patchbay` plugin carrying `skill`, linked from its `folder`.
 pub fn run_plugin(skill: &SkillRef, folder: &Path) -> PluginSpec {
-    let _ = (skill, folder);
-    todo!()
+    let manifest = serde_json::json!({ "name": "patchbay" });
+    PluginSpec {
+        files: vec![
+            PluginFile::Text {
+                path: PathBuf::from(".claude-plugin/plugin.json"),
+                text: manifest.to_string(),
+            },
+            PluginFile::Link {
+                path: PathBuf::from("skills").join(skill.name().as_str()),
+                target: folder.to_path_buf(),
+            },
+        ],
+    }
 }
 
 /// How a run reports its outcome.
@@ -141,8 +274,45 @@ pub struct FirstMessage<'a> {
 
 /// The first message of a fresh session.
 pub fn first_message(input: &FirstMessage<'_>) -> String {
-    let _ = input;
-    todo!()
+    let mut parts = Vec::new();
+    // The skill always runs through the run's plugin, so no other skill of the
+    // same name can shadow it.
+    match (input.skill, input.prompt) {
+        (Some(skill), Some(prompt)) => {
+            parts.push(format!("/patchbay:{} {prompt}", skill.name().as_str()));
+        }
+        (Some(skill), None) => parts.push(format!("/patchbay:{}", skill.name().as_str())),
+        (None, Some(prompt)) => parts.push(prompt.to_string()),
+        (None, None) => {}
+    }
+    parts.push(input.brief.to_string());
+    if let Some(handoff) = input.previous_handoff {
+        parts.push(format!("Previous handoff:\n\n{handoff}"));
+    }
+    if let Some(note) = input.note {
+        parts.push(format!("Note from the person:\n\n{note}"));
+    }
+    if input.earlier_runs {
+        parts.push(
+            "Earlier runs of this patch left their handoffs in .patchbay/handoffs/. \
+             Read them when you need what they found."
+                .to_string(),
+        );
+    }
+    parts.push("Write your handoff to the file at $PATCHBAY_HANDOFF.".to_string());
+    parts.push(match input.report {
+        ReportRule::Agent => "When you are done, run `patchbay report --outcome success`, or \
+             report `fail` if you cannot finish."
+            .to_string(),
+        ReportRule::Route(outcomes) => {
+            let names: Vec<String> = outcomes.iter().map(Outcome::to_string).collect();
+            format!(
+                "When you have decided, report it with: patchbay report --outcome <{}>",
+                names.join("|")
+            )
+        }
+    });
+    parts.join("\n\n")
 }
 
 /// What Patchbay takes from a stream line.
@@ -174,6 +344,25 @@ pub enum StreamError {
 
 /// One `stream-json` line; `None` for lines Patchbay doesn't use.
 pub fn signal(line: &str) -> Result<Option<Signal>, StreamError> {
-    let _ = line;
-    todo!()
+    let value: Value = serde_json::from_str(line)?;
+    let kind = value["type"].as_str();
+    if kind == Some("system") && value["subtype"].as_str() == Some("init") {
+        let session = value["session_id"]
+            .as_str()
+            .and_then(|session| SessionId::new(session).ok())
+            .ok_or(StreamError::Missing("session_id"))?;
+        return Ok(Some(Signal::SessionStarted { session }));
+    }
+    if kind == Some("rate_limit_event") {
+        let info = &value["rate_limit_info"];
+        if info["status"].as_str() != Some("rejected") {
+            return Ok(None);
+        }
+        let resets_at = info["resetsAt"]
+            .as_i64()
+            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            .ok_or(StreamError::Missing("resetsAt"))?;
+        return Ok(Some(Signal::LimitReached { resets_at }));
+    }
+    Ok(None)
 }
