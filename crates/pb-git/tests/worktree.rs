@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pb_core::Branch;
-use pb_git::{FakeGit, Git, GitCli, GitError, Removed};
+use pb_git::{FakeGit, Git, GitCli, GitError, Removed, top_level};
 use tempfile::TempDir;
 
 /// Helpers fail with a message; the tests unwrap it.
@@ -137,6 +137,24 @@ fn branch_exists_outside_a_repo_is_not_a_repo() {
     let err = GitCli
         .branch_exists(&plain, &Branch::new("pb/x"))
         .unwrap_err();
+
+    assert!(matches!(err, GitError::NotARepo { .. }), "{err:?}");
+}
+
+#[test]
+fn top_level_of_a_subfolder_is_the_repo() {
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    let sub = repo.join("crates").join("core");
+    fs::create_dir_all(&sub).unwrap();
+
+    assert_eq!(top_level(&sub).unwrap(), repo);
+}
+
+#[test]
+fn top_level_outside_a_repo_is_not_a_repo() {
+    let tmp = TempDir::new().unwrap();
+
+    let err = top_level(tmp.path()).unwrap_err();
 
     assert!(matches!(err, GitError::NotARepo { .. }), "{err:?}");
 }
