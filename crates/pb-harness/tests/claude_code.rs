@@ -759,3 +759,22 @@ fn continue_spec_keeps_the_steps_rules_model_and_plugin() {
     assert!(has_pair(&spec.args, "--plugin-dir", "/runs/r1/plugin"));
     assert_eq!(env_of(&spec, "PATCHBAY_OUTCOMES"), Some("success,fail"));
 }
+
+#[test]
+#[ignore = "qa: continue without a message passes `-p` and no prompt; claude 2.1.301 exits with \"Provide a prompt to continue\""]
+fn continue_without_a_message_still_gives_claude_a_prompt() {
+    let fx = Fixture::new();
+
+    let spec = fx.continued("");
+
+    // `claude -p --resume <id>` with no prompt and no stdin exits 1:
+    // "No deferred tool marker found in the resumed session. … Provide a
+    // prompt to continue". The daemon gives no stdin, so the spec must carry one.
+    let separator = spec.args.iter().position(|arg| arg == "--");
+    let prompt = separator.and_then(|at| spec.args.get(at + 1));
+    assert!(
+        prompt.is_some_and(|prompt| !prompt.trim().is_empty()),
+        "{:?}",
+        spec.args
+    );
+}
