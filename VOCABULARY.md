@@ -282,7 +282,7 @@ Code: `ask.answer {ask, choice?, text?, action?}`, `Answered`. _Avoid:_ resolve,
 How much an agent may do without asking for permission, chosen when a patch starts:
 
 - `manual`: ask for every permission that no permission rule explicitly allows.
-- `auto`: manual plus a small built-in set of safe rules, like Codex's Auto mode and Claude Code's accept-edits mode. Reading anything, editing inside the patch's workdir and running the workflow's shell steps are allowed; network access, `git push` and anything outside the workdir are asked.
+- `auto`: the harness's own auto mode decides what is safe (Claude Code's `auto`, Codex's Auto); Patchbay keeps no safe-rule list of its own.
 - `bypass`: allow everything except what a permission rule explicitly denies. Nothing is asked.
 
 Code: `Autonomy`. _Avoid:_ ask, guarded, safe and full as level names.
