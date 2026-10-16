@@ -1166,10 +1166,15 @@ impl PatchState {
     }
 
     /// The run whose harness is wanted now: the first of the wants, so none
-    /// held back by a `failed(restore)` or `failed(run)` ask.
+    /// held back by a `failed(restore)` or `failed(run)` ask. Only a pending
+    /// run can fail to start; a live one is wanted too, but it already has.
     fn wanted_run(&self) -> Option<RunKey> {
         self.wants().into_iter().find_map(|want| match want {
-            PatchWant::Run { key, .. } => Some(key),
+            PatchWant::Run { key, .. } => self
+                .runs
+                .get(&key)
+                .is_some_and(|run| matches!(run.state, RunState::Pending { .. }))
+                .then_some(key),
             _ => None,
         })
     }
