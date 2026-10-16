@@ -1,7 +1,8 @@
 //! `patchbayd resume <patch-id>`: folds the patch's log and carries it on in
 //! the foreground, answering its asks with lines typed on stdin as `start`
 //! does. Ctrl-C and a killed daemon end the same way, with the patch open;
-//! this is how it goes on (D11: startup and recovery are the same).
+//! this is how it goes on (D11: startup and recovery are the same). A turn
+//! that was cut off carries on in its session without asking.
 //!
 //! A step the killed daemon started may still run: its process isn't found
 //! again until `TerminalHost` owns the processes, so a Continue can run beside it.

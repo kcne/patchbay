@@ -285,7 +285,7 @@ fn ctrl_c_exits_and_resume_continues_same_run() {
     let log = fixture.log();
     assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
     assert!(of_type(&log, "RunExited").is_empty(), "{:?}", types(&log));
-    let output = fixture.resume(&fixture.patch_id(), "continue\n");
+    let output = fixture.resume(&fixture.patch_id(), "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     let started = of_type(&log, "TerminalStarted");

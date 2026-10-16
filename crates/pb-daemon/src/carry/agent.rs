@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use jiff::Timestamp;
 use pb_core::{
     CommitSha, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, Resume, RunKey,
     SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
@@ -64,6 +65,7 @@ impl CarriedPatch {
 
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
+        let mut limit: Option<Timestamp> = None;
         let clock = world.clock;
         let events = &mut *world.events;
         let done = world.agents.run(AgentRun { spec }, &mut |signal| {
@@ -91,6 +93,10 @@ impl CarriedPatch {
                         now,
                     }
                 }
+                AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
+                    limit = Some(resets_at);
+                    return;
+                }
                 _ => return,
             };
             if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
@@ -99,6 +105,21 @@ impl CarriedPatch {
         });
         if let Some(error) = failure {
             return Err(error);
+        }
+        // The limit wins over how the process ended: its handoff, report and
+        // exit code count for nothing. Recorded once the process is gone, so
+        // the run's end restore point is there to take.
+        if let Some(resets_at) = limit.filter(|_| spawned) {
+            let cmd = PatchCommand::LimitReached {
+                key: key.clone(),
+                terminal,
+                resets_at,
+                restore_point: take_restore_point(world, &points, &point(RunBoundary::End)),
+                ask: world.ids.ask(),
+                now: world.clock.now(),
+            };
+            self.record(log, world, cmd)?;
+            return Ok(RunEnd::Ended);
         }
         if done.end == ShellEnd::Stopped {
             return Ok(RunEnd::Stopped);

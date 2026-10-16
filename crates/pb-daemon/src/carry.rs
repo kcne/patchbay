@@ -3,17 +3,17 @@
 //! I/O; the patch actor wraps it later (D34). Every event is in the log before
 //! anything acts on it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, CommitSha, Decider, HandoffRef, HandoffSha, Outcome,
-    ParseError, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant,
-    Resume, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow, WantKind, Why,
-    WorkdirSpec, handoff_path,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, HandoffRef,
+    HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchWant, Resume, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow,
+    Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -99,6 +99,9 @@ pub(crate) struct ShellDone {
     pub(crate) tail: Vec<String>,
 }
 
+/// What `resume` tells a run whose turn Patchbay's stop cut off.
+const STOPPED_MESSAGE: &str = "Patchbay was stopped during your turn; carry on where you left off.";
+
 /// How a shell process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShellEnd {
@@ -171,6 +174,8 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
+    /// The runs that have a harness session to resume: bound, or forked.
+    sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
 }
@@ -407,17 +412,56 @@ impl CarriedPatch {
         let Some((key, terminal)) = self.live.iter().next() else {
             return Ok(false);
         };
+        let (key, terminal) = (key.clone(), *terminal);
+        let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             key: key.clone(),
-            terminal: *terminal,
+            terminal,
             outcome: None,
             handoff: None,
             restore_point: None,
-            ask: world.ids.ask(),
+            ask,
             now: world.clock.now(),
         };
         self.record(log, world, cmd)?;
+        // Ctrl-C, a crash and a reboot all leave the turn unfinished: carry
+        // on without asking, but only in the ask this exit opened.
+        if self
+            .asks
+            .get(&ask)
+            .is_some_and(|view| view.why == Some(Why::Exited))
+        {
+            self.carry_on(log, world, &key, ask)?;
+        }
         Ok(true)
+    }
+
+    /// Answers the `exited` ask `ask` of run `key` with Continue, as Patchbay.
+    /// A run with a session is told what happened; one without starts afresh
+    /// on the message it would have had, and a shell step takes no text.
+    fn carry_on(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+        ask: AskId,
+    ) -> anyhow::Result<()> {
+        let text = self
+            .sessions
+            .contains(key)
+            .then(|| STOPPED_MESSAGE.to_string());
+        let cmd = PatchCommand::Answer {
+            ask,
+            choice: None,
+            text,
+            action: Some(Action::Continue),
+            review: None,
+            next: world.ids.ask(),
+            by: By::Patchbay,
+            via: Via::Cli,
+            now: world.clock.now(),
+        };
+        self.record(log, world, cmd)
     }
 
     fn ask(&self, want: &PatchWant) -> Option<AskView> {
@@ -617,8 +661,16 @@ impl CarriedPatch {
                 self.workflow = Some(workflow.as_ref().clone());
             }
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
-            PatchEvent::RunSpawned { key, seq, .. } => {
+            PatchEvent::RunSpawned {
+                key, seq, session, ..
+            } => {
                 self.seqs.insert(key.clone(), *seq);
+                if session.is_some() {
+                    self.sessions.insert(key.clone());
+                }
+            }
+            PatchEvent::SessionBound { key, .. } => {
+                self.sessions.insert(key.clone());
             }
             PatchEvent::TerminalStarted { key, terminal, .. } => {
                 self.live.insert(key.clone(), *terminal);
