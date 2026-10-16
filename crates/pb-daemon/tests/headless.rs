@@ -567,7 +567,7 @@ fn stop_during_a_headless_turn_records_no_end() {
 }
 
 #[test]
-fn start_refuses_skill_steps_until_skills_run() {
+fn start_refuses_a_missing_skill_on_an_agent_step() {
     let fixture = Fixture::new();
     fixture.fake("true");
     let flow = "name = \"Skill\"\nstart = \"plan\"\n\n[[step]]\nid = \"plan\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"project:x\"\n";
@@ -919,7 +919,7 @@ fn qa_shell_only_workflow_needs_no_claude() {
 }
 
 #[test]
-fn qa_route_step_with_a_skill_is_refused_too() {
+fn start_refuses_a_missing_skill_on_a_route_step() {
     let fixture = Fixture::new();
     fixture.fake("true");
     let flow = ROUTE.replace(
