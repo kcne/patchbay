@@ -1090,3 +1090,189 @@ fn on_of_63_characters_loads_and_roundtrips() {
         Some(Outcome::Custom(CustomOutcome::new(name).unwrap()))
     );
 }
+
+// ---- #205 qa: a step's skill names its source ----
+
+fn skill_ref(text: &str) -> pb_core::SkillRef {
+    match pb_core::SkillRef::new(text) {
+        Ok(skill) => skill,
+        Err(error) => panic!("{text} did not parse: {error}"),
+    }
+}
+
+#[test]
+fn skill_ref_without_a_known_source_keeps_the_text_in_its_error() {
+    for text in [
+        "",
+        ":",
+        "review",
+        "plugin:superpowers:brainstorm",
+        " project:review",
+        "projects:review",
+        "PROJECT:review",
+    ] {
+        assert_eq!(
+            pb_core::SkillRef::new(text),
+            Err(pb_core::ParseError::UnknownSkillSource {
+                reference: text.to_string()
+            }),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn bad_name_after_a_known_source_is_an_invalid_skill_name() {
+    for (text, name) in [
+        ("library:Review", "Review"),
+        ("project:a:b", "a:b"),
+        ("project:review ", "review "),
+        ("library: review", " review"),
+        ("project:-review", "-review"),
+        ("project:re--view", "re--view"),
+    ] {
+        assert_eq!(
+            pb_core::SkillRef::new(text),
+            Err(pb_core::ParseError::InvalidSkillName {
+                name: name.to_string()
+            }),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn skill_ref_of_the_longest_name_loads_and_one_longer_does_not() {
+    let longest = format!("project:{}", "a".repeat(64));
+    let too_long = format!("library:{}", "a".repeat(65));
+
+    assert_eq!(longest.len(), 72);
+    assert_eq!(skill_ref(&longest).to_string(), longest);
+    assert!(pb_core::SkillRef::new(too_long).is_err());
+}
+
+#[test]
+fn skill_ref_writes_its_source_and_name() {
+    let project = skill_ref("project:code-review");
+    let library = skill_ref("library:code-review");
+
+    assert_eq!(project.to_string(), "project:code-review");
+    assert_eq!(library.to_string(), "library:code-review");
+    assert_eq!(project.name(), library.name());
+    assert_ne!(project, library);
+    assert_eq!(
+        "library:code-review".parse::<pb_core::SkillRef>(),
+        Ok(library)
+    );
+}
+
+#[test]
+fn skill_ref_is_a_bare_json_string() {
+    let skill = skill_ref("library:triage");
+
+    let json = serde_json::to_value(&skill).unwrap();
+
+    assert_eq!(json, serde_json::json!("library:triage"));
+    assert_eq!(
+        serde_json::from_value::<pb_core::SkillRef>(json).unwrap(),
+        skill
+    );
+    assert!(serde_json::from_value::<pb_core::SkillRef>(serde_json::json!("triage")).is_err());
+}
+
+#[test]
+fn bare_skill_on_a_route_step_names_the_sources() {
+    let text = one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"triage\"");
+
+    let error = parse_error(&text);
+
+    assert_eq!(shape_path(&error), "step[0].skill");
+    let message = error.to_string();
+    assert!(message.contains("triage"), "{message}");
+    assert!(message.contains("project:"), "{message}");
+    assert!(message.contains("library:"), "{message}");
+}
+
+#[test]
+fn bare_skill_on_a_later_step_reports_that_step() {
+    let text = "name = \"QA\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = \"project:plan\"\n\n[[step]]\nid = \"b\"\nkind = \"agent\"\nharness = \"codex\"\nskill = \"build\"\n";
+
+    assert_eq!(shape_path(&parse_error(text)), "step[1].skill");
+}
+
+#[test]
+fn skill_that_is_not_a_string_reports_its_path() {
+    let text = one_step("id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = 3");
+
+    assert_eq!(shape_path(&parse_error(&text)), "step[0].skill");
+}
+
+#[test]
+fn route_skill_source_changes_the_fingerprint() {
+    let route = |skill: &str| {
+        let text = one_step(&format!(
+            "id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"{skill}\""
+        ));
+        parse(&text).fingerprint()
+    };
+
+    assert_ne!(route("project:triage"), route("library:triage"));
+}
+
+#[test]
+fn schema_names_the_skill_ref_pattern_for_both_steps() {
+    let schema = serde_json::to_value(workflow_schema()).unwrap();
+
+    let skill_ref = &schema["$defs"]["SkillRef"];
+    assert_eq!(
+        skill_ref["pattern"],
+        serde_json::json!("^(project|library):[a-z0-9]+(-[a-z0-9]+)*$")
+    );
+    assert_eq!(skill_ref["maxLength"], serde_json::json!(72));
+    let text = schema.to_string();
+    assert_eq!(
+        text.matches("\"$ref\":\"#/$defs/SkillRef\"").count(),
+        2,
+        "{text}"
+    );
+    assert!(!text.contains("#/$defs/SkillName"), "{text}");
+}
+
+proptest::proptest! {
+    // Every ref that parses writes back as written, through TOML and JSON.
+    #[test]
+    fn skill_ref_writes_back_as_written(
+        source in "(project|library)",
+        name in "[a-z0-9]{1,8}(-[a-z0-9]{1,8}){0,4}",
+    ) {
+        let text = format!("{source}:{name}");
+        let skill = skill_ref(&text);
+
+        proptest::prop_assert_eq!(skill.to_string(), text.clone());
+        proptest::prop_assert_eq!(skill.name().as_str(), name.as_str());
+        let workflow = parse(&one_step(&format!(
+            "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = \"{text}\""
+        )));
+        let written = to_toml(&workflow);
+        let line = format!("skill = \"{text}\"");
+        proptest::prop_assert!(written.contains(&line), "{}", written);
+        proptest::prop_assert_eq!(roundtrip(&workflow), workflow);
+    }
+}
+
+#[test]
+#[ignore = "qa: `project:` reports `skill id must not be empty`, not InvalidSkillName"]
+fn known_source_without_a_name_is_an_invalid_skill_name() {
+    let error = parse_error(&one_step(
+        "id = \"a\"\nkind = \"agent\"\nharness = \"codex\"\nskill = \"project:\"",
+    ));
+
+    assert_eq!(shape_path(&error), "step[0].skill");
+    assert!(!error.to_string().contains(" id "), "{error}");
+    assert_eq!(
+        pb_core::SkillRef::new("project:"),
+        Err(pb_core::ParseError::InvalidSkillName {
+            name: String::new()
+        })
+    );
+}

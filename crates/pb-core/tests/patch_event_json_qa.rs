@@ -909,3 +909,40 @@ fn outcome_of_63_characters_round_trips_in_a_log_line() {
 
     assert_eq!(through_a_line(&event), event);
 }
+
+// ---- #205 qa: a stored step's skill names its source ----
+
+#[test]
+fn stored_skill_is_written_with_its_source() {
+    let text = sweep_started(NEW_FIELDS).to_json().to_string();
+
+    assert!(text.contains("\"skill\":\"project:plan\""), "{text}");
+}
+
+#[test]
+fn stored_bare_skill_is_rejected_with_its_path_and_the_sources() {
+    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
+        panic!("no steps");
+    };
+    object(&mut steps[0]).insert("skill".to_string(), json!("plan"));
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("steps[0].skill"), "{message}");
+    assert!(message.contains("project:"), "{message}");
+}
+
+#[test]
+fn stored_library_skill_round_trips_through_a_line() {
+    let text = NEW_FIELDS.replace("skill = \"project:plan\"", "skill = \"library:plan\"");
+    let event = sweep_started(&text);
+
+    assert_eq!(through_a_line(&event), event);
+    assert!(
+        event
+            .to_json()
+            .to_string()
+            .contains("\"skill\":\"library:plan\"")
+    );
+}
