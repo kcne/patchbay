@@ -2,4 +2,5 @@
 
 use pb_proto as _;
 
+pub mod claude_code;
 pub mod report_file;
