@@ -11,8 +11,8 @@ use jiff::Timestamp;
 use pb_core::{
     DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
     OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, Picker, Review,
-    ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId, StepKind, SweepNumber, Workflow,
-    WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
+    ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId, StepKind,
+    SweepNumber, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -393,7 +393,11 @@ fn every_field_changes_fingerprint() {
             r#"["Decisions"]"#,
             r#"["Decisions", "Risks"]"#,
         ),
-        ("agent skill", r#"skill = "project:plan""#, r#"skill = "project:draft""#),
+        (
+            "agent skill",
+            r#"skill = "project:plan""#,
+            r#"skill = "project:draft""#,
+        ),
         (
             "agent permissions allow",
             r#"allow = ["Edit"]"#,
@@ -449,7 +453,11 @@ fn every_field_changes_fingerprint() {
             r#"prompt = "Pick a size""#,
             r#"prompt = "Size it""#,
         ),
-        ("route skill", r#"skill = "library:triage""#, r#"skill = "library:size""#),
+        (
+            "route skill",
+            r#"skill = "library:triage""#,
+            r#"skill = "library:size""#,
+        ),
         (
             "route permissions",
             r#"deny = ["Write"]"#,
@@ -974,7 +982,10 @@ fn agent_step_with_a_skill_round_trips() {
 
     assert!(text.contains("skill = \"project:plan\""), "{text}");
     assert_eq!(
-        agent_step(&workflow, "a").skill.as_ref().map(SkillRef::to_string),
+        agent_step(&workflow, "a")
+            .skill
+            .as_ref()
+            .map(SkillRef::to_string),
         Some("project:plan".to_string())
     );
     assert_eq!(roundtrip(&workflow), workflow);
@@ -1193,7 +1204,11 @@ session = "continue"
 #[test]
 fn fingerprint_changes_with_skill_session_and_permissions() {
     let edits = [
-        ("skill", r#"skill = "project:plan""#, r#"skill = "project:draft""#),
+        (
+            "skill",
+            r#"skill = "project:plan""#,
+            r#"skill = "project:draft""#,
+        ),
         ("no skill", "skill = \"project:plan\"\n", ""),
         ("session", r#"session = "continue""#, r#"session = "fresh""#),
         ("allow", r#"allow = ["Edit"]"#, r#"allow = ["Write"]"#),

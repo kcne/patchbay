@@ -788,7 +788,8 @@ fn rule_strings(rules: &[PermissionRule]) -> Vec<String> {
 
 #[test]
 fn bad_skill_on_a_route_step_reports_its_path() {
-    let text = one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"project:Triage\"");
+    let text =
+        one_step("id = \"a\"\nkind = \"route\"\nharness = \"codex\"\nskill = \"project:Triage\"");
 
     assert_eq!(shape_path(&parse_error(&text)), "step[0].skill");
 }
