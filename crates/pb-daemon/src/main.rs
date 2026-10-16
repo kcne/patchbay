@@ -6,6 +6,7 @@ mod answering;
 mod carry;
 mod foreground;
 mod handoff;
+mod headless;
 mod log;
 mod login_env;
 mod name;
@@ -20,7 +21,6 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use pb_devices as _;
-use pb_harness as _;
 use pb_proto as _;
 use pb_pty as _;
 use pb_store as _;

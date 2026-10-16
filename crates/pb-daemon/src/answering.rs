@@ -13,7 +13,7 @@ use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
 use crate::stop;
-use crate::workflow_file::{load, shell_steps_only, warn};
+use crate::workflow_file::{load, no_skill_steps, warn};
 
 /// Carries the patch, printing each ask it waits on and answering it with a
 /// line from `answers`, until it closes or the answers end.
@@ -233,7 +233,7 @@ fn follow_up_workflow(repo: &Path, named: &str) -> Result<ValidWorkflow, String>
         path
     };
     let workflow = load(&path).map_err(|error| error.to_string())?;
-    shell_steps_only(&workflow).map_err(|error| error.to_string())?;
+    no_skill_steps(&workflow).map_err(|error| error.to_string())?;
     Ok(workflow)
 }
 

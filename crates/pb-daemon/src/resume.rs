@@ -6,6 +6,7 @@
 //! A step the killed daemon started may still run: its process isn't found
 //! again until `TerminalHost` owns the processes, so a Continue can run beside it.
 
+use std::env;
 use std::process::ExitCode;
 
 use clap::Args;
@@ -15,9 +16,11 @@ use uuid::Uuid;
 use crate::answering::carry_answering;
 use crate::carry::{CarriedPatch, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock, TerminalLines};
+use crate::headless::ForegroundClaude;
 use crate::log::{LogError, PatchLog, data_dir};
 use crate::shell::ForegroundShell;
 use pb_git::GitCli;
+use pb_harness::claude_code::claude_program;
 
 /// What `patchbayd resume` takes.
 #[derive(Args)]
@@ -70,12 +73,19 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
     let clock = SystemClock;
     let mut ids = RandomIds;
     let restore_points = RepoRestorePoints::of_patch(&data, patch);
+    let mut claude = ForegroundClaude::default();
+    // A `claude` that isn't there fails the run's want when it is needed (D38).
+    let program = claude
+        .find()
+        .unwrap_or_else(|_| claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref()));
     let mut world = World {
         clock: &clock,
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
         shells: &mut ForegroundShell::default(),
+        agents: &mut claude,
+        claude: &program,
         events: &mut TerminalLines,
         data: &data,
     };

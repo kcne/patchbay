@@ -10,19 +10,23 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Branch, CommitSha, Decider, HandoffRef, HandoffSha, Outcome, Patch,
-    PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, RunKey, ShellStep, Step,
-    TerminalId, ValidWorkflow, WantKind, Why, WorkdirSpec, handoff_path,
+    AskId, AskKind, Autonomy, Branch, Brief, CommitSha, Decider, HandoffRef, HandoffSha, Outcome,
+    ParseError, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant,
+    Resume, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow, WantKind, Why,
+    WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
     common_dir, remove_restore_points,
 };
+use pb_harness::claude_code::{LaunchSpec, Signal};
 use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::log::PatchLog;
 use crate::stop;
+
+mod agent;
 
 /// The time, which comes in through commands (D21).
 pub(crate) trait Clock {
@@ -34,6 +38,8 @@ pub(crate) trait Ids {
     fn patch(&mut self) -> PatchId;
     fn terminal(&mut self) -> TerminalId;
     fn ask(&mut self) -> AskId;
+    /// A harness session id, for a run's fresh or forked session.
+    fn session(&mut self) -> Result<SessionId, ParseError>;
 }
 
 /// Opens a workdir's restore points (D40).
@@ -47,6 +53,13 @@ pub(crate) trait ShellRuns {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone;
 }
 
+/// Runs agent and route steps' headless `claude`.
+pub(crate) trait AgentRuns {
+    /// Starts `run.spec` and waits for it to end, calling `on` for `Spawned`
+    /// once it runs and for each stream line Patchbay uses as it arrives.
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone;
+}
+
 /// Where what happened goes as it is recorded: the human lines.
 pub(crate) trait EventSink {
     fn event(&mut self, event: &PatchEvent);
@@ -58,6 +71,25 @@ pub(crate) trait EventSink {
 pub(crate) struct ShellRun<'a> {
     pub(crate) command: &'a str,
     pub(crate) workdir: &'a Path,
+}
+
+/// One agent or route run's `claude` to start.
+pub(crate) struct AgentRun {
+    pub(crate) spec: LaunchSpec,
+}
+
+/// What happens while `claude` runs.
+#[derive(Debug)]
+pub(crate) enum AgentSignal {
+    /// The process started: the run has a terminal from here on.
+    Spawned,
+    /// A `stream-json` line Patchbay uses.
+    Stream(Signal),
+}
+
+/// How an agent's `claude` ended; `NotStarted` before `Spawned` means it never ran.
+pub(crate) struct AgentDone {
+    pub(crate) end: ShellEnd,
 }
 
 /// How a shell process ended, and the last lines it printed, without colour codes.
@@ -101,6 +133,9 @@ pub(crate) struct World<'a> {
     pub(crate) git: &'a dyn Git,
     pub(crate) restore_points: &'a dyn OpenRestorePoints,
     pub(crate) shells: &'a mut dyn ShellRuns,
+    pub(crate) agents: &'a mut dyn AgentRuns,
+    /// The `claude` program agent and route steps start.
+    pub(crate) claude: &'a Path,
     pub(crate) events: &'a mut dyn EventSink,
     /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
     pub(crate) data: &'a Path,
@@ -125,11 +160,17 @@ pub(crate) struct CarriedPatch {
     workflow: Option<ValidWorkflow>,
     plan: Option<WorkdirPlan>,
     workdir: Option<PathBuf>,
+    brief: Option<Brief>,
+    autonomy: Option<Autonomy>,
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
+    /// The harness session each run is bound to.
+    sessions: BTreeMap<RunKey, SessionId>,
+    /// The newest handoff a run ended with: the next fresh run's context.
+    last_handoff: Option<HandoffRef>,
 }
 
 impl CarriedPatch {
@@ -173,6 +214,20 @@ impl CarriedPatch {
         self.append(log, world, &events)
     }
 
+    /// Like `record` for a command that may change nothing, which is no error,
+    /// and that is recorded while another part of the world is in use.
+    fn record_if_new(
+        &mut self,
+        log: &mut PatchLog,
+        sink: &mut dyn EventSink,
+        cmd: &PatchCommand,
+    ) -> anyhow::Result<()> {
+        let events = self
+            .decide(cmd)
+            .with_context(|| format!("rejected {cmd:?}"))?;
+        self.append_to(log, sink, &events)
+    }
+
     /// What `cmd` would record, or why the patch refuses it; nothing is written.
     pub(crate) fn decide(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         Patch::decide(&self.state, cmd)
@@ -185,10 +240,19 @@ impl CarriedPatch {
         world: &mut World<'_>,
         events: &[PatchEvent],
     ) -> anyhow::Result<()> {
+        self.append_to(log, &mut *world.events, events)
+    }
+
+    fn append_to(
+        &mut self,
+        log: &mut PatchLog,
+        sink: &mut dyn EventSink,
+        events: &[PatchEvent],
+    ) -> anyhow::Result<()> {
         log.append(events)?;
         for event in events {
             self.apply(event);
-            world.events.event(event);
+            sink.event(event);
         }
         Ok(())
     }
@@ -233,14 +297,18 @@ impl CarriedPatch {
                         self.record(log, world, cmd)?;
                         continue;
                     }
-                    if self.run(log, world, key)? == RunEnd::Stopped {
+                    let (resume, message) = run_want(&wants, key);
+                    if self.run(log, world, key, resume, message)? == RunEnd::Stopped {
                         return Ok(Carried::Stopped);
                     }
                 }
                 PatchWant::Run {
-                    key, resume: None, ..
+                    key,
+                    resume,
+                    message,
                 } => {
-                    if self.run(log, world, key)? == RunEnd::Stopped {
+                    let (resume, message) = (resume.clone(), message.clone());
+                    if self.run(log, world, key, resume, message)? == RunEnd::Stopped {
                         return Ok(Carried::Stopped);
                     }
                 }
@@ -401,16 +469,35 @@ impl CarriedPatch {
         Ok(())
     }
 
-    /// Runs run `key`'s step in a new terminal, between its restore points,
-    /// and records how it ended with Patchbay's handoff; a step stopped with
-    /// the daemon is recorded as nothing past `TerminalStarted`.
+    /// Runs run `key`'s step in a new terminal. `resume` and `message` are the
+    /// want's: only an agent or route run has a session to continue.
     fn run(
         &mut self,
         log: &mut PatchLog,
         world: &mut World<'_>,
         key: &RunKey,
+        resume: Option<Resume>,
+        message: Option<String>,
     ) -> anyhow::Result<RunEnd> {
-        let step = self.shell_step(key)?;
+        match self.step(key)? {
+            Step::Shell(step) => self.run_shell(log, world, key, &step),
+            step @ (Step::Agent(_) | Step::Route(_)) => {
+                self.run_agent(log, world, key, &step, resume, message)
+            }
+            step => bail!("{key}: {} steps don't run yet", step.kind()),
+        }
+    }
+
+    /// Runs shell step `step` of run `key` in a new terminal, between its
+    /// restore points, and records how it ended with Patchbay's handoff; a
+    /// step stopped with the daemon is recorded as nothing past `TerminalStarted`.
+    fn run_shell(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+        step: &ShellStep,
+    ) -> anyhow::Result<RunEnd> {
         let patch = self.patch.context("the patch has no id")?;
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let seq = *self.seqs.get(key).context("the run was never spawned")?;
@@ -453,7 +540,7 @@ impl CarriedPatch {
         let handoff = ShellHandoff {
             patch,
             key,
-            step: &step,
+            step,
             outcome: &outcome,
             done: &done,
             started,
@@ -481,13 +568,12 @@ impl CarriedPatch {
         Ok(RunEnd::Ended)
     }
 
-    /// The shell step run `key` carries out; other kinds don't run here yet.
-    fn shell_step(&self, key: &RunKey) -> anyhow::Result<ShellStep> {
+    /// The step run `key` carries out.
+    fn step(&self, key: &RunKey) -> anyhow::Result<Step> {
         let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
         let id = &key.path.last().context("an empty run key")?.step;
         match workflow.workflow().step(id) {
-            Some(Step::Shell(step)) => Ok(step.clone()),
-            Some(step) => bail!("{key}: {} steps don't run yet", step.kind()),
+            Some(step) => Ok(step.clone()),
             None => bail!("{key}: the workflow has no step `{id}`"),
         }
     }
@@ -498,11 +584,15 @@ impl CarriedPatch {
         match event {
             PatchEvent::PatchOpened {
                 patch,
+                brief,
                 branch,
                 workdir,
+                autonomy,
                 ..
             } => {
                 self.patch = Some(*patch);
+                self.brief = Some(brief.clone());
+                self.autonomy = Some(*autonomy);
                 self.branch = Some(branch.clone());
                 if let WorkdirSpec::Worktree { repo, path } = workdir {
                     self.plan = Some(WorkdirPlan {
@@ -521,8 +611,17 @@ impl CarriedPatch {
             PatchEvent::TerminalStarted { key, terminal, .. } => {
                 self.live.insert(key.clone(), *terminal);
             }
-            PatchEvent::RunExited { key, .. } | PatchEvent::RunDone { key, .. } => {
+            PatchEvent::SessionBound { key, session, .. } => {
+                self.sessions.insert(key.clone(), session.clone());
+            }
+            PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
+            }
+            PatchEvent::RunDone { key, handoff, .. } => {
+                self.live.remove(key);
+                if handoff.is_some() {
+                    self.last_handoff.clone_from(handoff);
+                }
             }
             PatchEvent::AskOpened {
                 ask,
@@ -556,6 +655,21 @@ enum RunEnd {
     Ended,
     /// The daemon stopped it.
     Stopped,
+}
+
+/// The resume and message of run `key`'s `Run` want, if the patch wants one.
+fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Resume>, Option<String>) {
+    wants
+        .iter()
+        .find_map(|want| match want {
+            PatchWant::Run {
+                key: wanted,
+                resume,
+                message,
+            } if wanted == key => Some((resume.clone(), message.clone())),
+            _ => None,
+        })
+        .unwrap_or((None, None))
 }
 
 /// Records the workdir as a restore point. A missing restore point costs the

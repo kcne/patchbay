@@ -927,7 +927,7 @@ fn repo_that_isnt_git_exits_2_and_writes_nothing() {
 }
 
 #[test]
-fn workflow_with_an_agent_step_exits_2_and_writes_nothing() {
+fn workflow_with_a_skill_step_exits_2_and_writes_nothing() {
     let fixture = Fixture::new();
     let workflow = r#"name = "Check"
 start = "test"
@@ -941,7 +941,7 @@ command = "true"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
-prompt = "fix it"
+skill = "project:fix"
 
 [[edge]]
 from = "test"
@@ -2067,7 +2067,7 @@ fn followup_to_an_invalid_workflow_says_why_and_asks_again() {
 }
 
 #[test]
-fn followup_with_an_agent_step_says_why_and_asks_again() {
+fn followup_with_a_skill_step_says_why_and_asks_again() {
     let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
@@ -2078,7 +2078,7 @@ start = "impl"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
-prompt = "fix it"
+skill = "project:fix"
 "#;
     or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
 
