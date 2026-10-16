@@ -1550,3 +1550,152 @@ fn qa_start_from_a_repo_subfolder_runs_shell_steps() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
+
+#[test]
+fn qa_start_with_repo_at_a_subfolder_finds_a_committed_project_skill() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let sub = fixture.repo.join("crates");
+    or_panic(fs::create_dir(&sub), "subfolder");
+    let file = fixture.root.join("flow.toml");
+    or_panic(
+        fs::write(&file, skill_flow("project:review")),
+        "workflow file",
+    );
+    let mut command = fixture.command(&[
+        "start",
+        file.to_str().unwrap_or_default(),
+        "x",
+        "--repo",
+        sub.to_str().unwrap_or_default(),
+    ]);
+    command.current_dir(&fixture.root);
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[test]
+fn qa_start_from_a_subfolder_opens_the_patch_on_the_repo_top() {
+    let fixture = Fixture::new();
+    let sub = fixture.repo.join("crates");
+    or_panic(fs::create_dir(&sub), "subfolder");
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let mut command = fixture.start_command(flow);
+    command.current_dir(&sub);
+
+    let mut running = Running::spawn(command);
+    running.write("close\n");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    let opened = &of_type(&log, "PatchOpened")[0];
+    let repo = opened["workdir"]["repo"].as_str().unwrap_or_default();
+    let top = or_panic(fixture.repo.canonicalize(), "repo");
+    assert_eq!(Path::new(repo), top, "{opened}");
+}
+
+#[test]
+fn qa_follow_up_from_a_subfolder_start_finds_the_repo_workflow_and_skill() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let flows = fixture.repo.join(".patchbay/workflows");
+    or_panic(fs::create_dir_all(&flows), "workflows folder");
+    or_panic(
+        fs::write(flows.join("impl.toml"), skill_flow("project:review")),
+        "impl.toml",
+    );
+    let sub = fixture.repo.join("crates");
+    or_panic(fs::create_dir(&sub), "subfolder");
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let mut command = fixture.start_command(flow);
+    command.current_dir(&sub);
+
+    let mut running = Running::spawn(command);
+    running.write("followup impl\nclose\n");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        !stdout(&output).contains("not an answer"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(fixture.calls(), 1, "{}", stdout(&output));
+}
+
+#[test]
+fn qa_start_from_the_git_folder_is_refused() {
+    let fixture = Fixture::new();
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let mut command = fixture.start_command(flow);
+    command.current_dir(fixture.repo.join(".git"));
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!fixture.home.join("patches").exists());
+}
+
+#[test]
+fn qa_project_skill_runs_with_home_unset() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let mut command = fixture.start_command(&skill_flow("project:review"));
+    command.env_remove("HOME");
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[test]
+fn qa_library_skill_with_an_empty_home_is_missing() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    fixture.skill_at(&fixture.repo.join(".patchbay/skills"), "tidy");
+    let mut command = fixture.start_command(&skill_flow("library:tidy"));
+    command.env("HOME", "");
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("HOME isn't set"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.calls(), 0);
+}
+
+#[test]
+fn qa_follow_up_into_a_library_skill_with_home_unset_is_refused() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.skill_at(&fixture.repo.join(".patchbay/skills"), "tidy");
+    let impl_flow = fixture.root.join("impl.toml");
+    or_panic(
+        fs::write(&impl_flow, skill_flow("library:tidy")),
+        "impl.toml",
+    );
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let mut command = fixture.start_command(flow);
+    command.env_remove("HOME");
+
+    let mut running = Running::spawn(command);
+    running.write(&format!("followup {}\nclose\n", impl_flow.display()));
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("not an answer"), "{out}");
+    assert!(out.contains("HOME isn't set"), "{out}");
+    assert_eq!(fixture.calls(), 0);
+}
