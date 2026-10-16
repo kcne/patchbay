@@ -1064,7 +1064,8 @@ impl PatchState {
     }
 
     /// The daemon couldn't make the workdir: a `next` ask, why
-    /// `failed(workdir)`, which holds the want back until it is answered.
+    /// `failed(workdir)`, `failed(restore)` or `failed(run)`, which holds the want
+    /// back until it is answered.
     fn effect_failed(
         &self,
         want: WantKind,
@@ -1102,7 +1103,26 @@ impl PatchState {
                     },
                 ]);
             }
-            WantKind::Run | WantKind::Ask => return Err(PatchError::CantFail(want)),
+            WantKind::Run => {
+                let key = self.wanted_run().ok_or(PatchError::NotWanted(want))?;
+                return Ok(vec![
+                    PatchEvent::EffectFailed {
+                        want,
+                        error: error.to_string(),
+                        at: now,
+                    },
+                    PatchEvent::AskOpened {
+                        ask,
+                        kind: AskKind::Next,
+                        run: Some(key.clone()),
+                        why: Some(Why::Failed(want)),
+                        text: format!("{key} didn't start: {error}"),
+                        choices: Vec::new(),
+                        at: now,
+                    },
+                ]);
+            }
+            WantKind::Ask => return Err(PatchError::CantFail(want)),
         };
         if !self.wants_workdir() {
             return Err(PatchError::NotWanted(want));
@@ -1141,6 +1161,15 @@ impl PatchState {
     fn wanted_restore(&self) -> Option<RunKey> {
         self.wants().into_iter().find_map(|want| match want {
             PatchWant::Restore { key, .. } => Some(key),
+            _ => None,
+        })
+    }
+
+    /// The run whose harness is wanted now: the first of the wants, so none
+    /// held back by a `failed(restore)` or `failed(run)` ask.
+    fn wanted_run(&self) -> Option<RunKey> {
+        self.wants().into_iter().find_map(|want| match want {
+            PatchWant::Run { key, .. } => Some(key),
             _ => None,
         })
     }
@@ -1647,7 +1676,7 @@ impl PatchState {
             wants.push(PatchWant::Workdir);
         }
         for (key, run) in &self.runs {
-            if !self.restore_failed_for(key) {
+            if !self.start_failed_for(key) {
                 wants.extend(run.wants(key));
             }
         }
@@ -1659,19 +1688,20 @@ impl PatchState {
 }
 
 impl PatchState {
-    /// Whether an open `failed(restore)` ask holds run `key` back.
-    fn restore_failed_for(&self, key: &RunKey) -> bool {
+    /// Whether an open `failed(restore)` or `failed(run)` ask holds run
+    /// `key` back.
+    fn start_failed_for(&self, key: &RunKey) -> bool {
         self.asks
             .iter()
-            .any(|open| open.failed_restore() && open.run.as_ref() == Some(key))
+            .any(|open| open.holds_run() && open.run.as_ref() == Some(key))
     }
 }
 
 impl OpenAsk {
-    /// Whether this is a `failed(restore)` ask: about a run that hasn't
-    /// started, which it holds back.
-    fn failed_restore(&self) -> bool {
-        self.holds == Some(WantKind::Restore)
+    /// Whether this is a `failed(restore)` or `failed(run)` ask: about a
+    /// run that never started, which it holds back.
+    fn holds_run(&self) -> bool {
+        matches!(self.holds, Some(WantKind::Restore | WantKind::Run))
     }
 }
 

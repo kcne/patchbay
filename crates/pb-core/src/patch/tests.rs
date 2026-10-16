@@ -4925,12 +4925,10 @@ fn automatic_retries_stop_after_three() {
 }
 
 #[test]
-fn a_failed_run_or_ask_is_rejected_for_now() {
-    for want in [WantKind::Run, WantKind::Ask] {
-        given::<Patch>(start_live(AGENT, "impl"))
-            .when(effect_failed(want))
-            .then_err(PatchError::CantFail(want));
-    }
+fn a_failed_ask_is_rejected_for_now() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(effect_failed(WantKind::Ask))
+        .then_err(PatchError::CantFail(WantKind::Ask));
 }
 
 #[test]
@@ -5741,7 +5739,7 @@ proptest! {
             prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
             let nexts = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
             prop_assert!(nexts <= 1, "{nexts} next asks after {events:?}");
-            for open in state.asks.iter().filter(|open| open.failed_restore()) {
+            for open in state.asks.iter().filter(|open| open.holds_run()) {
                 let held = open.run.clone().unwrap();
                 prop_assert!(
                     wants.iter().all(|want| !matches!(want,
