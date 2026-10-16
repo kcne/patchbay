@@ -1473,7 +1473,6 @@ fn qa_follow_up_takes_a_skill_the_patch_made_in_its_workdir() {
 }
 
 #[test]
-#[ignore = "qa: start from a repo subfolder looks for project skills in <subfolder>/.claude/skills, not the repo's top"]
 fn qa_start_from_a_repo_subfolder_finds_a_committed_project_skill() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));

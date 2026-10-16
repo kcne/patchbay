@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
-use pb_git::{Git, GitCli, GitError, default_worktree_path};
+use pb_git::{Git, GitCli, GitError, default_worktree_path, top_level};
 use pb_harness::claude_code::claude_program;
 
 use crate::answering::carry_answering;
@@ -101,6 +101,13 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
+    // Started from a subfolder, the patch is still of the whole repo, `.claude/skills` and all.
+    let repo = top_level(&repo).map_err(|error| match error {
+        GitError::NotARepo { .. } => {
+            StartError::Invalid(format!("--repo {}: {error}", repo.display()))
+        }
+        _ => StartError::Other(error.into()),
+    })?;
     let home = user_home();
     skills_present(&workflow, None, &repo, &home)?;
     let data = data_dir()?;
