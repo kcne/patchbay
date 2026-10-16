@@ -1487,6 +1487,33 @@ mod tests {
     }
 
     #[test]
+    fn failed_run_why_round_trips() {
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let events = [
+            PatchEvent::EffectFailed {
+                want: WantKind::Run,
+                error: "claude not found".to_string(),
+                at,
+            },
+            PatchEvent::AskOpened {
+                ask: AskId::from_uuid(uuid::Uuid::from_u128(4)),
+                kind: AskKind::Next,
+                run: Some("s1/impl#2".parse().unwrap()),
+                why: Some(Why::Failed(WantKind::Run)),
+                text: "s1/impl#2 didn't start: claude not found".to_string(),
+                choices: Vec::new(),
+                at,
+            },
+        ];
+
+        for event in events {
+            let json = event.to_json();
+
+            assert_eq!(PatchEvent::from_json(json), Ok(event));
+        }
+    }
+
+    #[test]
     fn run_done_stores_its_handoff_as_path_and_sha() {
         let json = PatchEvent::RunDone {
             key: "s1/impl#1".parse().unwrap(),
