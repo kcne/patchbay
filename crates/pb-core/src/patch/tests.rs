@@ -1207,7 +1207,8 @@ fn limit_ask() -> PatchEvent {
     let why = Why::Limit {
         resets_at: at(1000),
     };
-    ask_about("impl", 1, why, "run `impl#1` hit a usage limit", 5)
+    let text = format!("run `{}` hit a usage limit", key("impl", 1));
+    ask_about("impl", 1, why, &text, 5)
 }
 
 #[test]
