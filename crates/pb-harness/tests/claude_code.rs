@@ -408,3 +408,273 @@ fn compact(json: &str) -> String {
     let value: Value = ok(serde_json::from_str(json));
     value.to_string()
 }
+
+// qa (#128): edge cases.
+
+/// Claude Code reads an argument that starts with `-` as an option
+/// (`Error: unknown option '- fix the login'`, 2.1.301), unless it follows `--`.
+fn reads_as_the_prompt(args: &[String], message: &str) -> bool {
+    let separator = args.iter().position(|arg| arg == "--");
+    let at = args.iter().position(|arg| arg == message);
+    matches!((separator, at), (Some(separator), Some(at)) if separator < at)
+}
+
+#[test]
+#[ignore = "qa: a first message starting with `-` is read by claude as an unknown option"]
+fn headless_message_starting_with_a_dash_stays_the_prompt() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+    let text = message(FirstMessage {
+        brief: "- fix the login\n- keep the session",
+        ..base_message()
+    });
+
+    let spec = claude_code::headless(&HeadlessRun {
+        step: StepRef::Agent(&step),
+        message: &text,
+        workdir: &fx.workdir,
+        session: &fx.session,
+        autonomy: Autonomy::Manual,
+        run: &fx.run,
+        handoff: &fx.handoff,
+        outcomes: &fx.outcomes,
+        plugin_dir: None,
+        claude: &fx.claude,
+    });
+
+    assert!(reads_as_the_prompt(&spec.args, &text), "{:?}", spec.args);
+}
+
+#[test]
+#[ignore = "qa: a continue message starting with `-` is read by claude as an unknown option"]
+fn continue_message_starting_with_a_dash_stays_the_prompt() {
+    let fx = Fixture::new();
+    let note = "- also check the logout";
+
+    let spec =
+        claude_code::continue_session(&fx.session, Some(note), &fx.workdir, false, &fx.claude);
+
+    assert!(reads_as_the_prompt(&spec.args, note), "{:?}", spec.args);
+}
+
+#[test]
+#[ignore = "qa: continue passes no --permission-mode, so the user's own defaultMode applies"]
+fn continue_spec_always_passes_the_permission_mode() {
+    let fx = Fixture::new();
+
+    for fork in [false, true] {
+        let spec = claude_code::continue_session(
+            &fx.session,
+            Some("go on"),
+            &fx.workdir,
+            fork,
+            &fx.claude,
+        );
+
+        assert!(
+            spec.args.contains(&"--permission-mode".to_string()),
+            "fork {fork}: {:?}",
+            spec.args
+        );
+        assert!(
+            has_pair(&spec.args, "--permission-prompts", "none"),
+            "fork {fork}: {:?}",
+            spec.args
+        );
+    }
+}
+
+#[test]
+#[ignore = "qa: continue sets no PATCHBAY_RUN or PATCHBAY_HANDOFF, so the continued run cannot hand off or report"]
+fn continue_spec_env_holds_the_run_and_handoff() {
+    let fx = Fixture::new();
+
+    let spec =
+        claude_code::continue_session(&fx.session, Some("go on"), &fx.workdir, false, &fx.claude);
+
+    assert!(env_of(&spec, "PATCHBAY_RUN").is_some(), "{:?}", spec.env);
+    assert!(
+        env_of(&spec, "PATCHBAY_HANDOFF").is_some(),
+        "{:?}",
+        spec.env
+    );
+}
+
+#[test]
+fn headless_spec_without_model_or_effort_passes_neither() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+
+    let spec = fx.spec(StepRef::Agent(&step), Autonomy::Manual, None);
+
+    assert!(
+        !spec.args.contains(&"--model".to_string()),
+        "{:?}",
+        spec.args
+    );
+    assert!(
+        !spec.args.contains(&"--effort".to_string()),
+        "{:?}",
+        spec.args
+    );
+    assert_eq!(
+        spec.args
+            .iter()
+            .filter(|arg| *arg == "--permission-mode")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn every_effort_reaches_claude_by_its_name() {
+    let fx = Fixture::new();
+
+    for effort in ["low", "medium", "high"] {
+        let step = route(json!({"effort": effort}));
+        let spec = fx.spec(StepRef::Route(&step), Autonomy::Manual, None);
+
+        assert!(has_pair(&spec.args, "--effort", effort), "{:?}", spec.args);
+    }
+}
+
+#[test]
+fn every_rule_gets_its_own_flag_and_spaces_stay_inside_it() {
+    let fx = Fixture::new();
+    let step = agent(json!({"permissions": {
+        "allow": ["Bash(cargo test *)", "Edit"],
+        "deny": ["Read(.env)"],
+        "ask": ["Bash(git push *)", "WebFetch"],
+    }}));
+
+    let spec = fx.spec(StepRef::Agent(&step), Autonomy::Bypass, None);
+
+    for rule in ["Bash(cargo test *)", "Edit"] {
+        assert!(has_pair(&spec.args, "--allowedTools", rule), "{rule}");
+    }
+    for rule in ["Read(.env)", "Bash(git push *)", "WebFetch"] {
+        assert!(has_pair(&spec.args, "--disallowedTools", rule), "{rule}");
+        assert!(!has_pair(&spec.args, "--allowedTools", rule), "{rule}");
+    }
+    // Bypass still never prompts.
+    assert!(has_pair(&spec.args, "--permission-prompts", "none"));
+}
+
+#[test]
+fn route_skill_goes_through_the_plugin_dir_and_no_plugin_dir_passes_none() {
+    let fx = Fixture::new();
+    let step = route(json!({"skill": "library:triage"}));
+
+    let with = fx.spec(
+        StepRef::Route(&step),
+        Autonomy::Auto,
+        Some(Path::new("/run/p")),
+    );
+    let without = fx.spec(StepRef::Route(&step), Autonomy::Auto, None);
+
+    assert!(has_pair(&with.args, "--plugin-dir", "/run/p"));
+    assert!(!without.args.contains(&"--plugin-dir".to_string()));
+}
+
+#[test]
+fn run_plugin_links_the_skill_by_its_name_for_either_source() {
+    let folder = Path::new("/lib/skills/triage");
+
+    for text in ["project:triage", "library:triage"] {
+        let plugin = claude_code::run_plugin(&skill(text), folder);
+
+        assert!(
+            plugin.files.contains(&PluginFile::Link {
+                path: PathBuf::from("skills/triage"),
+                target: folder.to_path_buf(),
+            }),
+            "{text}"
+        );
+        assert_eq!(plugin.files.len(), 2, "{text}");
+    }
+}
+
+#[test]
+fn first_message_with_skill_and_prompt_keeps_the_prompt_out_of_its_own_part() {
+    let review = skill("project:review");
+
+    let text = message(FirstMessage {
+        skill: Some(&review),
+        prompt: Some("the auth module"),
+        ..base_message()
+    });
+
+    assert_eq!(text.matches("the auth module").count(), 1, "{text}");
+}
+
+#[test]
+fn first_message_without_handoff_or_note_has_neither_heading() {
+    let text = message(base_message());
+
+    assert!(!text.contains("Previous handoff"), "{text}");
+    assert!(!text.contains("Note from the person"), "{text}");
+    assert!(text.contains("$PATCHBAY_HANDOFF"), "{text}");
+}
+
+#[test]
+fn stream_lines_that_are_json_but_not_objects_are_none() {
+    for line in [
+        "[]",
+        "42",
+        "\"system\"",
+        "null",
+        r#"{"type":"system","subtype":"status"}"#,
+    ] {
+        assert_eq!(ok(claude_code::signal(line)), None, "{line}");
+    }
+}
+
+#[test]
+fn stream_init_without_a_session_is_an_error() {
+    for line in [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"system","subtype":"init","session_id":""}"#,
+        r#"{"type":"system","subtype":"init","session_id":7}"#,
+    ] {
+        assert!(
+            matches!(
+                claude_code::signal(line),
+                Err(StreamError::Missing("session_id"))
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn stream_rejected_limit_without_a_reset_is_an_error() {
+    let mut rejected: Value = ok(serde_json::from_str(RATE_LIMIT));
+    rejected["rate_limit_info"]["status"] = json!("rejected");
+    rejected["rate_limit_info"]
+        .as_object_mut()
+        .map(|info| info.remove("resetsAt"));
+
+    assert!(matches!(
+        claude_code::signal(&rejected.to_string()),
+        Err(StreamError::Missing("resetsAt"))
+    ));
+}
+
+#[test]
+fn stream_overage_rejected_while_allowed_is_not_a_limit() {
+    // The fixture has `overageStatus: rejected` with `status: allowed_warning`.
+    let value: Value = ok(serde_json::from_str(RATE_LIMIT));
+    assert_eq!(value["rate_limit_info"]["overageStatus"], "rejected");
+
+    assert_eq!(ok(claude_code::signal(&compact(RATE_LIMIT))), None);
+}
+
+#[test]
+fn stream_lines_with_a_trailing_newline_still_parse() {
+    let line = format!("{}\n", compact(INIT));
+
+    assert!(matches!(
+        ok(claude_code::signal(&line)),
+        Some(Signal::SessionStarted { .. })
+    ));
+}
