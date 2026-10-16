@@ -227,7 +227,8 @@ pub enum PatchCommand {
         now: Timestamp,
     },
     /// Run `key`'s harness rejected a usage limit in `terminal`: the run
-    /// exits and a `next` ask opens with why `limit` (D37, D38). A stale
+    /// exits and a `next` ask opens with why `limit` (D37, D38), unless a
+    /// `next` ask is open already or the run waits for review. A stale
     /// terminal changes nothing.
     LimitReached {
         key: RunKey,
