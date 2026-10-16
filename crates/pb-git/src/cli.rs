@@ -523,6 +523,15 @@ pub fn common_dir(repo: &Path) -> Result<PathBuf, GitError> {
     Ok(repo.join(run.stdout))
 }
 
+/// The top folder of the checkout `at` is in, where its `.claude/` sits.
+pub fn top_level(at: &Path) -> Result<PathBuf, GitError> {
+    let run = git(at, &["rev-parse", "--show-toplevel"])?;
+    if !run.success {
+        return Err(GitError::NotARepo { stderr: run.stderr });
+    }
+    Ok(PathBuf::from(run.stdout))
+}
+
 /// Adds `.patchbay/handoffs/` to `<common dir>/info/exclude` unless a line already says it.
 pub(crate) fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
     let path = common_dir.join("info").join("exclude");
