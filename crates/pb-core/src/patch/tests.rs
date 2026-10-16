@@ -5944,7 +5944,6 @@ fn qa_run_effect_failed_on_a_live_run_is_rejected() {
 }
 
 #[test]
-#[ignore = "qa: Rerun from start restores to an earlier sweep's start of the same step id"]
 fn qa_rerun_from_start_on_failed_run_ignores_earlier_sweeps() {
     let mut history = impl_ended();
     act(&mut history, answer(None, follow_up("ship", AGENT)));
