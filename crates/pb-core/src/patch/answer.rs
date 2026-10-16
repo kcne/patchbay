@@ -439,9 +439,7 @@ impl PatchState {
         self.runs
             .iter()
             .filter(|(other_key, other)| {
-                other_key.sweep == key.sweep
-                    && other.step == run.step
-                    && other.started_at.is_some()
+                other_key.sweep == key.sweep && other.step == run.step && other.started_at.is_some()
             })
             .max_by_key(|(_, other)| other.seq)
             .and_then(|(_, other)| other.started_at.clone())
