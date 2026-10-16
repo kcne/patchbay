@@ -586,3 +586,432 @@ fn claude_gets_stdin_from_dev_null() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(fixture.stdin(1), "");
 }
+
+// qa: edge cases beyond the acceptance tests.
+
+/// An agent step `first` whose done run leads to agent step `second`.
+const TWO_AGENTS: &str = "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n";
+
+fn ask_kinds(log: &[Value]) -> Vec<String> {
+    of_type(log, "AskOpened")
+        .iter()
+        .map(|ask| ask["why"]["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn qa_retry_after_a_failed_run_starts_claude() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    let kept = fixture.root.join("claude.kept");
+    let flow = format!(
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        fixture.claude.display(),
+        kept.display()
+    );
+    let mut running = fixture.spawn_start(&flow);
+    running.wait_for("failed(run)");
+    or_panic(fs::rename(&kept, &fixture.claude), "put claude back");
+
+    running.write("continue\n");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+    let log = fixture.log();
+    let done: Vec<&Value> = of_type(&log, "RunDone")
+        .into_iter()
+        .map(|done| &done["key"])
+        .collect();
+    assert_eq!(done.len(), 2, "prep and work: {:?}", types(&log));
+}
+
+#[test]
+fn qa_route_step_with_no_report_asks_for_one() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+
+    let output = fixture.start(ROUTE, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(of_type(&log, "RunExited").is_empty(), "{:?}", types(&log));
+    assert_eq!(of_type(&log, "RunDone")[0]["outcome"], Value::Null);
+    assert!(of_type(&log, "EdgeTaken").is_empty(), "{:?}", types(&log));
+    assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
+}
+
+#[test]
+fn qa_route_outcome_no_edge_names_is_no_report() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\n{}",
+        report_shell("\"$PATCHBAY_RUN\"", "medium")
+    ));
+
+    let output = fixture.start(ROUTE, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        of_type(&log, "OutcomeReported").is_empty(),
+        "{:?}",
+        types(&log)
+    );
+    assert_eq!(of_type(&log, "RunDone")[0]["outcome"], Value::Null);
+    assert!(of_type(&log, "EdgeTaken").is_empty(), "{:?}", types(&log));
+    assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
+}
+
+#[test]
+fn qa_agent_reporting_fail_is_done_with_fail() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\n{}",
+        report_shell("\"$PATCHBAY_RUN\"", "fail")
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(
+        of_type(&log, "OutcomeReported").len(),
+        1,
+        "{:?}",
+        types(&log)
+    );
+    assert_eq!(of_type(&log, "RunDone")[0]["outcome"], "fail");
+}
+
+#[test]
+fn qa_clean_exit_without_a_handoff_asks_no_report() {
+    let fixture = Fixture::new();
+    fixture.fake(&init_line(SESSION));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone")[0]["outcome"], Value::Null);
+    assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
+}
+
+#[test]
+fn qa_claude_killed_by_a_signal_makes_the_run_exited() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}\nkill -KILL $$",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "success")
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunExited").len(), 1, "{:?}", types(&log));
+    assert!(of_type(&log, "RunDone").is_empty(), "{:?}", types(&log));
+    assert_eq!(ask_kinds(&log), ["exited"]);
+}
+
+#[test]
+fn qa_continue_twice_on_exited_runs_keeps_resuming_the_session() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\nif [ $n -lt 3 ]; then exit 1; fi\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+
+    let output = fixture.start(AGENT, "continue\ncontinue\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 3);
+    for n in [2, 3] {
+        let argv = fixture.argv(n);
+        assert_eq!(argv[..3], ["-p", "--resume", SESSION], "call {n}: {argv:?}");
+    }
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "SessionBound").len(), 1, "{:?}", types(&log));
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
+}
+
+#[test]
+fn qa_continue_with_a_note_sends_the_note() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then exit 1; fi\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+
+    let output = fixture.start(AGENT, "continue look at the tests\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let argv = fixture.argv(2);
+    assert_eq!(
+        argv[argv.len() - 2..],
+        ["--", "look at the tests"],
+        "{argv:?}"
+    );
+}
+
+#[test]
+fn qa_fresh_run_gets_its_own_session_id_and_message() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let argv = fixture.argv(1);
+    assert_eq!(argv[..2], ["-p", "--session-id"], "{argv:?}");
+    assert!(argv[2].len() == 36, "a uuid: {argv:?}");
+    assert_eq!(argv[argv.len() - 2], "--", "{argv:?}");
+    assert!(
+        argv[argv.len() - 1].contains("$PATCHBAY_HANDOFF"),
+        "{argv:?}"
+    );
+}
+
+#[test]
+fn qa_next_fresh_run_gets_the_previous_handoff() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\nprintf 'Found the bug in parser %s.\\n' $n >> \"$PATCHBAY_HANDOFF\""
+    ));
+
+    let output = fixture.start(TWO_AGENTS, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 2);
+    let first = fixture.argv(1);
+    let second = fixture.argv(2);
+    let message = &second[second.len() - 1];
+    assert!(message.contains("Found the bug in parser 1."), "{message}");
+    assert!(
+        !first[first.len() - 1].contains("Previous handoff"),
+        "{first:?}"
+    );
+}
+
+#[test]
+fn qa_route_run_gets_its_outcomes_and_run_env() {
+    let fixture = Fixture::new();
+    let env_file = fixture.root.join("env");
+    fixture.fake(&format!(
+        "printf '%s|%s\\n' \"$PATCHBAY_OUTCOMES\" \"$PATCHBAY_RUN\" > {}\n{WRITE_HANDOFF}\n{}",
+        env_file.display(),
+        report_shell("\"$PATCHBAY_RUN\"", "small")
+    ));
+
+    let output = fixture.start(ROUTE, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let env = or_panic(fs::read_to_string(&env_file), "env file");
+    assert_eq!(env.trim(), "small,big|s1/triage#1");
+}
+
+#[test]
+fn qa_claude_runs_in_the_patch_worktree() {
+    let fixture = Fixture::new();
+    let pwd = fixture.root.join("pwd");
+    fixture.fake(&format!("pwd -P > {}\n{WRITE_HANDOFF}", pwd.display()));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let pwd = or_panic(fs::read_to_string(&pwd), "pwd").trim().to_string();
+    assert_ne!(
+        Path::new(&pwd),
+        fixture.repo.as_path(),
+        "not the repo itself"
+    );
+    let log = fixture.log();
+    let opened = &of_type(&log, "PatchOpened")[0];
+    let workdir = opened["workdir"]["path"].as_str().unwrap_or_default();
+    let workdir = or_panic(Path::new(workdir).canonicalize(), "workdir");
+    assert_eq!(Path::new(&pwd), workdir, "{opened}");
+}
+
+#[test]
+fn qa_relative_patchbay_claude_is_found_from_the_daemon_folder() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    let mut command = fixture.start_command(AGENT);
+    command.env("PATCHBAY_CLAUDE", "../claude");
+
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+    assert_eq!(of_type(&fixture.log(), "RunDone").len(), 1);
+}
+
+#[test]
+fn qa_claude_is_found_on_the_path() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    let mut command = fixture.start_command(AGENT);
+    let path = format!("{}:/usr/bin:/bin", fixture.root.display());
+    command.env_remove("PATCHBAY_CLAUDE").env("PATH", path);
+
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[test]
+fn qa_start_refuses_a_claude_that_is_not_executable() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    or_panic(
+        fs::set_permissions(&fixture.claude, fs::Permissions::from_mode(0o644)),
+        "chmod",
+    );
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let written = fs::read_dir(fixture.home.join("patches")).map_or(0, |dir| dir.count());
+    assert_eq!(written, 0);
+}
+
+#[test]
+fn qa_shell_only_workflow_needs_no_claude() {
+    let fixture = Fixture::new();
+    let mut command = fixture.start_command(
+        "name = \"Sh\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\n",
+    );
+    command.env("PATCHBAY_CLAUDE", fixture.root.join("no-such-claude"));
+
+    let mut running = Running::spawn(command);
+    running.write("");
+    let output = running.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn qa_route_step_with_a_skill_is_refused_too() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    let flow = ROUTE.replace(
+        "kind = \"route\"\nharness = \"claude-code\"",
+        "kind = \"route\"\nharness = \"claude-code\"\nskill = \"project:x\"",
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("triage"), "{}", stderr(&output));
+}
+
+#[test]
+fn qa_a_huge_stream_line_is_read_and_not_shown() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\nprintf '{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"'\nhead -c 3000000 /dev/zero | tr '\\0' a\nprintf '\"}}]}}}}\\n'\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(of_type(&fixture.log(), "RunDone").len(), 1);
+    assert!(
+        !stdout(&output).contains("aaaaaaaa"),
+        "the tool result is not shown"
+    );
+}
+
+#[test]
+fn qa_stderr_and_plain_lines_are_passed_through() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "echo 'plain words' \necho 'trouble ahead' >&2\n{WRITE_HANDOFF}"
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("plain words"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        stderr(&output).contains("trouble ahead"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn qa_killed_daemon_then_continue_resumes_the_bound_session() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then echo $$ > {}; printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"working\"}}]}}}}'; exec sleep 30; fi\n{WRITE_HANDOFF}",
+        init_line(SESSION),
+        pid.display()
+    ));
+    let mut running = fixture.spawn_start(AGENT);
+    running.wait_for("working");
+    running.signal("KILL");
+    assert_eq!(running.exit_code(), None);
+    let pid = or_panic(fs::read_to_string(&pid), "pid file")
+        .trim()
+        .to_string();
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .status();
+
+    let mut resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
+    resumed.write("continue\n");
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    let log = fixture.log();
+    assert_eq!(ask_kinds(&log)[0], "exited", "{:?}", types(&log));
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
+}
+
+#[test]
+#[ignore = "qa: Continue on an agent run exited before its init line is refused: no session to continue"]
+fn qa_stop_before_init_then_continue_runs_the_step_again() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "if [ $n = 1 ]; then echo ready; exec sleep 30; fi\n{}\n{WRITE_HANDOFF}",
+        init_line(SESSION)
+    ));
+    let mut running = fixture.spawn_start(AGENT);
+    running.wait_for("ready");
+    running.signal("INT");
+    assert_eq!(running.exit_code(), Some(0), "{:?}", running.seen);
+
+    let mut resumed = Running::spawn(fixture.command(&["resume", &fixture.patch_id()]));
+    resumed.write("continue\n");
+    let output = resumed.finish();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fixture.calls(),
+        2,
+        "{}\n{}\n{:?}",
+        stdout(&output),
+        stderr(&output),
+        types(&fixture.log())
+    );
+    let log = fixture.log();
+    let started = of_type(&log, "TerminalStarted");
+    assert_eq!(started.len(), 2, "{:?}", types(&log));
+    assert_eq!(started[0]["key"], started[1]["key"]);
+    assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
+}
