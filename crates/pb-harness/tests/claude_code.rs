@@ -74,7 +74,12 @@ impl Fixture {
         })
     }
 
-    fn run<'a>(&'a self, step: StepRef<'a>, autonomy: Autonomy, message: &'a str) -> HeadlessRun<'a> {
+    fn run<'a>(
+        &'a self,
+        step: StepRef<'a>,
+        autonomy: Autonomy,
+        message: &'a str,
+    ) -> HeadlessRun<'a> {
         HeadlessRun {
             step,
             message,
@@ -738,11 +743,19 @@ fn continue_spec_keeps_the_steps_rules_model_and_plugin() {
         Resume::Same,
     );
 
-    assert!(has_pair(&spec.args, "--permission-mode", "bypassPermissions"));
+    assert!(has_pair(
+        &spec.args,
+        "--permission-mode",
+        "bypassPermissions"
+    ));
     assert!(has_pair(&spec.args, "--model", "m"));
     assert!(has_pair(&spec.args, "--effort", "low"));
     assert!(has_pair(&spec.args, "--allowedTools", "Read"));
-    assert!(has_pair(&spec.args, "--disallowedTools", "Bash(git push *)"));
+    assert!(has_pair(
+        &spec.args,
+        "--disallowedTools",
+        "Bash(git push *)"
+    ));
     assert!(has_pair(&spec.args, "--plugin-dir", "/runs/r1/plugin"));
     assert_eq!(env_of(&spec, "PATCHBAY_OUTCOMES"), Some("success,fail"));
 }
