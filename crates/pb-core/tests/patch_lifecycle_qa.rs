@@ -280,7 +280,7 @@ fn qa_an_exited_route_step_continues_on_its_session_with_text() {
 }
 
 #[test]
-fn qa_an_exited_route_step_without_a_session_cant_continue() {
+fn qa_an_exited_route_step_without_a_session_continues_afresh() {
     let (state, _) = drive(&[
         open(ROUTE),
         workdir_ready(),
@@ -288,9 +288,11 @@ fn qa_an_exited_route_step_without_a_session_cant_continue() {
         exited(key("triage", 1), 1, None, 1),
     ]);
 
-    assert_eq!(
-        Patch::decide(&state, &continue_run(1, None)),
-        Err(PatchError::NoSessionToContinue(key("triage", 1)))
+    // D37: with no session to resume, Continue starts the run afresh (#210).
+    let events = ok(Patch::decide(&state, &continue_run(1, Some("Go on"))));
+    assert!(
+        matches!(events.last(), Some(PatchEvent::RunContinued { key: k, .. }) if *k == key("triage", 1)),
+        "{events:?}"
     );
 }
 

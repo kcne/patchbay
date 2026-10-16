@@ -851,7 +851,14 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
-            PatchCommand::LimitReached { .. } => todo!(),
+            PatchCommand::LimitReached {
+                key,
+                terminal,
+                resets_at,
+                restore_point,
+                ask,
+                now,
+            } => state.limit_reached(key, *terminal, *resets_at, restore_point, *ask, *now),
             PatchCommand::SessionStarted {
                 key,
                 session,
@@ -948,6 +955,7 @@ impl PatchState {
             PatchCommand::Reopen { by, ask, now } => self.reopen(*by, *ask, *now),
             PatchCommand::WorkdirRemoved { now } => self.remove_workdir(*now),
             PatchCommand::TerminalExited { key, terminal, .. }
+            | PatchCommand::LimitReached { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
@@ -1316,6 +1324,35 @@ impl PatchState {
         // A run waiting for review isn't stuck: its review ask stands.
         if run.review.is_none() {
             events.extend(self.exited_ask(ask, key, now));
+        }
+        Ok(events)
+    }
+
+    /// Run `key`'s harness rejected a usage limit in `terminal`: the run is
+    /// exited, and a `limit` ask opens unless a `next` ask is open already
+    /// or the run waits for review. A terminal it had before changes nothing.
+    fn limit_reached(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        resets_at: Timestamp,
+        restore_point: &Option<CommitSha>,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        if !self.in_current_terminal(key, run, terminal)? {
+            return Ok(vec![]);
+        }
+        let mut events = vec![PatchEvent::RunExited {
+            key: key.clone(),
+            restore_point: restore_point.clone(),
+            at: now,
+        }];
+        if run.review.is_none() && !self.next_ask_open() {
+            let text = format!("run `{key}` hit a usage limit");
+            let why = Why::Limit { resets_at };
+            events.push(next_ask(ask, key.clone(), why, text, now));
         }
         Ok(events)
     }

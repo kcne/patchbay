@@ -260,7 +260,8 @@ impl PatchState {
     }
 
     /// Continue (D37): an exited run waits for its next terminal, on its
-    /// bound session with the text as its next message, or as its shell
+    /// bound session with the text as its next message (afresh, the text as
+    /// a note, when it never bound one), or as its shell
     /// command run again. A done run never runs again, so its step gets a
     /// new run: an agent's forks its session, a shell step's starts fresh.
     fn continue_run(
@@ -276,10 +277,11 @@ impl PatchState {
             return Err(PatchError::TextOnShellStep(key.clone()));
         }
         // A fork that exited before its own session bound still has the
-        // session it forked.
+        // session it forked. An exited run with neither starts afresh.
         let session = match (shell, run.session.as_ref().or(run.fork.as_ref())) {
             (true, _) => None,
             (false, Some(session)) => Some(session.clone()),
+            (false, None) if run.state == RunState::Exited => None,
             (false, None) => return Err(PatchError::NoSessionToContinue(key.clone())),
         };
         match run.state {
