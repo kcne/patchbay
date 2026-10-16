@@ -1182,7 +1182,7 @@ impl PatchState {
     /// The daemon started `terminal` for run `key`. The same terminal again,
     /// or one the run had before, changes nothing (D11); another one is
     /// rejected while the run is live, and an exited run starts none until
-    /// it is continued.
+    /// it is continued, nor a run a `failed(...)` ask holds back.
     fn start_terminal(
         &self,
         key: &RunKey,
@@ -1195,6 +1195,9 @@ impl PatchState {
             return Ok(vec![]);
         }
         match run.state {
+            RunState::Pending { .. } if self.start_failed_for(key) => {
+                Err(PatchError::NotWanted(WantKind::Run))
+            }
             RunState::Pending { .. } => Ok(vec![PatchEvent::TerminalStarted {
                 key: key.clone(),
                 terminal,
