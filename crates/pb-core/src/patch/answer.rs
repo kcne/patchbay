@@ -165,7 +165,7 @@ impl PatchState {
         };
         if open.holds.is_some() && is_retry(Some(&ActionTaken::from(&action))) {
             self.check_retry_cap(&reply)?;
-            if open.holds == Some(WantKind::Restore) && matches!(action, Action::Continue) {
+            if open.holds_run() && matches!(action, Action::Continue) {
                 // The run waits for its restore; the fold appends the text to
                 // its first message.
                 let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
@@ -196,11 +196,14 @@ impl PatchState {
             Action::Rerun { from_start } => {
                 let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
                 let run = self.run(key)?;
-                // A restore that failed is repeated from the run's own target.
-                if *from_start && !open.failed_restore() {
-                    self.restore_point(&run.step)?;
+                if *from_start {
+                    if open.holds_run() {
+                        self.restart_point(key)?;
+                    } else {
+                        self.restore_point(&run.step)?;
+                    }
                 }
-                then.extend(left_behind(key, run, open.failed_restore(), now)?);
+                then.extend(left_behind(key, run, open.holds_run(), now)?);
                 then.push(self.spawn_answered(
                     &run.step,
                     ask,
@@ -211,12 +214,7 @@ impl PatchState {
             }
             Action::GoToStep { step } => {
                 if let Some(key) = &open.run {
-                    then.extend(left_behind(
-                        key,
-                        self.run(key)?,
-                        open.failed_restore(),
-                        now,
-                    )?);
+                    then.extend(left_behind(key, self.run(key)?, open.holds_run(), now)?);
                 }
                 let spawned = self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?;
                 // Checked now; WorkdirReady spawns it once the held workdir
@@ -250,7 +248,7 @@ impl PatchState {
     }
 
     /// Every action but Close on an ask that holds a want back (a
-    /// `failed(workdir)` ask, or a `reopened` one before the workdir was
+    /// `failed(workdir)`, `failed(restore)` or `failed(run)` ask, or a `reopened` one before the workdir was
     /// made) retries it: the ask closes and the want returns. Past 3
     /// automatic retries, only a person retries (D43).
     fn check_retry_cap(&self, reply: &Reply) -> Result<(), PatchError> {
@@ -332,12 +330,7 @@ impl PatchState {
     fn leave_sweep(&self, open: &OpenAsk, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         let mut events = Vec::new();
         if let Some(key) = &open.run {
-            events.extend(left_behind(
-                key,
-                self.run(key)?,
-                open.failed_restore(),
-                now,
-            )?);
+            events.extend(left_behind(key, self.run(key)?, open.holds_run(), now)?);
         }
         events.push(PatchEvent::SweepEnded {
             sweep: self.sweep()?.number,
@@ -434,6 +427,22 @@ impl PatchState {
             .ok_or(PatchError::NoRestorePoint(key))
     }
 
+    /// Where a Rerun from start puts the workdir for a run that never
+    /// started: its own restore target, else where the step's latest run
+    /// that did start began.
+    fn restart_point(&self, key: &RunKey) -> Result<CommitSha, PatchError> {
+        let run = self.run(key)?;
+        if let Some(to) = &run.restore_to {
+            return Ok(to.clone());
+        }
+        self.runs
+            .iter()
+            .filter(|(_, other)| other.step == run.step && other.started_at.is_some())
+            .max_by_key(|(_, other)| other.seq)
+            .and_then(|(_, other)| other.started_at.clone())
+            .ok_or_else(|| PatchError::NoRestorePoint(key.clone()))
+    }
+
     /// Folds `Answered`: the ask closes, and what the action spawns next
     /// takes the text and, for a Rerun from start, the restore point. An
     /// automatic retry of a held workdir counts (D43), and the run it
@@ -452,7 +461,7 @@ impl PatchState {
         if holds.is_some() && is_retry(action.as_ref()) && by != By::Person {
             self.automatic_retries = self.automatic_retries.saturating_add(1);
         }
-        if holds == Some(WantKind::Restore) {
+        if matches!(holds, Some(WantKind::Restore | WantKind::Run)) {
             self.append_to_pending_run(run.as_ref(), action, text);
         }
         if holds == Some(WantKind::Workdir) {
@@ -473,12 +482,12 @@ impl PatchState {
             };
             self.pending_step = pending.map(|(step, note)| PendingStep { step, ask, note });
         }
-        let failed_restore = holds == Some(WantKind::Restore);
+        let never_started = matches!(holds, Some(WantKind::Restore | WantKind::Run));
         let restore_to = match (action, run) {
             (Some(ActionTaken::Rerun { from_start: true }), Some(key)) => {
                 self.runs.get(&key).and_then(|run| {
-                    if failed_restore {
-                        run.restore_to.clone()
+                    if never_started {
+                        self.restart_point(&key).ok()
                     } else {
                         self.restore_point(&run.step).ok()
                     }
@@ -495,7 +504,7 @@ impl PatchState {
 }
 
 impl PatchState {
-    /// A Continue on a `failed(restore)` ask: its text follows the pending
+    /// A Continue on a `failed(restore)` or `failed(run)` ask: its text follows the pending
     /// run's note in its first message.
     fn append_to_pending_run(
         &mut self,
@@ -551,11 +560,12 @@ fn is_retry(action: Option<&ActionTaken>) -> bool {
 
 /// Rerun, Go to step, Follow up and Close leave the ask's run behind: an
 /// exited one is done with no outcome; a done one stays as it is. A
-/// `failed(restore)` ask is about a run that never started: it is done too.
+/// `failed(restore)` or `failed(run)` ask is about a run that never started:
+/// it is done too.
 fn left_behind(
     key: &RunKey,
     run: &Run,
-    failed_restore: bool,
+    never_started: bool,
     now: Timestamp,
 ) -> Result<Option<PatchEvent>, PatchError> {
     let done = PatchEvent::RunDone {
@@ -567,7 +577,7 @@ fn left_behind(
     };
     match run.state {
         RunState::Exited => Ok(Some(done)),
-        RunState::Pending { .. } if failed_restore => Ok(Some(done)),
+        RunState::Pending { .. } if never_started => Ok(Some(done)),
         RunState::Done => Ok(None),
         RunState::Pending { .. } | RunState::Live { .. } => {
             Err(PatchError::RunNotExited(key.clone()))
