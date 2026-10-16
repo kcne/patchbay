@@ -1418,6 +1418,23 @@ fn qa_start_refuses_a_missing_library_skill_naming_the_library() {
 }
 
 #[test]
+fn library_skill_without_home_is_missing_not_looked_up_in_the_cwd() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    // Where a cwd-relative `.patchbay/skills/tidy` would wrongly be found.
+    fixture.skill_at(&fixture.repo.join(".patchbay/skills"), "tidy");
+    let mut command = fixture.start_command(&skill_flow("library:tidy"));
+    command.env_remove("HOME");
+
+    let output = Running::spawn(command).finish();
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("HOME isn't set"), "{message}");
+    assert_eq!(fixture.calls(), 0, "claude never started");
+}
+
+#[test]
 fn qa_library_skill_is_linked_from_the_library() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
