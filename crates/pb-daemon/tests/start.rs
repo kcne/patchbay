@@ -958,6 +958,48 @@ on = "success"
 }
 
 #[test]
+fn missing_skill_is_named_even_without_claude() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("check.toml");
+    or_panic(
+        fs::write(
+            &file,
+            r#"name = "Check"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+skill = "project:fix"
+"#,
+        ),
+        "workflow file",
+    );
+
+    // As on a machine without `claude`: the skill, not the program, is what's wrong.
+    let output = or_panic(
+        patchbayd()
+            .arg("start")
+            .arg(&file)
+            .arg("x")
+            .current_dir(&fixture.repo)
+            .env("PATCHBAY_HOME", &fixture.home)
+            .env("PATCHBAY_CLAUDE", fixture.root.join("no-such-claude"))
+            .output(),
+        "patchbayd did not run",
+    );
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("skill `project:fix`"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
 fn closed_stdout_doesnt_stop_the_patch() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
