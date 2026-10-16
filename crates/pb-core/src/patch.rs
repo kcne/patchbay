@@ -1063,9 +1063,9 @@ impl PatchState {
         self.spawn_run(sweep, start, SpawnedBy::Graph, fresh, now)
     }
 
-    /// The daemon couldn't make the workdir: a `next` ask, why
-    /// `failed(workdir)`, `failed(restore)` or `failed(run)`, which holds the want
-    /// back until it is answered.
+    /// The daemon couldn't make a want true: a `next` ask, why
+    /// `failed(workdir)`, `failed(restore)` or `failed(run)`, which holds
+    /// the want back until it is answered.
     fn effect_failed(
         &self,
         want: WantKind,

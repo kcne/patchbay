@@ -248,9 +248,10 @@ impl PatchState {
     }
 
     /// Every action but Close on an ask that holds a want back (a
-    /// `failed(workdir)`, `failed(restore)` or `failed(run)` ask, or a `reopened` one before the workdir was
-    /// made) retries it: the ask closes and the want returns. Past 3
-    /// automatic retries, only a person retries (D43).
+    /// `failed(workdir)`, `failed(restore)` or `failed(run)` ask, or a
+    /// `reopened` one before the workdir was made) retries it: the ask
+    /// closes and the want returns. Past 3 automatic retries, only a person
+    /// retries (D43).
     fn check_retry_cap(&self, reply: &Reply) -> Result<(), PatchError> {
         if reply.by != By::Person && self.automatic_retries >= MAX_AUTOMATIC_RETRIES {
             return Err(PatchError::RetryCapNeedsPerson);
@@ -508,8 +509,8 @@ impl PatchState {
 }
 
 impl PatchState {
-    /// A Continue on a `failed(restore)` or `failed(run)` ask: its text follows the pending
-    /// run's note in its first message.
+    /// A Continue on a `failed(restore)` or `failed(run)` ask: its text
+    /// follows the pending run's note in its first message.
     fn append_to_pending_run(
         &mut self,
         key: Option<&RunKey>,
