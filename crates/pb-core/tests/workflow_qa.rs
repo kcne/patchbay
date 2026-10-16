@@ -958,6 +958,25 @@ proptest::proptest! {
         proptest::prop_assert_eq!(pb_core::SkillName::new(name.clone()).is_ok(), by_pattern, "{}", name);
     }
 
+    // The Rust check and the schema's pattern accept the same refs:
+    // `project:` or `library:` before a name.
+    #[test]
+    fn skill_ref_matches_its_schema_pattern(text in "(project|library|plugin)?:?[a-z0-9:_A-Z-]{0,70}") {
+        let by_pattern = text
+            .split_once(':')
+            .is_some_and(|(source, name)| {
+                (source == "project" || source == "library")
+                    && !name.is_empty()
+                    && name.len() <= 64
+                    && name.split('-').all(|segment| {
+                        !segment.is_empty()
+                            && segment.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    })
+            });
+
+        proptest::prop_assert_eq!(pb_core::SkillRef::new(text.clone()).is_ok(), by_pattern, "{}", text);
+    }
+
     // Rules are opaque: any string that isn't blank survives TOML byte for
     // byte (blank ones are refused, see `empty_permission_rule_is_an_error`).
     #[test]

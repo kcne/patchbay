@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use pb_core::{
     DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
     OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, Picker, Review,
-    ReviewScope, Reviewer, Severity, SkillName, Step, StepId, StepKind, SweepNumber, Workflow,
+    ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId, StepKind, SweepNumber, Workflow,
     WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
 };
 
@@ -1319,4 +1319,76 @@ fn workflow_with_non_slug_outcome_fails_to_load() {
 
     assert_eq!(shape_path(&error), "edge[2].on");
     assert!(error.to_string().contains("lowercase"), "{error}");
+}
+
+// #205: a step's skill names its source.
+
+#[test]
+fn skill_ref_names_its_source() {
+    let project = SkillRef::new("project:review");
+    let library = SkillRef::new("library:review");
+
+    let (project, library) = match (project, library) {
+        (Ok(project), Ok(library)) => (project, library),
+        other => panic!("expected two refs, got {other:?}"),
+    };
+    assert_eq!(project.source(), SkillSource::Project);
+    assert_eq!(library.source(), SkillSource::Library);
+    assert_eq!(project.name().as_str(), "review");
+    assert_eq!(library.name().as_str(), "review");
+}
+
+#[test]
+fn skill_ref_without_source_is_rejected() {
+    let bad = [
+        "review",
+        ":review",
+        "Project:review",
+        "superpowers:brainstorm",
+        "project:",
+        "project:Review",
+    ];
+
+    for text in bad {
+        assert!(SkillRef::new(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn workflow_with_bare_skill_fails_to_load() {
+    let error = parse_error(&agent_with("", "skill = \"review\""));
+
+    assert_eq!(shape_path(&error), "step[0].skill");
+    let message = shape_message(&error);
+    assert!(message.contains("project:"), "{message}");
+    assert!(message.contains("library:"), "{message}");
+}
+
+#[test]
+fn skill_ref_round_trips() {
+    let workflow = parse(&agent_with("", "skill = \"library:code-review\""));
+
+    let text = to_toml(&workflow);
+
+    assert!(text.contains("skill = \"library:code-review\""), "{text}");
+    assert_eq!(roundtrip(&workflow), workflow);
+    assert_eq!(json_roundtrip(&workflow), workflow);
+}
+
+#[test]
+fn unknown_skill_source_names_the_known_ones() {
+    let error = parse_error(&agent_with("", "skill = \"superpowers:brainstorm\""));
+
+    assert_eq!(shape_path(&error), "step[0].skill");
+    let message = shape_message(&error);
+    assert!(message.contains("project"), "{message}");
+    assert!(message.contains("library"), "{message}");
+}
+
+#[test]
+fn skill_source_changes_the_fingerprint() {
+    let project = fingerprint(&agent_with("", "skill = \"project:review\""));
+    let library = fingerprint(&agent_with("", "skill = \"library:review\""));
+
+    assert_ne!(project, library);
 }

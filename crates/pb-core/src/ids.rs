@@ -150,6 +150,80 @@ text_id!(
     { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64 }
 );
 
+/// Where a step's skill comes from (D51).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SkillSource {
+    /// The repo's own skill, committed with it.
+    Project,
+    /// The person's skill library, `~/.patchbay/skills/`.
+    Library,
+}
+
+/// A step's skill with its source, `<source>:<name>` (`project:review`) (D51).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SkillRef {
+    source: SkillSource,
+    name: SkillName,
+}
+
+impl SkillRef {
+    /// Parses `<source>:<name>`; splits at the first `:`, the source reads the rest.
+    pub fn new(text: impl Into<String>) -> Result<Self, ParseError> {
+        let _ = text.into();
+        todo!()
+    }
+
+    /// Where the skill comes from.
+    pub fn source(&self) -> SkillSource {
+        self.source
+    }
+
+    /// The skill's name.
+    pub fn name(&self) -> &SkillName {
+        &self.name
+    }
+}
+
+impl TryFrom<String> for SkillRef {
+    type Error = ParseError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text)
+    }
+}
+
+impl From<SkillRef> for String {
+    fn from(skill: SkillRef) -> Self {
+        skill.to_string()
+    }
+}
+
+impl fmt::Display for SkillRef {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
+}
+
+impl FromStr for SkillRef {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::new(text)
+    }
+}
+
+impl JsonSchema for SkillRef {
+    fn schema_name() -> Cow<'static, str> {
+        "SkillRef".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "string", "pattern": "^(project|library):[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 72 })
+    }
+}
+
 /// `name` when it follows the Agent Skills naming rule: at most 64 lowercase
 /// ASCII letters, digits and `-`, with no `-` at either end or twice in a row.
 fn agent_skills_name(name: String) -> Result<String, ParseError> {
