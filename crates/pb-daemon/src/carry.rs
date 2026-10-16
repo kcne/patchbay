@@ -424,12 +424,15 @@ impl CarriedPatch {
             now: world.clock.now(),
         };
         self.record(log, world, cmd)?;
-        // Ctrl-C, a crash and a reboot all leave the turn unfinished: carry
-        // on without asking, but only in the ask this exit opened.
-        if self
-            .asks
-            .get(&ask)
-            .is_some_and(|view| view.why == Some(Why::Exited))
+        // Ctrl-C, a crash and a reboot all leave an agent's turn unfinished:
+        // carry on without asking, but only in the ask this exit opened. A
+        // shell step's command isn't run again unasked.
+        let agent = matches!(self.step(&key)?, Step::Agent(_) | Step::Route(_));
+        if agent
+            && self
+                .asks
+                .get(&ask)
+                .is_some_and(|view| view.why == Some(Why::Exited))
         {
             self.carry_on(log, world, &key, ask)?;
         }
@@ -438,7 +441,7 @@ impl CarriedPatch {
 
     /// Answers the `exited` ask `ask` of run `key` with Continue, as Patchbay.
     /// A run with a session is told what happened; one without starts afresh
-    /// on the message it would have had, and a shell step takes no text.
+    /// on the message it would have had.
     fn carry_on(
         &mut self,
         log: &mut PatchLog,
