@@ -12,6 +12,7 @@ mod login_env;
 mod name;
 mod resume;
 mod shell;
+mod skills;
 mod start;
 mod stop;
 mod workflow_file;

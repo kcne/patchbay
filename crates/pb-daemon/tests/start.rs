@@ -2308,3 +2308,20 @@ fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
         "says where the state before the first attempt is: {text}"
     );
 }
+
+#[test]
+fn follow_up_refuses_a_missing_skill() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    let agent = "name = \"Impl\"\nstart = \"impl\"\n\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"project:fix\"\n";
+    or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
+
+    let output = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");
+
+    assert_closed(&fixture, &output);
+    let printed = stdout(&output);
+    assert!(printed.contains("impl"), "{printed}");
+    assert!(printed.contains(".claude/skills/fix"), "{printed}");
+    assert_eq!(answers(&fixture.events()).len(), 1);
+}
