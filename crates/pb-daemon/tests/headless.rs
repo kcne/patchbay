@@ -71,6 +71,7 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            .env("HOME", self.root.join("userhome"))
             .env("PATCHBAY_CLAUDE", &self.claude)
             .env("SHELL", "/bin/sh")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
@@ -93,6 +94,27 @@ impl Fixture {
         let mut running = self.spawn_start(workflow);
         running.write(input);
         running.finish()
+    }
+
+    /// A skill folder with a `SKILL.md` at `<base>/<name>`, made on disk only.
+    fn skill_at(&self, base: &Path, name: &str) -> PathBuf {
+        let folder = base.join(name);
+        or_panic(fs::create_dir_all(&folder), "skill folder");
+        or_panic(fs::write(folder.join("SKILL.md"), "# skill\n"), "SKILL.md");
+        folder
+    }
+
+    /// The checkout's `project:` skill `name`, committed so worktrees have it.
+    fn committed_skill(&self, name: &str) -> PathBuf {
+        let folder = self.skill_at(&self.repo.join(".claude/skills"), name);
+        git(&self.repo, &["add", "."]);
+        git(&self.repo, &["commit", "-q", "-m", "skill"]);
+        folder
+    }
+
+    /// The person's `library:` skill `name`.
+    fn library_skill(&self, name: &str) -> PathBuf {
+        self.skill_at(&self.root.join("userhome/.patchbay/skills"), name)
     }
 
     fn patch_id(&self) -> String {
@@ -1103,4 +1125,159 @@ fn qa_resume_of_an_agent_patch_finds_claude_on_the_path_with_one_login_read() {
     assert_eq!(fixture.calls(), 2);
     assert_eq!(of_type(&fixture.log(), "RunDone").len(), 1);
     assert_eq!(logins(&counted), 1);
+}
+
+/// One agent step `work` with `skill`, no edges.
+fn skill_flow(skill: &str) -> String {
+    format!("{AGENT}skill = \"{skill}\"\n")
+}
+
+#[test]
+fn start_refuses_a_missing_skill() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+
+    let output = fixture.start(&skill_flow("project:review"), "");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("work"), "{message}");
+    assert!(message.contains(".claude/skills/review"), "{message}");
+    assert!(!fixture.home.join("patches").exists());
+    assert!(!fixture.home.join("worktrees").exists());
+    assert_eq!(git_out(&fixture.repo, &["branch", "--list", "pb/*"]), "");
+    assert_eq!(fixture.calls(), 0);
+}
+
+#[test]
+fn folder_without_skill_md_is_missing() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    or_panic(
+        fs::create_dir_all(fixture.repo.join(".claude/skills/review")),
+        "empty skill folder",
+    );
+
+    let output = fixture.start(&skill_flow("project:review"), "");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!fixture.home.join("patches").exists());
+}
+
+#[test]
+fn run_plugin_is_written_to_the_run_folder_and_passed() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let flow = format!("{}prompt = \"the diff\"\n", skill_flow("project:review"));
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let plugin = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("runs/01-work-r1/plugin");
+    let manifest = or_panic(
+        fs::read_to_string(plugin.join(".claude-plugin/plugin.json")),
+        "plugin.json",
+    );
+    assert!(manifest.contains("patchbay"), "{manifest}");
+    let linked = or_panic(fs::read_link(plugin.join("skills/review")), "skill link");
+    assert!(linked.ends_with(".claude/skills/review"), "{linked:?}");
+    assert!(linked.join("SKILL.md").is_file());
+    let argv = fixture.argv(1);
+    let at = or_panic(
+        argv.iter()
+            .position(|arg| arg == "--plugin-dir")
+            .ok_or("no --plugin-dir"),
+        "argv",
+    );
+    assert_eq!(argv[at + 1], plugin.display().to_string(), "{argv:?}");
+    let message = &argv[argv.len() - 1];
+    assert!(
+        message.starts_with("/patchbay:review the diff"),
+        "{message}"
+    );
+}
+
+#[test]
+fn uncommitted_project_skill_runs_from_the_checkout() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    let skill = fixture.skill_at(&fixture.repo.join(".claude/skills"), "review");
+
+    let output = fixture.start(&skill_flow("project:review"), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let plugin = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("runs/01-work-r1/plugin");
+    let linked = or_panic(fs::read_link(plugin.join("skills/review")), "skill link");
+    assert_eq!(linked, skill);
+    assert_eq!(of_type(&fixture.log(), "TerminalStarted").len(), 1);
+}
+
+#[test]
+fn workdir_copy_of_a_skill_wins() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.committed_skill("review");
+    let flow = format!(
+        "name = \"Edit\"\nstart = \"edit\"\n\n[[step]]\nid = \"edit\"\nkind = \"shell\"\ncommand = \"echo more >> .claude/skills/review/SKILL.md\"\n\n{}\n[[edge]]\nfrom = \"edit\"\nto = \"work\"\n",
+        skill_flow("project:review").replacen("name = \"Work\"\nstart = \"work\"\n\n", "", 1)
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let plugin = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("runs/02-work-r1/plugin");
+    let linked = or_panic(fs::read_link(plugin.join("skills/review")), "skill link");
+    assert!(
+        linked.starts_with(fixture.home.join("worktrees")),
+        "{linked:?}"
+    );
+}
+
+#[test]
+fn skill_gone_later_fails_the_run_want() {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    let skill = fixture.library_skill("tidy");
+    let flow = format!(
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"rm -rf {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        skill.display()
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    let failed = of_type(&log, "EffectFailed");
+    assert_eq!(failed.len(), 1, "{:?}", types(&log));
+    assert_eq!(failed[0]["want"], "run");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(".patchbay/skills/tidy"), "{error}");
+    let asks = of_type(&log, "AskOpened");
+    assert_eq!(
+        asks.last().map(|ask| &ask["why"]["kind"]),
+        Some(&Value::from("failed"))
+    );
+    assert_eq!(of_type(&log, "TerminalStarted").len(), 1, "only prep's");
+    assert_eq!(fixture.calls(), 0);
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = or_panic(
+        Command::new("git").arg("-C").arg(dir).args(args).output(),
+        "git did not run",
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
