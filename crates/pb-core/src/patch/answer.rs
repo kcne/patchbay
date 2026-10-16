@@ -429,7 +429,7 @@ impl PatchState {
 
     /// Where a Rerun from start puts the workdir for a run that never
     /// started: its own restore target, else where the step's latest run
-    /// that did start began.
+    /// in the same sweep that did start began.
     fn restart_point(&self, key: &RunKey) -> Result<CommitSha, PatchError> {
         let run = self.run(key)?;
         if let Some(to) = &run.restore_to {
@@ -437,7 +437,11 @@ impl PatchState {
         }
         self.runs
             .iter()
-            .filter(|(_, other)| other.step == run.step && other.started_at.is_some())
+            .filter(|(other_key, other)| {
+                other_key.sweep == key.sweep
+                    && other.step == run.step
+                    && other.started_at.is_some()
+            })
             .max_by_key(|(_, other)| other.seq)
             .and_then(|(_, other)| other.started_at.clone())
             .ok_or_else(|| PatchError::NoRestorePoint(key.clone()))
