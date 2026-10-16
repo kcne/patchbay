@@ -247,4 +247,17 @@ mod tests {
         let linked = fs::read_link(plugin.join("skills/review"));
         assert_eq!(linked.expect("a link"), second);
     }
+
+    #[test]
+    fn skill_gone_before_the_plugin_is_written_is_an_error() {
+        let (_tmp, root) = temp();
+        let folder = skill_in(&root, "a", "review");
+        fs::remove_dir_all(&folder).expect("skill removed");
+        let plugin = root.join("run").join("plugin");
+
+        let written = write_run_plugin(&plugin, &skill("project:review"), &folder);
+
+        assert!(written.is_err());
+        assert!(!plugin.join("skills/review").exists());
+    }
 }
