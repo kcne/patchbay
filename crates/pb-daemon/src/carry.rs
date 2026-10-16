@@ -140,6 +140,8 @@ pub(crate) struct World<'a> {
     pub(crate) events: &'a mut dyn EventSink,
     /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
     pub(crate) data: &'a Path,
+    /// The person's home folder: their skill library is in it.
+    pub(crate) home: &'a Path,
 }
 
 /// An open ask, as `AskOpened` put it.
@@ -190,6 +192,11 @@ impl CarriedPatch {
     /// The patch's id.
     pub(crate) fn patch(&self) -> anyhow::Result<PatchId> {
         self.patch.context("the patch has no id")
+    }
+
+    /// The patch's workdir, once made.
+    pub(crate) fn workdir(&self) -> Option<PathBuf> {
+        self.workdir.clone()
     }
 
     /// The repo the patch's worktree is of.
