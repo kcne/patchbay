@@ -25,6 +25,7 @@ pub struct LaunchSpec {
 }
 
 /// The step a headless run works for: an agent or a route.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub enum StepRef<'a> {
     /// An agent step.
@@ -38,11 +39,13 @@ pub enum StepRef<'a> {
 pub struct HeadlessRun<'a> {
     /// The step being run.
     pub step: StepRef<'a>,
-    /// The first message, see [`first_message`].
+    /// The first message, see [`first_message`]; on [`continue_session`], the
+    /// message sent on, empty for none.
     pub message: &'a str,
     /// The run's workdir.
     pub workdir: &'a Path,
-    /// The session id Patchbay picks for the run.
+    /// The session id Patchbay picks for the run; on [`Resume::Same`], the
+    /// session it goes on in.
     pub session: &'a SessionId,
     /// The patch's autonomy.
     pub autonomy: Autonomy,
@@ -52,32 +55,67 @@ pub struct HeadlessRun<'a> {
     pub handoff: &'a Path,
     /// The outcomes the run may report, `PATCHBAY_OUTCOMES`.
     pub outcomes: &'a [Outcome],
-    /// The per-run plugin folder, passed when the step has a skill.
+    /// The per-run plugin folder, see [`run_plugin`]. Give it whenever the step
+    /// has a skill: the first message calls `/patchbay:<name>`, which resolves
+    /// only through this plugin. Ignored when the step has no skill.
     pub plugin_dir: Option<&'a Path>,
     /// The `claude` program, see [`claude_program`].
     pub claude: &'a Path,
 }
 
-/// The `claude` program: `PATCHBAY_CLAUDE` when set, else `claude` on the PATH.
+/// The `claude` program: `PATCHBAY_CLAUDE` when set and not empty, else
+/// `claude` on the PATH.
 pub fn claude_program(patchbay_claude: Option<&OsStr>) -> PathBuf {
     match patchbay_claude {
-        Some(program) => PathBuf::from(program),
-        None => PathBuf::from("claude"),
+        Some(program) if !program.is_empty() => PathBuf::from(program),
+        _ => PathBuf::from("claude"),
     }
 }
 
 /// The launch spec of a headless run of an agent or route step.
 pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
+    let mut args = strings(&["-p", "--session-id", run.session.as_str()]);
+    args.extend(run_flags(run));
+    launch(run, args)
+}
+
+/// How a continued run picks up a session.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub enum Resume<'a> {
+    /// An exited run goes on in its own session, the run's `session`.
+    Same,
+    /// A done run's next run forks `from` into the run's `session`, so
+    /// Patchbay picks the fork's id as it does a fresh session's.
+    Fork {
+        /// The done run's session.
+        from: &'a SessionId,
+    },
+}
+
+/// Continues a session from the run's own workdir, with the run's flags and
+/// env, so the run stays under its step's autonomy and rules and can still hand
+/// off and report.
+pub fn continue_session(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec {
+    let mut args = vec!["-p".to_string()];
+    match resume {
+        Resume::Same => args.extend(strings(&["--resume", run.session.as_str()])),
+        Resume::Fork { from } => args.extend(strings(&[
+            "--resume",
+            from.as_str(),
+            "--fork-session",
+            "--session-id",
+            run.session.as_str(),
+        ])),
+    }
+    args.extend(run_flags(run));
+    launch(run, args)
+}
+
+/// The flags every headless run of the step passes, ending with its message.
+fn run_flags(run: &HeadlessRun<'_>) -> Vec<String> {
     let step = run.step;
-    let mut args = strings(&[
-        "-p",
-        run.message,
-        "--session-id",
-        run.session.as_str(),
-        "--output-format",
-        "stream-json",
-        "--verbose",
-    ]);
+    let mut args = strings(&["--output-format", "stream-json", "--verbose"]);
     if let Some(model) = step.model() {
         args.extend(strings(&["--model", model]));
     }
@@ -97,6 +135,16 @@ pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
     if let (Some(_), Some(dir)) = (step.skill(), run.plugin_dir) {
         args.extend(strings(&["--plugin-dir", &dir.to_string_lossy()]));
     }
+    // Last, after `--`: a message starting with `-` (a markdown list) would
+    // otherwise be read as an option, and a list flag like `--allowedTools`
+    // would take it as one of its own.
+    if !run.message.is_empty() {
+        args.extend(strings(&["--", run.message]));
+    }
+    args
+}
+
+fn launch(run: &HeadlessRun<'_>, args: Vec<String>) -> LaunchSpec {
     let outcomes: Vec<String> = run.outcomes.iter().map(Outcome::to_string).collect();
     LaunchSpec {
         program: run.claude.to_path_buf(),
@@ -177,31 +225,8 @@ fn tool_flags(permissions: &Permissions) -> Vec<String> {
     flags
 }
 
-/// Continues a run's session from its own workdir; `fork` for a done run.
-pub fn continue_session(
-    session: &SessionId,
-    message: Option<&str>,
-    workdir: &Path,
-    fork: bool,
-    claude: &Path,
-) -> LaunchSpec {
-    let mut args = strings(&["--resume", session.as_str()]);
-    if fork {
-        args.push("--fork-session".to_string());
-    }
-    args.extend(strings(&["--output-format", "stream-json", "--verbose"]));
-    if let Some(message) = message {
-        args.extend(strings(&["-p", message]));
-    }
-    LaunchSpec {
-        program: claude.to_path_buf(),
-        args,
-        env: Vec::new(),
-        cwd: workdir.to_path_buf(),
-    }
-}
-
 /// A file of the per-run plugin.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginFile {
     /// A file with this text.
@@ -245,6 +270,7 @@ pub fn run_plugin(skill: &SkillRef, folder: &Path) -> PluginSpec {
 }
 
 /// How a run reports its outcome.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub enum ReportRule<'a> {
     /// An agent: `success`, or `fail`.
@@ -294,8 +320,8 @@ pub fn first_message(input: &FirstMessage<'_>) -> String {
     }
     if input.earlier_runs {
         parts.push(
-            "Earlier runs of this patch left their handoffs in .patchbay/handoffs/. \
-             Read them when you need what they found."
+            "Earlier runs of this patch left their messages (*.message.md) and \
+             handoffs in .patchbay/handoffs/. Read them when you need what they found."
                 .to_string(),
         );
     }
@@ -332,6 +358,7 @@ pub enum Signal {
 }
 
 /// A stream line that is not JSON, or a used line with a missing field.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
     /// The line is not JSON.
