@@ -190,6 +190,10 @@ pub enum PatchCommand {
         autonomy: Autonomy,
         now: Timestamp,
     },
+    /// `by` pauses the open patch: it wants nothing that acts until resumed.
+    Pause { by: By, now: Timestamp },
+    /// `by` resumes the paused patch: it wants what it wanted before.
+    Resume { by: By, now: Timestamp },
     /// The daemon made the patch's workdir.
     WorkdirReady {
         path: PathBuf,
@@ -332,6 +336,10 @@ pub enum PatchEvent {
         by: By,
         at: Timestamp,
     },
+    /// Someone paused the patch.
+    PatchPaused { by: By, at: Timestamp },
+    /// Someone resumed the paused patch.
+    PatchResumed { by: By, at: Timestamp },
     /// `by` reopened the closed patch; a pending cleanup is off. The patch
     /// carries on in `sweep`, its last one, which ended on the Close; the
     /// next Close or Follow up ends it again with another `SweepEnded`.
@@ -596,6 +604,9 @@ impl fmt::Display for WantKind {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PatchError {
+    /// Patchbay can't answer an ask on a paused patch; only a person can.
+    #[error("the patch is paused")]
+    Paused,
     /// The patch was already opened.
     #[error("the patch was already opened")]
     AlreadyOpened,
@@ -869,6 +880,7 @@ impl Decider for Patch {
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
+            PatchCommand::Pause { .. } | PatchCommand::Resume { .. } => todo!(),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
@@ -1560,6 +1572,7 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
+            PatchEvent::PatchPaused { .. } | PatchEvent::PatchResumed { .. } => {}
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
             PatchEvent::RunSpawned {

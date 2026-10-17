@@ -25,7 +25,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 22] = [
+const TYPES: [&str; 24] = [
     "PatchOpened",
     "SweepStarted",
     "WorkdirReady",
@@ -45,6 +45,8 @@ const TYPES: [&str; 22] = [
     "SweepEnded",
     "PatchClosed",
     "PatchReopened",
+    "PatchPaused",
+    "PatchResumed",
     "WorkdirRemoved",
     "ReviewRequested",
     "EffectFailed",
@@ -315,6 +317,14 @@ enum StoredEvent {
     },
     PatchReopened {
         sweep: NonZeroU32,
+        by: StoredBy,
+        at: Timestamp,
+    },
+    PatchPaused {
+        by: StoredBy,
+        at: Timestamp,
+    },
+    PatchResumed {
         by: StoredBy,
         at: Timestamp,
     },
@@ -914,6 +924,7 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
+            PatchEvent::PatchPaused { .. } | PatchEvent::PatchResumed { .. } => todo!(),
             PatchEvent::WorkdirRemoved { at } => Self::WorkdirRemoved { at: *at },
             PatchEvent::ReviewRequested {
                 key,
@@ -1153,6 +1164,7 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
+            Self::PatchPaused { .. } | Self::PatchResumed { .. } => todo!(),
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },
             Self::ReviewRequested {
                 key,

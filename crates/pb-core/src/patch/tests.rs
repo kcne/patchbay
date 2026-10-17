@@ -6360,3 +6360,252 @@ fn qa_limit_reached_twice_from_the_same_terminal_changes_nothing() {
         .when(limit_reached(terminal_id()))
         .then([]);
 }
+
+// Pause and Resume (#223).
+
+fn pause_by(by: By) -> PatchCommand {
+    PatchCommand::Pause { by, now: at(5) }
+}
+
+fn pause() -> PatchCommand {
+    pause_by(By::Person)
+}
+
+fn resume_by(by: By) -> PatchCommand {
+    PatchCommand::Resume { by, now: at(6) }
+}
+
+fn resume() -> PatchCommand {
+    resume_by(By::Person)
+}
+
+fn paused() -> PatchEvent {
+    PatchEvent::PatchPaused {
+        by: By::Person,
+        at: at(5),
+    }
+}
+
+fn resumed_by(by: By) -> PatchEvent {
+    PatchEvent::PatchResumed { by, at: at(6) }
+}
+
+/// `history`, then a person's pause.
+fn paused_after(mut history: Vec<PatchEvent>) -> Vec<PatchEvent> {
+    history.push(paused());
+    history
+}
+
+fn only_asks(wants: &[PatchWant]) -> bool {
+    wants
+        .iter()
+        .all(|want| matches!(want, PatchWant::Ask { .. }))
+}
+
+#[test]
+fn paused_patch_wants_no_run() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(pause())
+        .then([paused()])
+        .then_wants([]);
+}
+
+#[test]
+fn paused_patch_before_its_workdir_is_ready_wants_no_workdir() {
+    given::<Patch>(opened(AGENT))
+        .when(pause())
+        .then([paused()])
+        .then_wants([]);
+}
+
+#[test]
+fn paused_patch_keeps_wanting_its_open_asks() {
+    given::<Patch>(impl_ended())
+        .when(pause())
+        .then([paused()])
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn answer_on_a_paused_patch_waits_for_resume() {
+    let mut history = paused_after(impl_ended());
+
+    let events = act(&mut history, answer(Some("Add tests"), Some(Action::Continue)));
+
+    assert_eq!(
+        events,
+        [
+            answered(Some("Add tests"), Some(Action::Continue)),
+            answer_spawned("impl", 2, 2, None, Some(session(1))),
+        ]
+    );
+    assert_eq!(Patch::wants(&fold(&history)), []);
+    given::<Patch>(history)
+        .when(resume())
+        .then([resumed_by(By::Person)])
+        .then_wants([PatchWant::Run {
+            key: key("impl", 2),
+            resume: Some(Resume::Fork(session(1))),
+            message: Some("Add tests".to_string()),
+        }]);
+}
+
+#[test]
+fn resume_wants_what_the_patch_wanted() {
+    for history in [
+        opened(AGENT),
+        with_workdir(AGENT),
+        start_live(AGENT, "impl"),
+        impl_ended(),
+        impl_limited(),
+    ] {
+        let before = Patch::wants(&fold(&history));
+        let mut paused_history = history;
+
+        act(&mut paused_history, pause());
+        act(&mut paused_history, resume());
+
+        assert_eq!(Patch::wants(&fold(&paused_history)), before);
+    }
+}
+
+#[test]
+fn pausing_twice_changes_nothing() {
+    given::<Patch>(paused_after(start_live(AGENT, "impl")))
+        .when(pause())
+        .then([]);
+}
+
+#[test]
+fn automatic_answer_on_a_paused_patch_is_refused() {
+    given::<Patch>(paused_after(impl_ended()))
+        .when(answer_by(None, Some(Action::Continue), By::Patchbay))
+        .then_err(PatchError::Paused);
+}
+
+#[test]
+fn a_persons_answer_on_a_paused_patch_is_accepted() {
+    given::<Patch>(paused_after(impl_ended()))
+        .when(answer(None, Some(Action::Continue)))
+        .then([
+            answered(None, Some(Action::Continue)),
+            answer_spawned("impl", 2, 2, None, Some(session(1))),
+        ]);
+}
+
+#[test]
+fn resume_by_patchbay_carries_on() {
+    given::<Patch>(paused_after(start_live(AGENT, "impl")))
+        .when(resume_by(By::Patchbay))
+        .then([resumed_by(By::Patchbay)])
+        .then_wants([run_want("impl", 1)]);
+}
+
+#[test]
+fn resume_on_an_unpaused_patch_changes_nothing() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(resume())
+        .then([]);
+}
+
+#[test]
+fn pausing_a_closed_patch_changes_nothing() {
+    given::<Patch>(closed_with(impl_ended(), Cleanup::Keep))
+        .when(pause())
+        .then([]);
+}
+
+#[test]
+fn resuming_a_closed_patch_changes_nothing() {
+    given::<Patch>(closed_with(impl_ended(), Cleanup::Keep))
+        .when(resume())
+        .then([]);
+}
+
+#[test]
+fn pausing_an_unopened_patch_is_rejected() {
+    given::<Patch>([]).when(pause()).then_err(PatchError::NotOpened);
+}
+
+#[test]
+fn close_ends_the_pause() {
+    let mut history = paused_after(impl_ended());
+    act(&mut history, answer(None, close(Resolution::Done, Cleanup::Keep)));
+    act(&mut history, reopen());
+
+    let state = fold(&history);
+
+    assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
+    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn paused_patch_status_is_paused() {
+    let state = fold(&paused_after(impl_ended()));
+
+    assert_eq!(state.status(), Some(PatchStatus::Paused));
+}
+
+#[test]
+fn resumed_patch_status_is_back() {
+    let mut history = paused_after(impl_ended());
+    act(&mut history, resume());
+
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn events_after_a_pause_are_still_recorded() {
+    given::<Patch>(paused_after(start_live(AGENT, "impl")))
+        .when(PatchCommand::Report {
+            key: key("impl", 1),
+            outcome: Outcome::Success,
+            now: at(3),
+        })
+        .then([PatchEvent::OutcomeReported {
+            key: key("impl", 1),
+            outcome: Outcome::Success,
+            at: at(3),
+        }]);
+}
+
+#[test]
+fn paused_patch_stays_paused_after_replay() {
+    let mut live = start_live(AGENT, "impl");
+    act(&mut live, pause());
+
+    let replayed = fold(&live);
+
+    assert_eq!(replayed.status(), Some(PatchStatus::Paused));
+    assert_eq!(Patch::wants(&replayed), []);
+    assert_eq!(replayed, fold(&live));
+}
+
+proptest! {
+    /// Pausing and resuming at random keeps D43's progress: an open patch
+    /// that isn't paused wants something; a paused one only its asks.
+    #[test]
+    fn progress_holds_for_every_open_unpaused_patch(
+        start in 0usize..5,
+        picks in prop::collection::vec(any::<bool>(), 1..20),
+    ) {
+        let mut history = match start {
+            0 => opened(AGENT),
+            1 => with_workdir(AGENT),
+            2 => start_live(AGENT, "impl"),
+            3 => impl_ended(),
+            _ => impl_limited(),
+        };
+        for pausing in picks {
+            let command = if pausing { pause() } else { resume() };
+            act(&mut history, command);
+            let state = fold(&history);
+            let wants = Patch::wants(&state);
+            if state.status() == Some(PatchStatus::Paused) {
+                prop_assert!(only_asks(&wants), "{wants:?}");
+            } else {
+                prop_assert!(!wants.is_empty());
+            }
+        }
+    }
+}
