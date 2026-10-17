@@ -1937,3 +1937,64 @@ fn qa_stopped_fork_before_its_init_carries_on_its_forked_session() {
     assert!(again.contains(&"--fork-session".to_string()), "{again:?}");
     assert_eq!(again[again.len() - 2..], ["--", STOPPED_MESSAGE]);
 }
+
+/// The value after `--permission-mode` in call `n`'s argv.
+fn permission_mode(fixture: &Fixture, n: u32) -> String {
+    let argv = fixture.argv(n);
+    let at = argv
+        .iter()
+        .position(|arg| arg == "--permission-mode")
+        .unwrap_or_else(|| panic!("no --permission-mode: {argv:?}"));
+    argv[at + 1].clone()
+}
+
+#[test]
+fn start_runs_claude_in_auto_by_default() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(permission_mode(&fixture, 1), "auto");
+}
+
+#[test]
+fn start_takes_autonomy() {
+    for (autonomy, mode) in [("manual", "manual"), ("bypass", "bypassPermissions")] {
+        let fixture = Fixture::new();
+        fixture.fake(WRITE_HANDOFF);
+        let file = fixture.root.join("flow.toml");
+        or_panic(fs::write(&file, AGENT), "workflow file");
+        let path = file.to_str().unwrap_or_default();
+
+        let mut running =
+            Running::spawn(fixture.command(&["start", "--autonomy", autonomy, path, "x"]));
+        running.write("");
+        let output = running.finish();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(permission_mode(&fixture, 1), mode, "{autonomy}");
+    }
+}
+
+#[test]
+fn start_refuses_an_unknown_autonomy() {
+    let fixture = Fixture::new();
+    fixture.fake(WRITE_HANDOFF);
+    let file = fixture.root.join("flow.toml");
+    or_panic(fs::write(&file, AGENT), "workflow file");
+    let path = file.to_str().unwrap_or_default();
+
+    let output = or_panic(
+        fixture
+            .command(&["start", "--autonomy", "yolo", path, "x"])
+            .output(),
+        "patchbayd",
+    );
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("yolo"), "{}", stderr(&output));
+    assert!(!fixture.home.join("patches").exists());
+    assert_eq!(fixture.calls(), 0);
+}
