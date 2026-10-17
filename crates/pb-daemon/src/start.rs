@@ -36,6 +36,20 @@ pub(crate) struct StartArgs {
     /// The patch's name; a slug of the brief by default.
     #[arg(long)]
     name: Option<String>,
+    /// How much the patch's agents may do without asking: `manual`, `auto`
+    /// (the harness decides what is safe) or `bypass`.
+    #[arg(long, default_value = "auto", value_parser = autonomy)]
+    autonomy: Autonomy,
+}
+
+/// An autonomy by its name.
+fn autonomy(name: &str) -> Result<Autonomy, String> {
+    match name {
+        "manual" => Ok(Autonomy::Manual),
+        "auto" => Ok(Autonomy::Auto),
+        "bypass" => Ok(Autonomy::Bypass),
+        other => Err(format!("`{other}` is not one of manual, auto, bypass")),
+    }
 }
 
 /// Why `start` ended before the patch closed or stdin ended.
@@ -115,7 +129,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     let name = free_name(&data, &repo, &wanted)?;
     open_and_carry(
         workflow,
-        Brief::new(args.brief),
+        (Brief::new(args.brief), args.autonomy),
         &data,
         &repo,
         &name,
@@ -146,7 +160,7 @@ fn free_name(data: &Path, repo: &Path, wanted: &PatchName) -> Result<PatchName, 
 /// and answering it with a line from stdin, until it closes or stdin ends.
 fn open_and_carry(
     workflow: ValidWorkflow,
-    brief: Brief,
+    (brief, autonomy): (Brief, Autonomy),
     data: &Path,
     repo: &Path,
     name: &PatchName,
@@ -168,7 +182,7 @@ fn open_and_carry(
             path: default_worktree_path(data, repo, name),
         },
         branch: branch(name),
-        autonomy: Autonomy::Manual,
+        autonomy,
         now: clock.now(),
     };
     let mut world = World {
