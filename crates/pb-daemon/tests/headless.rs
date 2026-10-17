@@ -1998,3 +1998,49 @@ fn start_refuses_an_unknown_autonomy() {
     assert!(!fixture.home.join("patches").exists());
     assert_eq!(fixture.calls(), 0);
 }
+
+/// An agent `first`, a shell step `swap` running `command`, then an agent `second`.
+fn agent_swap_agent(command: &str) -> String {
+    format!(
+        "name = \"Swap\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"swap\"\nkind = \"shell\"\ncommand = '''{command}'''\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"first\"\nto = \"swap\"\n\n[[edge]]\nfrom = \"swap\"\nto = \"second\"\n"
+    )
+}
+
+#[test]
+fn handoff_is_not_read_through_a_symlink() {
+    let fixture = Fixture::new();
+    let moved = fixture.root.join("moved-handoffs");
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\nprintf 'Found the bug in parser %s.\\n' $n >> \"$PATCHBAY_HANDOFF\""
+    ));
+    let swap = format!(
+        "mv .patchbay/handoffs {0} && ln -s {0} .patchbay/handoffs",
+        moved.display()
+    );
+
+    let output = fixture.start(&agent_swap_agent(&swap), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let second = fixture.argv(2);
+    let message = &second[second.len() - 1];
+    assert!(!message.contains("Previous handoff"), "{message}");
+    assert!(!message.contains("Found the bug"), "{message}");
+    assert!(stderr(&output).contains("handoff"), "{}", stderr(&output));
+}
+
+#[test]
+fn turn_end_handoff_is_not_read_through_a_symlinked_folder() {
+    let fixture = Fixture::new();
+    let moved = fixture.root.join("moved-handoffs");
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\nmv \"$(dirname \"$PATCHBAY_HANDOFF\")\" {0} && ln -s {0} \"$(dirname \"$PATCHBAY_HANDOFF\")\"",
+        moved.display()
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
+    assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
+}

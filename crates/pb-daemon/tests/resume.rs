@@ -948,3 +948,86 @@ fn cleanup_skips_a_patchbay_folder_that_is_a_symlink() {
     let patch_dir = fixture.home.join("patches").join(fixture.patch_id());
     assert!(!patch_dir.join("handoffs").join("secret.md").exists());
 }
+
+/// A folder `outside/` next to the repo, for a link to point at.
+fn outside_folder(fixture: &Fixture) -> PathBuf {
+    let outside = fixture.root.join("outside");
+    or_panic(fs::create_dir(&outside), "outside folder");
+    outside
+}
+
+/// What a refused handoff write leaves: no handoff event, a run with none, a warning.
+fn assert_handoff_refused(fixture: &Fixture, output: &Output, outside: &Path, named: &str) {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    let left: Vec<_> = or_panic(fs::read_dir(outside), "outside folder")
+        .filter_map(Result::ok)
+        .collect();
+    assert!(left.is_empty(), "wrote outside: {left:?}");
+    let log = fixture.log();
+    assert!(of_type(&log, "HandoffWritten").is_empty());
+    assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
+    let err = stderr(output);
+    assert!(err.contains(named), "no warning naming {named}: {err}");
+    assert!(!err.contains("outside"), "names the target: {err}");
+}
+
+#[test]
+fn handoff_is_not_written_through_a_symlinked_patchbay_folder() {
+    let fixture = Fixture::new();
+    let outside = outside_folder(&fixture);
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "rm -rf .patchbay && ln -s {} .patchbay",
+            outside.display()
+        )),
+        "",
+    );
+
+    assert_handoff_refused(&fixture, &output, &outside, ".patchbay");
+}
+
+#[test]
+fn handoff_is_not_written_through_a_symlinked_handoffs_folder() {
+    let fixture = Fixture::new();
+    let outside = outside_folder(&fixture);
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "mkdir -p .patchbay && rm -rf .patchbay/handoffs && ln -s {} .patchbay/handoffs",
+            outside.display()
+        )),
+        "",
+    );
+
+    assert_handoff_refused(&fixture, &output, &outside, "handoffs");
+}
+
+#[test]
+fn handoff_is_not_written_through_a_symlinked_file() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside.md");
+    or_panic(fs::write(&outside, "untouched"), "outside file");
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "mkdir -p .patchbay/handoffs && ln -s {} .patchbay/handoffs/01-test-r1.md",
+            outside.display()
+        )),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        or_panic(fs::read_to_string(&outside), "outside file"),
+        "untouched"
+    );
+    let log = fixture.log();
+    let written = of_type(&log, "HandoffWritten");
+    let path = written[0]["path"].as_str().unwrap_or_default();
+    assert!(path.ends_with("01-test-r1.md"), "{path}");
+    let meta = or_panic(fs::symlink_metadata(path), "handoff");
+    assert!(meta.is_file(), "still a link");
+    let text = or_panic(fs::read_to_string(path), "handoff");
+    assert!(!text.is_empty(), "empty handoff");
+}
