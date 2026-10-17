@@ -4,7 +4,7 @@ use schemars::{JsonSchema, schema_for};
 use serde_json::Value;
 
 use crate::{
-    ErrorResponse, InitializeResult, Method, Notification, PatchList, PatchStarted,
+    ErrorResponse, InitializeResult, Notification, Request, PatchList, PatchStarted,
     PatchSummary, PatchView, AskList, Empty, RequestId, RpcError,
 };
 
@@ -13,7 +13,7 @@ use crate::{
 #[allow(dead_code)]
 struct Protocol {
     id: RequestId,
-    method: Method,
+    request: Request,
     notification: Notification,
     error: ErrorResponse,
     rpc_error: RpcError,
@@ -28,5 +28,6 @@ struct Protocol {
 
 /// The JSON Schema of every request, result, notification and error.
 pub fn protocol_schema() -> Value {
-    todo!()
+    // Serializing a schema to a Value can't fail: it is a map of strings.
+    serde_json::to_value(schema_for!(Protocol)).unwrap_or(Value::Null)
 }
