@@ -83,6 +83,10 @@ pub enum ErrorData {
         daemon: ProtocolVersion,
         client: ProtocolVersion,
     },
+    /// A name this build doesn't know, sent by a newer compatible peer; the
+    /// code and message still tell the client what failed.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why a line couldn't be read as a message.

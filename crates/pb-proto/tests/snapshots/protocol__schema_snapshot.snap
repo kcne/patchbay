@@ -1,5 +1,6 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
+assertion_line: 375
 expression: protocol_schema()
 ---
 {
@@ -393,6 +394,19 @@ expression: protocol_schema()
             "name",
             "daemon",
             "client"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A name this build doesn't know, sent by a newer compatible peer; the\ncode and message still tell the client what failed.",
+          "properties": {
+            "name": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
           ],
           "type": "object"
         }

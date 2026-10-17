@@ -391,6 +391,19 @@
             "client"
           ],
           "type": "object"
+        },
+        {
+          "description": "A name this build doesn't know, sent by a newer compatible peer; the\ncode and message still tell the client what failed.",
+          "properties": {
+            "name": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
