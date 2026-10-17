@@ -147,7 +147,7 @@ Code: `AskKind::Next`, `Why`, `Action`. _Avoid:_ checkpoint, gate, halt, suggest
 
 **Continue / Rerun / Go to step / Follow up / Close**
 The five actions on a decision point. **Continue** (the default) sends the text to the step's last session: an exited run goes on as the same run, a done run gets a new run of its step on a fork of that session, and a shell step runs again. **Rerun** spawns a new run of the step in a fresh session, with the text as its note, optionally from the restore point where the step last started. **Go to step** picks the next step by hand, edge or not, with the text as the new run's note; its answer is the record, not an edge taken. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
-Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`, and `ActionTaken`, what `Answered` records of it (a Follow up's workflow by id); `Resume` is how a run's next terminal continues its session, the `resume` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and sweep as actions, cancel, remove.
+Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`, and `ActionTaken`, what `Answered` records of it (a Follow up's workflow by id); `Continuation` is how a run's next terminal continues its session, the `continuation` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and sweep as actions, cancel, remove.
 
 **Instruct**
 The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
@@ -180,6 +180,10 @@ Code: `RunState::Exited`, `RunExited`. _Avoid:_ stopped, lost, halted, killed, a
 **Interrupt**
 The harness's own way to stop an agent's turn: Esc in Claude Code, `turn/interrupt` in Codex, `session/cancel` in ACP. The run stays live and waits in its session for the next message.
 Code: `patch.interrupt`, `Interrupted`. _Avoid:_ stop, pause, cancel (for a turn).
+
+**Pause**
+A person stops an open patch from doing anything for now. A paused patch wants only its open asks: no workdir, run, restore or cleanup, and Patchbay answers nothing on it. A person can still answer, and what the answer starts waits for Resume. Resume brings back exactly the wants it had; closing ends the pause. Killing a live run's process is the daemon's job.
+Code: `PatchCommand::{Pause, Resume}`, `PatchPaused`, `PatchResumed`, `PatchStatus::Paused`, `patch.pause`, `patch.resume`. _Avoid:_ stop, halt, suspend, park (for a patch).
 
 **Done**
 A run that is finished for good, with its outcome and its handoff. A done run never runs again: Continue on it spawns a new run on a fork of its session.
@@ -403,4 +407,4 @@ Code: `Decider`. _Avoid:_ state machine, reducer, handler.
 
 ## Retired words
 
-Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo or a workdir), attention item, node kind, work state, edge `max`, loop limit, loop cap, `loop_cap`, loop edge, stop gate, human / command / branch / switch / join / review / pick / merge steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard`, cancel and remove (for closing a patch), completed (for a patch), halted, pause (for a patch), `approve` (as an outcome), instruct (as an answer), leg, chapter, act (for a sweep), stopped, stop cause, stopping, resteer, stop and hand off, take-over, hand back, driving, Resume, Retry and Set outcome (as answers), suggestion, prefill, answer policy, steering, auto-safe, budget, escalated, `idle` and `timeout` (as asks), shadow repo, plugin (for a device).
+Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo or a workdir), attention item, node kind, work state, edge `max`, loop limit, loop cap, `loop_cap`, loop edge, stop gate, human / command / branch / switch / join / review / pick / merge steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard`, cancel and remove (for closing a patch), completed (for a patch), halted, `approve` (as an outcome), instruct (as an answer), leg, chapter, act (for a sweep), stopped, stop cause, stopping, resteer, stop and hand off, take-over, hand back, driving, Resume, Retry and Set outcome (as answers), suggestion, prefill, answer policy, steering, auto-safe, budget, escalated, `idle` and `timeout` (as asks), shadow repo, plugin (for a device).
