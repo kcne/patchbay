@@ -176,6 +176,7 @@ fn open_and_carry(
     let restore_points = RepoRestorePoints::of_patch(data, patch);
     let open = PatchCommand::Open {
         patch,
+        name: name.clone(),
         workflow,
         brief,
         workdir: WorkdirSpec::Worktree {
@@ -423,6 +424,7 @@ mod tests {
         let name = PatchName::new("idle").expect("name");
         let open = PatchCommand::Open {
             patch,
+            name: name.clone(),
             workflow,
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {
@@ -502,6 +504,7 @@ mod tests {
         let name = PatchName::new(name).expect("name");
         let open = PatchCommand::Open {
             patch,
+            name: name.clone(),
             workflow,
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {

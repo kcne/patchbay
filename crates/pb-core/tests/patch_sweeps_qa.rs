@@ -91,6 +91,7 @@ fn handoff(n: u128) -> HandoffRef {
 
 fn open() -> PatchCommand {
     PatchCommand::Open {
+        name: pb_core::PatchName::new("rate-limit").unwrap(),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         workflow: workflow("loop"),
         brief: Brief::new("brief"),

@@ -127,6 +127,7 @@ fn answered(action: Option<ActionTaken>) -> PatchEvent {
 fn one_of_each() -> Vec<PatchEvent> {
     vec![
         PatchEvent::PatchOpened {
+            name: pb_core::PatchName::new("rate-limit").unwrap(),
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
             brief: Brief::new("brief"),
             workdir: worktree_spec(),
@@ -581,6 +582,7 @@ proptest! {
         let mut state = Patch::initial();
         let mut lines = Vec::new();
         let mut command = PatchCommand::Open {
+            name: pb_core::PatchName::new("rate-limit").unwrap(),
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
             workflow: valid.clone(),
             brief: Brief::new("brief"),
@@ -817,6 +819,7 @@ fn qa_effect_failed_round_trips_and_rejects_an_unknown_field_and_a_missing_at() 
 #[test]
 fn qa_a_stored_env_or_port_is_an_unknown_field() {
     let opened = PatchEvent::PatchOpened {
+        name: pb_core::PatchName::new("rate-limit").unwrap(),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         brief: Brief::new("brief"),
         workdir: worktree_spec(),

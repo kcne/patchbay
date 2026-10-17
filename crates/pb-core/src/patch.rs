@@ -178,6 +178,42 @@ enum RunState {
     Done,
 }
 
+/// One row of the Patches list, from the fold (#240).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchSummary {
+    pub name: PatchName,
+    pub brief: Brief,
+    pub repo: PathBuf,
+    /// Fixed at open (D24), in every state: planned, ready, failed, removed.
+    pub workdir: PathBuf,
+    pub branch: Branch,
+    /// The newest run's step and phase; None before the first run.
+    pub current: Option<CurrentRun>,
+    pub open_asks: usize,
+    pub status: PatchStatus,
+}
+
+/// The run a patch's row follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentRun {
+    pub step: StepId,
+    pub phase: RunPhase,
+}
+
+/// Where a run is, for readers (D37). Mirrors the private `RunState`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunPhase {
+    /// Waiting for a terminal.
+    Pending,
+    /// Its terminal is running.
+    Live,
+    /// Its terminal ended before it was done.
+    Exited,
+    /// Finished for good.
+    Done,
+}
+
 /// What the daemon tells the Patch decider.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +221,7 @@ pub enum PatchCommand {
     /// Open a patch on `workflow`, from `brief`.
     Open {
         patch: PatchId,
+        name: PatchName,
         workflow: ValidWorkflow,
         brief: Brief,
         workdir: WorkdirSpec,
@@ -305,6 +342,7 @@ pub enum PatchEvent {
     /// The patch exists.
     PatchOpened {
         patch: PatchId,
+        name: PatchName,
         brief: Brief,
         workdir: WorkdirSpec,
         branch: Branch,
@@ -769,8 +807,23 @@ impl Branch {
 
 /// A patch's short readable name, e.g. `rate-limit`: lowercase ASCII letters,
 /// digits and `-`, not starting with `-`. Safe as one folder name and in `pb/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct PatchName(String);
+
+impl From<PatchName> for String {
+    fn from(name: PatchName) -> Self {
+        name.0
+    }
+}
+
+impl TryFrom<String> for PatchName {
+    type Error = ParseError;
+
+    fn try_from(name: String) -> Result<Self, ParseError> {
+        Self::new(name)
+    }
+}
 
 impl PatchName {
     /// Parses a patch name; fails on anything that isn't safe as one path segment.
@@ -810,6 +863,7 @@ impl Decider for Patch {
             PatchCommand::Open { .. } if state.opened => Err(PatchError::AlreadyOpened),
             PatchCommand::Open {
                 patch,
+                name,
                 workflow,
                 brief,
                 workdir,
@@ -819,6 +873,7 @@ impl Decider for Patch {
             } => {
                 let opened = PatchEvent::PatchOpened {
                     patch: *patch,
+                    name: name.clone(),
                     brief: brief.clone(),
                     workdir: workdir.clone(),
                     branch: branch.clone(),
@@ -947,6 +1002,11 @@ impl Decider for Patch {
 }
 
 impl PatchState {
+    /// The patch's Patches-list row; None before `PatchOpened`.
+    pub fn summary(&self) -> Option<PatchSummary> {
+        todo!()
+    }
+
     /// The patch's status: None before `PatchOpened`; Closed once closed;
     /// Paused while someone has it paused; NeedsYou while an ask is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
