@@ -50,7 +50,7 @@ fn custom(name: &str) -> Outcome {
 
 fn open(text: &str) -> PatchCommand {
     PatchCommand::Open {
-        name: pb_core::PatchName::new("rate-limit").unwrap(),
+        name: ok(pb_core::PatchName::new("rate-limit")),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         workflow: workflow(text),
         brief: Brief::new("brief"),
