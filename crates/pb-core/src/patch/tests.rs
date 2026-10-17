@@ -6621,7 +6621,6 @@ proptest! {
 // the pause came in is still a fact, decided as on an unpaused patch.
 
 #[test]
-#[ignore = "qa: a run that failed to start after the pause is rejected as NotWanted"]
 fn qa_failed_run_on_a_paused_patch_is_recorded() {
     given::<Patch>(paused_after(run_pending(None)))
         .when(run_failed_command())
@@ -6630,7 +6629,6 @@ fn qa_failed_run_on_a_paused_patch_is_recorded() {
 }
 
 #[test]
-#[ignore = "qa: a restore that failed after the pause is rejected as NotWanted"]
 fn qa_failed_restore_on_a_paused_patch_is_recorded() {
     given::<Patch>(paused_after(restore_pending(None)))
         .when(restore_failed_command())
