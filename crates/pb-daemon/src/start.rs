@@ -21,6 +21,7 @@ use crate::login_env::StepEnvironment;
 use crate::name;
 use crate::shell::ForegroundShell;
 use crate::skills::{skills_present, user_home};
+use crate::stop;
 use crate::workflow_file::{WorkflowFileError, load, runs_claude, warn};
 
 /// What `patchbayd start` takes.
@@ -190,7 +191,7 @@ fn open_and_carry(
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::new(environment),
+        shells: &mut ForegroundShell::new(environment, &stop::Ending::new()),
         agents: &mut ForegroundClaude::new(environment),
         claude: program,
         events: &mut TerminalLines,

@@ -10,7 +10,7 @@ use std::thread;
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
 use crate::login_env::StepEnvironment;
-use crate::stop;
+use crate::stop::{self, Ending};
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
 const KEPT_LINES: usize = 200;
@@ -19,11 +19,15 @@ const KEPT_LINES: usize = 200;
 /// login shell's environment.
 pub(crate) struct ForegroundShell<'a> {
     environment: &'a StepEnvironment,
+    _ending: Ending,
 }
 
 impl<'a> ForegroundShell<'a> {
-    pub(crate) fn new(environment: &'a StepEnvironment) -> Self {
-        Self { environment }
+    pub(crate) fn new(environment: &'a StepEnvironment, ending: &Ending) -> Self {
+        Self {
+            environment,
+            _ending: ending.clone(),
+        }
     }
 }
 
@@ -198,7 +202,7 @@ mod tests {
         // record a failure and carry on deaf to further signals.
         let _ = stop::on_signal();
         let environment = StepEnvironment::fixed(Vec::new());
-        let mut shell = ForegroundShell::new(&environment);
+        let mut shell = ForegroundShell::new(&environment, &Ending::new());
 
         let done = shell.run(ShellRun {
             command: "true",

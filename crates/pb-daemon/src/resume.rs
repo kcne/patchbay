@@ -22,6 +22,7 @@ use crate::log::{LogError, PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
+use crate::stop;
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 
@@ -94,7 +95,7 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::new(&environment),
+        shells: &mut ForegroundShell::new(&environment, &stop::Ending::new()),
         agents: &mut ForegroundClaude::new(&environment),
         claude: &program,
         events: &mut TerminalLines,
