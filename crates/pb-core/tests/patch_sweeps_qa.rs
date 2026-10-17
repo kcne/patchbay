@@ -330,7 +330,7 @@ fn qa_reopen_then_follow_up_starts_the_next_sweep_and_counts_the_first() {
         Patch::wants(&next),
         [PatchWant::Run {
             key: key(2, "impl", 1),
-            resume: None,
+            continuation: None,
             message: None,
         }]
     );

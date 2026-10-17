@@ -371,7 +371,7 @@ fn qa_two_blocks_then_a_valid_stop_finishes_the_run() {
         Patch::wants(&state),
         [PatchWant::Run {
             key: key("tc", 1),
-            resume: None,
+            continuation: None,
             message: None,
         }]
     );
@@ -488,7 +488,7 @@ fn qa_a_route_step_reporting_after_a_block_finishes_on_the_next_stop() {
         Patch::wants(&state),
         [PatchWant::Run {
             key: key("big", 1),
-            resume: None,
+            continuation: None,
             message: None,
         }]
     );

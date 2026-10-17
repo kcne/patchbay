@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, HarnessId, Outcome,
-    Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant,
-    Resume, RunKey, RunNumber, SessionId, SpawnedBy, StepId, StepKind, SweepNumber, TerminalId,
-    ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
+    HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
+    PatchStatus, PatchWant, RunKey, RunNumber, SessionId, SpawnedBy, StepId, StepKind, SweepNumber,
+    TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -223,7 +223,7 @@ fn qa_rerun_from_start_on_a_cap_ask_restores_where_the_capped_steps_latest_run_s
             },
             PatchWant::Run {
                 key: key("impl", 3),
-                resume: None,
+                continuation: None,
                 message: Some("Smaller".to_string()),
             },
         ]
@@ -255,7 +255,7 @@ fn qa_a_rerun_from_start_run_that_exits_and_continues_wants_no_second_restore() 
         Patch::wants(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
-            resume: Some(Resume::Session(session(3))),
+            continuation: Some(Continuation::Session(session(3))),
             message: Some("Go on".to_string()),
         }]
     );
@@ -400,7 +400,7 @@ fn qa_continue_on_a_done_agent_run_forks_and_its_next_exit_continues_the_forks_s
         Patch::wants(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
-            resume: Some(Resume::Fork(session(2))),
+            continuation: Some(Continuation::Fork(session(2))),
             message: Some("Fix the test".to_string()),
         }]
     );
@@ -417,7 +417,7 @@ fn qa_continue_on_a_done_agent_run_forks_and_its_next_exit_continues_the_forks_s
         Patch::wants(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
-            resume: Some(Resume::Session(session(7))),
+            continuation: Some(Continuation::Session(session(7))),
             message: None,
         }]
     );

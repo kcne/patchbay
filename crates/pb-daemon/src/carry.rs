@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Decider, HandoffRef,
-    HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchWant, Resume, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
+    HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
+    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow,
     Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
@@ -174,7 +174,7 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
-    /// The runs that have a harness session to resume: bound, or forked.
+    /// The runs that have a harness session to continuation: bound, or forked.
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
@@ -314,18 +314,18 @@ impl CarriedPatch {
                         self.record(log, world, cmd)?;
                         continue;
                     }
-                    let (resume, message) = run_want(&wants, key);
-                    if self.run(log, world, key, resume, message)? == RunEnd::Stopped {
+                    let (continuation, message) = run_want(&wants, key);
+                    if self.run(log, world, key, continuation, message)? == RunEnd::Stopped {
                         return Ok(Carried::Stopped);
                     }
                 }
                 PatchWant::Run {
                     key,
-                    resume,
+                    continuation,
                     message,
                 } => {
-                    let (resume, message) = (resume.clone(), message.clone());
-                    if self.run(log, world, key, resume, message)? == RunEnd::Stopped {
+                    let (continuation, message) = (continuation.clone(), message.clone());
+                    if self.run(log, world, key, continuation, message)? == RunEnd::Stopped {
                         return Ok(Carried::Stopped);
                     }
                 }
@@ -528,20 +528,20 @@ impl CarriedPatch {
         Ok(())
     }
 
-    /// Runs run `key`'s step in a new terminal. `resume` and `message` are the
+    /// Runs run `key`'s step in a new terminal. `continuation` and `message` are the
     /// want's: only an agent or route run has a session to continue.
     fn run(
         &mut self,
         log: &mut PatchLog,
         world: &mut World<'_>,
         key: &RunKey,
-        resume: Option<Resume>,
+        continuation: Option<Continuation>,
         message: Option<String>,
     ) -> anyhow::Result<RunEnd> {
         match self.step(key)? {
             Step::Shell(step) => self.run_shell(log, world, key, &step),
             step @ (Step::Agent(_) | Step::Route(_)) => {
-                self.run_agent(log, world, key, &step, resume, message)
+                self.run_agent(log, world, key, &step, continuation, message)
             }
             step => bail!("{key}: {} steps don't run yet", step.kind()),
         }
@@ -721,16 +721,16 @@ enum RunEnd {
     Stopped,
 }
 
-/// The resume and message of run `key`'s `Run` want, if the patch wants one.
-fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Resume>, Option<String>) {
+/// The continuation and message of run `key`'s `Run` want, if the patch wants one.
+fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Continuation>, Option<String>) {
     wants
         .iter()
         .find_map(|want| match want {
             PatchWant::Run {
                 key: wanted,
-                resume,
+                continuation,
                 message,
-            } if wanted == key => Some((resume.clone(), message.clone())),
+            } if wanted == key => Some((continuation.clone(), message.clone())),
             _ => None,
         })
         .unwrap_or((None, None))

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use pb_core::{
-    CommitSha, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, Resume, RunKey,
+    CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, RunKey,
     SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
 };
 use pb_git::{RestorePointName, RunBoundary};
@@ -34,7 +34,7 @@ impl CarriedPatch {
         world: &mut World<'_>,
         key: &RunKey,
         step: &Step,
-        resume: Option<Resume>,
+        continuation: Option<Continuation>,
         message: Option<String>,
     ) -> anyhow::Result<RunEnd> {
         let patch = self.patch.context("the patch has no id")?;
@@ -51,7 +51,7 @@ impl CarriedPatch {
         let spec = self.launch_spec(
             world,
             (key, step),
-            (&resume, message),
+            (&continuation, message),
             (&handoff, plugin.as_deref()),
         )?;
         let points = world.restore_points.open(&workdir);
@@ -196,12 +196,12 @@ impl CarriedPatch {
         Ok(Some(plugin))
     }
 
-    /// What starts `claude` for run `key`: a fresh session, or `resume`.
+    /// What starts `claude` for run `key`: a fresh session, or `continuation`.
     fn launch_spec(
         &self,
         world: &mut World<'_>,
         (key, step): (&RunKey, &Step),
-        (resume, message): (&Option<Resume>, Option<String>),
+        (continuation, message): (&Option<Continuation>, Option<String>),
         (handoff, plugin_dir): (&Path, Option<&Path>),
     ) -> anyhow::Result<LaunchSpec> {
         let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
@@ -214,17 +214,17 @@ impl CarriedPatch {
         };
         let outcomes = outcomes_of(workflow.workflow(), step);
         // A resumed session keeps its id; a fresh or forked one gets a new one.
-        let session = match resume {
-            Some(Resume::Session(session)) => session.clone(),
+        let session = match continuation {
+            Some(Continuation::Session(session)) => session.clone(),
             _ => world.ids.session()?,
         };
-        let first = match resume {
+        let first = match continuation {
             Some(_) => String::new(),
             None => self.first_message(step_ref, skill_of(step), message.as_deref(), &outcomes),
         };
         let run = HeadlessRun {
             step: step_ref,
-            message: match resume {
+            message: match continuation {
                 Some(_) => message.as_deref().unwrap_or_default(),
                 None => &first,
             },
@@ -237,10 +237,10 @@ impl CarriedPatch {
             plugin_dir,
             claude: world.claude,
         };
-        Ok(match resume {
+        Ok(match continuation {
             None => headless(&run),
-            Some(Resume::Session(_)) => continue_session(&run, SessionResume::Same),
-            Some(Resume::Fork(from)) => continue_session(&run, SessionResume::Fork { from }),
+            Some(Continuation::Session(_)) => continue_session(&run, SessionResume::Same),
+            Some(Continuation::Fork(from)) => continue_session(&run, SessionResume::Fork { from }),
             Some(_) => anyhow::bail!("{key}: patchbayd can't resume that way yet"),
         })
     }
