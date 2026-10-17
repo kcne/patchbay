@@ -948,7 +948,7 @@ impl Decider for Patch {
 
 impl PatchState {
     /// The patch's status: None before `PatchOpened`; Closed once closed;
-    /// Paused while a person has it paused; NeedsYou while an ask is open; else Running.
+    /// Paused while someone has it paused; NeedsYou while an ask is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
         if !self.opened {
             return None;
@@ -966,9 +966,9 @@ impl PatchState {
         }
     }
 
-    /// A closed patch takes only Reopen and WorkdirRemoved (and ignores Pause
-    /// and Resume); a late exit from
-    /// a terminal one of its runs had before changes nothing.
+    /// A closed patch takes only Reopen and WorkdirRemoved, and ignores Pause
+    /// and Resume; a late exit from a terminal one of its runs had before
+    /// changes nothing.
     fn decide_closed(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         match cmd {
             PatchCommand::Open { .. } => Err(PatchError::AlreadyOpened),
