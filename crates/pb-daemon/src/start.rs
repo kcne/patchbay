@@ -219,6 +219,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::carry::{Carried, ShellDone, ShellEnd, ShellRun, ShellRuns};
+    use crate::stop::Endings;
 
     fn git(dir: &Path, args: &[&str]) {
         let output = Command::new("git")
@@ -329,5 +331,131 @@ mod tests {
         assert!(!one_log.contains("\"RunDone\""), "{one_log}");
         assert!(!one_log.contains("\"RunExited\""), "{one_log}");
         assert!(other_log.contains("\"RunDone\""), "{other_log}");
+    }
+
+    #[test]
+    fn a_signal_ends_both_carries_with_their_runs_live() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let endings = Endings::default();
+        let (one, other) = (Ending::new(), Ending::new());
+        endings.register(&one);
+        endings.register(&other);
+        let (one_runs, other_runs) = (dir.join("one"), dir.join("other"));
+        let first = carry(
+            &dir,
+            &repo,
+            "one",
+            &format!("touch {}; sleep 30", one_runs.display()),
+            &one,
+        );
+        let second = carry(
+            &dir,
+            &repo,
+            "other",
+            &format!("touch {}; sleep 30", other_runs.display()),
+            &other,
+        );
+        until_exists(&one_runs);
+        until_exists(&other_runs);
+
+        assert!(!endings.on_signal());
+
+        first.join().expect("thread").expect("carry");
+        second.join().expect("thread").expect("carry");
+        for name in ["one", "other"] {
+            let log = log_of(&dir.join("data"), name);
+            assert!(log.contains("\"RunSpawned\""), "{log}");
+            assert!(!log.contains("\"RunDone\""), "{log}");
+            assert!(!log.contains("\"RunExited\""), "{log}");
+        }
+    }
+
+    /// Fails its first step and ends its patch as it returns, as a signal
+    /// between two steps would; passes every later step.
+    struct EndsAfterTheFirstStep {
+        ending: Ending,
+        runs: usize,
+    }
+
+    impl ShellRuns for EndsAfterTheFirstStep {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            self.runs += 1;
+            let end = if self.runs == 1 {
+                self.ending.end();
+                ShellEnd::Exit(1)
+            } else {
+                ShellEnd::Exit(0)
+            };
+            ShellDone {
+                end,
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_ended_between_steps_starts_no_new_run() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let file = dir.join("retry.toml");
+        fs::write(
+            &file,
+            "name = \"Retry\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"test\"\nto = \"test\"\non = \"fail\"\n",
+        )
+        .expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let data = dir.join("data");
+        let ending = Ending::new();
+        let (git_cli, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let patch = ids.patch();
+        let mut log = PatchLog::create(&data, patch).expect("log");
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let environment = StepEnvironment::fixed(Vec::new());
+        let name = PatchName::new("idle").expect("name");
+        let open = PatchCommand::Open {
+            patch,
+            workflow,
+            brief: Brief::new("qa".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: repo.clone(),
+                path: default_worktree_path(&data, &repo, &name),
+            },
+            branch: branch(&name),
+            autonomy: Autonomy::Manual,
+            now: clock.now(),
+        };
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &git_cli,
+            restore_points: &restore_points,
+            ending: &ending,
+            shells: &mut EndsAfterTheFirstStep {
+                ending: ending.clone(),
+                runs: 0,
+            },
+            agents: &mut ForegroundClaude::new(&environment, &ending),
+            claude: Path::new("claude"),
+            events: &mut TerminalLines,
+            data: &data,
+            home: None,
+        };
+        let mut carried = CarriedPatch::fold(&log).expect("fold");
+        carried.record(&mut log, &mut world, open).expect("open");
+
+        let carried = carried.carry(&mut log, &mut world).expect("carry");
+
+        assert!(matches!(carried, Carried::Stopped));
+        let log = log_of(&data, "idle");
+        assert_eq!(log.matches("\"RunSpawned\"").count(), 1, "{log}");
     }
 }

@@ -238,6 +238,9 @@ impl Endings {
         self.endings().push(ending.clone());
     }
 
+    /// The patch closed: a signal no longer ends it or says how to resume it.
+    pub(crate) fn unregister(&self, _ending: &Ending) {}
+
     /// A signal arrived: ends every patch's live run (a second one kills each
     /// running step). True if nothing is running anywhere, so the foreground
     /// may exit.
@@ -421,6 +424,24 @@ mod tests {
         assert!(!idle);
         assert_eq!(first.join().expect("thread"), ShellEnd::Stopped);
         assert_eq!(second.join().expect("thread"), ShellEnd::Stopped);
+    }
+
+    #[test]
+    fn a_signal_leaves_an_unregistered_patch_running() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endings = Endings::default();
+        let (closed, open) = (Ending::new(), Ending::new());
+        endings.register(&closed);
+        endings.register(&open);
+        endings.unregister(&closed);
+        let running = step(&closed, waits_for_go(dir.path(), "closed"), dir.path());
+        until_exists(&dir.path().join("closed"));
+
+        assert!(endings.on_signal());
+
+        assert!(!running.is_finished());
+        fs::write(dir.path().join("go"), "").expect("go");
+        assert_eq!(running.join().expect("thread"), ShellEnd::Exit(0));
     }
 
     #[test]
