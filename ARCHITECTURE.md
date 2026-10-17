@@ -135,8 +135,8 @@ JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket 
 | `repo.open {path}` | Register a repo; returns package manager and default branch |
 | `workflow.list / get / save / validate` | `save` writes TOML and returns the new fingerprint |
 | `inbox.list / route / snooze / draft_details` | Plan inbox (M1+) |
-| `patch.start {repo, workflow: {text, path}, brief, branch?, autonomy}` | Creates the workdir, starts the first sweep, returns `PatchId`. The workflow travels as text and path, so a remote daemon never reads the client's disk (D48). `workdir?` and `account?` come later. |
-| `patch.list`, `patch.get {patch}` | Snapshots: a `PatchSummary` per patch, or one patch's `PatchView` with its steps, runs and asks |
+| `patch.start {repo, workflow: {text, path}, brief, name?, branch?, autonomy?}` | Creates the workdir, starts the first sweep, returns `PatchId`. `repo` is the repo's path on the daemon's disk for now; the daemon names the patch from its brief and applies its default autonomy when they're left out. The workflow travels as text and path, so a remote daemon never reads the client's disk (D48). `workdir?` and `account?` come later. |
+| `patch.list`, `patch.get {patch}` | Snapshots: a `PatchSummary` per patch (with `stuck: {error}` while the daemon can't carry it on), or one patch's `PatchView` with its steps, runs and asks |
 | `patch.pause {patch}` / `resume {patch}` | Anyone may pause; resume restores the wants. Both return the patch's summary. |
 | `patch.interrupt {run?} / close {resolution, cleanup} / reopen` | Patch lifecycle (D37, D39). Interrupt sends the harness's own interrupt to one live run, or to every one. |
 | `step.open {patch, run}` | Terminals, files, handoff and devices for the step view |

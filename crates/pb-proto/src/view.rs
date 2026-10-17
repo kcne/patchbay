@@ -1,7 +1,7 @@
 //! Snapshots the daemon folds from a patch's events; events never cross the wire (D25).
 
 use pb_core::{
-    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RepoId, RunKey, StepId, StepKind,
+    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,
     TerminalId,
 };
 use schemars::JsonSchema;
@@ -28,7 +28,8 @@ pub struct PatchSummary {
     pub id: PatchId,
     pub name: String,
     pub brief: String,
-    pub repo: RepoId,
+    /// The repo's path, on the daemon's disk.
+    pub repo: String,
     /// Where the workdir is, on the daemon's disk.
     pub workdir: String,
     pub branch: String,
@@ -37,6 +38,15 @@ pub struct PatchSummary {
     pub run_state: Option<RunState>,
     pub open_asks: u32,
     pub status: PatchStatus,
+    /// Set while the daemon can't carry the patch on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<Stuck>,
+}
+
+/// Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Stuck {
+    pub error: String,
 }
 
 /// A patch with its steps, runs and asks.
@@ -80,4 +90,7 @@ pub struct AskView {
     pub text: Option<String>,
     /// The steps a `next` ask can go to.
     pub steps: Vec<StepId>,
+    /// The agent's choices for a `question` ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }

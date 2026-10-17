@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{AskId, Autonomy, PatchId, RepoId, StepId};
+use pb_core::{AskId, Autonomy, PatchId, StepId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -85,13 +85,19 @@ pub struct WorkflowSource {
 /// `patch.start` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatchStart {
-    pub repo: RepoId,
+    /// The repo's path on the daemon's disk.
+    pub repo: String,
     pub workflow: WorkflowSource,
     pub brief: String,
+    /// Else the daemon names the patch from its brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Else `pb/<patch-name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    pub autonomy: Autonomy,
+    /// Else the daemon's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<Autonomy>,
 }
 
 /// `patch.start` result.
