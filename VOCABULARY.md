@@ -119,7 +119,7 @@ _Avoid:_ using it for validation results or reviewer instructions.
 
 **Patch**
 One brief carried through one or more sweeps in its own workdir: a proposed change. The central thing Patchbay runs and shows. It ends when someone closes it. A `.patch` diff file is a different thing.
-Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchWant`, `PatchError`), `PatchId`. _Avoid:_ track, job, task, run, ticket.
+Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchWant`, `PatchError`), `PatchId`, `PatchName`, `PatchSummary` (a row of the Patches list). _Avoid:_ track, job, task, run, ticket.
 
 **Brief**
 The GitHub issue or note that describes the work a patch does. Briefs not yet started wait in the Plan inbox.
@@ -175,7 +175,7 @@ Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.
 
 **Run**
 One execution of one step, or of a spawned agent, in a sweep. It is pending, live, exited or done, and can span several terminals. Live, the harness reports it working or waiting. Entering a step again spawns run 2, 3… Patches are started, not run.
-Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`, one `RunSegment` per level), `RunState`; `RunSpawned`, `RunExited`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
+Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`, one `RunSegment` per level), `RunState`, `RunPhase` (its public mirror), `CurrentRun`; `RunSpawned`, `RunExited`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
 
 **Exited**
 A run whose process ended before it was done: a crash, a closed daemon, a limit the harness won't wait out. Continue starts it again on its session, from its own workdir.
