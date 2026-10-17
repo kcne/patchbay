@@ -165,6 +165,10 @@ Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 Where a patch stands, as its badge in the Patches view shows, computed from its wants: `running`, `needs-you`, `waiting` (on a wake-up, a limit or the orchestrator), `closed`. Only patches have a status; a run has a state.
 Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
 
+**Stuck**
+A patch whose carry loop ended with an error (a failed cleanup, a rejected command); it stays listed with the error instead of vanishing, and `patch.resume` retries it. Shown next to the status, not a status of its own.
+Code: `Stuck`, `PatchSummary::stuck`. _Avoid:_ crashed, broken, failed (a run fails).
+
 **`needs-you`**
 The patch can't continue until a person answers an ask.
 Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.

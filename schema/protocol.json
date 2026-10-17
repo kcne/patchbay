@@ -206,6 +206,13 @@
     "AskView": {
       "description": "An open ask in the queue.",
       "properties": {
+        "choices": {
+          "description": "The agent's choices for a `question` ask.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/AskId"
         },
@@ -619,7 +626,15 @@
       "description": "`patch.start` params.",
       "properties": {
         "autonomy": {
-          "$ref": "#/$defs/Autonomy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Autonomy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else the daemon's default."
         },
         "branch": {
           "description": "Else `pb/<patch-name>`.",
@@ -631,8 +646,16 @@
         "brief": {
           "type": "string"
         },
+        "name": {
+          "description": "Else the daemon names the patch from its brief.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "repo": {
-          "$ref": "#/$defs/RepoId"
+          "description": "The repo's path on the daemon's disk.",
+          "type": "string"
         },
         "workflow": {
           "$ref": "#/$defs/WorkflowSource"
@@ -641,8 +664,7 @@
       "required": [
         "repo",
         "workflow",
-        "brief",
-        "autonomy"
+        "brief"
       ],
       "type": "object"
     },
@@ -709,7 +731,8 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "#/$defs/RepoId"
+          "description": "The repo's path, on the daemon's disk.",
+          "type": "string"
         },
         "run_state": {
           "anyOf": [
@@ -734,6 +757,17 @@
             }
           ],
           "description": "The step the patch is in."
+        },
+        "stuck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stuck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while the daemon can't carry the patch on."
         },
         "workdir": {
           "description": "Where the workdir is, on the daemon's disk.",
@@ -787,10 +821,6 @@
     },
     "ProtocolVersion": {
       "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
-      "type": "string"
-    },
-    "RepoId": {
-      "format": "uuid",
       "type": "string"
     },
     "Request": {
@@ -1187,6 +1217,18 @@
         "id",
         "kind",
         "runs"
+      ],
+      "type": "object"
+    },
+    "Stuck": {
+      "description": "Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.",
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
       ],
       "type": "object"
     },

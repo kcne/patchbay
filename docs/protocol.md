@@ -69,7 +69,6 @@ The full definitions are in `schema/protocol.json`.
 - `PatchSummary`: One row of the Patches view.
 - `PatchView`: A patch with its steps, runs and asks.
 - `ProtocolVersion`: 
-- `RepoId`: 
 - `Request`: A call from a client: `{"jsonrpc":"2.0","id":1,"method":"patch.list"}`.
 - `RequestId`: What a request is called, so its response can say which it answers.
 - `Resolution`: How a closed patch ended (D39).
@@ -81,6 +80,7 @@ The full definitions are in `schema/protocol.json`.
 - `StepId`: 
 - `StepKind`: What a step does when a patch enters it.
 - `StepView`: A step with the runs it has had.
+- `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
 - `Subscribe`: `subscribe` params. The daemon sends each topic's snapshot first, then changes.
 - `TerminalId`: 
 - `Topic`: 

@@ -22,4 +22,4 @@ pub use method::{
 pub use schema::protocol_schema;
 pub use subscribe::{Event, EventBody, Frame, Subscribe, Topic, TopicError};
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};
-pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView};
+pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};
