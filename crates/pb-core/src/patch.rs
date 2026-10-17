@@ -238,6 +238,17 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
+    /// Run `key`'s harness asks to use `tool` with `input` (D15): a
+    /// `permission` ask opens unless one is open for the run. A stale
+    /// terminal or a run that isn't live changes nothing.
+    PermissionRequested {
+        key: RunKey,
+        terminal: TerminalId,
+        tool: String,
+        input: String,
+        ask: AskId,
+        now: Timestamp,
+    },
     /// `by` interrupted live run `key`'s turn through the harness; the run
     /// stays live (D37).
     Interrupted { key: RunKey, by: By, now: Timestamp },
@@ -648,6 +659,9 @@ pub enum PatchError {
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
+    /// The run already waits on a permission ask.
+    #[error("run `{0}` already waits on a permission ask")]
+    PermissionAskOpen(RunKey),
     /// No ask with this id is open.
     #[error("no ask `{0}` is open")]
     AskNotOpen(AskId),
@@ -870,6 +884,7 @@ impl Decider for Patch {
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
+            PatchCommand::PermissionRequested { .. } => todo!(),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
             PatchCommand::TurnEnded {

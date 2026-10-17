@@ -6360,3 +6360,173 @@ fn qa_limit_reached_twice_from_the_same_terminal_changes_nothing() {
         .when(limit_reached(terminal_id()))
         .then([]);
 }
+
+// --- Permission asks (#215) ---
+
+fn permission_requested(terminal: TerminalId) -> PatchCommand {
+    PatchCommand::PermissionRequested {
+        key: key("impl", 1),
+        terminal,
+        tool: "Bash".to_string(),
+        input: "cargo publish".to_string(),
+        ask: ask_id(),
+        now: at(5),
+    }
+}
+
+fn permission_ask() -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Permission,
+        run: Some(key("impl", 1)),
+        why: None,
+        text: "Bash: cargo publish".to_string(),
+        choices: vec!["allow".to_string(), "deny".to_string()],
+        at: at(5),
+    }
+}
+
+fn permission_open() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    history.push(permission_ask());
+    history
+}
+
+fn permission_answer(choice: &str, text: Option<&str>) -> PatchCommand {
+    PatchCommand::Answer {
+        ask: ask_id(),
+        choice: Some(choice.to_string()),
+        text: text.map(str::to_string),
+        action: None,
+        review: None,
+        next: AskId::from_uuid(Uuid::from_u128(99)),
+        by: By::Person,
+        via: Via::App,
+        now: at(6),
+    }
+}
+
+fn permission_answered(choice: &str, text: Option<&str>) -> PatchEvent {
+    PatchEvent::Answered {
+        ask: ask_id(),
+        choice: Some(choice.to_string()),
+        text: text.map(str::to_string),
+        action: None,
+        review: None,
+        by: By::Person,
+        via: Via::App,
+        at: at(6),
+    }
+}
+
+#[test]
+fn permission_request_opens_a_permission_ask() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(permission_requested(terminal_id()))
+        .then([permission_ask()])
+        .then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn permission_request_in_a_stale_terminal_changes_nothing() {
+    let mut moved = impl_exited(Some(session(1)));
+    moved.extend([
+        answered(None, Some(Action::Continue)),
+        continued("impl", 1, None),
+        live_in("impl", 1, other_terminal_id()),
+    ]);
+
+    given::<Patch>(moved)
+        .when(permission_requested(terminal_id()))
+        .then([]);
+    given::<Patch>(impl_exited(Some(session(1))))
+        .when(permission_requested(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn second_permission_request_while_one_is_open_is_rejected() {
+    given::<Patch>(permission_open())
+        .when(permission_requested(terminal_id()))
+        .then_err(PatchError::PermissionAskOpen(key("impl", 1)));
+}
+
+#[test]
+fn answering_a_permission_ask_keeps_the_run_live() {
+    let mut history = permission_open();
+    history.push(permission_answered("allow", None));
+
+    given::<Patch>(permission_open())
+        .when(permission_answer("allow", None))
+        .then([permission_answered("allow", None)]);
+    let state = fold(&history);
+
+    assert!(state.asks.is_empty());
+    assert!(matches!(
+        state.runs[&key("impl", 1)].state,
+        RunState::Live { .. }
+    ));
+}
+
+#[test]
+fn terminal_end_closes_an_open_permission_ask() {
+    let endings = [
+        run_exited("impl", 1),
+        done("impl", 1, Outcome::Success),
+        blocked("impl", 1, "write the handoff"),
+        review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
+    ];
+    for ending in endings {
+        let mut history = permission_open();
+        history.push(ending.clone());
+
+        let state = fold(&history);
+
+        assert!(state.asks.is_empty(), "{ending:?} left the ask open");
+        assert!(
+            !Patch::wants(&state).contains(&PatchWant::Ask { ask: ask_id() }),
+            "{ending:?} still wants the ask"
+        );
+    }
+}
+
+#[test]
+fn deny_text_is_the_agents_reason() {
+    given::<Patch>(permission_open())
+        .when(permission_answer("deny", Some("Not on a Friday")))
+        .then([permission_answered("deny", Some("Not on a Friday"))]);
+}
+
+#[test]
+fn allow_with_text_is_rejected() {
+    given::<Patch>(permission_open())
+        .when(permission_answer("allow", Some("Fine")))
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn answer_after_the_run_ended_is_rejected() {
+    let mut history = permission_open();
+    history.push(run_exited("impl", 1));
+
+    given::<Patch>(history)
+        .when(permission_answer("allow", None))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+}
+
+#[test]
+fn permission_ask_uses_no_cap_and_opens_no_next_ask() {
+    let mut history = permission_open();
+    history.push(permission_answered("deny", None));
+    let state = fold(&history);
+
+    assert!(!state.next_ask_open());
+    assert_eq!(Patch::wants(&state), vec![run_want("impl", 1)]);
+}
+
+#[test]
+fn a_choice_other_than_allow_or_deny_is_rejected() {
+    given::<Patch>(permission_open())
+        .when(permission_answer("maybe", None))
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
