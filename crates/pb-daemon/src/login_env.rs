@@ -81,6 +81,8 @@ pub(crate) enum LoginEnvError {
     TimedOut(Duration),
     #[error("the login shell printed no environment")]
     NothingPrinted,
+    #[error("the patch was asked to end while its login shell was read")]
+    Ended,
 }
 
 /// The login shell's environment: `shell -l -i -c 'env -0'`, with stdin null
@@ -239,6 +241,36 @@ mod tests {
             matches!(env, Err(LoginEnvError::TimedOut(t)) if t == Duration::from_millis(300)),
             "{env:?}"
         );
+    }
+
+    #[test]
+    fn ending_the_patch_cuts_the_login_shell_short() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let started = dir.path().join("started");
+        let shell = shell(&dir, &format!("touch {}\nsleep 30", started.display()));
+        let ending = Ending::new();
+        let reading = {
+            let ending = ending.clone();
+            std::thread::spawn(move || {
+                login_environment(shell.as_os_str(), Duration::from_secs(10), &ending)
+            })
+        };
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let began = std::time::Instant::now();
+
+        ending.end();
+
+        let env = reading.join().expect("thread");
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(matches!(env, Err(LoginEnvError::Ended)), "{env:?}");
     }
 
     #[test]
