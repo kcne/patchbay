@@ -338,6 +338,83 @@ mod tests {
         assert!(matches!(env, Err(LoginEnvError::Ended)), "{env:?}");
     }
 
+    /// An interactive shell takes the terminal's foreground group, so Ctrl-C
+    /// would reach it instead of patchbayd: it gets a group of its own.
+    #[test]
+    fn the_login_shell_is_read_in_a_process_group_of_its_own() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let (pid, group) = (dir.path().join("pid"), dir.path().join("group"));
+        let shell = shell(
+            &dir,
+            &format!(
+                "echo $$ > {}\nps -o pgid= -p $$ > {}",
+                pid.display(),
+                group.display()
+            ),
+        );
+
+        let env = login_environment(shell.as_os_str(), Duration::from_secs(10), &Ending::new());
+
+        assert!(env.is_ok(), "{env:?}");
+        let read = |path: &std::path::Path| {
+            std::fs::read_to_string(path)
+                .expect("written")
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(read(&group), read(&pid));
+    }
+
+    #[test]
+    fn ending_the_patch_ends_the_login_shells_jobs() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let (job, started) = (dir.path().join("job"), dir.path().join("started"));
+        let shell = shell(
+            &dir,
+            &format!(
+                "sleep 30 &\necho $! > {}\ntouch {}\nwait",
+                job.display(),
+                started.display()
+            ),
+        );
+        let ending = Ending::new();
+        let reading = {
+            let ending = ending.clone();
+            std::thread::spawn(move || {
+                login_environment(shell.as_os_str(), Duration::from_secs(10), &ending)
+            })
+        };
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let job = std::fs::read_to_string(&job)
+            .expect("job")
+            .trim()
+            .to_owned();
+
+        ending.end();
+
+        let env = reading.join().expect("thread");
+        assert!(matches!(env, Err(LoginEnvError::Ended)), "{env:?}");
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", &job])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("kill")
+                .success()
+        };
+        let began = std::time::Instant::now();
+        while alive() && began.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the login shell's job {job} still runs");
+    }
+
     #[test]
     fn a_shell_leaving_a_background_job_gives_its_environment_at_once() {
         let Ok(dir) = tempfile::TempDir::new() else {
