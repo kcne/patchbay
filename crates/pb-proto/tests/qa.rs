@@ -537,3 +537,32 @@ fn an_unknown_error_data_round_trips_as_unknown() {
 
     assert_eq!(through_line(line.clone()), line);
 }
+
+#[test]
+fn error_data_without_a_name_still_reads_its_code() {
+    for data in [
+        r#""text""#,
+        "42",
+        "[1,2]",
+        "null",
+        r#"{"detail":"no name"}"#,
+        r#"{"name":7}"#,
+    ] {
+        let text = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-32000,"message":"foreign","data":{data}}}}}"#
+        );
+
+        let Line::Error(ErrorResponse { id, error }) = from_line(&text).unwrap() else {
+            panic!("not an error line for data {data}");
+        };
+
+        assert_eq!(id, Some(RequestId::Number(3)), "data {data}");
+        assert_eq!(error.code, -32000, "data {data}");
+        assert_eq!(error.message, "foreign", "data {data}");
+        assert!(
+            matches!(error.data, None | Some(ErrorData::Unknown)),
+            "data {data}: {:?}",
+            error.data
+        );
+    }
+}
