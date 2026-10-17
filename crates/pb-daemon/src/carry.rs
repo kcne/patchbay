@@ -883,3 +883,25 @@ fn temp_beside(path: &Path) -> PathBuf {
     name.push(format!(".tmp-{}", std::process::id()));
     path.with_file_name(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_is_not_written_through_a_link_at_its_temp_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workdir = dir.path().join("work");
+        let path = workdir.join(".patchbay/handoffs/01-test-r1.md");
+        fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        let target = dir.path().join("target.md");
+        fs::write(&target, "untouched").expect("target");
+        std::os::unix::fs::symlink(&target, temp_beside(&path)).expect("link");
+
+        let written = write_handoff(&workdir, &path, "Found the bug.\n").expect("written");
+
+        assert_eq!(fs::read_to_string(&target).expect("target"), "untouched");
+        assert_eq!(fs::read_to_string(&written.path).expect("handoff"), "Found the bug.\n");
+        assert!(fs::symlink_metadata(temp_beside(&path)).is_err(), "temp left behind");
+    }
+}

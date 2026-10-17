@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(names, vec!["02-triage-r1.md.outcome.json".to_string()]);
     }
 
-    /// A report for `handoff` under `<root>/.patchbay/handoffs`, with `outside` a folder elsewhere.
+    /// A report for run `s1/triage#1`.
     fn report() -> Report {
         Report::from_file("s1/triage#1", "big").expect("a report")
     }
@@ -386,8 +386,6 @@ mod tests {
             let link = workdir.join(linked);
             if linked == ".patchbay" {
                 fs::remove_dir(&link).expect("remove");
-            } else {
-                fs::create_dir_all(workdir.join(".patchbay")).expect("folder");
             }
             std::os::unix::fs::symlink(&outside, &link).expect("link");
             let handoff = workdir.join(".patchbay/handoffs/01-triage-r1.md");
@@ -398,6 +396,21 @@ mod tests {
             let left = fs::read_dir(&outside).expect("outside").count();
             assert_eq!(left, 0, "{linked}: wrote outside");
         }
+    }
+
+    #[test]
+    fn report_is_not_written_through_a_link_at_its_temp_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        let target = dir.path().join("target.json");
+        fs::write(&target, "untouched").expect("target");
+        std::os::unix::fs::symlink(&target, temp_path(&path(&handoff))).expect("link");
+
+        write(&handoff, &report()).expect("written");
+
+        assert_eq!(fs::read_to_string(&target).expect("target"), "untouched");
+        assert_eq!(read(&handoff).expect("read"), Some(report()));
     }
 
     #[test]
