@@ -2,8 +2,7 @@
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns unwrap too
 
 use pb_core::{
-    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, StepId, StepKind,
-    TerminalId,
+    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, StepId, StepKind, TerminalId,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, Empty, ErrorData, ErrorResponse, Event,
@@ -414,7 +413,10 @@ fn a_summary_that_is_not_stuck_and_an_ask_without_choices_omit_them() {
 #[test]
 fn a_method_without_params_takes_empty_or_null_params() {
     for params in [r#","params":{}"#, r#","params":null"#, ""] {
-        for (name, method) in [("patch.list", Method::PatchList), ("ask.list", Method::AskList)] {
+        for (name, method) in [
+            ("patch.list", Method::PatchList),
+            ("ask.list", Method::AskList),
+        ] {
             let text = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{name}"{params}}}"#);
 
             let line = from_line(&text).unwrap();

@@ -1,8 +1,7 @@
 //! Snapshots the daemon folds from a patch's events; events never cross the wire (D25).
 
 use pb_core::{
-    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,
-    TerminalId,
+    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
