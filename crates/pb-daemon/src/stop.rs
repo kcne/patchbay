@@ -536,6 +536,53 @@ mod tests {
         assert!(out.contains(&resume_text(open_patch)));
     }
 
+    /// The carry says its last line with `foreground::say`, which locks
+    /// stdout inside `say_last`; `exit_stopped` locks stdout first, then
+    /// calls `say_resume_lines`. A Ctrl-C landing while the carry prints its
+    /// last line must not leave both waiting on each other.
+    #[test]
+    #[ignore = "qa: exit_stopped holds stdout while say_last waits; the carry holds say_last while say waits for stdout"]
+    fn a_signal_while_the_carry_says_its_last_line_does_not_hang() {
+        let endings = Endings::default();
+        let ending = Ending::new();
+        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
+        ending.carrying(patch);
+        endings.register(&ending);
+        let (entered, carry_in) = std::sync::mpsc::channel();
+        let (locked, listener_in) = std::sync::mpsc::channel::<()>();
+        // The carry: inside its last line, between `say("")` and the resume line.
+        let carry = {
+            let ending = ending.clone();
+            thread::spawn(move || {
+                ending.say_last(|| {
+                    let _ = entered.send(());
+                    let _ = listener_in.recv();
+                    crate::foreground::say(&resume_text(patch));
+                });
+            })
+        };
+        carry_in.recv().expect("carry entered");
+        // The listener, as `exit_stopped` does it: stdout first, then the lines.
+        let listener = thread::spawn(move || {
+            let mut out = io::stdout().lock();
+            let _ = locked.send(());
+            endings.say_resume_lines(&mut out);
+        });
+
+        let began = std::time::Instant::now();
+        while !(carry.is_finished() && listener.is_finished())
+            && began.elapsed() < Duration::from_secs(3)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !(carry.is_finished() && listener.is_finished()) {
+            // The deadlocked listener holds stdout, so the harness couldn't
+            // report a panic: say it on stderr and leave.
+            eprintln!("the carry and the signal listener wait on each other");
+            process::exit(1);
+        }
+    }
+
     #[test]
     fn a_patch_says_its_last_line_once() {
         let ending = Ending::new();
