@@ -6530,3 +6530,462 @@ fn a_choice_other_than_allow_or_deny_is_rejected() {
         .when(permission_answer("maybe", None))
         .then_err(PatchError::AnswerDoesntFit(ask_id()));
 }
+
+// qa #215
+
+fn other_ask_id() -> AskId {
+    AskId::from_uuid(Uuid::from_u128(7))
+}
+
+fn permission_requested_with(ask: AskId, terminal: TerminalId) -> PatchCommand {
+    PatchCommand::PermissionRequested {
+        key: key("impl", 1),
+        terminal,
+        tool: "Bash".to_string(),
+        input: "cargo publish".to_string(),
+        ask,
+        now: at(5),
+    }
+}
+
+fn open_permission_asks(state: &PatchState, run: &RunKey) -> usize {
+    state
+        .asks
+        .iter()
+        .filter(|open| open.kind == AskKind::Permission && open.run.as_ref() == Some(run))
+        .count()
+}
+
+#[test]
+fn qa_permission_request_for_a_pending_run_changes_nothing() {
+    let mut history = with_workdir(AGENT);
+    history.push(spawned("impl", 1, 1, 1));
+
+    given::<Patch>(history)
+        .when(permission_requested(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn qa_permission_request_for_a_done_run_changes_nothing() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(done("impl", 1, Outcome::Success));
+
+    given::<Patch>(history)
+        .when(permission_requested(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn qa_permission_request_from_another_terminal_is_rejected() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(permission_requested(other_terminal_id()))
+        .then_err(PatchError::WrongTerminal(other_terminal_id()));
+}
+
+#[test]
+fn qa_permission_request_for_an_unknown_run_is_rejected() {
+    let cmd = PatchCommand::PermissionRequested {
+        key: key("impl", 2),
+        terminal: terminal_id(),
+        tool: "Bash".to_string(),
+        input: "ls".to_string(),
+        ask: ask_id(),
+        now: at(5),
+    };
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(cmd)
+        .then_err(PatchError::UnknownRun(key("impl", 2)));
+}
+
+#[test]
+fn qa_permission_request_before_open_is_rejected() {
+    given::<Patch>([])
+        .when(permission_requested(terminal_id()))
+        .then_err(PatchError::NotOpened);
+}
+
+#[test]
+#[ignore = "qa: a late request from a left terminal on a closed patch errors (PatchClosed) instead of changing nothing"]
+fn qa_permission_request_after_close_from_the_left_terminal_changes_nothing() {
+    given::<Patch>(closed_with(impl_exited(Some(session(1))), Cleanup::Keep))
+        .when(permission_requested(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn qa_terminal_exit_through_the_command_closes_the_permission_ask_and_opens_a_next_ask() {
+    let mut history = permission_open();
+    let events = act(
+        &mut history,
+        PatchCommand::TerminalExited {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: None,
+            restore_point: None,
+            ask: other_ask_id(),
+            now: at(6),
+        },
+    );
+
+    assert!(matches!(events[0], PatchEvent::RunExited { .. }));
+    let state = fold(&history);
+    assert_eq!(open_permission_asks(&state, &key("impl", 1)), 0);
+    assert!(state.next_ask_open());
+    assert_eq!(
+        Patch::wants(&state),
+        vec![PatchWant::Ask {
+            ask: other_ask_id()
+        }]
+    );
+}
+
+#[test]
+fn qa_limit_reached_closes_the_permission_ask() {
+    let mut history = permission_open();
+    act(
+        &mut history,
+        PatchCommand::LimitReached {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            resets_at: at(100),
+            restore_point: None,
+            ask: other_ask_id(),
+            now: at(6),
+        },
+    );
+
+    let state = fold(&history);
+    assert_eq!(open_permission_asks(&state, &key("impl", 1)), 0);
+    assert!(state.next_ask_open());
+}
+
+#[test]
+fn qa_exit_with_an_outcome_closes_the_permission_ask() {
+    let mut history = permission_open();
+    act(
+        &mut history,
+        PatchCommand::TerminalExited {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            ask: other_ask_id(),
+            now: at(6),
+        },
+    );
+
+    let state = fold(&history);
+    assert_eq!(open_permission_asks(&state, &key("impl", 1)), 0);
+    assert!(
+        !Patch::wants(&state).contains(&PatchWant::Ask { ask: ask_id() }),
+        "the closed permission ask is still wanted"
+    );
+}
+
+#[test]
+fn qa_continue_after_the_run_ended_opens_a_fresh_permission_ask() {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([session_bound("impl", 1, session(1)), permission_ask()]);
+    act(
+        &mut history,
+        PatchCommand::TerminalExited {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: None,
+            restore_point: None,
+            ask: other_ask_id(),
+            now: at(6),
+        },
+    );
+    act(
+        &mut history,
+        PatchCommand::Answer {
+            ask: other_ask_id(),
+            choice: None,
+            text: None,
+            action: Some(Action::Continue),
+            review: None,
+            next: AskId::from_uuid(Uuid::from_u128(98)),
+            by: By::Person,
+            via: Via::App,
+            now: at(7),
+        },
+    );
+    act(
+        &mut history,
+        PatchCommand::TerminalStarted {
+            key: key("impl", 1),
+            terminal: other_terminal_id(),
+            restore_point: None,
+            now: at(8),
+        },
+    );
+
+    let events = act(
+        &mut history,
+        permission_requested_with(AskId::from_uuid(Uuid::from_u128(9)), other_terminal_id()),
+    );
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0],
+        PatchEvent::AskOpened {
+            kind: AskKind::Permission,
+            ..
+        }
+    ));
+    // The old terminal's late request is stale.
+    given::<Patch>(history)
+        .when(permission_requested_with(
+            AskId::from_uuid(Uuid::from_u128(10)),
+            terminal_id(),
+        ))
+        .then([]);
+}
+
+#[test]
+fn qa_after_an_answer_the_next_request_opens_a_fresh_ask() {
+    let mut history = permission_open();
+    act(&mut history, permission_answer("allow", None));
+
+    let events = act(
+        &mut history,
+        permission_requested_with(other_ask_id(), terminal_id()),
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(open_permission_asks(&fold(&history), &key("impl", 1)), 1);
+}
+
+#[test]
+fn qa_permission_answer_with_an_action_is_rejected() {
+    let mut cmd = permission_answer("allow", None);
+    if let PatchCommand::Answer { action, .. } = &mut cmd {
+        *action = Some(Action::Continue);
+    }
+    given::<Patch>(permission_open())
+        .when(cmd)
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn qa_permission_answer_with_text_only_is_rejected() {
+    let mut cmd = permission_answer("deny", Some("no"));
+    if let PatchCommand::Answer { choice, .. } = &mut cmd {
+        *choice = None;
+    }
+    given::<Patch>(permission_open())
+        .when(cmd)
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn qa_permission_answer_saying_nothing_is_rejected() {
+    let mut cmd = permission_answer("allow", None);
+    if let PatchCommand::Answer { choice, .. } = &mut cmd {
+        *choice = None;
+    }
+    given::<Patch>(permission_open())
+        .when(cmd)
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn qa_permission_choice_is_case_sensitive() {
+    given::<Patch>(permission_open())
+        .when(permission_answer("Allow", None))
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+}
+
+#[test]
+fn qa_patchbay_may_answer_a_permission_ask() {
+    let mut cmd = permission_answer("allow", None);
+    let mut expected = permission_answered("allow", None);
+    if let PatchCommand::Answer { by, .. } = &mut cmd {
+        *by = By::Patchbay;
+    }
+    if let PatchEvent::Answered { by, .. } = &mut expected {
+        *by = By::Patchbay;
+    }
+    given::<Patch>(permission_open()).when(cmd).then([expected]);
+}
+
+#[test]
+fn qa_patch_needs_you_while_a_permission_ask_is_open() {
+    let mut history = permission_open();
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+    history.push(permission_answered("deny", None));
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Running));
+}
+
+#[test]
+fn qa_a_permission_ask_does_not_count_against_patchbay_retries() {
+    let mut history = permission_open();
+    let mut cmd = permission_answer("deny", None);
+    if let PatchCommand::Answer { by, .. } = &mut cmd {
+        *by = By::Patchbay;
+    }
+    act(&mut history, cmd);
+    let state = fold(&history);
+    assert_eq!(state.automatic_retries, 0);
+    assert!(
+        state
+            .answering
+            .as_ref()
+            .is_none_or(|a| a.restore_to.is_none())
+    );
+}
+
+#[test]
+fn qa_deny_text_does_not_reach_the_next_steps_first_message() {
+    let mut history = start_live(FEATURE, "plan");
+    history.push(PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Permission,
+        run: Some(key("plan", 1)),
+        why: None,
+        text: "Bash: rm -rf target".to_string(),
+        choices: vec!["allow".to_string(), "deny".to_string()],
+        at: at(2),
+    });
+    act(&mut history, permission_answer("deny", Some("Not that")));
+    act(&mut history, terminal_exited("plan", 1, Outcome::Success));
+
+    given::<Patch>(history).then_wants([run_want("impl", 1)]);
+}
+
+#[test]
+fn qa_closing_one_runs_permission_ask_keeps_other_asks() {
+    // A next ask open about another concern stays when the run's
+    // permission ask closes.
+    let mut history = permission_open();
+    history.push(ask_about("impl", 1, Why::Exited, "other", 5));
+    // Re-key the next ask so both are distinct.
+    if let Some(PatchEvent::AskOpened { ask, .. }) = history.last_mut() {
+        *ask = other_ask_id();
+    }
+    history.push(run_exited("impl", 1));
+
+    let state = fold(&history);
+    assert_eq!(state.asks.len(), 1);
+    assert_eq!(state.asks[0].ask, other_ask_id());
+}
+
+#[test]
+fn qa_replaying_the_decided_events_gives_the_live_state() {
+    let mut history = start_live(AGENT, "impl");
+    let mut live = fold(&history);
+    let commands = [
+        permission_requested(terminal_id()),
+        permission_answer("deny", Some("why")),
+        permission_requested_with(other_ask_id(), terminal_id()),
+        PatchCommand::TerminalExited {
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: None,
+            restore_point: None,
+            ask: AskId::from_uuid(Uuid::from_u128(11)),
+            now: at(6),
+        },
+    ];
+    for cmd in commands {
+        let events = act(&mut history, cmd);
+        live = events.iter().fold(live, Patch::evolve);
+    }
+    assert_eq!(fold(&history), live);
+    assert_eq!(open_permission_asks(&live, &key("impl", 1)), 0);
+}
+
+#[test]
+#[ignore = "qa: an interrupt (patch.interrupt sends Esc, which cancels Claude's permission request) leaves the permission ask open, so the run's next request is rejected"]
+fn qa_interrupt_closes_an_open_permission_ask() {
+    let mut history = permission_open();
+    act(&mut history, interrupt("impl", 1, By::Person));
+
+    let state = fold(&history);
+    assert_eq!(open_permission_asks(&state, &key("impl", 1)), 0);
+    given::<Patch>(history)
+        .when(permission_requested_with(other_ask_id(), terminal_id()))
+        .then([PatchEvent::AskOpened {
+            ask: other_ask_id(),
+            kind: AskKind::Permission,
+            run: Some(key("impl", 1)),
+            why: None,
+            text: "Bash: cargo publish".to_string(),
+            choices: vec!["allow".to_string(), "deny".to_string()],
+            at: at(5),
+        }]);
+}
+
+proptest! {
+    /// Any walk of permission requests, answers, interrupts, stops, reports
+    /// and exits over a live agent run: a run has at most one permission ask
+    /// open, and only while it isn't exited or done.
+    #[test]
+    fn qa_permission_asks_belong_to_runs_that_can_hear_the_answer(
+        picks in prop::collection::vec(any::<(u8, u8)>(), 1..60),
+    ) {
+        let mut state = fold(&start_live(AGENT, "impl"));
+        for (i, (pick, how)) in picks.iter().enumerate() {
+            let id = AskId::from_uuid(Uuid::from_u128(u128::try_from(i).unwrap() + 100));
+            let key = key("impl", 1);
+            let Some(run) = state.runs.get(&key) else { break };
+            let terminal = match run.state {
+                RunState::Live { terminal } => terminal,
+                RunState::Pending { open: Some(terminal), .. } => terminal,
+                _ => TerminalId::from_uuid(Uuid::from_u128(u128::try_from(i).unwrap() + 10_000)),
+            };
+            let permission = state.asks.iter().find(|open| open.kind == AskKind::Permission).map(|open| open.ask);
+            let next = state.asks.iter().find(|open| open.kind == AskKind::Next).map(|open| open.ask);
+            let command = match pick % 8 {
+                0 | 1 => PatchCommand::PermissionRequested {
+                    key: key.clone(), terminal, tool: "Bash".to_string(), input: "ls".to_string(), ask: id, now: at(5),
+                },
+                2 => match permission {
+                    Some(ask) => PatchCommand::Answer {
+                        ask,
+                        choice: Some(if how % 2 == 0 { "allow" } else { "deny" }.to_string()),
+                        text: (how % 2 == 1 && how % 3 == 0).then(|| "no".to_string()),
+                        action: None, review: None, next: id,
+                        by: if how % 5 == 0 { By::Patchbay } else { By::Person },
+                        via: Via::App, now: at(6),
+                    },
+                    None => continue,
+                },
+                3 => PatchCommand::TerminalExited {
+                    key: key.clone(), terminal, outcome: None, handoff: None, restore_point: None, ask: id, now: at(6),
+                },
+                4 => gated_stop(key.clone(), terminal, *how, id),
+                5 => match next {
+                    Some(ask) => PatchCommand::Answer {
+                        ask, choice: None, text: Some("Go on".to_string()), action: Some(Action::Continue),
+                        review: None, next: id, by: By::Person, via: Via::App, now: at(7),
+                    },
+                    None => continue,
+                },
+                6 => PatchCommand::TerminalStarted { key: key.clone(), terminal, restore_point: None, now: at(8) },
+                _ => PatchCommand::SessionStarted {
+                    key: key.clone(), session: session(1), harness: HarnessId::ClaudeCode,
+                    version: "2.1.0".to_string(), cwd: path(), now: at(2),
+                },
+            };
+            if let Ok(events) = Patch::decide(&state, &command) {
+                state = events.iter().fold(state, Patch::evolve);
+            }
+            for run_key in state.runs.keys() {
+                prop_assert!(open_permission_asks(&state, run_key) <= 1);
+            }
+            for open in state.asks.iter().filter(|open| open.kind == AskKind::Permission) {
+                let run = &state.runs[open.run.as_ref().unwrap()];
+                prop_assert!(
+                    !matches!(run.state, RunState::Exited | RunState::Done),
+                    "permission ask open for a {:?} run",
+                    run.state
+                );
+            }
+        }
+    }
+}
