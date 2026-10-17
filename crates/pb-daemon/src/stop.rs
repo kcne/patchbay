@@ -68,8 +68,9 @@ pub(crate) enum OnSignal {
 struct Inner {
     /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
     step_group: AtomicI32,
-    /// The login shell being read (`login_env`), or 0: it isn't in a process
-    /// group of its own, so exiting kills it by pid.
+    /// The login shell being read (`login_env`), or 0. It leads a process
+    /// group of its own, so exiting kills the group: the shell and the jobs
+    /// its startup files run.
     login_shell: AtomicI32,
     /// Whether a signal asked this patch to end.
     asked: AtomicBool,
@@ -288,7 +289,7 @@ impl Endings {
             let login_shell = ending.inner.login_shell.load(Ordering::SeqCst);
             if login_shell > 0 {
                 // KILL: an interactive shell ignores TERM. One that already ended is the goal.
-                let _ = nix::sys::signal::kill(Pid::from_raw(login_shell), Signal::SIGKILL);
+                let _ = killpg(Pid::from_raw(login_shell), Signal::SIGKILL);
             }
         }
         let mut out = io::stdout().lock();
