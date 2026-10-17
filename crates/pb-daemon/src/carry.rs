@@ -916,7 +916,13 @@ mod tests {
         let written = write_handoff(&workdir, &path, "Found the bug.\n").expect("written");
 
         assert_eq!(fs::read_to_string(&target).expect("target"), "untouched");
-        assert_eq!(fs::read_to_string(&written.path).expect("handoff"), "Found the bug.\n");
-        assert!(fs::symlink_metadata(temp_beside(&path)).is_err(), "temp left behind");
+        assert_eq!(
+            fs::read_to_string(&written.path).expect("handoff"),
+            "Found the bug.\n"
+        );
+        assert!(
+            fs::symlink_metadata(temp_beside(&path)).is_err(),
+            "temp left behind"
+        );
     }
 }
