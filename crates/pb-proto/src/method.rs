@@ -1,0 +1,161 @@
+//! The methods of M0 with their params and results.
+
+use pb_core::{Autonomy, AskId, PatchId, RepoId, StepId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::subscribe::Subscribe;
+use crate::version::ProtocolVersion;
+use crate::view::{AskView, PatchSummary};
+
+/// A typed call, `{"method": "patch.get", "params": {...}}`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", content = "params")]
+pub enum Method {
+    /// The first call of every connection. Result: [`InitializeResult`].
+    #[serde(rename = "initialize")]
+    Initialize(InitializeParams),
+    /// Creates the workdir and starts the first sweep. Result: [`PatchStarted`].
+    #[serde(rename = "patch.start")]
+    PatchStart(PatchStart),
+    /// Every patch. Result: [`PatchList`].
+    #[serde(rename = "patch.list")]
+    PatchList,
+    /// One patch with its steps, runs and asks. Result: [`crate::PatchView`].
+    #[serde(rename = "patch.get")]
+    PatchGet { patch: PatchId },
+    /// Anyone may pause a patch. Result: [`PatchSummary`].
+    #[serde(rename = "patch.pause")]
+    PatchPause { patch: PatchId },
+    /// Restores a paused patch's wants. Result: [`PatchSummary`].
+    #[serde(rename = "patch.resume")]
+    PatchResume { patch: PatchId },
+    /// The open asks. Result: [`AskList`].
+    #[serde(rename = "ask.list")]
+    AskList,
+    /// Answers an ask. Result: [`Empty`].
+    #[serde(rename = "ask.answer")]
+    AskAnswer(AskAnswer),
+    /// Starts pushing `event` notifications. Result: [`Empty`].
+    #[serde(rename = "subscribe")]
+    Subscribe(Subscribe),
+}
+
+/// `initialize` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InitializeParams {
+    /// Who is calling: `patchbay-app`, `patchbay-cli`.
+    pub client: String,
+    pub protocol_version: ProtocolVersion,
+    /// For a daemon reached over a network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// `initialize` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InitializeResult {
+    /// The daemon's build; a client only warns when it differs from its own.
+    pub daemon_version: String,
+    pub protocol_version: ProtocolVersion,
+}
+
+/// A workflow's text and where it was read, so a remote daemon never reads
+/// the client's disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowSource {
+    pub text: String,
+    pub path: String,
+}
+
+/// `patch.start` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchStart {
+    pub repo: RepoId,
+    pub workflow: WorkflowSource,
+    pub brief: String,
+    /// Else `pb/<patch-name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub autonomy: Autonomy,
+}
+
+/// `patch.start` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchStarted {
+    pub patch: PatchId,
+}
+
+/// `patch.list` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchList {
+    pub patches: Vec<PatchSummary>,
+}
+
+/// `ask.list` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskList {
+    pub asks: Vec<AskView>,
+}
+
+/// The result of a method that returns nothing: `{}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Empty {}
+
+/// `ask.answer` params. Which fields an ask takes depends on its kind (D38).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskAnswer {
+    pub ask: AskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<AnswerAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewAnswer>,
+    /// Resent `true` after an `unfinished_work` refusal.
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// What a `next` ask's answer does (D38).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnswerAction {
+    Continue,
+    Rerun { from_start: bool },
+    GoToStep { step: StepId },
+    FollowUp { workflow: WorkflowSource },
+    Close { resolution: Resolution, cleanup: Cleanup },
+}
+
+/// How a closed patch ended (D39).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Done,
+    Dropped,
+}
+
+/// What closing does with the workdir (D39).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cleanup {
+    Keep,
+    Delete,
+}
+
+/// A person's answer to a `review` ask (D46).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewAnswer {
+    Approve,
+    /// Asks for changes; the answer's text says which. `fresh` starts a new session.
+    Changes { fresh: bool },
+}

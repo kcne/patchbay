@@ -32,6 +32,16 @@ macro_rules! uuid_id {
             }
         }
 
+        impl JsonSchema for $name {
+            fn schema_name() -> Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!({ "type": "string", "format": "uuid" })
+            }
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 self.0.fmt(f)
@@ -323,7 +333,17 @@ macro_rules! index_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+            Debug,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            Hash,
+            PartialOrd,
+            Ord,
+            Serialize,
+            Deserialize,
+            JsonSchema,
         )]
         #[serde(transparent)]
         pub struct $name(u32);
@@ -417,7 +437,8 @@ impl fmt::Display for RunSegment {
 
 /// A run's place in its sweep's tree of runs (D44): `s1/impl#2` for a step's
 /// run, `s1/research#1/reader.2#1` for a run spawned under another.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RunKey {
     /// The sweep the run belongs to.
     pub sweep: SweepNumber,
@@ -446,6 +467,30 @@ impl fmt::Display for RunKey {
             write!(f, "/{segment}")?;
         }
         Ok(())
+    }
+}
+
+impl TryFrom<String> for RunKey {
+    type Error = ParseError;
+
+    fn try_from(key: String) -> Result<Self, Self::Error> {
+        key.parse()
+    }
+}
+
+impl From<RunKey> for String {
+    fn from(key: RunKey) -> Self {
+        key.to_string()
+    }
+}
+
+impl JsonSchema for RunKey {
+    fn schema_name() -> Cow<'static, str> {
+        "RunKey".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "string", "pattern": "^s[1-9][0-9]*(/[a-z0-9_-]+(\\.[0-9]+)?#[1-9][0-9]*)*$" })
     }
 }
 

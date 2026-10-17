@@ -12,7 +12,7 @@ use crate::ParseError;
 
 /// What a step does when a patch enters it.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum StepKind {
     /// A harness works on the workdir from a prompt.
@@ -201,7 +201,7 @@ impl JsonSchema for Outcome {
 /// Where a patch stands, as its badge in the Patches view shows, computed
 /// from the patch's state.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PatchStatus {
     /// Patchbay is working on it: a workdir or a run is under way.
@@ -231,7 +231,7 @@ impl fmt::Display for PatchStatus {
 
 /// Why a patch asks a person for something.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AskKind {
     /// An agent wants to use a tool that no permission rule decides.
@@ -273,7 +273,7 @@ impl fmt::Display for AskKind {
 
 /// How much a patch may do without asking, chosen when it starts.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Autonomy {
     /// Ask for every permission that no permission rule explicitly allows.

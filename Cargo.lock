@@ -576,7 +576,13 @@ dependencies = [
 name = "pb-proto"
 version = "0.0.0"
 dependencies = [
+ "insta",
  "pb-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

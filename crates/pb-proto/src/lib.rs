@@ -1,3 +1,23 @@
 //! JSON-RPC types, generated JSON Schema and protocol version.
+//!
+//! Types only: the daemon serves them (#224), the clients call them. One
+//! [`Line`] is one JSON object on its own line of a byte stream.
 
-use pb_core as _;
+mod error;
+mod line;
+mod method;
+mod schema;
+mod subscribe;
+mod version;
+mod view;
+
+pub use error::{ErrorData, ProtoError, RpcError, code, error_codes};
+pub use line::{ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line};
+pub use method::{
+    AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult,
+    Method, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
+};
+pub use schema::protocol_schema;
+pub use subscribe::{Event, EventBody, Frame, Subscribe, Topic, TopicError};
+pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};
+pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView};

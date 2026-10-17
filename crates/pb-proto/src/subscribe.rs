@@ -1,0 +1,108 @@
+//! Subscriptions: topics, the events pushed on them and terminal frames.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::str::FromStr;
+
+use pb_core::{PatchId, TerminalId};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+
+use crate::view::{PatchSummary, PatchView};
+
+/// What a client subscribes to, written `patches`, `patch:<id>` or `terminal:<id>`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Topic {
+    /// Every patch's summary.
+    Patches,
+    /// One patch's view.
+    Patch(PatchId),
+    /// One terminal's frames.
+    Terminal(TerminalId),
+}
+
+/// Text that isn't a topic.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{text}` is not a topic: patches, patch:<id> or terminal:<id>")]
+pub struct TopicError {
+    text: String,
+}
+
+impl fmt::Display for Topic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
+}
+
+impl FromStr for Topic {
+    type Err = TopicError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        todo!()
+    }
+}
+
+impl TryFrom<String> for Topic {
+    type Error = TopicError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<Topic> for String {
+    fn from(topic: Topic) -> Self {
+        topic.to_string()
+    }
+}
+
+impl JsonSchema for Topic {
+    fn schema_name() -> Cow<'static, str> {
+        "Topic".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^(patches|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
+        })
+    }
+}
+
+/// `subscribe` params. The daemon sends each topic's snapshot first, then changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Subscribe {
+    pub topics: Vec<Topic>,
+    /// For terminal topics: replay frames after this `seq` from the recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The params of an `event` notification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    pub topic: Topic,
+    pub body: EventBody,
+}
+
+/// What changed. Snapshots, not deltas: a missed one loses nothing.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum EventBody {
+    Patches(Vec<PatchSummary>),
+    Patch(PatchView),
+    Terminal(Frame),
+}
+
+/// One chunk of a terminal's output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Frame {
+    /// Counts per terminal, from 1.
+    pub seq: u64,
+    /// Milliseconds since the recording began.
+    pub t: u64,
+    pub bytes_b64: String,
+}

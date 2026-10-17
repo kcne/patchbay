@@ -1,0 +1,111 @@
+//! Named errors: JSON-RPC's standard codes plus Patchbay's, each with data
+//! tagged by name.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use pb_core::AskId;
+
+use crate::subscribe::Topic;
+use crate::version::ProtocolVersion;
+
+/// The error codes. Fixed integers: clients match on them.
+pub mod code {
+    /// The line isn't JSON.
+    pub const PARSE_ERROR: i64 = -32700;
+    /// The JSON isn't a JSON-RPC 2.0 message.
+    pub const INVALID_REQUEST: i64 = -32600;
+    /// No such method.
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    /// The method's params are wrong.
+    pub const INVALID_PARAMS: i64 = -32602;
+    /// The daemon failed.
+    pub const INTERNAL_ERROR: i64 = -32603;
+    /// The ask was answered already.
+    pub const ASK_CLOSED: i64 = -32001;
+    /// Closing with delete would lose work; resend with `confirm: true`.
+    pub const UNFINISHED_WORK: i64 = -32002;
+    /// A subscription was dropped; subscribe again.
+    pub const RESUBSCRIBE: i64 = -32003;
+    /// The client speaks another protocol major.
+    pub const VERSION_MISMATCH: i64 = -32004;
+}
+
+/// Every code with its name, for the generated protocol doc.
+pub fn error_codes() -> Vec<(&'static str, i64)> {
+    vec![
+        ("parse_error", code::PARSE_ERROR),
+        ("invalid_request", code::INVALID_REQUEST),
+        ("method_not_found", code::METHOD_NOT_FOUND),
+        ("invalid_params", code::INVALID_PARAMS),
+        ("internal_error", code::INTERNAL_ERROR),
+        ("ask_closed", code::ASK_CLOSED),
+        ("unfinished_work", code::UNFINISHED_WORK),
+        ("resubscribe", code::RESUBSCRIBE),
+        ("version_mismatch", code::VERSION_MISMATCH),
+    ]
+}
+
+/// A JSON-RPC error object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RpcError {
+    /// See [`code`].
+    pub code: i64,
+    /// For people reading a log.
+    pub message: String,
+    /// What a client can act on, tagged by `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ErrorData>,
+}
+
+/// What an error carries, tagged by the error's name.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "name", rename_all = "snake_case")]
+pub enum ErrorData {
+    /// The ask was answered already.
+    AskClosed { ask: AskId },
+    /// What closing with delete would lose; mirrors `pb_git::UnfinishedWork`.
+    UnfinishedWork {
+        /// Files with uncommitted changes.
+        changed: Vec<String>,
+        /// Commits on the branch that no other branch has.
+        commits: u32,
+        /// The branch's tip, so the work can be found again.
+        tip: Option<String>,
+        /// Why the workdir is locked, if it is.
+        locked: Option<String>,
+    },
+    /// The subscription to `topic` was dropped.
+    Resubscribe { topic: Topic },
+    /// The two sides speak another major.
+    VersionMismatch {
+        daemon: ProtocolVersion,
+        client: ProtocolVersion,
+    },
+}
+
+/// Why a line couldn't be read as a message.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    /// Not JSON.
+    #[error("not JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// JSON, but not a JSON-RPC 2.0 message.
+    #[error("not a JSON-RPC 2.0 message: {0}")]
+    InvalidRequest(String),
+    /// A request for a method this protocol doesn't have.
+    #[error("unknown method `{0}`")]
+    UnknownMethod(String),
+    /// A known method with params that don't fit.
+    #[error("invalid params for `{method}`: {reason}")]
+    InvalidParams { method: String, reason: String },
+}
+
+impl ProtoError {
+    /// The error to answer with.
+    pub fn rpc_error(&self) -> RpcError {
+        todo!()
+    }
+}
