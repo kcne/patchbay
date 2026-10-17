@@ -6616,3 +6616,205 @@ proptest! {
         }
     }
 }
+
+// qa (#223): what the daemon reports about a want it was making true when
+// the pause came in is still a fact, decided as on an unpaused patch.
+
+#[test]
+#[ignore = "qa: a run that failed to start after the pause is rejected as NotWanted"]
+fn qa_failed_run_on_a_paused_patch_is_recorded() {
+    given::<Patch>(paused_after(run_pending(None)))
+        .when(run_failed_command())
+        .then(run_failed_events())
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+#[ignore = "qa: a restore that failed after the pause is rejected as NotWanted"]
+fn qa_failed_restore_on_a_paused_patch_is_recorded() {
+    given::<Patch>(paused_after(restore_pending(None)))
+        .when(restore_failed_command())
+        .then(restore_failed_events())
+        .then_wants([PatchWant::Ask { ask: ask_id() }]);
+}
+
+#[test]
+fn qa_failed_workdir_on_a_paused_patch_is_recorded() {
+    let mut history = paused_after(opened(AGENT));
+    let events = act(
+        &mut history,
+        PatchCommand::EffectFailed {
+            want: WantKind::Workdir,
+            error: "disk full".to_string(),
+            ask: ask_id(),
+            now: at(2),
+        },
+    );
+
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        Patch::wants(&fold(&history)),
+        [PatchWant::Ask { ask: ask_id() }]
+    );
+}
+
+#[test]
+fn qa_terminal_started_on_a_paused_patch_is_recorded() {
+    let mut history = paused_after(run_pending(None));
+    let events = act(
+        &mut history,
+        PatchCommand::TerminalStarted {
+            key: key("impl", 2),
+            terminal: terminal_id(),
+            restore_point: Some(restore_point()),
+            now: at(2),
+        },
+    );
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(Patch::wants(&fold(&history)), []);
+    act(&mut history, resume());
+    assert_eq!(Patch::wants(&fold(&history)), [run_want("impl", 2)]);
+}
+
+#[test]
+fn qa_workdir_ready_on_a_paused_patch_spawns_but_wants_nothing() {
+    let mut history = paused_after(opened(AGENT));
+    act(
+        &mut history,
+        PatchCommand::WorkdirReady {
+            path: path(),
+            branch: branch(),
+            base: Some(base()),
+            now: at(1),
+        },
+    );
+
+    assert_eq!(Patch::wants(&fold(&history)), []);
+    act(&mut history, resume());
+    assert_eq!(Patch::wants(&fold(&history)), [run_want("impl", 1)]);
+}
+
+#[test]
+fn qa_patchbay_cant_close_or_retry_a_paused_patch() {
+    for (history, action) in [
+        (impl_ended(), close(Resolution::Done, Cleanup::Delete)),
+        (impl_ended(), rerun()),
+        (run_failed(None), rerun()),
+        (restore_failed(None), from_start()),
+    ] {
+        given::<Patch>(paused_after(history))
+            .when(answer_by(None, action, By::Patchbay))
+            .then_err(PatchError::Paused);
+    }
+}
+
+#[test]
+fn qa_person_retry_on_a_paused_patch_waits_for_resume() {
+    let mut history = paused_after(run_failed(None));
+    act(&mut history, answer(None, rerun()));
+
+    let paused_wants = Patch::wants(&fold(&history));
+    assert!(only_asks(&paused_wants), "{paused_wants:?}");
+    act(&mut history, resume());
+    let wants = Patch::wants(&fold(&history));
+    assert!(
+        wants
+            .iter()
+            .any(|want| matches!(want, PatchWant::Run { .. })),
+        "{wants:?}"
+    );
+}
+
+#[test]
+fn qa_close_with_delete_on_a_paused_patch_wants_its_cleanup() {
+    let mut paused = paused_after(impl_ended());
+    act(
+        &mut paused,
+        answer(None, close(Resolution::Done, Cleanup::Delete)),
+    );
+    let unpaused = closed_with(impl_ended(), Cleanup::Delete);
+
+    assert_eq!(fold(&paused).status(), Some(PatchStatus::Closed));
+    assert_eq!(Patch::wants(&fold(&paused)), Patch::wants(&fold(&unpaused)));
+    assert!(!Patch::wants(&fold(&paused)).is_empty());
+}
+
+#[test]
+fn qa_reopen_of_a_patch_closed_while_paused_wants_what_a_reopened_one_does() {
+    let mut paused = paused_after(impl_ended());
+    act(
+        &mut paused,
+        answer(None, close(Resolution::Done, Cleanup::Keep)),
+    );
+    act(&mut paused, reopen());
+    let mut unpaused = closed_with(impl_ended(), Cleanup::Keep);
+    act(&mut unpaused, reopen());
+
+    assert_eq!(Patch::wants(&fold(&paused)), Patch::wants(&fold(&unpaused)));
+    assert_eq!(fold(&paused).status(), fold(&unpaused).status());
+    // A pause after the reopen still takes.
+    act(&mut paused, pause());
+    assert_eq!(fold(&paused).status(), Some(PatchStatus::Paused));
+}
+
+#[test]
+fn qa_paused_log_through_json_replays_to_the_live_state() {
+    let mut history = paused_after(impl_ended());
+    act(&mut history, answer(Some("t"), Some(Action::Continue)));
+    act(&mut history, resume());
+    act(&mut history, pause_by(By::Patchbay));
+
+    let read: Vec<PatchEvent> = history
+        .iter()
+        .map(|event| PatchEvent::from_json(event.to_json()))
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    assert_eq!(read, history);
+    assert_eq!(fold(&read), fold(&history));
+    assert_eq!(fold(&read).status(), Some(PatchStatus::Paused));
+}
+
+proptest! {
+    /// Pause and Resume interleaved with a person's answers: wants while
+    /// paused are only asks, and resuming gives what an unpaused copy of
+    /// the same answers wants.
+    #[test]
+    fn qa_resume_matches_the_never_paused_patch(
+        start in 0usize..4,
+        steps in prop::collection::vec(0u8..4, 1..16),
+    ) {
+        let base = match start {
+            0 => opened(AGENT),
+            1 => start_live(AGENT, "impl"),
+            2 => impl_ended(),
+            _ => impl_limited(),
+        };
+        let mut paused = base.clone();
+        let mut plain = base;
+        for step in steps {
+            match step {
+                0 => { act(&mut paused, pause()); }
+                1 => { act(&mut paused, resume()); }
+                _ => {
+                    let cmd = answer(None, Some(Action::Continue));
+                    let a = Patch::decide(&fold(&paused), &cmd);
+                    let b = Patch::decide(&fold(&plain), &cmd);
+                    prop_assert_eq!(a.is_ok(), b.is_ok());
+                    if let (Ok(a), Ok(b)) = (a, b) {
+                        prop_assert_eq!(&a, &b);
+                        paused.extend(a);
+                        plain.extend(b);
+                    }
+                }
+            }
+            let state = fold(&paused);
+            if state.status() == Some(PatchStatus::Paused) {
+                prop_assert!(only_asks(&Patch::wants(&state)));
+            } else {
+                prop_assert_eq!(Patch::wants(&state), Patch::wants(&fold(&plain)));
+            }
+        }
+    }
+}
