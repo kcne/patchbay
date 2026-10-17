@@ -10,9 +10,9 @@ use uuid::Uuid;
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
     EdgeId, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, Resolution, RunKey, RunNumber, RunSegment, SessionId,
-    SpawnedBy, StepId, SweepNumber, TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec,
-    Workflow, WorkflowId,
+    PatchCommand, PatchEvent, PatchId, PatchName, Resolution, RunKey, RunNumber, RunSegment,
+    SessionId, SpawnedBy, StepId, SweepNumber, TerminalId, ValidWorkflow, Via, WantKind, Why,
+    WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -36,6 +36,13 @@ fn workflow_id(id: &str) -> WorkflowId {
     match WorkflowId::new(id) {
         Ok(id) => id,
         Err(error) => panic!("bad workflow id `{id}`: {error}"),
+    }
+}
+
+fn patch_name() -> PatchName {
+    match PatchName::new("rate-limit") {
+        Ok(name) => name,
+        Err(error) => panic!("bad patch name: {error}"),
     }
 }
 
@@ -419,7 +426,7 @@ fn every_event() -> Vec<PatchEvent> {
 fn first_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::PatchOpened {
-            name: pb_core::PatchName::new("rate-limit").unwrap(),
+            name: patch_name(),
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
             workdir: worktree_spec(),
@@ -773,7 +780,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
     let implement = graph_key("impl", 1);
     let commands = vec![
         PatchCommand::Open {
-            name: pb_core::PatchName::new("rate-limit").unwrap(),
+            name: patch_name(),
             patch: patch_id(),
             workflow: feature(),
             brief: Brief::new("Rate-limit the API"),
