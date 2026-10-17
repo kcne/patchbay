@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{Autonomy, AskId, PatchId, RepoId, StepId};
+use pb_core::{AskId, Autonomy, PatchId, RepoId, StepId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +8,7 @@ use crate::subscribe::Subscribe;
 use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
-/// Every method's name on the wire, in the order of [`Method`].
+/// Every method's name on the wire, in the order of `Method`.
 pub(crate) const METHOD_NAMES: [&str; 9] = [
     "initialize",
     "patch.start",
@@ -26,31 +26,31 @@ pub(crate) const METHOD_NAMES: [&str; 9] = [
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", content = "params")]
 pub enum Method {
-    /// The first call of every connection. Result: [`InitializeResult`].
+    /// The first call of every connection. Result: `InitializeResult`.
     #[serde(rename = "initialize")]
     Initialize(InitializeParams),
-    /// Creates the workdir and starts the first sweep. Result: [`PatchStarted`].
+    /// Creates the workdir and starts the first sweep. Result: `PatchStarted`.
     #[serde(rename = "patch.start")]
     PatchStart(PatchStart),
-    /// Every patch. Result: [`PatchList`].
+    /// Every patch. Result: `PatchList`.
     #[serde(rename = "patch.list")]
     PatchList,
-    /// One patch with its steps, runs and asks. Result: [`crate::PatchView`].
+    /// One patch with its steps, runs and asks. Result: `PatchView`.
     #[serde(rename = "patch.get")]
     PatchGet { patch: PatchId },
-    /// Anyone may pause a patch. Result: [`PatchSummary`].
+    /// Anyone may pause a patch. Result: `PatchSummary`.
     #[serde(rename = "patch.pause")]
     PatchPause { patch: PatchId },
-    /// Restores a paused patch's wants. Result: [`PatchSummary`].
+    /// Restores a paused patch's wants. Result: `PatchSummary`.
     #[serde(rename = "patch.resume")]
     PatchResume { patch: PatchId },
-    /// The open asks. Result: [`AskList`].
+    /// The open asks. Result: `AskList`.
     #[serde(rename = "ask.list")]
     AskList,
-    /// Answers an ask. Result: [`Empty`].
+    /// Answers an ask. Result: `Empty`.
     #[serde(rename = "ask.answer")]
     AskAnswer(AskAnswer),
-    /// Starts pushing `event` notifications. Result: [`Empty`].
+    /// Starts pushing `event` notifications. Result: `Empty`.
     #[serde(rename = "subscribe")]
     Subscribe(Subscribe),
 }
@@ -139,10 +139,19 @@ pub struct AskAnswer {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnswerAction {
     Continue,
-    Rerun { from_start: bool },
-    GoToStep { step: StepId },
-    FollowUp { workflow: WorkflowSource },
-    Close { resolution: Resolution, cleanup: Cleanup },
+    Rerun {
+        from_start: bool,
+    },
+    GoToStep {
+        step: StepId,
+    },
+    FollowUp {
+        workflow: WorkflowSource,
+    },
+    Close {
+        resolution: Resolution,
+        cleanup: Cleanup,
+    },
 }
 
 /// How a closed patch ended (D39).
@@ -170,5 +179,7 @@ pub enum Cleanup {
 pub enum ReviewAnswer {
     Approve,
     /// Asks for changes; the answer's text says which. `fresh` starts a new session.
-    Changes { fresh: bool },
+    Changes {
+        fresh: bool,
+    },
 }

@@ -1,4 +1,5 @@
 //! The wire protocol: lines, methods, errors, versions and the schema.
+#![allow(clippy::unwrap_used)] // helpers outside #[test] fns unwrap too
 
 use pb_core::{
     AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, RepoId, StepId, StepKind,
@@ -209,7 +210,10 @@ fn every_method_round_trips() {
         (
             "subscribe",
             Method::Subscribe(Subscribe {
-                topics: vec![Topic::Patches, Topic::Terminal(TerminalId::from_uuid(uuid(4)))],
+                topics: vec![
+                    Topic::Patches,
+                    Topic::Terminal(TerminalId::from_uuid(uuid(4))),
+                ],
                 since: Some(7),
             }),
         ),
@@ -287,7 +291,10 @@ fn close_with_unfinished_work_round_trips_its_error() {
     assert_eq!(code::UNFINISHED_WORK, -32002);
     assert_eq!(through_line(refused.clone()), refused);
     for confirm in [false, true] {
-        let resend = Line::Request(request(6, Method::AskAnswer(answer(close.clone(), confirm))));
+        let resend = Line::Request(request(
+            6,
+            Method::AskAnswer(answer(close.clone(), confirm)),
+        ));
         assert_eq!(through_line(resend.clone()), resend);
     }
 }

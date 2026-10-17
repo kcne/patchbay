@@ -1128,7 +1128,9 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",
+ "insta",
  "pb-core",
+ "pb-proto",
  "serde",
  "serde_json",
 ]

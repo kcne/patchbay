@@ -4,8 +4,8 @@ use schemars::{JsonSchema, schema_for};
 use serde_json::Value;
 
 use crate::{
-    ErrorResponse, InitializeResult, Notification, Request, PatchList, PatchStarted,
-    PatchSummary, PatchView, AskList, Empty, RequestId, RpcError,
+    AskList, Empty, ErrorResponse, InitializeResult, Notification, PatchList, PatchStarted,
+    PatchSummary, PatchView, Request, RequestId, RpcError,
 };
 
 /// Every type that crosses the wire, one property each.
