@@ -11,8 +11,12 @@ publish.workspace = true
 anyhow.workspace = true
 cargo_metadata.workspace = true
 pb-core.workspace = true
+pb-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
 
 [lints]
 workspace = true

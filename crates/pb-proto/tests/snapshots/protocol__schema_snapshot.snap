@@ -788,7 +788,7 @@ expression: protocol_schema()
       "description": "A call from a client: `{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"patch.list\"}`.",
       "oneOf": [
         {
-          "description": "The first call of every connection. Result: [`InitializeResult`].",
+          "description": "The first call of every connection. Result: `InitializeResult`.",
           "properties": {
             "method": {
               "const": "initialize",
@@ -805,7 +805,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Creates the workdir and starts the first sweep. Result: [`PatchStarted`].",
+          "description": "Creates the workdir and starts the first sweep. Result: `PatchStarted`.",
           "properties": {
             "method": {
               "const": "patch.start",
@@ -822,7 +822,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Every patch. Result: [`PatchList`].",
+          "description": "Every patch. Result: `PatchList`.",
           "properties": {
             "method": {
               "const": "patch.list",
@@ -835,7 +835,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "One patch with its steps, runs and asks. Result: [`crate::PatchView`].",
+          "description": "One patch with its steps, runs and asks. Result: `PatchView`.",
           "properties": {
             "method": {
               "const": "patch.get",
@@ -860,7 +860,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Anyone may pause a patch. Result: [`PatchSummary`].",
+          "description": "Anyone may pause a patch. Result: `PatchSummary`.",
           "properties": {
             "method": {
               "const": "patch.pause",
@@ -885,7 +885,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Restores a paused patch's wants. Result: [`PatchSummary`].",
+          "description": "Restores a paused patch's wants. Result: `PatchSummary`.",
           "properties": {
             "method": {
               "const": "patch.resume",
@@ -910,7 +910,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "The open asks. Result: [`AskList`].",
+          "description": "The open asks. Result: `AskList`.",
           "properties": {
             "method": {
               "const": "ask.list",
@@ -923,7 +923,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Answers an ask. Result: [`Empty`].",
+          "description": "Answers an ask. Result: `Empty`.",
           "properties": {
             "method": {
               "const": "ask.answer",
@@ -940,7 +940,7 @@ expression: protocol_schema()
           "type": "object"
         },
         {
-          "description": "Starts pushing `event` notifications. Result: [`Empty`].",
+          "description": "Starts pushing `event` notifications. Result: `Empty`.",
           "properties": {
             "method": {
               "const": "subscribe",

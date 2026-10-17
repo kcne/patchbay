@@ -12,10 +12,12 @@ mod version;
 mod view;
 
 pub use error::{ErrorData, ProtoError, RpcError, code, error_codes};
-pub use line::{ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line};
+pub use line::{
+    ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line,
+};
 pub use method::{
-    AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult,
-    Method, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
+    AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult, Method,
+    PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
 };
 pub use schema::protocol_schema;
 pub use subscribe::{Event, EventBody, Frame, Subscribe, Topic, TopicError};

@@ -128,18 +128,20 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 
 ## Protocol
 
-JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket locally, `ssh <host> patchbay proxy` remotely (D48). Every connection starts with `initialize { client, protocol_version, token? }`. Method names are domain verbs.
+JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket locally, `ssh <host> patchbay proxy` remotely (D48). Every connection starts with `initialize { client, protocol_version, token? }`, answered with `{daemon_version, protocol_version}`; another protocol major is refused with `version_mismatch` naming both versions, a different `daemon_version` is only the client's warning. Method names are domain verbs.
 
 | Method | Purpose |
 | --- | --- |
 | `repo.open {path}` | Register a repo; returns package manager and default branch |
 | `workflow.list / get / save / validate` | `save` writes TOML and returns the new fingerprint |
 | `inbox.list / route / snooze / draft_details` | Plan inbox (M1+) |
-| `patch.start {workflow, brief, workdir?, branch?, autonomy, account?}` | Creates the workdir, starts the first sweep, returns `PatchId` |
+| `patch.start {repo, workflow: {text, path}, brief, branch?, autonomy}` | Creates the workdir, starts the first sweep, returns `PatchId`. The workflow travels as text and path, so a remote daemon never reads the client's disk (D48). `workdir?` and `account?` come later. |
+| `patch.list`, `patch.get {patch}` | Snapshots: a `PatchSummary` per patch, or one patch's `PatchView` with its steps, runs and asks |
+| `patch.pause {patch}` / `resume {patch}` | Anyone may pause; resume restores the wants. Both return the patch's summary. |
 | `patch.interrupt {run?} / close {resolution, cleanup} / reopen` | Patch lifecycle (D37, D39). Interrupt sends the harness's own interrupt to one live run, or to every one. |
 | `step.open {patch, run}` | Terminals, files, handoff and devices for the step view |
 | `terminal.attach`, `terminal.input {terminal, bytes}` | Terminal access. Typing into a run's terminal answers its open ask (D38). |
-| `ask.list`, `ask.answer {ask, choice?, text?, action?}` | The ask queue. A question carries the agent's choices; a `next` ask takes one of its five actions (D38). |
+| `ask.list`, `ask.answer {ask, choice?, text?, action?, review?, confirm?}` | The ask queue. Close with delete on unfinished work is refused with `unfinished_work` (what would be lost); the client resends with `confirm: true`. An answered ask gives `ask_closed`. A question carries the agent's choices; a `next` ask takes one of its five actions (D38). |
 | `review.diff {patch, run, scope}` | The diff the review page shows, from restore points: one run, or the sweep so far (D46) |
 | `run.report {outcome}`, `run.ask`, `run.spawn {spec}`, `run.send {to, body}` | Worker methods, for the caller's own run only (D36, D44, D47) |
 | `history.query {range, filters}` | Timeline rows |
@@ -148,9 +150,10 @@ JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket 
 
 - **Scopes (D47):** `initialize` with a run token makes a worker, limited to `run.*` for that run. With a read-only token it's an observer: `patch.*` and `ask.list` reads, `history.query` and subscriptions, nothing that answers or changes a patch, for sharing a patch's feed or a dashboard. Otherwise it's an operator, with the user's session. A worker can never answer its own asks.
 - **MCP (M1):** `patchbay mcp` serves the same methods as MCP tools, with schemas generated from `schema/`.
-- **Subscriptions:** `subscribe {topics: ["patches", "asks", "limits", "terminal:<id>"]}`. The server pushes `event` notifications with the event. `terminal:<id>` pushes `{seq, t, bytes_b64}` chunks; `seq` counts per terminal.
+- **Subscriptions:** `subscribe {topics, since?}`; M0 topics are `patches`, `patch:<id>` and `terminal:<id>` (`asks`, `limits` later; clients refetch `ask.list` when `patches` changes). Each topic sends its snapshot first, then `event` notifications carrying snapshots (`PatchSummary` list, `PatchView`), never stored events (D25). `terminal:<id>` pushes `{seq, t, bytes_b64}` chunks; `seq` counts per terminal and `since` replays from the recording. A subscriber whose buffer fills gets a `resubscribe` error naming the topic and is dropped; it subscribes again and gets a fresh snapshot.
+- **Errors:** JSON-RPC's `-32700`, `-32600`, `-32601`, `-32602`, `-32603`, plus `ask_closed` −32001, `unfinished_work` −32002 (data: changed, commits, tip, locked), `resubscribe` −32003, `version_mismatch` −32004. `data` is tagged by `name`.
 - **Reconnect:** the client sends its `since_seq` cursor; the server replays from the log, or from the recording for terminals.
-- **Versioning:** `protocol_version` is semver; only additive changes within a major. Public enums are `#[non_exhaustive]`. `docs/protocol.md` and `schema/*.json` are generated in CI and snapshot-tested with `insta`.
+- **Versioning:** `protocol_version` is semver, now 0.1.0; compatible when the first non-zero component and all before it match, as cargo reads versions (below 1.0 the minor breaks). Only additive changes within that. Public enums are `#[non_exhaustive]`. `docs/protocol.md` and `schema/*.json` are generated in CI and snapshot-tested with `insta`.
 
 ## Engine
 
