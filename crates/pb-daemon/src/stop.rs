@@ -491,4 +491,63 @@ mod tests {
         assert!(neighbour.try_wait().expect("status").is_none());
         neighbour.kill().expect("kill");
     }
+
+    #[test]
+    fn an_end_racing_the_spawn_always_reaches_the_step() {
+        for _ in 0..50 {
+            let ending = Ending::new();
+            let mut step = Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .expect("sleep");
+            let group = i32::try_from(step.id()).expect("pid");
+            ending.spawning();
+            let signal = {
+                let ending = ending.clone();
+                thread::spawn(move || ending.end())
+            };
+
+            ending.spawned(group);
+
+            signal.join().expect("signal");
+            let began = std::time::Instant::now();
+            while step.try_wait().expect("status").is_none() {
+                if began.elapsed() > Duration::from_secs(5) {
+                    let _ = step.kill();
+                    panic!("the step was never asked to end");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(ending.ended());
+        }
+    }
+
+    #[test]
+    fn a_second_handle_asked_after_the_first_ended_still_ends_its_step() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endings = Endings::default();
+        let (one, other) = (Ending::new(), Ending::new());
+        endings.register(&one);
+        endings.register(&other);
+        let first = step(
+            &one,
+            format!("touch {}; sleep 30", dir.path().join("one").display()),
+            dir.path(),
+        );
+        until_exists(&dir.path().join("one"));
+        one.end();
+        assert_eq!(first.join().expect("thread"), ShellEnd::Stopped);
+        let second = step(
+            &other,
+            format!("touch {}; sleep 30", dir.path().join("other").display()),
+            dir.path(),
+        );
+        until_exists(&dir.path().join("other"));
+
+        let idle = endings.on_signal();
+
+        assert!(!idle);
+        assert_eq!(second.join().expect("thread"), ShellEnd::Stopped);
+    }
 }

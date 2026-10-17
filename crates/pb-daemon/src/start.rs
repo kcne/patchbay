@@ -209,3 +209,125 @@ fn open_and_carry(
 fn branch(name: &PatchName) -> Branch {
     Branch::new(format!("pb/{name}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::process::Command;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@patchbay.invalid"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}");
+    }
+
+    fn until_exists(path: &Path) {
+        while !path.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The text of the one log whose patch is on branch `pb/<name>`.
+    fn log_of(data: &Path, name: &str) -> String {
+        let branch = format!("pb/{name}");
+        fs::read_dir(data.join("patches"))
+            .expect("patches")
+            .map(|entry| fs::read_to_string(entry.expect("entry").path().join("log.jsonl")))
+            .map(|text| text.expect("log"))
+            .find(|text| text.contains(&format!("\"{branch}\"")))
+            .expect("the patch's log")
+    }
+
+    /// Carries a one-step shell workflow running `command` as patch `name`, on a thread.
+    fn carry(
+        dir: &Path,
+        repo: &Path,
+        name: &str,
+        command: &str,
+        ending: &Ending,
+    ) -> thread::JoinHandle<anyhow::Result<()>> {
+        let file = dir.join(format!("{name}.toml"));
+        fs::write(
+            &file,
+            format!(
+                "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+            ),
+        )
+        .expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let (data, repo, ending) = (dir.join("data"), repo.to_path_buf(), ending.clone());
+        let name = PatchName::new(name).expect("name");
+        thread::spawn(move || {
+            let environment = StepEnvironment::fixed(vec![(
+                OsString::from("PATH"),
+                OsString::from("/usr/bin:/bin"),
+            )]);
+            open_and_carry(
+                workflow,
+                (Brief::new("qa".to_owned()), Autonomy::Manual),
+                &data,
+                &repo,
+                &name,
+                (&environment, Path::new("claude"), &ending),
+                None,
+            )
+        })
+    }
+
+    #[test]
+    fn ending_one_carried_patch_leaves_its_run_live_and_records_the_others_end() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let (one, other) = (Ending::new(), Ending::new());
+        let (one_runs, other_runs, go) = (dir.join("one"), dir.join("other"), dir.join("go"));
+        let ended = carry(
+            &dir,
+            &repo,
+            "one",
+            &format!("touch {}; sleep 30", one_runs.display()),
+            &one,
+        );
+        until_exists(&one_runs);
+        let running = carry(
+            &dir,
+            &repo,
+            "other",
+            &format!(
+                "touch {}; while [ ! -e {} ]; do sleep 0.05; done",
+                other_runs.display(),
+                go.display()
+            ),
+            &other,
+        );
+        until_exists(&other_runs);
+
+        one.end();
+
+        ended.join().expect("thread").expect("carry");
+        assert!(!running.is_finished());
+        fs::write(&go, "").expect("go");
+        running.join().expect("thread").expect("carry");
+        let (one_log, other_log) = (
+            log_of(&dir.join("data"), "one"),
+            log_of(&dir.join("data"), "other"),
+        );
+        assert!(one_log.contains("\"RunSpawned\""), "{one_log}");
+        assert!(!one_log.contains("\"RunDone\""), "{one_log}");
+        assert!(!one_log.contains("\"RunExited\""), "{one_log}");
+        assert!(other_log.contains("\"RunDone\""), "{other_log}");
+    }
+}
