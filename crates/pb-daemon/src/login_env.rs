@@ -5,13 +5,16 @@
 use std::cell::OnceCell;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::{Pid, setsid};
 use thiserror::Error;
 
 use crate::stop::Ending;
@@ -98,13 +101,20 @@ pub(crate) fn login_environment(
     ending: &Ending,
 ) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
     let script = format!("printf '%s' '{START}'; env -0; printf '%s' '{END}'");
-    let mut child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         .args(["-l", "-i", "-c", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(LoginEnvError::Spawn)?;
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and touches no memory of ours.
+    unsafe {
+        // A session of its own, off the terminal: `-i` would otherwise take
+        // the terminal's foreground group, so Ctrl-C would reach it and not
+        // patchbayd. It leads its own process group, which ending kills.
+        command.pre_exec(|| setsid().map(drop).map_err(io::Error::from));
+    }
+    let mut child = command.spawn().map_err(LoginEnvError::Spawn)?;
     ending.login_shell_started(child.id());
     let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
     let (sent, printed) = mpsc::channel();
@@ -112,9 +122,16 @@ pub(crate) fn login_environment(
         let _ = sent.send(read_until_end(&mut out));
     });
     let printed = wait_for(&printed, timeout, ending);
-    // The shell is done or overdue; killing it also closes the reader's pipe
-    // unless a job it started in the background still holds it.
-    let _ = child.kill();
+    if printed.is_ok() {
+        // The shell is done; jobs its startup files left running are the user's.
+        let _ = child.kill();
+    } else {
+        // Overdue or ended: its group goes too, so a job its startup files
+        // run, such as a `sleep`, doesn't outlive it.
+        if let Ok(group) = i32::try_from(child.id()) {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+    }
     // Before the reap: until then its pid can't belong to another process.
     ending.login_shell_ended();
     let _ = child.wait();
