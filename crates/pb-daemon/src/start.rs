@@ -456,6 +456,7 @@ mod tests {
 
         assert!(matches!(carried, Carried::Stopped));
         let log = log_of(&data, "idle");
-        assert_eq!(log.matches("\"RunSpawned\"").count(), 1, "{log}");
+        // The edge records the next run with the first one's end; its terminal never starts.
+        assert_eq!(log.matches("\"TerminalStarted\"").count(), 1, "{log}");
     }
 }
