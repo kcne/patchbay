@@ -99,7 +99,6 @@ fn an_error_without_an_id_round_trips_as_null() {
 }
 
 #[test]
-#[ignore = "qa: an error line whose data name is unknown fails to read at all"]
 fn an_error_with_unknown_data_still_reads_its_code() {
     // A 0.1.1 daemon may name an error a 0.1.0 client has never heard of;
     // the versions are compatible, so the client must still see the error.
