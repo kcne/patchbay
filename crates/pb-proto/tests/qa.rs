@@ -1,7 +1,7 @@
 //! qa: edge cases of lines, topics, versions and run keys on the wire.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns unwrap too
 
-use pb_core::{AskId, Autonomy, PatchId, RepoId, RunKey, TerminalId};
+use pb_core::{AskId, Autonomy, PatchId, RunKey, TerminalId};
 use pb_proto::{
     AskAnswer, ErrorData, ErrorResponse, InitializeParams, Line, Method, PROTOCOL_VERSION,
     PatchList, PatchStart, ProtocolVersion, Request, RequestId, Response, RpcError, Subscribe,
@@ -358,14 +358,15 @@ fn start(brief: String, path: String) -> Line {
     Line::Request(Request {
         id: RequestId::Number(1),
         method: Method::PatchStart(PatchStart {
-            repo: RepoId::from_uuid(Uuid::from_u128(3)),
+            repo: "/repo".into(),
             workflow: WorkflowSource {
                 text: "[[step]]\r\nid = \"a\"\u{2028}\n".into(),
                 path,
             },
             brief,
+            name: None,
             branch: None,
-            autonomy: Autonomy::Manual,
+            autonomy: Some(Autonomy::Manual),
         }),
     })
 }

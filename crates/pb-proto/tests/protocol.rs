@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns unwrap too
 
 use pb_core::{
-    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, RepoId, StepId, StepKind,
+    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, StepId, StepKind,
     TerminalId,
 };
 use pb_proto::{
@@ -10,7 +10,7 @@ use pb_proto::{
     EventBody, Frame, InitializeParams, InitializeResult, Line, Method, Notification,
     PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
     ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunState,
-    RunView, StepView, Subscribe, Topic, WorkflowSource, check_version, code, from_line,
+    RunView, StepView, Stuck, Subscribe, Topic, WorkflowSource, check_version, code, from_line,
     protocol_schema, to_line,
 };
 use serde::Serialize;
@@ -49,13 +49,16 @@ fn summary() -> PatchSummary {
         id: patch_id(),
         name: "fix-login".into(),
         brief: "Fix the login redirect".into(),
-        repo: RepoId::from_uuid(uuid(3)),
+        repo: "/Users/me/dev/app".into(),
         workdir: "/work/fix-login".into(),
         branch: "pb/fix-login".into(),
         step: Some(step("impl")),
         run_state: Some(RunState::Live),
         open_asks: 1,
         status: PatchStatus::NeedsYou,
+        stuck: Some(Stuck {
+            error: "workdir: permission denied".into(),
+        }),
     }
 }
 
@@ -88,6 +91,7 @@ fn ask_view() -> AskView {
         run: Some("s1/impl#1".parse().unwrap()),
         text: Some("What next?".into()),
         steps: vec![step("plan"), step("impl")],
+        choices: vec!["retry".into(), "skip".into()],
     }
 }
 
@@ -184,11 +188,12 @@ fn every_method_round_trips() {
         (
             "patch.start",
             Method::PatchStart(PatchStart {
-                repo: RepoId::from_uuid(uuid(3)),
+                repo: "/Users/me/dev/app".into(),
                 workflow: workflow(),
                 brief: "Fix it".into(),
+                name: Some("fix-it".into()),
                 branch: None,
-                autonomy: Autonomy::Auto,
+                autonomy: Some(Autonomy::Auto),
             }),
         ),
         ("patch.list", Method::PatchList),
@@ -373,4 +378,35 @@ fn wrong_params_and_bad_json_have_their_standard_codes() {
 #[test]
 fn schema_snapshot() {
     insta::assert_json_snapshot!(protocol_schema());
+}
+
+#[test]
+fn a_patch_start_without_name_or_autonomy_leaves_them_to_the_daemon() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"method":"patch.start","params":{"repo":"/Users/me/dev/app","workflow":{"text":"","path":"feature.toml"},"brief":"Fix it"}}"#;
+
+    let Line::Request(request) = from_line(text).unwrap() else {
+        panic!("not a request");
+    };
+
+    let Method::PatchStart(start) = request.method else {
+        panic!("not patch.start");
+    };
+    assert_eq!(start.repo, "/Users/me/dev/app");
+    assert_eq!(start.name, None);
+    assert_eq!(start.autonomy, None);
+}
+
+#[test]
+fn a_summary_that_is_not_stuck_and_an_ask_without_choices_omit_them() {
+    let mut summary = summary();
+    summary.stuck = None;
+    let mut ask = ask_view();
+    ask.choices = vec![];
+
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    let ask_json = serde_json::to_value(&ask).unwrap();
+
+    assert!(summary_json.get("stuck").is_none(), "{summary_json}");
+    assert!(ask_json.get("choices").is_none(), "{ask_json}");
+    assert_eq!(serde_json::from_value::<AskView>(ask_json).unwrap(), ask);
 }
