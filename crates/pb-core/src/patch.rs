@@ -1223,10 +1223,12 @@ impl PatchState {
     /// held back by a `failed(restore)` ask. A pause doesn't hide it: the
     /// daemon may have been restoring when the pause came in.
     fn wanted_restore(&self) -> Option<RunKey> {
-        self.unpaused_wants().into_iter().find_map(|want| match want {
-            PatchWant::Restore { key, .. } => Some(key),
-            _ => None,
-        })
+        self.unpaused_wants()
+            .into_iter()
+            .find_map(|want| match want {
+                PatchWant::Restore { key, .. } => Some(key),
+                _ => None,
+            })
     }
 
     /// The run whose harness is wanted now: the first of the wants, so none
@@ -1235,14 +1237,16 @@ impl PatchState {
     /// A pause doesn't hide it: the daemon may have been spawning the
     /// harness when the pause came in.
     fn wanted_run(&self) -> Option<RunKey> {
-        self.unpaused_wants().into_iter().find_map(|want| match want {
-            PatchWant::Run { key, .. } => self
-                .runs
-                .get(&key)
-                .is_some_and(|run| matches!(run.state, RunState::Pending { .. }))
-                .then_some(key),
-            _ => None,
-        })
+        self.unpaused_wants()
+            .into_iter()
+            .find_map(|want| match want {
+                PatchWant::Run { key, .. } => self
+                    .runs
+                    .get(&key)
+                    .is_some_and(|run| matches!(run.state, RunState::Pending { .. }))
+                    .then_some(key),
+                _ => None,
+            })
     }
 
     /// The daemon started `terminal` for run `key`. The same terminal again,
