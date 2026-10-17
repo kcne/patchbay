@@ -19,7 +19,10 @@ use pb_harness::claude_code::{
 use pb_harness::report_file;
 use sha2::{Digest, Sha256};
 
-use super::{AgentRun, AgentSignal, CarriedPatch, RunEnd, ShellEnd, World, take_restore_point};
+use super::{
+    AgentRun, AgentSignal, CarriedPatch, RunEnd, ShellEnd, World, symlink_under,
+    take_restore_point, within,
+};
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
 
@@ -220,7 +223,13 @@ impl CarriedPatch {
         };
         let first = match resume {
             Some(_) => String::new(),
-            None => self.first_message(step_ref, skill_of(step), message.as_deref(), &outcomes),
+            None => self.first_message(
+                world,
+                step_ref,
+                skill_of(step),
+                message.as_deref(),
+                &outcomes,
+            ),
         };
         let run = HeadlessRun {
             step: step_ref,
@@ -248,16 +257,26 @@ impl CarriedPatch {
     /// The first message of a fresh session.
     fn first_message(
         &self,
+        world: &mut World<'_>,
         step: StepRef<'_>,
         skill: Option<&SkillRef>,
         note: Option<&str>,
         outcomes: &[Outcome],
     ) -> String {
         let brief = self.brief.as_ref().map(|brief| brief.as_str());
-        let previous = self
-            .last_handoff
-            .as_ref()
-            .and_then(|handoff| fs::read_to_string(&handoff.path).ok());
+        let previous = self.last_handoff.as_ref().and_then(|handoff| {
+            let workdir = self.workdir.as_ref()?;
+            // A link in the way could quote a file from outside the workdir.
+            if let Some(link) = symlink_under(workdir, &handoff.path) {
+                world.events.warning(&format!(
+                    "handoff {}: {} is a symlink; not quoted",
+                    within(workdir, &handoff.path),
+                    within(workdir, &link)
+                ));
+                return None;
+            }
+            fs::read_to_string(&handoff.path).ok()
+        });
         let (prompt, report) = match step {
             StepRef::Agent(step) => (step.prompt.as_deref(), ReportRule::Agent),
             StepRef::Route(step) => (step.prompt.as_deref(), ReportRule::Route(outcomes)),
@@ -285,7 +304,8 @@ impl CarriedPatch {
         handoff: &Path,
         restore_point: Option<CommitSha>,
     ) -> anyhow::Result<()> {
-        let check = read_handoff(world, handoff);
+        let workdir = self.workdir.clone().context("the patch has no workdir")?;
+        let check = read_handoff(world, &workdir, handoff);
         match report_file::read(handoff) {
             Ok(Some(report)) if report.run() == key => {
                 let cmd = PatchCommand::Report {
@@ -317,8 +337,17 @@ impl CarriedPatch {
 }
 
 /// The handoff file as the decider reads it, if the run wrote one. Anything
-/// but a plain file counts as none: it could point outside the workdir.
-fn read_handoff(world: &mut World<'_>, path: &Path) -> Option<HandoffCheck> {
+/// but a plain file, or behind a link in a folder, counts as none: it could
+/// point outside the workdir.
+fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<HandoffCheck> {
+    if let Some(link) = symlink_under(workdir, path) {
+        world.events.warning(&format!(
+            "handoff {}: {} is a symlink",
+            within(workdir, path),
+            within(workdir, &link)
+        ));
+        return None;
+    }
     if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return None;
     }

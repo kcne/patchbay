@@ -4,7 +4,9 @@
 //! anything acts on it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -798,16 +800,71 @@ fn copy_files(from: &Path, to: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The first part of `path` under `workdir` that is a symlink, if any. The walk
+/// stops at a part that doesn't exist yet, and never looks at `workdir` itself:
+/// Patchbay chose it (D24), and a temp dir may sit behind a link.
+fn symlink_under(workdir: &Path, path: &Path) -> Option<PathBuf> {
+    let below = path.strip_prefix(workdir).ok()?;
+    let mut at = workdir.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => return Some(at),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// `path` as the warnings name it: relative to `workdir`, never a link's target.
+fn within(workdir: &Path, path: &Path) -> String {
+    path.strip_prefix(workdir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+/// Makes the folders down to `dir` that don't exist yet, one at a time, so a link
+/// that appears meanwhile is refused instead of followed.
+fn create_real_dirs(workdir: &Path, dir: &Path) -> anyhow::Result<()> {
+    let below = dir.strip_prefix(workdir).unwrap_or(dir);
+    let mut at = workdir.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        if let Err(error) = fs::create_dir(&at)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            bail!("couldn't create {}: {error}", within(workdir, &at));
+        }
+        if symlink_under(workdir, &at).is_some() {
+            bail!("{} is a symlink", within(workdir, &at));
+        }
+    }
+    Ok(())
+}
+
 /// Writes a handoff Patchbay made into `workdir` and returns its place in the
-/// log. A workdir that is gone isn't made again just to hold it.
+/// log. A workdir that is gone isn't made again just to hold it. The folders on
+/// the way are never followed if they are links; a link at the file's own name
+/// is replaced, since the file is written aside and renamed over it.
 fn write_handoff(workdir: &Path, path: &Path, text: &str) -> anyhow::Result<HandoffRef> {
     if !workdir.is_dir() {
         bail!("the workdir {} is gone", workdir.display());
     }
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("couldn't create {}", dir.display()))?;
+        if let Some(link) = symlink_under(workdir, dir) {
+            bail!("{} is a symlink", within(workdir, &link));
+        }
+        create_real_dirs(workdir, dir)?;
     }
-    fs::write(path, text).with_context(|| format!("couldn't write {}", path.display()))?;
+    let temp = temp_beside(path);
+    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
+    if let Err(error) = written {
+        // Best effort: the write already failed, and that is the error to report.
+        let _ = fs::remove_file(&temp);
+        bail!("couldn't write {}: {error}", within(workdir, path));
+    }
     let sha: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -816,4 +873,13 @@ fn write_handoff(workdir: &Path, path: &Path, text: &str) -> anyhow::Result<Hand
         path: path.to_path_buf(),
         sha: HandoffSha::new(sha),
     })
+}
+
+/// `.<name>.tmp-<pid>` beside `path`: the rename stays on one filesystem, and the
+/// dot keeps it from passing for a handoff.
+fn temp_beside(path: &Path) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".tmp-{}", std::process::id()));
+    path.with_file_name(name)
 }

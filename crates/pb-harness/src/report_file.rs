@@ -113,6 +113,13 @@ pub enum ReportError {
         /// What went wrong.
         source: std::io::Error,
     },
+    /// The file's folder, or the one above it, is a symlink: it could lead outside
+    /// the workdir, so it is neither written nor read through.
+    #[error("{} is a symlink", path.display())]
+    Symlink {
+        /// The folder that is a link.
+        path: PathBuf,
+    },
     /// The file is not a report.
     #[error("{}: {source}", path.display())]
     Json {
@@ -152,10 +159,29 @@ pub fn path(handoff: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// Refuses a report whose folder (`handoffs`) or the one above it (`.patchbay`)
+/// is a symlink: Patchbay chose the workdir, but a repo or a step can leave links
+/// below it. A folder that doesn't exist yet is fine.
+fn refuse_symlinked_folders(path: &Path) -> Result<(), ReportError> {
+    let folders = path.ancestors().skip(1).take(2);
+    // Walk from the outer folder in, so the first link found is the outermost.
+    for folder in folders.collect::<Vec<_>>().into_iter().rev() {
+        if fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink()) {
+            return Err(ReportError::Symlink {
+                path: folder.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Writes the report atomically: a temp file in the same folder, then a
-/// rename. Creates the handoffs folder when it doesn't exist yet.
+/// rename. Creates the handoffs folder when it doesn't exist yet. A link at the
+/// report's own path is replaced, never written through; a link in place of
+/// `handoffs` or `.patchbay` is an error.
 pub fn write(handoff: &Path, report: &Report) -> Result<(), ReportError> {
     let path = path(handoff);
+    refuse_symlinked_folders(&path)?;
     let json = serde_json::to_vec(report).map_err(|source| ReportError::Json {
         path: path.clone(),
         source,
@@ -186,9 +212,14 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// The run's report, or None when the agent reported nothing (#128).
+/// The run's report, or None when the agent reported nothing (#128). A link in
+/// place of the file, `handoffs` or `.patchbay` is an error.
 pub fn read(handoff: &Path) -> Result<Option<Report>, ReportError> {
     let path = path(handoff);
+    refuse_symlinked_folders(&path)?;
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(ReportError::Symlink { path });
+    }
     let json = match fs::read(&path) {
         Ok(json) => json,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
