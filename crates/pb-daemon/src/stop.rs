@@ -465,6 +465,52 @@ mod tests {
     }
 
     #[test]
+    fn the_resume_line_is_said_once_when_the_carry_and_the_signal_both_stop() {
+        let endings = Endings::default();
+        let ending = Ending::new();
+        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
+        ending.carrying(patch);
+        endings.register(&ending);
+        let mut carry_said = Vec::new();
+        ending.say_last(|| carry_said.push(resume_text(patch)));
+
+        let mut out = Vec::new();
+        endings.say_resume_lines(&mut out);
+
+        assert_eq!(carry_said, vec![resume_text(patch)]);
+        assert!(!String::from_utf8(out).expect("utf-8").contains(&resume_text(patch)));
+    }
+
+    #[test]
+    fn a_closed_patch_gets_no_resume_line() {
+        let endings = Endings::default();
+        let (closed, open) = (Ending::new(), Ending::new());
+        let (closed_patch, open_patch) = (PatchId::from_uuid(uuid::Uuid::new_v4()), PatchId::from_uuid(uuid::Uuid::new_v4()));
+        closed.carrying(closed_patch);
+        open.carrying(open_patch);
+        endings.register(&closed);
+        endings.register(&open);
+        closed.say_last(|| {});
+
+        let mut out = Vec::new();
+        endings.say_resume_lines(&mut out);
+
+        let out = String::from_utf8(out).expect("utf-8");
+        assert!(!out.contains(&resume_text(closed_patch)));
+        assert!(out.contains(&resume_text(open_patch)));
+    }
+
+    #[test]
+    fn a_patch_says_its_last_line_once() {
+        let ending = Ending::new();
+        let mut said = 0;
+        ending.say_last(|| said += 1);
+        ending.clone().say_last(|| said += 1);
+
+        assert_eq!(said, 1);
+    }
+
+    #[test]
     fn a_signal_with_nothing_running_exits() {
         let endings = Endings::default();
         endings.register(&Ending::new());
