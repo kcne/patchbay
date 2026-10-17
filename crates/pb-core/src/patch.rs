@@ -1724,8 +1724,9 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
-            // The run stays live; an interrupt is a record, not a transition.
-            PatchEvent::Interrupted { .. } => {}
+            // The run stays live; an interrupt is Esc, which also cancels
+            // the harness's permission request.
+            PatchEvent::Interrupted { key, .. } => self.close_permission_ask(key),
             PatchEvent::RunExited { key, .. } => {
                 self.close_permission_ask(key);
                 if let Some(run) = self.runs.get_mut(key) {

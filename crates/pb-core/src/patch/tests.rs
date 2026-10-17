@@ -6900,7 +6900,6 @@ fn qa_replaying_the_decided_events_gives_the_live_state() {
 }
 
 #[test]
-#[ignore = "qa: an interrupt (patch.interrupt sends Esc, which cancels Claude's permission request) leaves the permission ask open, so the run's next request is rejected"]
 fn qa_interrupt_closes_an_open_permission_ask() {
     let mut history = permission_open();
     act(&mut history, interrupt("impl", 1, By::Person));
