@@ -22,7 +22,7 @@ use crate::log::{LogError, PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
-use crate::stop;
+use crate::stop::Ending;
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 
@@ -50,8 +50,8 @@ impl From<anyhow::Error> for ResumeError {
 /// Runs `resume`: exit 0 once the patch is closed or stdin ends at an ask, 2
 /// for an unknown patch, 1 for any other error, including a patch another
 /// patchbayd is carrying.
-pub(crate) fn run(args: ResumeArgs) -> ExitCode {
-    match resume(&args) {
+pub(crate) fn run(args: ResumeArgs, ending: &Ending) -> ExitCode {
+    match resume(&args, ending) {
         Ok(()) => ExitCode::SUCCESS,
         Err(ResumeError::Invalid(message)) => {
             eprintln!("{message}");
@@ -64,7 +64,7 @@ pub(crate) fn run(args: ResumeArgs) -> ExitCode {
     }
 }
 
-fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
+fn resume(args: &ResumeArgs, ending: &Ending) -> Result<(), ResumeError> {
     let uuid = Uuid::parse_str(&args.patch)
         .map_err(|_| ResumeError::Invalid(format!("{}: not a patch id", args.patch)))?;
     let patch = PatchId::from_uuid(uuid);
@@ -78,12 +78,12 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
     let mut ids = RandomIds;
     let restore_points = RepoRestorePoints::of_patch(&data, patch);
     let mut carried = CarriedPatch::fold(&log)?;
-    let environment = StepEnvironment::default();
+    let environment = StepEnvironment::new(ending);
     let named = || claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref());
     // A `claude` that isn't there fails the run's want when it is needed (D38);
     // a patch with no agent steps doesn't look for it.
     let program = if carried.runs_claude() {
-        ForegroundClaude::new(&environment)
+        ForegroundClaude::new(&environment, ending)
             .find()
             .unwrap_or_else(|_| named())
     } else {
@@ -95,8 +95,9 @@ fn resume(args: &ResumeArgs) -> Result<(), ResumeError> {
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::new(&environment, &stop::Ending::new()),
-        agents: &mut ForegroundClaude::new(&environment),
+        ending,
+        shells: &mut ForegroundShell::new(&environment, ending),
+        agents: &mut ForegroundClaude::new(&environment, ending),
         claude: &program,
         events: &mut TerminalLines,
         data: &data,

@@ -16,8 +16,6 @@ use thiserror::Error;
 
 use crate::stop::Ending;
 
-use crate::stop;
-
 /// Printed around `env -0`, so a shell's banners and prompts don't mix into it.
 const START: &str = "\u{1e}PATCHBAY_ENV_START\u{1e}";
 const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
@@ -203,7 +201,11 @@ mod tests {
 
     #[test]
     fn a_shell_that_prints_nothing_is_an_error() {
-        let env = login_environment(OsStr::new("/usr/bin/true"), Duration::from_secs(5), &Ending::new());
+        let env = login_environment(
+            OsStr::new("/usr/bin/true"),
+            Duration::from_secs(5),
+            &Ending::new(),
+        );
 
         assert!(matches!(env, Err(LoginEnvError::NothingPrinted)));
     }
@@ -227,7 +229,11 @@ mod tests {
         };
         let shell = shell(&dir, "sleep 30");
 
-        let env = login_environment(shell.as_os_str(), Duration::from_millis(300), &Ending::new());
+        let env = login_environment(
+            shell.as_os_str(),
+            Duration::from_millis(300),
+            &Ending::new(),
+        );
 
         assert!(
             matches!(env, Err(LoginEnvError::TimedOut(t)) if t == Duration::from_millis(300)),

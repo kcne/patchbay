@@ -13,7 +13,7 @@ use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
 use crate::skills::skills_present;
-use crate::stop;
+use crate::stop::resume_text;
 use crate::workflow_file::{load, warn};
 
 /// Carries the patch, printing each ask it waits on and answering it with a
@@ -25,14 +25,14 @@ pub(crate) fn carry_answering(
     answers: &mut dyn Answers,
 ) -> anyhow::Result<()> {
     let patch = carried.patch()?;
-    stop::carrying(patch);
+    world.ending.carrying(patch);
     loop {
         let asks = match carried.carry(log, world)? {
             Carried::Waits(asks) => asks,
             Carried::Stopped => {
                 // Ctrl-C leaves the cursor after `^C`, as `stop` does with no step.
                 say("");
-                say(&stop::resume_text(patch));
+                say(&resume_text(patch));
                 return Ok(());
             }
         };
