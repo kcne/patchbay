@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 /// The names a unit enum's schema allows: one string `const` per variant,
 /// each with its variant's doc as its description.
 fn enum_names<T: JsonSchema>() -> Value {
+    // Helpers are not `#[test]` fns, so clippy's test allowance for `unwrap` skips them.
     let schema = schema_for!(T).to_value();
-    let variants = schema["oneOf"].as_array().unwrap();
+    let Some(variants) = schema["oneOf"].as_array() else {
+        panic!("no oneOf in {schema}");
+    };
     variants
         .iter()
         .map(|variant| {
