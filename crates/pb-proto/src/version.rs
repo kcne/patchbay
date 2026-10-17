@@ -7,7 +7,7 @@ use std::str::FromStr;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::error::RpcError;
+use crate::error::{ErrorData, RpcError, code};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 1, 0);
@@ -41,7 +41,16 @@ impl ProtocolVersion {
     /// Compatible when the first non-zero component, and every one before it,
     /// match, as cargo reads versions: below 1.0 the minor is the breaking part.
     pub fn is_compatible(&self, other: &Self) -> bool {
-        todo!()
+        if self.major != other.major {
+            return false;
+        }
+        if self.major > 0 {
+            return true;
+        }
+        if self.minor != other.minor {
+            return false;
+        }
+        self.minor > 0 || self.patch == other.patch
     }
 }
 
@@ -55,7 +64,21 @@ impl FromStr for ProtocolVersion {
     type Err = VersionError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        todo!()
+        let invalid = || VersionError {
+            text: text.to_string(),
+        };
+        // `u64::from_str` takes a leading `+`; a version is digits only.
+        let number = |part: &str| {
+            if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            part.parse::<u64>().map_err(|_| invalid())
+        };
+        let parts: Vec<&str> = text.split('.').collect();
+        let [major, minor, patch] = parts.as_slice() else {
+            return Err(invalid());
+        };
+        Ok(Self::new(number(major)?, number(minor)?, number(patch)?))
     }
 }
 
@@ -86,5 +109,15 @@ impl JsonSchema for ProtocolVersion {
 /// Checks a client's version against this daemon's. `Err` is the
 /// `version_mismatch` error to send back, naming both versions.
 pub fn check_version(client: &ProtocolVersion) -> Result<(), RpcError> {
-    todo!()
+    if PROTOCOL_VERSION.is_compatible(client) {
+        return Ok(());
+    }
+    Err(RpcError {
+        code: code::VERSION_MISMATCH,
+        message: format!("daemon speaks protocol {PROTOCOL_VERSION}, client {client}"),
+        data: Some(ErrorData::VersionMismatch {
+            daemon: PROTOCOL_VERSION,
+            client: *client,
+        }),
+    })
 }

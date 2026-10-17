@@ -106,6 +106,18 @@ pub enum ProtoError {
 impl ProtoError {
     /// The error to answer with.
     pub fn rpc_error(&self) -> RpcError {
-        todo!()
+        let code = match self {
+            // Text that stops short or isn't JSON can't be read at all; JSON of
+            // the wrong shape is a bad request.
+            Self::Json(error) if error.is_syntax() || error.is_eof() => code::PARSE_ERROR,
+            Self::Json(_) | Self::InvalidRequest(_) => code::INVALID_REQUEST,
+            Self::UnknownMethod(_) => code::METHOD_NOT_FOUND,
+            Self::InvalidParams { .. } => code::INVALID_PARAMS,
+        };
+        RpcError {
+            code,
+            message: self.to_string(),
+            data: None,
+        }
     }
 }

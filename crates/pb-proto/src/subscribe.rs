@@ -7,6 +7,7 @@ use std::str::FromStr;
 use pb_core::{PatchId, TerminalId};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::view::{PatchSummary, PatchView};
 
@@ -32,7 +33,11 @@ pub struct TopicError {
 
 impl fmt::Display for Topic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        match self {
+            Self::Patches => f.write_str("patches"),
+            Self::Patch(id) => write!(f, "patch:{id}"),
+            Self::Terminal(id) => write!(f, "terminal:{id}"),
+        }
     }
 }
 
@@ -40,7 +45,23 @@ impl FromStr for Topic {
     type Err = TopicError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        todo!()
+        let invalid = || TopicError {
+            text: text.to_string(),
+        };
+        if text == "patches" {
+            return Ok(Self::Patches);
+        }
+        let (kind, id) = text.split_once(':').ok_or_else(invalid)?;
+        let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+        // Only the form `Display` writes, so a topic reads back as itself.
+        if id.hyphenated().to_string() != text[kind.len() + 1..] {
+            return Err(invalid());
+        }
+        match kind {
+            "patch" => Ok(Self::Patch(PatchId::from_uuid(id))),
+            "terminal" => Ok(Self::Terminal(TerminalId::from_uuid(id))),
+            _ => Err(invalid()),
+        }
     }
 }
 

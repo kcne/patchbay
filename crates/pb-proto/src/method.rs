@@ -8,6 +8,19 @@ use crate::subscribe::Subscribe;
 use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
+/// Every method's name on the wire, in the order of [`Method`].
+pub(crate) const METHOD_NAMES: [&str; 9] = [
+    "initialize",
+    "patch.start",
+    "patch.list",
+    "patch.get",
+    "patch.pause",
+    "patch.resume",
+    "ask.list",
+    "ask.answer",
+    "subscribe",
+];
+
 /// A typed call, `{"method": "patch.get", "params": {...}}`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
