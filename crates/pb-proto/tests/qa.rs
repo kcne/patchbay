@@ -419,3 +419,121 @@ proptest! {
         prop_assert!(left.is_compatible(&left));
     }
 }
+
+// qa round 2
+
+#[test]
+fn every_request_method_without_an_id_is_invalid_request() {
+    for method in [
+        "initialize",
+        "patch.start",
+        "patch.list",
+        "patch.get",
+        "patch.pause",
+        "patch.resume",
+        "ask.list",
+        "ask.answer",
+        "subscribe",
+    ] {
+        let text = format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{{}}}}"#);
+
+        let error = from_line(&text).unwrap_err();
+
+        assert_eq!(
+            error.rpc_error().code,
+            code::INVALID_REQUEST,
+            "{method}: {error}"
+        );
+        assert!(error.to_string().contains(method), "{method}: {error}");
+    }
+}
+
+#[test]
+fn an_event_notification_still_reads_after_the_request_check() {
+    let text = r#"{"jsonrpc":"2.0","method":"event","params":{"topic":"patches","body":{"kind":"patches","data":[]}}}"#;
+
+    let line = from_line(text).unwrap();
+
+    assert!(matches!(line, Line::Notification(_)), "{line:?}");
+}
+
+#[test]
+fn empty_params_on_a_method_that_takes_params_is_still_invalid_params() {
+    for method in [
+        "patch.get",
+        "patch.start",
+        "ask.answer",
+        "subscribe",
+        "initialize",
+    ] {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{}}}}"#);
+
+        let error = from_line(&text).unwrap_err();
+
+        assert_eq!(
+            error.rpc_error().code,
+            code::INVALID_PARAMS,
+            "{method}: {error}"
+        );
+    }
+}
+
+#[test]
+fn empty_params_on_ask_list_reads_as_ask_list() {
+    let text = r#"{"jsonrpc":"2.0","id":2,"method":"ask.list","params":{}}"#;
+
+    let line = from_line(text).unwrap();
+
+    assert!(matches!(
+        line,
+        Line::Request(Request {
+            method: Method::AskList,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_unknown_error_name_with_fields_keeps_id_code_and_message() {
+    let text = r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32099,"message":"later","data":{"name":"new_thing","list":[1,2],"nested":{"x":null}}}}"#;
+
+    let Line::Error(ErrorResponse { id, error }) = from_line(text).unwrap() else {
+        panic!("not an error line");
+    };
+
+    assert_eq!(id, Some(RequestId::Text("a".into())));
+    assert_eq!(error.code, -32099);
+    assert_eq!(error.message, "later");
+    assert_eq!(error.data, Some(ErrorData::Unknown));
+}
+
+#[test]
+fn a_known_error_name_with_a_new_field_still_reads() {
+    let text = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":{},"message":"closed","data":{{"name":"ask_closed","ask":"{PATCH}","by":"someone"}}}}}}"#,
+        code::ASK_CLOSED
+    );
+
+    let Line::Error(ErrorResponse { error, .. }) = from_line(&text).unwrap() else {
+        panic!("not an error line");
+    };
+
+    assert!(
+        matches!(error.data, Some(ErrorData::AskClosed { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_unknown_error_data_round_trips_as_unknown() {
+    let line = Line::Error(ErrorResponse {
+        id: Some(RequestId::Number(9)),
+        error: RpcError {
+            code: -32099,
+            message: "later".into(),
+            data: Some(ErrorData::Unknown),
+        },
+    });
+
+    assert_eq!(through_line(line.clone()), line);
+}
