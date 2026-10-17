@@ -318,6 +318,39 @@ fn killed_daemon_recovers_by_folding_the_log() {
 }
 
 #[test]
+fn resume_reads_a_log_written_before_patches_stored_their_name() {
+    let fixture = Fixture::new();
+    let mut running = fixture.spawn_start(&fixture.sleeps_once(), None);
+    running.wait_for("ready");
+    running.signal("KILL");
+    assert_eq!(running.exit_code(), None);
+    // As a log from before #240: its `PatchOpened` has no `name`.
+    let path = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("log.jsonl");
+    let mut log = fixture.log();
+    let opened = or_panic(
+        log.iter_mut()
+            .find(|event| event["type"] == "PatchOpened")
+            .and_then(Value::as_object_mut)
+            .ok_or("no PatchOpened"),
+        "PatchOpened",
+    );
+    assert!(opened.remove("name").is_some(), "{opened:?}");
+    let lines: Vec<String> = log.iter().map(Value::to_string).collect();
+    or_panic(fs::write(&path, lines.join("\n") + "\n"), "log.jsonl");
+
+    let output = fixture.resume(&fixture.patch_id(), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunExited").len(), 1, "{:?}", types(&log));
+    assert!(of_type(&log, "PatchOpened")[0].get("name").is_none());
+}
+
+#[test]
 fn resume_retries_failed_workdir_from_the_log() {
     let fixture = Fixture::new();
     // A file where the worktrees folder goes: the worktree can't be made.

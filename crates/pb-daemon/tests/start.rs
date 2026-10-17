@@ -406,6 +406,23 @@ fn taken_name_gets_a_suffix() {
 }
 
 #[test]
+fn the_stored_name_is_the_one_start_chose() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["branch", "pb/add-rate-limiting"]);
+
+    let output = fixture.start(
+        &one_step("test", "true"),
+        "add rate limiting",
+        &["--name", "add-rate-limiting"],
+    );
+
+    assert_waits_on_ask(&output);
+    let log = fixture.log();
+    let opened = of_type(&log, "PatchOpened");
+    assert_eq!(opened[0]["name"], "add-rate-limiting-2", "{log:?}");
+}
+
+#[test]
 fn reviewed_shell_step_stops_at_its_review_ask() {
     let fixture = Fixture::new();
     let workflow = format!(
