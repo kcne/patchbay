@@ -385,7 +385,7 @@ fn session_bound(id: &str, n: u32, session: SessionId) -> PatchEvent {
 fn resume_want(id: &str, n: u32, session: Option<SessionId>, message: Option<&str>) -> PatchWant {
     PatchWant::Run {
         key: key(id, n),
-        resume: session.map(Resume::Session),
+        continuation: session.map(Continuation::Session),
         message: message.map(str::to_string),
     }
 }
@@ -393,7 +393,7 @@ fn resume_want(id: &str, n: u32, session: Option<SessionId>, message: Option<&st
 fn run_want(id: &str, n: u32) -> PatchWant {
     PatchWant::Run {
         key: key(id, n),
-        resume: None,
+        continuation: None,
         message: None,
     }
 }
@@ -1751,7 +1751,7 @@ fn continue_on_a_done_run_spawns_a_new_run_on_its_session() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        resume: Some(Resume::Fork(session(1))),
+        continuation: Some(Continuation::Fork(session(1))),
         message: Some("Add tests".to_string()),
     }]);
 }
@@ -2063,7 +2063,7 @@ fn continue_on_a_fork_that_exited_before_its_session_bound_forks_again() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        resume: Some(Resume::Fork(session(1))),
+        continuation: Some(Continuation::Fork(session(1))),
         message: Some("Go on".to_string()),
     }]);
 }
@@ -2646,7 +2646,7 @@ fn continue_after_no_report_forks_the_run() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        resume: Some(Resume::Fork(session(1))),
+        continuation: Some(Continuation::Fork(session(1))),
         message: Some("Write the handoff".to_string()),
     }]);
 }
@@ -2999,7 +2999,7 @@ fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
     ])
     .then_wants([PatchWant::Run {
         key: key_in(2, "impl", 1),
-        resume: None,
+        continuation: None,
         message: Some("t".to_string()),
     }]);
 }
@@ -3082,7 +3082,7 @@ fn reopen_after_close_keep() {
         ])
         .then_wants([PatchWant::Run {
             key: key("impl", 2),
-            resume: Some(Resume::Fork(session(1))),
+            continuation: Some(Continuation::Fork(session(1))),
             message: Some("More".to_string()),
         }]);
 }
@@ -3099,7 +3099,7 @@ fn follow_up_starts_from_the_brief_when_no_handoff_exists() {
     ])
     .then_wants([PatchWant::Run {
         key: key_in(2, "impl", 1),
-        resume: None,
+        continuation: None,
         message: None,
     }]);
 }
@@ -3316,7 +3316,7 @@ fn follow_up_before_workdir_ready_keeps_its_text() {
         ])
         .then_wants([PatchWant::Run {
             key: key_in(2, "impl", 1),
-            resume: None,
+            continuation: None,
             message: Some("t".to_string()),
         }]);
 }
@@ -4547,7 +4547,7 @@ fn qa_changes_fresh_after_an_exit_spawns_the_next_run() {
     );
     given::<Patch>(history.clone()).then_wants([PatchWant::Run {
         key: key("impl", 2),
-        resume: None,
+        continuation: None,
         message: Some("start over".to_string()),
     }]);
     assert_eq!(fold(&history).status(), Some(PatchStatus::Running));
@@ -4794,7 +4794,7 @@ fn go_to_step_on_a_failed_workdir_retries_and_starts_that_step() {
         ])
         .then_wants([PatchWant::Run {
             key: key("impl", 1),
-            resume: None,
+            continuation: None,
             message: Some("t".to_string()),
         }]);
 
@@ -4835,7 +4835,7 @@ fn held_text_is_the_first_runs_note(action: Option<Action>) {
         ])
         .then_wants([PatchWant::Run {
             key: key("impl", 1),
-            resume: None,
+            continuation: None,
             message: Some("t".to_string()),
         }]);
 
@@ -5159,7 +5159,7 @@ fn qa_go_to_step_without_text_takes_no_earlier_retrys_text() {
         Patch::wants(&fold(&history)),
         [PatchWant::Run {
             key: key("impl", 1),
-            resume: None,
+            continuation: None,
             message: None,
         }]
     );
@@ -5285,7 +5285,7 @@ fn qa_rerun_from_start_with_text_on_a_failed_workdir_wants_no_restore() {
         Patch::wants(&fold(&history)),
         [PatchWant::Run {
             key: key("impl", 1),
-            resume: None,
+            continuation: None,
             message: Some("t".to_string()),
         }]
     );
@@ -6310,7 +6310,7 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_sweeps_start() {
         },
         PatchWant::Run {
             key: key_in(2, "impl", 3),
-            resume: None,
+            continuation: None,
             message: None,
         },
     ]);
@@ -6430,7 +6430,10 @@ fn paused_patch_keeps_wanting_its_open_asks() {
 fn answer_on_a_paused_patch_waits_for_resume() {
     let mut history = paused_after(impl_ended());
 
-    let events = act(&mut history, answer(Some("Add tests"), Some(Action::Continue)));
+    let events = act(
+        &mut history,
+        answer(Some("Add tests"), Some(Action::Continue)),
+    );
 
     assert_eq!(
         events,
@@ -6445,7 +6448,7 @@ fn answer_on_a_paused_patch_waits_for_resume() {
         .then([resumed_by(By::Person)])
         .then_wants([PatchWant::Run {
             key: key("impl", 2),
-            resume: Some(Resume::Fork(session(1))),
+            continuation: Some(Continuation::Fork(session(1))),
             message: Some("Add tests".to_string()),
         }]);
 }
@@ -6524,13 +6527,18 @@ fn resuming_a_closed_patch_changes_nothing() {
 
 #[test]
 fn pausing_an_unopened_patch_is_rejected() {
-    given::<Patch>([]).when(pause()).then_err(PatchError::NotOpened);
+    given::<Patch>([])
+        .when(pause())
+        .then_err(PatchError::NotOpened);
 }
 
 #[test]
 fn close_ends_the_pause() {
     let mut history = paused_after(impl_ended());
-    act(&mut history, answer(None, close(Resolution::Done, Cleanup::Keep)));
+    act(
+        &mut history,
+        answer(None, close(Resolution::Done, Cleanup::Keep)),
+    );
     act(&mut history, reopen());
 
     let state = fold(&history);

@@ -487,11 +487,11 @@ pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
     /// Run `key` has a live terminal: its current one. A pending run wants a
-    /// new terminal, on `resume` when it has one. `message` is a resumed or
+    /// new terminal, on `continuation` when it has one. `message` is a resumed or
     /// forked run's next message, or a fresh run's note for its step's prompt.
     Run {
         key: RunKey,
-        resume: Option<Resume>,
+        continuation: Option<Continuation>,
         message: Option<String>,
     },
     /// The workdir is back at `to` before run `key`'s first terminal (Rerun
@@ -506,7 +506,7 @@ pub enum PatchWant {
 /// How a run's next terminal continues it.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resume {
+pub enum Continuation {
     /// On the harness session bound to the run.
     Session(SessionId),
     /// On a fork of an earlier run's session.
@@ -1837,14 +1837,14 @@ impl Run {
     /// terminal continues its bound session, else forks the session it was
     /// spawned on; a live one already has its terminal.
     fn wants(&self, key: &RunKey) -> Vec<PatchWant> {
-        let (resume, message) = match &self.state {
+        let (continuation, message) = match &self.state {
             RunState::Pending { message, .. } => {
-                let resume = match (&self.session, &self.fork) {
-                    (Some(session), _) => Some(Resume::Session(session.clone())),
-                    (None, Some(fork)) => Some(Resume::Fork(fork.clone())),
+                let continuation = match (&self.session, &self.fork) {
+                    (Some(session), _) => Some(Continuation::Session(session.clone())),
+                    (None, Some(fork)) => Some(Continuation::Fork(fork.clone())),
                     (None, None) => None,
                 };
-                (resume, message.clone())
+                (continuation, message.clone())
             }
             RunState::Live { .. } => (None, None),
             RunState::Exited | RunState::Done => return vec![],
@@ -1858,7 +1858,7 @@ impl Run {
         }
         wants.push(PatchWant::Run {
             key: key.clone(),
-            resume,
+            continuation,
             message,
         });
         wants

@@ -20,9 +20,9 @@ pub use ids::{
     SessionId, SkillName, SkillRef, SkillSource, StepId, SweepNumber, TerminalId, WorkflowId,
 };
 pub use patch::{
-    Action, ActionTaken, Branch, Brief, By, Cleanup, Driver, EventReadError, HandoffCheck,
-    HandoffRef, Origin, Patch, PatchCommand, PatchError, PatchEvent, PatchName, PatchState,
-    PatchWant, Resolution, Resume, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    Action, ActionTaken, Branch, Brief, By, Cleanup, Continuation, Driver, EventReadError,
+    HandoffCheck, HandoffRef, Origin, Patch, PatchCommand, PatchError, PatchEvent, PatchName,
+    PatchState, PatchWant, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
     handoff_path,
 };
 pub use workflow::{

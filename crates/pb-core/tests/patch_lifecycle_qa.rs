@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HarnessId,
-    Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus,
-    PatchWant, Resume, RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber, TerminalId,
-    ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Continuation, CustomOutcome, Decider,
+    HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
+    PatchStatus, PatchWant, RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber,
+    TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -248,7 +248,7 @@ fn qa_a_later_run_that_exits_after_an_earlier_runs_ask_was_answered_gets_its_own
         Patch::wants(&state),
         [PatchWant::Run {
             key: key("impl", 1),
-            resume: Some(Resume::Session(session(2))),
+            continuation: Some(Continuation::Session(session(2))),
             message: None,
         }]
     );
@@ -273,7 +273,7 @@ fn qa_an_exited_route_step_continues_on_its_session_with_text() {
         Patch::wants(&state),
         [PatchWant::Run {
             key: key("triage", 1),
-            resume: Some(Resume::Session(session(1))),
+            continuation: Some(Continuation::Session(session(1))),
             message: Some("Pick one".to_string()),
         }]
     );

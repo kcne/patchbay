@@ -315,7 +315,7 @@ to = "b"
         Patch::wants(&state),
         [PatchWant::Run {
             key: key("b", 1),
-            resume: None,
+            continuation: None,
             message: None,
         }]
     );
