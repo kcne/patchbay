@@ -53,6 +53,9 @@ pub struct Patch;
 pub struct PatchState {
     /// True once `PatchOpened`.
     opened: bool,
+    /// What the Patches list shows of the open; the branch is the workdir's
+    /// once it is ready.
+    identity: Option<Identity>,
     /// True once `WorkdirReady`.
     workdir_ready: bool,
     /// The sweep under way; a patch opens with its first. A closed patch
@@ -85,6 +88,16 @@ pub struct PatchState {
     /// `WorkdirReady` spawns: a Go to step's, or the start step's for a
     /// Continue or Rerun with text.
     pending_step: Option<PendingStep>,
+}
+
+/// What `PatchOpened` fixes about a patch, for its summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    name: PatchName,
+    brief: Brief,
+    repo: PathBuf,
+    workdir: PathBuf,
+    branch: Branch,
 }
 
 /// A run answered before the workdir was ready: its step, the ask it
@@ -158,6 +171,17 @@ struct Run {
     rounds: u32,
     /// The ones of those not by a person (D43).
     automatic_changes: u32,
+}
+
+impl RunState {
+    fn phase(&self) -> RunPhase {
+        match self {
+            RunState::Pending { .. } => RunPhase::Pending,
+            RunState::Live { .. } => RunPhase::Live,
+            RunState::Exited => RunPhase::Exited,
+            RunState::Done => RunPhase::Done,
+        }
+    }
 }
 
 /// Where a run is (D37): pending → live ⇄ exited → done.
@@ -1004,7 +1028,21 @@ impl Decider for Patch {
 impl PatchState {
     /// The patch's Patches-list row; None before `PatchOpened`.
     pub fn summary(&self) -> Option<PatchSummary> {
-        todo!()
+        let identity = self.identity.as_ref()?;
+        let current = self.last_run.as_ref().and_then(|key| self.runs.get(key));
+        Some(PatchSummary {
+            name: identity.name.clone(),
+            brief: identity.brief.clone(),
+            repo: identity.repo.clone(),
+            workdir: identity.workdir.clone(),
+            branch: identity.branch.clone(),
+            current: current.map(|run| CurrentRun {
+                step: run.step.clone(),
+                phase: run.state.phase(),
+            }),
+            open_asks: self.asks.len(),
+            status: self.status()?,
+        })
     }
 
     /// The patch's status: None before `PatchOpened`; Closed once closed;
@@ -1636,7 +1674,23 @@ impl PatchState {
     /// Folds one event.
     fn apply(&mut self, event: &PatchEvent) {
         match event {
-            PatchEvent::PatchOpened { .. } => self.opened = true,
+            PatchEvent::PatchOpened {
+                name,
+                brief,
+                workdir,
+                branch,
+                ..
+            } => {
+                self.opened = true;
+                let WorkdirSpec::Worktree { repo, path } = workdir;
+                self.identity = Some(Identity {
+                    name: name.clone(),
+                    brief: brief.clone(),
+                    repo: repo.clone(),
+                    workdir: path.clone(),
+                    branch: branch.clone(),
+                });
+            }
             // The ask it opens holds the want back.
             PatchEvent::EffectFailed { .. } => {}
             PatchEvent::SweepStarted {
@@ -1673,7 +1727,12 @@ impl PatchState {
             PatchEvent::PatchPaused { .. } => self.paused = true,
             PatchEvent::PatchResumed { .. } => self.paused = false,
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
-            PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
+            PatchEvent::WorkdirReady { branch, .. } => {
+                self.workdir_ready = true;
+                if let Some(identity) = self.identity.as_mut() {
+                    identity.branch = branch.clone();
+                }
+            }
             PatchEvent::RunSpawned {
                 key,
                 seq,
