@@ -6606,7 +6606,6 @@ fn qa_permission_request_before_open_is_rejected() {
 }
 
 #[test]
-#[ignore = "qa: a late request from a left terminal on a closed patch errors (PatchClosed) instead of changing nothing"]
 fn qa_permission_request_after_close_from_the_left_terminal_changes_nothing() {
     given::<Patch>(closed_with(impl_exited(Some(session(1))), Cleanup::Keep))
         .when(permission_requested(terminal_id()))

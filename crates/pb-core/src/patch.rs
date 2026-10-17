@@ -971,7 +971,8 @@ impl PatchState {
     }
 
     /// A closed patch takes only Reopen and WorkdirRemoved; a late exit from
-    /// a terminal one of its runs had before changes nothing.
+    /// a terminal one of its runs had before, or a late permission request
+    /// from one, changes nothing.
     fn decide_closed(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         match cmd {
             PatchCommand::Open { .. } => Err(PatchError::AlreadyOpened),
@@ -979,6 +980,7 @@ impl PatchState {
             PatchCommand::WorkdirRemoved { now } => self.remove_workdir(*now),
             PatchCommand::TerminalExited { key, terminal, .. }
             | PatchCommand::LimitReached { key, terminal, .. }
+            | PatchCommand::PermissionRequested { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
