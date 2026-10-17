@@ -21,6 +21,9 @@ pub(crate) const METHOD_NAMES: [&str; 9] = [
     "subscribe",
 ];
 
+/// The methods that take no params.
+pub(crate) const UNIT_METHODS: [&str; 2] = ["patch.list", "ask.list"];
+
 /// A typed call, `{"method": "patch.get", "params": {...}}`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

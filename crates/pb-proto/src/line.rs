@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{ProtoError, RpcError};
-use crate::method::{METHOD_NAMES, Method};
+use crate::method::{METHOD_NAMES, Method, UNIT_METHODS};
 use crate::subscribe::Event;
 
 /// What a request is called, so its response can say which it answers.
@@ -125,7 +125,7 @@ fn invalid(reason: &str) -> ProtoError {
 }
 
 /// Reads a request, telling a method we don't have from params that don't fit.
-fn request(value: Value) -> Result<Line, ProtoError> {
+fn request(mut value: Value) -> Result<Line, ProtoError> {
     let method = value["method"]
         .as_str()
         .ok_or_else(|| invalid("`method` must be a string"))?
@@ -135,6 +135,12 @@ fn request(value: Value) -> Result<Line, ProtoError> {
     }
     if !METHOD_NAMES.contains(&method.as_str()) {
         return Err(ProtoError::UnknownMethod(method));
+    }
+    // Generic JSON-RPC clients send `{}` to a method that takes no params.
+    if value["params"] == Value::Object(Default::default())
+        && UNIT_METHODS.contains(&method.as_str())
+    {
+        value["params"] = Value::Null;
     }
     serde_json::from_value(value)
         .map(Line::Request)
@@ -146,6 +152,11 @@ fn request(value: Value) -> Result<Line, ProtoError> {
 
 fn notification(value: Value) -> Result<Line, ProtoError> {
     let method = value["method"].as_str().unwrap_or_default().to_string();
+    if METHOD_NAMES.contains(&method.as_str()) {
+        return Err(invalid(&format!(
+            "`{method}` is a request and needs an `id`"
+        )));
+    }
     if method != "event" {
         return Err(ProtoError::UnknownMethod(method));
     }
