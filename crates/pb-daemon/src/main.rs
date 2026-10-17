@@ -53,8 +53,11 @@ fn main() -> ExitCode {
     // The foreground carries one patch.
     let ending = stop::Ending::new();
     endings.register(&ending);
-    match cli.command {
+    let code = match cli.command {
         Command::Start(args) => start::run(args, &ending),
         Command::Resume(args) => resume::run(args, &ending),
-    }
+    };
+    // No longer carried: a late signal has no run of it to end or resume line to print.
+    endings.unregister(&ending);
+    code
 }

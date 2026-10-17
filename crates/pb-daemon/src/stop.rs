@@ -54,7 +54,7 @@ pub(crate) fn listen() -> io::Result<Endings> {
 /// What a signal calls for, for one patch.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OnSignal {
-    /// No step runs: its carry returns at its next check.
+    /// No step runs: its carry returns before it starts another.
     Exit,
     /// Ask the running step to stop.
     StopStep,
@@ -102,7 +102,7 @@ impl Ending {
     }
 
     /// Whether a signal asked this patch to end.
-    fn asked(&self) -> bool {
+    pub(crate) fn asked(&self) -> bool {
         self.inner.asked.load(Ordering::SeqCst)
     }
 
@@ -239,7 +239,10 @@ impl Endings {
     }
 
     /// The patch closed: a signal no longer ends it or says how to resume it.
-    pub(crate) fn unregister(&self, _ending: &Ending) {}
+    pub(crate) fn unregister(&self, ending: &Ending) {
+        self.endings()
+            .retain(|listed| !Arc::ptr_eq(&listed.inner, &ending.inner));
+    }
 
     /// A signal arrived: ends every patch's live run (a second one kills each
     /// running step). True if nothing is running anywhere, so the foreground
