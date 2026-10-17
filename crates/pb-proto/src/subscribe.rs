@@ -86,6 +86,7 @@ impl JsonSchema for Topic {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
+            "description": "What a client subscribes to: `patches`, `patch:<id>` or `terminal:<id>`.",
             "type": "string",
             "pattern": "^(patches|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
         })

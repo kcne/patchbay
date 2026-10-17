@@ -52,11 +52,25 @@ fn protocol_doc(schema: &serde_json::Value) -> String {
     doc.push_str("\n## Types\n\nThe full definitions are in `schema/protocol.json`.\n\n");
     if let Some(defs) = defs.as_object() {
         for (name, def) in defs {
-            let text = def["description"].as_str().unwrap_or("");
-            doc.push_str(&format!("- `{name}`: {}\n", one_line(text)));
+            let text = match def["description"].as_str() {
+                Some(text) => one_line(text),
+                None => shape(def),
+            };
+            doc.push_str(&format!("- `{name}`: {text}\n"));
         }
     }
     doc
+}
+
+/// What a type without a description looks like on the wire, e.g. a string
+/// in a pattern.
+fn shape(def: &serde_json::Value) -> String {
+    let kind = def["type"].as_str().unwrap_or("value");
+    match (def["format"].as_str(), def["pattern"].as_str()) {
+        (Some(format), _) => format!("A {kind} ({format})."),
+        (None, Some(pattern)) => format!("A {kind} matching `{pattern}`."),
+        (None, None) => format!("A {kind}."),
+    }
 }
 
 /// The method name, params type and description of each variant of a tagged enum schema.

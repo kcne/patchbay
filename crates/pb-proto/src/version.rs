@@ -102,7 +102,11 @@ impl JsonSchema for ProtocolVersion {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({ "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" })
+        json_schema!({
+            "description": "Semver, `major.minor.patch`; compatible as cargo has it: below 1.0 the minor breaks.",
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        })
     }
 }
 

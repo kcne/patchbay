@@ -44,7 +44,7 @@ The full definitions are in `schema/protocol.json`.
 
 - `AnswerAction`: What a `next` ask's answer does (D38).
 - `AskAnswer`: `ask.answer` params. Which fields an ask takes depends on its kind (D38).
-- `AskId`: 
+- `AskId`: A string (uuid).
 - `AskKind`: Why a patch asks a person for something.
 - `AskList`: `ask.list` result.
 - `AskView`: An open ask in the queue.
@@ -61,27 +61,27 @@ The full definitions are in `schema/protocol.json`.
 - `InitializeResult`: `initialize` result.
 - `Notification`: A push from the daemon; no answer is expected.
 - `Outcome`: `success`, `fail`, `changes` (from a review), or a route step's custom outcome.
-- `PatchId`: 
+- `PatchId`: A string (uuid).
 - `PatchList`: `patch.list` result.
 - `PatchStart`: `patch.start` params.
 - `PatchStarted`: `patch.start` result.
 - `PatchStatus`: Where a patch stands, as its badge in the Patches view shows, computed from the patch's state.
 - `PatchSummary`: One row of the Patches view.
 - `PatchView`: A patch with its steps, runs and asks.
-- `ProtocolVersion`: 
+- `ProtocolVersion`: Semver, `major.minor.patch`; compatible as cargo has it: below 1.0 the minor breaks.
 - `Request`: A call from a client: `{"jsonrpc":"2.0","id":1,"method":"patch.list"}`.
 - `RequestId`: What a request is called, so its response can say which it answers.
 - `Resolution`: How a closed patch ended (D39).
 - `ReviewAnswer`: A person's answer to a `review` ask (D46).
 - `RpcError`: A JSON-RPC error object.
-- `RunKey`: 
+- `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
 - `RunState`: Where a run is in its life.
 - `RunView`: One run of a step.
-- `StepId`: 
+- `StepId`: A string matching `^[a-z0-9_-]+$`.
 - `StepKind`: What a step does when a patch enters it.
 - `StepView`: A step with the runs it has had.
 - `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
 - `Subscribe`: `subscribe` params. The daemon sends each topic's snapshot first, then changes.
-- `TerminalId`: 
-- `Topic`: 
+- `TerminalId`: A string (uuid).
+- `Topic`: What a client subscribes to: `patches`, `patch:<id>` or `terminal:<id>`.
 - `WorkflowSource`: A workflow's text and where it was read, so a remote daemon never reads the client's disk.
