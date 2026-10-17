@@ -924,7 +924,14 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::PatchPaused { .. } | PatchEvent::PatchResumed { .. } => todo!(),
+            PatchEvent::PatchPaused { by, at } => Self::PatchPaused {
+                by: (*by).into(),
+                at: *at,
+            },
+            PatchEvent::PatchResumed { by, at } => Self::PatchResumed {
+                by: (*by).into(),
+                at: *at,
+            },
             PatchEvent::WorkdirRemoved { at } => Self::WorkdirRemoved { at: *at },
             PatchEvent::ReviewRequested {
                 key,
@@ -1164,7 +1171,8 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
-            Self::PatchPaused { .. } | Self::PatchResumed { .. } => todo!(),
+            Self::PatchPaused { by, at } => PatchEvent::PatchPaused { by: by.into(), at },
+            Self::PatchResumed { by, at } => PatchEvent::PatchResumed { by: by.into(), at },
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },
             Self::ReviewRequested {
                 key,

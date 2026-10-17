@@ -1,0 +1,30 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:20Z",
+    "by": {
+      "kind": "person"
+    },
+    "type": "PatchPaused",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:21Z",
+    "by": {
+      "kind": "person"
+    },
+    "type": "PatchResumed",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:22Z",
+    "by": {
+      "kind": "patchbay"
+    },
+    "type": "PatchResumed",
+    "v": 1
+  }
+]

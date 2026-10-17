@@ -139,6 +139,9 @@ impl PatchState {
         if !self.opened {
             return Err(PatchError::NotOpened);
         }
+        if self.paused && reply.by != By::Person {
+            return Err(PatchError::Paused);
+        }
         let open = self
             .asks
             .iter()
