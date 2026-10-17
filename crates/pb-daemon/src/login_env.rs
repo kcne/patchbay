@@ -267,6 +267,48 @@ mod tests {
     }
 
     #[test]
+    fn a_timeout_shorter_than_a_tick_still_times_out_on_time() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let shell = shell(&dir, "sleep 30");
+        let began = std::time::Instant::now();
+
+        let env = login_environment(shell.as_os_str(), Duration::from_millis(10), &Ending::new());
+
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(
+            matches!(env, Err(LoginEnvError::TimedOut(t)) if t == Duration::from_millis(10)),
+            "{env:?}"
+        );
+    }
+
+    #[test]
+    fn a_patch_asked_before_the_read_still_gets_an_environment_printed_at_once() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            panic!("temp dir")
+        };
+        let shell = shell(&dir, "");
+        let ending = Ending::new();
+        ending.end();
+        let began = std::time::Instant::now();
+
+        let env = login_environment(shell.as_os_str(), Duration::from_secs(10), &ending);
+
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            began.elapsed()
+        );
+        // Either is right; neither waits for the timeout.
+        assert!(matches!(env, Ok(_) | Err(LoginEnvError::Ended)), "{env:?}");
+    }
+
+    #[test]
     fn ending_the_patch_cuts_the_login_shell_short() {
         let Ok(dir) = tempfile::TempDir::new() else {
             panic!("temp dir")
