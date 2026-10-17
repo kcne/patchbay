@@ -10,7 +10,7 @@ use std::thread;
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
 use crate::login_env::StepEnvironment;
-use crate::stop::{self, Ending};
+use crate::stop::Ending;
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
 const KEPT_LINES: usize = 200;
@@ -19,14 +19,14 @@ const KEPT_LINES: usize = 200;
 /// login shell's environment.
 pub(crate) struct ForegroundShell<'a> {
     environment: &'a StepEnvironment,
-    _ending: Ending,
+    ending: Ending,
 }
 
 impl<'a> ForegroundShell<'a> {
     pub(crate) fn new(environment: &'a StepEnvironment, ending: &Ending) -> Self {
         Self {
             environment,
-            _ending: ending.clone(),
+            ending: ending.clone(),
         }
     }
 }
@@ -41,7 +41,7 @@ pub(crate) enum Stream {
 impl ShellRuns for ForegroundShell<'_> {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
         let environment = self.environment.get().to_vec();
-        stop::spawning();
+        self.ending.spawning();
         let spawned = Command::new("sh")
             .env_clear()
             .envs(environment)
@@ -59,7 +59,7 @@ impl ShellRuns for ForegroundShell<'_> {
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                let end = if stop::not_spawned() {
+                let end = if self.ending.not_spawned() {
                     ShellEnd::Stopped
                 } else {
                     ShellEnd::NotStarted(format!("couldn't start: {error}"))
@@ -70,7 +70,7 @@ impl ShellRuns for ForegroundShell<'_> {
                 };
             }
         };
-        stop::spawned(i32::try_from(child.id()).unwrap_or_default());
+        self.ending.spawned(i32::try_from(child.id()).unwrap_or_default());
         let (lines, received) = mpsc::channel();
         let mut tail = VecDeque::with_capacity(KEPT_LINES);
         // One reader per pipe sends whole lines here, so stdout and stderr
@@ -95,7 +95,7 @@ impl ShellRuns for ForegroundShell<'_> {
         });
         let waited = child.wait();
         // A step the daemon asked to stop ends however it ends; nothing is recorded of it.
-        let stopped = stop::ended();
+        let stopped = self.ending.ended();
         let end = match waited {
             _ if stopped => ShellEnd::Stopped,
             Ok(status) => match (status.code(), status.signal()) {
@@ -200,9 +200,10 @@ mod tests {
     fn a_stop_during_a_spawn_that_fails_is_a_stop() {
         // The signal lands before the spawn fails: the daemon must stop, not
         // record a failure and carry on deaf to further signals.
-        let _ = stop::on_signal();
+        let ending = Ending::new();
+        let _ = ending.end();
         let environment = StepEnvironment::fixed(Vec::new());
-        let mut shell = ForegroundShell::new(&environment, &Ending::new());
+        let mut shell = ForegroundShell::new(&environment, &ending);
 
         let done = shell.run(ShellRun {
             command: "true",

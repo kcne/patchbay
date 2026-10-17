@@ -16,17 +16,21 @@ use serde_json::Value;
 use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ShellEnd};
 use crate::login_env::StepEnvironment;
 use crate::shell::{Stream, forward, show};
-use crate::stop;
+use crate::stop::Ending;
 
 /// Runs agent and route steps with this process's terminal as their output,
 /// in the login shell's environment.
 pub(crate) struct ForegroundClaude<'a> {
     environment: &'a StepEnvironment,
+    ending: Ending,
 }
 
 impl<'a> ForegroundClaude<'a> {
-    pub(crate) fn new(environment: &'a StepEnvironment) -> Self {
-        Self { environment }
+    pub(crate) fn new(environment: &'a StepEnvironment, ending: &Ending) -> Self {
+        Self {
+            environment,
+            ending: ending.clone(),
+        }
     }
 
     /// The `claude` program: `PATCHBAY_CLAUDE`, else `claude` on the login
@@ -70,7 +74,7 @@ impl AgentRuns for ForegroundClaude<'_> {
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
         let environment = self.environment.get().to_vec();
         let spec = run.spec;
-        stop::spawning();
+        self.ending.spawning();
         let spawned = Command::new(&spec.program)
             .env_clear()
             .envs(environment)
@@ -87,7 +91,7 @@ impl AgentRuns for ForegroundClaude<'_> {
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                let end = if stop::not_spawned() {
+                let end = if self.ending.not_spawned() {
                     ShellEnd::Stopped
                 } else {
                     ShellEnd::NotStarted(format!(
@@ -98,7 +102,7 @@ impl AgentRuns for ForegroundClaude<'_> {
                 return AgentDone { end };
             }
         };
-        stop::spawned(i32::try_from(child.id()).unwrap_or_default());
+        self.ending.spawned(i32::try_from(child.id()).unwrap_or_default());
         on(AgentSignal::Spawned);
         let (lines, received) = mpsc::channel();
         thread::scope(|scope| {
@@ -120,7 +124,7 @@ impl AgentRuns for ForegroundClaude<'_> {
         });
         let waited = child.wait();
         // A run the daemon asked to stop ends however it ends; nothing is recorded of it.
-        let stopped = stop::ended();
+        let stopped = self.ending.ended();
         let end = match waited {
             _ if stopped => ShellEnd::Stopped,
             Ok(status) => match (status.code(), status.signal()) {

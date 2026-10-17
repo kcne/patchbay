@@ -5,12 +5,17 @@
 //! the terminal's Ctrl-C reaches only the daemon, which forwards it: one
 //! path for Ctrl-C and `kill -INT`. git runs in its own process group too,
 //! and a stop while it makes the workdir waits for the workdir's event.
+//!
+//! Each carried patch has an [`Ending`]: its step's process group, its login
+//! shell and whether it was asked to end. Ending one patch's live run never
+//! touches another's. The signal listener holds the [`Endings`] of every
+//! patch the process carries.
 
 use std::env;
 use std::io::{self, Write};
 use std::process;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -26,42 +31,30 @@ const NO_STEP: i32 = 0;
 /// is being made or removed: the busy side acts on the flag when it is done.
 const SPAWNING: i32 = -1;
 
-/// The process group of the running step, or `NO_STEP` or `SPAWNING`.
-static STEP_GROUP: AtomicI32 = AtomicI32::new(NO_STEP);
-/// The login shell being read (`login_env`), or 0: it isn't in a process
-/// group of its own, so exiting kills it by pid.
-static LOGIN_SHELL: AtomicI32 = AtomicI32::new(0);
-/// Whether a signal asked the daemon to stop.
-static STOPPING: AtomicBool = AtomicBool::new(false);
-/// The patch being carried, for the line that says how to resume it.
-static PATCH: OnceLock<PatchId> = OnceLock::new();
-
 /// How long a step gets after SIGINT before SIGTERM, and after SIGTERM before SIGKILL.
 const TERM_AFTER: Duration = Duration::from_secs(10);
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
-/// Starts listening for INT, TERM and HUP. A first one stops the daemon; a
-/// second kills the running step now.
-pub(crate) fn listen() -> io::Result<()> {
+/// Starts listening for INT, TERM and HUP. A first one ends every registered
+/// patch's live run; a second kills every running step now.
+pub(crate) fn listen() -> io::Result<Endings> {
+    let endings = Endings::default();
     let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+    let registry = endings.clone();
     thread::spawn(move || {
         for _ in signals.forever() {
-            match on_signal() {
-                OnSignal::Exit => exit_stopped(),
-                OnSignal::StopStep => stop_step(),
-                OnSignal::KillStep => kill_step(Signal::SIGKILL),
-                // `spawned` or `not_spawned` sees the flag.
-                OnSignal::Wait => {}
+            if registry.on_signal() {
+                registry.exit_stopped();
             }
         }
     });
-    Ok(())
+    Ok(endings)
 }
 
-/// What a signal calls for.
+/// What a signal calls for, for one patch.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OnSignal {
-    /// No step runs: exit now.
+    /// No step runs: its carry returns at its next check.
     Exit,
     /// Ask the running step to stop.
     StopStep,
@@ -71,93 +64,221 @@ pub(crate) enum OnSignal {
     Wait,
 }
 
-/// Marks the daemon as stopping and says what to do about it.
-pub(crate) fn on_signal() -> OnSignal {
-    if STOPPING.swap(true, Ordering::SeqCst) {
-        return OnSignal::KillStep;
+#[derive(Default)]
+struct Inner {
+    /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
+    step_group: AtomicI32,
+    /// The login shell being read (`login_env`), or 0: it isn't in a process
+    /// group of its own, so exiting kills it by pid.
+    login_shell: AtomicI32,
+    /// Whether a signal asked this patch to end.
+    asked: AtomicBool,
+    /// The patch being carried, for the line that says how to resume it.
+    patch: OnceLock<PatchId>,
+}
+
+/// One carried patch's way to end its live run. Clones share the same state.
+#[derive(Clone, Default)]
+pub(crate) struct Ending {
+    inner: Arc<Inner>,
+}
+
+impl Ending {
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
-    match STEP_GROUP.load(Ordering::SeqCst) {
-        NO_STEP => OnSignal::Exit,
-        SPAWNING => OnSignal::Wait,
-        _ => OnSignal::StopStep,
+
+    /// Says which patch this carries, so ending can say how to resume it.
+    pub(crate) fn carrying(&self, patch: PatchId) {
+        let _ = self.inner.patch.set(patch);
+    }
+
+    fn group(&self) -> i32 {
+        self.inner.step_group.load(Ordering::SeqCst)
+    }
+
+    fn set_group(&self, group: i32) {
+        self.inner.step_group.store(group, Ordering::SeqCst);
+    }
+
+    /// Whether a signal asked this patch to end.
+    fn asked(&self) -> bool {
+        self.inner.asked.load(Ordering::SeqCst)
+    }
+
+    /// Marks the patch as asked to end and says what to do about it.
+    fn ask(&self) -> OnSignal {
+        if self.inner.asked.swap(true, Ordering::SeqCst) {
+            return OnSignal::KillStep;
+        }
+        match self.group() {
+            NO_STEP => OnSignal::Exit,
+            SPAWNING => OnSignal::Wait,
+            _ => OnSignal::StopStep,
+        }
+    }
+
+    /// Asks the patch to end and acts on the running step: a first time
+    /// SIGINT (then TERM and KILL if it stays), a second time SIGKILL.
+    pub(crate) fn end(&self) -> OnSignal {
+        let on_signal = self.ask();
+        match on_signal {
+            OnSignal::StopStep => {
+                self.stop_step();
+            }
+            OnSignal::KillStep => self.kill(Signal::SIGKILL),
+            OnSignal::Exit | OnSignal::Wait => {}
+        }
+        on_signal
+    }
+
+    /// A step is about to be spawned.
+    pub(crate) fn spawning(&self) {
+        self.set_group(SPAWNING);
+    }
+
+    /// The spawn failed: no step is running. True if a signal asked the patch
+    /// to end; from here on a signal finds no step.
+    pub(crate) fn not_spawned(&self) -> bool {
+        self.set_group(NO_STEP);
+        self.asked()
+    }
+
+    /// The step runs in process group `group`. If a signal came while it was
+    /// spawning, the step is stopped now.
+    pub(crate) fn spawned(&self, group: i32) {
+        self.set_group(group);
+        if self.asked() {
+            self.stop_step();
+        }
+    }
+
+    /// The workdir is about to be made. Exiting mid-way would leave git's half,
+    /// which a retry can't take as this patch's, so a stop waits for its end.
+    pub(crate) fn making_workdir(&self) {
+        self.set_group(SPAWNING);
+    }
+
+    /// The workdir is made, or failed. True if a signal asked the patch to
+    /// end; from here on a signal finds nothing running.
+    pub(crate) fn workdir_made(&self) -> bool {
+        self.set_group(NO_STEP);
+        self.asked()
+    }
+
+    /// The workdir is about to be removed. Exiting mid-way would leave the removal
+    /// unrecorded, so a stop waits for its end and the patch finishes closing.
+    pub(crate) fn removing_workdir(&self) {
+        self.set_group(SPAWNING);
+    }
+
+    /// The workdir is removed, or failed to be; from here on a signal finds nothing running.
+    pub(crate) fn workdir_removed(&self) {
+        self.set_group(NO_STEP);
+    }
+
+    /// The login shell `pid` is being read; exiting kills it.
+    pub(crate) fn login_shell_started(&self, pid: u32) {
+        let pid = i32::try_from(pid).unwrap_or_default();
+        self.inner.login_shell.store(pid, Ordering::SeqCst);
+    }
+
+    /// The login shell has been read, or killed.
+    pub(crate) fn login_shell_ended(&self) {
+        self.inner.login_shell.store(0, Ordering::SeqCst);
+    }
+
+    /// The step has ended. True if a signal asked the patch to end; from here
+    /// on a signal finds no step, so none is left unanswered.
+    pub(crate) fn ended(&self) -> bool {
+        self.set_group(NO_STEP);
+        self.asked()
+    }
+
+    /// SIGINT to the step now, then SIGTERM and SIGKILL if it is still there.
+    fn stop_step(&self) -> thread::JoinHandle<()> {
+        let (term_after, kill_after) = escalation();
+        self.stop_step_with(term_after, kill_after)
+    }
+
+    fn stop_step_with(&self, term_after: Duration, kill_after: Duration) -> thread::JoinHandle<()> {
+        let group = self.group();
+        self.kill(Signal::SIGINT);
+        let ending = self.clone();
+        thread::spawn(move || {
+            for (wait, signal) in [(term_after, Signal::SIGTERM), (kill_after, Signal::SIGKILL)] {
+                thread::sleep(wait);
+                // A step that ended, or another one since, isn't ours to signal.
+                if ending.group() != group {
+                    return;
+                }
+                ending.kill(signal);
+            }
+        })
+    }
+
+    /// Sends `signal` to the running step's process group, if there is one.
+    fn kill(&self, signal: Signal) {
+        let group = self.group();
+        if group > 0 {
+            // A group that is already gone is the goal.
+            let _ = killpg(Pid::from_raw(group), signal);
+        }
     }
 }
 
-/// Says which patch the daemon carries, so stopping can say how to resume it.
-pub(crate) fn carrying(patch: PatchId) {
-    let _ = PATCH.set(patch);
+/// The signal listener's registry: every patch this process carries.
+#[derive(Clone, Default)]
+pub(crate) struct Endings {
+    live: Arc<Mutex<Vec<Ending>>>,
+}
+
+impl Endings {
+    pub(crate) fn register(&self, ending: &Ending) {
+        self.endings().push(ending.clone());
+    }
+
+    /// A signal arrived: ends every patch's live run (a second one kills each
+    /// running step). True if nothing is running anywhere, so the foreground
+    /// may exit.
+    pub(crate) fn on_signal(&self) -> bool {
+        let endings = self.endings().clone();
+        // Every patch is asked, even after one that is idle.
+        endings
+            .iter()
+            .map(Ending::end)
+            .fold(true, |idle, on_signal| idle && on_signal == OnSignal::Exit)
+    }
+
+    fn endings(&self) -> std::sync::MutexGuard<'_, Vec<Ending>> {
+        // A panic elsewhere doesn't make the list wrong.
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Nothing is running: the patches are open and their logs are on disk.
+    fn exit_stopped(&self) -> ! {
+        let endings = self.endings().clone();
+        for ending in &endings {
+            let login_shell = ending.inner.login_shell.load(Ordering::SeqCst);
+            if login_shell > 0 {
+                // KILL: an interactive shell ignores TERM. One that already ended is the goal.
+                let _ = nix::sys::signal::kill(Pid::from_raw(login_shell), Signal::SIGKILL);
+            }
+        }
+        let mut out = io::stdout().lock();
+        // Ctrl-C leaves the cursor after `^C` or the prompt.
+        let _ = writeln!(out);
+        for patch in endings.iter().filter_map(|ending| ending.inner.patch.get()) {
+            let _ = writeln!(out, "{}", resume_text(*patch));
+        }
+        let _ = out.flush();
+        process::exit(0)
+    }
 }
 
 /// What `resume` is told to the person who stopped the daemon.
 pub(crate) fn resume_text(patch: PatchId) -> String {
     format!("patch {patch} stopped and stays open; carry on with `patchbayd resume {patch}`.")
-}
-
-/// Whether a signal asked the daemon to stop.
-fn stopping() -> bool {
-    STOPPING.load(Ordering::SeqCst)
-}
-
-/// A step is about to be spawned.
-pub(crate) fn spawning() {
-    STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
-}
-
-/// The spawn failed: no step is running. True if a signal asked the daemon to
-/// stop; from here on a signal finds no step and exits.
-pub(crate) fn not_spawned() -> bool {
-    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
-    stopping()
-}
-
-/// The step runs in process group `group`. If a signal came while it was
-/// spawning, the step is stopped now.
-pub(crate) fn spawned(group: i32) {
-    STEP_GROUP.store(group, Ordering::SeqCst);
-    if stopping() {
-        stop_step();
-    }
-}
-
-/// The workdir is about to be made. Exiting mid-way would leave git's half,
-/// which a retry can't take as this patch's, so a stop waits for its end.
-pub(crate) fn making_workdir() {
-    STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
-}
-
-/// The workdir is made, or failed. True if a signal asked the daemon to stop;
-/// from here on a signal finds nothing running and exits.
-pub(crate) fn workdir_made() -> bool {
-    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
-    stopping()
-}
-
-/// The workdir is about to be removed. Exiting mid-way would leave the removal
-/// unrecorded, so a stop waits for its end and the patch finishes closing.
-pub(crate) fn removing_workdir() {
-    STEP_GROUP.store(SPAWNING, Ordering::SeqCst);
-}
-
-/// The workdir is removed, or failed to be; from here on a signal exits.
-pub(crate) fn workdir_removed() {
-    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
-}
-
-/// The login shell `pid` is being read; exiting kills it.
-pub(crate) fn login_shell_started(pid: u32) {
-    LOGIN_SHELL.store(i32::try_from(pid).unwrap_or_default(), Ordering::SeqCst);
-}
-
-/// The login shell has been read, or killed.
-pub(crate) fn login_shell_ended() {
-    LOGIN_SHELL.store(0, Ordering::SeqCst);
-}
-
-/// The step has ended. True if a signal asked the daemon to stop; from here
-/// on a signal finds no step and exits, so none is left unanswered.
-pub(crate) fn ended() -> bool {
-    STEP_GROUP.store(NO_STEP, Ordering::SeqCst);
-    stopping()
 }
 
 /// The delays before escalating, from the environment (tests make them short).
@@ -175,118 +296,35 @@ fn delay(variable: &str, default: Duration) -> Duration {
         .map_or(default, Duration::from_millis)
 }
 
-/// SIGINT to the step now, then SIGTERM and SIGKILL if it is still there.
-fn stop_step() {
-    let (term_after, kill_after) = escalation();
-    let group = STEP_GROUP.load(Ordering::SeqCst);
-    kill_step(Signal::SIGINT);
-    thread::spawn(move || {
-        for (wait, signal) in [(term_after, Signal::SIGTERM), (kill_after, Signal::SIGKILL)] {
-            thread::sleep(wait);
-            // A step that ended, or another one since, isn't ours to signal.
-            if STEP_GROUP.load(Ordering::SeqCst) != group {
-                return;
-            }
-            kill_step(signal);
-        }
-    });
-}
-
-/// Sends `signal` to the running step's process group, if there is one.
-fn kill_step(signal: Signal) {
-    let group = STEP_GROUP.load(Ordering::SeqCst);
-    if group > 0 {
-        // A group that is already gone is the goal.
-        let _ = killpg(Pid::from_raw(group), signal);
-    }
-}
-
-/// Nothing is running: the patch is open and the log is on disk.
-fn exit_stopped() -> ! {
-    let login_shell = LOGIN_SHELL.load(Ordering::SeqCst);
-    if login_shell > 0 {
-        // KILL: an interactive shell ignores TERM. One that already ended is the goal.
-        let _ = nix::sys::signal::kill(Pid::from_raw(login_shell), Signal::SIGKILL);
-    }
-    let mut out = io::stdout().lock();
-    // Ctrl-C leaves the cursor after `^C` or the prompt.
-    let _ = writeln!(out);
-    if let Some(patch) = PATCH.get() {
-        let _ = writeln!(out, "{}", resume_text(*patch));
-    }
-    let _ = out.flush();
-    process::exit(0)
-}
-
-/// One carried patch's way to end its live run (scaffold).
-#[derive(Clone, Default)]
-pub(crate) struct Ending;
-
-impl Ending {
-    pub(crate) fn new() -> Self {
-        Self
-    }
-    pub(crate) fn end(&self) -> OnSignal {
-        todo!()
-    }
-    pub(crate) fn spawned(&self, _group: i32) {
-        todo!()
-    }
-    pub(crate) fn making_workdir(&self) {
-        todo!()
-    }
-    pub(crate) fn workdir_made(&self) -> bool {
-        todo!()
-    }
-    pub(crate) fn stop_step_with(
-        &self,
-        _term: Duration,
-        _kill: Duration,
-    ) -> thread::JoinHandle<()> {
-        todo!()
-    }
-}
-
-/// The signal listener's registry of live handles (scaffold).
-#[derive(Clone, Default)]
-pub(crate) struct Endings;
-
-impl Endings {
-    pub(crate) fn register(&self, _ending: &Ending) {
-        todo!()
-    }
-    /// True when every handle is idle: the foreground exits.
-    pub(crate) fn on_signal(&self) -> bool {
-        todo!()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_signal_while_spawning_is_seen_when_the_spawn_fails() {
-        spawning();
+        let ending = Ending::new();
+        ending.spawning();
 
-        assert_eq!(on_signal(), OnSignal::Wait);
-        assert!(not_spawned());
+        assert_eq!(ending.end(), OnSignal::Wait);
+        assert!(ending.not_spawned());
     }
 
     #[test]
     fn a_signal_before_the_step_ended_is_seen_by_ended() {
-        STEP_GROUP.store(i32::MAX, Ordering::SeqCst);
+        let ending = Ending::new();
+        ending.set_group(i32::MAX);
 
-        assert_eq!(on_signal(), OnSignal::StopStep);
-        assert!(ended());
+        assert_eq!(ending.ask(), OnSignal::StopStep);
+        assert!(ending.ended());
     }
 
     #[test]
     fn a_signal_after_the_step_ended_exits() {
-        STEP_GROUP.store(i32::MAX, Ordering::SeqCst);
-        assert!(!ended());
+        let ending = Ending::new();
+        ending.set_group(i32::MAX);
+        assert!(!ending.ended());
 
-        assert_eq!(on_signal(), OnSignal::Exit);
+        assert_eq!(ending.end(), OnSignal::Exit);
     }
 
     use std::ffi::OsString;
