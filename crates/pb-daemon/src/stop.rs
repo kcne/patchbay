@@ -448,6 +448,23 @@ mod tests {
     }
 
     #[test]
+    fn unregistering_a_clone_unregisters_its_patch() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endings = Endings::default();
+        let closed = Ending::new();
+        endings.register(&closed);
+        endings.unregister(&closed.clone());
+        let running = step(&closed, waits_for_go(dir.path(), "closed"), dir.path());
+        until_exists(&dir.path().join("closed"));
+
+        assert!(endings.on_signal());
+
+        assert!(!running.is_finished());
+        fs::write(dir.path().join("go"), "").expect("go");
+        assert_eq!(running.join().expect("thread"), ShellEnd::Exit(0));
+    }
+
+    #[test]
     fn a_signal_with_nothing_running_exits() {
         let endings = Endings::default();
         endings.register(&Ending::new());

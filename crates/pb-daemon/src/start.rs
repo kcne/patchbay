@@ -459,4 +459,140 @@ mod tests {
         // The edge records the next run with the first one's end; its terminal never starts.
         assert_eq!(log.matches("\"TerminalStarted\"").count(), 1, "{log}");
     }
+
+    /// Every step exits 0.
+    struct Passes;
+
+    impl ShellRuns for Passes {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::Exit(0),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    /// Opens a two-step shell patch `name` (test fails, then fix) and carries it with
+    /// `shells`, `ending` already asked or not; the carry's end and the patch's log.
+    fn open_and_carry_fix(
+        dir: &Path,
+        name: &str,
+        ending: &Ending,
+        shells: &mut dyn ShellRuns,
+    ) -> (Carried, pb_core::PatchId) {
+        let repo = dir.join("repo");
+        if !repo.exists() {
+            fs::create_dir(&repo).expect("repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+        let file = dir.join("fix.toml");
+        fs::write(
+            &file,
+            "name = \"Fix\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = \"exit 1\"\n\n[[step]]\nid = \"fix\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"test\"\nto = \"fix\"\non = \"fail\"\n",
+        )
+        .expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let data = dir.join("data");
+        let (git_cli, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let patch = ids.patch();
+        let mut log = PatchLog::create(&data, patch).expect("log");
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let environment = StepEnvironment::fixed(Vec::new());
+        let name = PatchName::new(name).expect("name");
+        let open = PatchCommand::Open {
+            patch,
+            workflow,
+            brief: Brief::new("qa".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: repo.clone(),
+                path: default_worktree_path(&data, &repo, &name),
+            },
+            branch: branch(&name),
+            autonomy: Autonomy::Manual,
+            now: clock.now(),
+        };
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &git_cli,
+            restore_points: &restore_points,
+            ending,
+            shells,
+            agents: &mut ForegroundClaude::new(&environment, ending),
+            claude: Path::new("claude"),
+            events: &mut TerminalLines,
+            data: &data,
+            home: None,
+        };
+        let mut carried = CarriedPatch::fold(&log).expect("fold");
+        carried.record(&mut log, &mut world, open).expect("open");
+        (carried.carry(&mut log, &mut world).expect("carry"), patch)
+    }
+
+    /// Carries patch `patch`'s log on, as `resume` does, with a fresh handle.
+    fn carry_on(dir: &Path, patch: pb_core::PatchId, shells: &mut dyn ShellRuns) -> Carried {
+        let data = dir.join("data");
+        let mut log = PatchLog::open_locked(&data, patch).expect("log");
+        let (git_cli, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let environment = StepEnvironment::fixed(Vec::new());
+        let ending = Ending::new();
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &git_cli,
+            restore_points: &restore_points,
+            ending: &ending,
+            shells,
+            agents: &mut ForegroundClaude::new(&environment, &ending),
+            claude: Path::new("claude"),
+            events: &mut TerminalLines,
+            data: &data,
+            home: None,
+        };
+        let mut carried = CarriedPatch::fold(&log).expect("fold");
+        carried.carry(&mut log, &mut world).expect("carry")
+    }
+
+    #[test]
+    fn a_patch_ended_before_its_workdir_makes_none_and_carries_on_later() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let ending = Ending::new();
+        ending.end();
+
+        let (carried, patch) = open_and_carry_fix(&dir, "early", &ending, &mut Passes);
+
+        assert!(matches!(carried, Carried::Stopped));
+        let log = log_of(&dir.join("data"), "early");
+        assert!(!log.contains("\"WorkdirReady\""), "{log}");
+        assert!(!log.contains("\"TerminalStarted\""), "{log}");
+        let carried = carry_on(&dir, patch, &mut Passes);
+        assert!(matches!(carried, Carried::Waits(_)));
+        let log = log_of(&dir.join("data"), "early");
+        assert_eq!(log.matches("\"WorkdirReady\"").count(), 1, "{log}");
+        assert_eq!(log.matches("\"TerminalStarted\"").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_patch_ended_between_steps_carries_its_next_run_on_later() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let ending = Ending::new();
+        let mut shells = EndsAfterTheFirstStep {
+            ending: ending.clone(),
+            runs: 0,
+        };
+        let (carried, patch) = open_and_carry_fix(&dir, "between", &ending, &mut shells);
+        assert!(matches!(carried, Carried::Stopped));
+
+        let carried = carry_on(&dir, patch, &mut Passes);
+
+        assert!(matches!(carried, Carried::Waits(_)));
+        let log = log_of(&dir.join("data"), "between");
+        // The fix step's run, spawned with the edge, gets its terminal now.
+        assert_eq!(log.matches("\"TerminalStarted\"").count(), 2, "{log}");
+        assert_eq!(log.matches("\"RunSpawned\"").count(), 2, "{log}");
+    }
 }
