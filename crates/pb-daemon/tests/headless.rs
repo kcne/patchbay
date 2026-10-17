@@ -2025,7 +2025,7 @@ fn handoff_is_not_read_through_a_symlink() {
     let message = &second[second.len() - 1];
     assert!(!message.contains("Previous handoff"), "{message}");
     assert!(!message.contains("Found the bug"), "{message}");
-    assert!(stderr(&output).contains("handoff"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("not quoted"), "{}", stderr(&output));
 }
 
 #[test]
