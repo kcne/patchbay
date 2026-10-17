@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub use pb_core::Outcome;
@@ -193,13 +193,28 @@ pub fn write(handoff: &Path, report: &Report) -> Result<(), ReportError> {
         })?;
     }
     let temp = temp_path(&path);
-    let written = fs::write(&temp, json).and_then(|()| fs::rename(&temp, &path));
+    let written = write_new(&temp, &json).and_then(|()| fs::rename(&temp, &path));
     if let Err(source) = written {
         // Best effort: the write already failed, and that is the error to report.
         let _ = fs::remove_file(&temp);
         return Err(ReportError::Io { path, source });
     }
     Ok(())
+}
+
+/// Writes `bytes` to a file that didn't exist before: whatever sits at `temp`
+/// (a leftover, or a link a repo committed there) is removed first, never
+/// followed, and `create_new` refuses anything that appears in between.
+fn write_new(temp: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::remove_file(temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)?
+        .write_all(bytes)
 }
 
 /// `.<name>.tmp-<pid>` in the report's own folder, so the rename stays on one

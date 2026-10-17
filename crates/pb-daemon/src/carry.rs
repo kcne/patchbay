@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -859,7 +859,7 @@ fn write_handoff(workdir: &Path, path: &Path, text: &str) -> anyhow::Result<Hand
         create_real_dirs(workdir, dir)?;
     }
     let temp = temp_beside(path);
-    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
+    let written = write_new(&temp, text.as_bytes()).and_then(|()| fs::rename(&temp, path));
     if let Err(error) = written {
         // Best effort: the write already failed, and that is the error to report.
         let _ = fs::remove_file(&temp);
@@ -873,6 +873,21 @@ fn write_handoff(workdir: &Path, path: &Path, text: &str) -> anyhow::Result<Hand
         path: path.to_path_buf(),
         sha: HandoffSha::new(sha),
     })
+}
+
+/// Writes `bytes` to a file that didn't exist before: whatever sits at `temp`
+/// (a leftover, or a link a repo committed there) is removed first, never
+/// followed, and `create_new` refuses anything that appears in between.
+fn write_new(temp: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::remove_file(temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)?
+        .write_all(bytes)
 }
 
 /// `.<name>.tmp-<pid>` beside `path`: the rename stays on one filesystem, and the
