@@ -54,8 +54,26 @@ pub struct RpcError {
     /// For people reading a log.
     pub message: String,
     /// What a client can act on, tagged by `name`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "any_data"
+    )]
     pub data: Option<ErrorData>,
+}
+
+/// JSON-RPC lets `data` be any value; data that isn't one of ours reads as
+/// [`ErrorData::Unknown`], so the error's code and message still arrive.
+fn any_data<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ErrorData>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::from_value(value).unwrap_or(ErrorData::Unknown),
+    ))
 }
 
 /// What an error carries, tagged by the error's name.
