@@ -130,4 +130,19 @@ mod tests {
             .unwrap();
         insta::assert_snapshot!(doc);
     }
+
+    #[test]
+    fn every_type_in_the_protocol_doc_says_what_it_is() {
+        let files = files().unwrap();
+
+        let (_, doc) = files
+            .iter()
+            .find(|(path, _)| *path == "docs/protocol.md")
+            .unwrap();
+        let blank: Vec<_> = doc
+            .lines()
+            .filter(|line| line.starts_with("- `") && line.trim_end().ends_with(':'))
+            .collect();
+        assert!(blank.is_empty(), "types without a description: {blank:?}");
+    }
 }
