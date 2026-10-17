@@ -70,7 +70,8 @@ impl ShellRuns for ForegroundShell<'_> {
                 };
             }
         };
-        self.ending.spawned(i32::try_from(child.id()).unwrap_or_default());
+        self.ending
+            .spawned(i32::try_from(child.id()).unwrap_or_default());
         let (lines, received) = mpsc::channel();
         let mut tail = VecDeque::with_capacity(KEPT_LINES);
         // One reader per pipe sends whole lines here, so stdout and stderr

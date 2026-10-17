@@ -43,12 +43,18 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Err(error) = stop::listen() {
-        eprintln!("error: couldn't listen for signals: {error}");
-        return ExitCode::FAILURE;
-    }
+    let endings = match stop::listen() {
+        Ok(endings) => endings,
+        Err(error) => {
+            eprintln!("error: couldn't listen for signals: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The foreground carries one patch.
+    let ending = stop::Ending::new();
+    endings.register(&ending);
     match cli.command {
-        Command::Start(args) => start::run(args),
-        Command::Resume(args) => resume::run(args),
+        Command::Start(args) => start::run(args, &ending),
+        Command::Resume(args) => resume::run(args, &ending),
     }
 }

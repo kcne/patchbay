@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::log::PatchLog;
-use crate::stop;
+use crate::stop::Ending;
 use crate::workflow_file::runs_claude;
 
 mod agent;
@@ -138,6 +138,8 @@ pub(crate) struct World<'a> {
     pub(crate) ids: &'a mut dyn Ids,
     pub(crate) git: &'a dyn Git,
     pub(crate) restore_points: &'a dyn OpenRestorePoints,
+    /// How this patch's live run is ended.
+    pub(crate) ending: &'a Ending,
     pub(crate) shells: &'a mut dyn ShellRuns,
     pub(crate) agents: &'a mut dyn AgentRuns,
     /// The `claude` program agent and route steps start.
@@ -355,9 +357,9 @@ impl CarriedPatch {
     /// restore points.
     fn cleanup(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
         let patch = self.patch()?;
-        stop::removing_workdir();
+        world.ending.removing_workdir();
         let removed = self.remove_workdir(world, patch);
-        stop::workdir_removed();
+        world.ending.workdir_removed();
         if let Err(error) = removed {
             // Nothing is recorded: the want stays, and `resume` makes it true again.
             bail!("couldn't delete the workdir: {error:#}; finish with `patchbayd resume {patch}`");
@@ -481,9 +483,9 @@ impl CarriedPatch {
     fn make_workdir(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<bool> {
         let branch = self.branch.clone().context("the patch has no branch")?;
         let plan = self.plan.clone().context("the patch has no workdir plan")?;
-        stop::making_workdir();
+        world.ending.making_workdir();
         let made = world.git.create_worktree(&plan.repo, &branch, &plan.path);
-        let stopped = stop::workdir_made();
+        let stopped = world.ending.workdir_made();
         let now = world.clock.now();
         let cmd = match made {
             Ok(worktree) => PatchCommand::WorkdirReady {

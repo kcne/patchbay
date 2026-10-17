@@ -102,7 +102,8 @@ impl AgentRuns for ForegroundClaude<'_> {
                 return AgentDone { end };
             }
         };
-        self.ending.spawned(i32::try_from(child.id()).unwrap_or_default());
+        self.ending
+            .spawned(i32::try_from(child.id()).unwrap_or_default());
         on(AgentSignal::Spawned);
         let (lines, received) = mpsc::channel();
         thread::scope(|scope| {

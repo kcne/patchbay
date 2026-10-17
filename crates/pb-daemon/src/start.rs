@@ -21,7 +21,7 @@ use crate::login_env::StepEnvironment;
 use crate::name;
 use crate::shell::ForegroundShell;
 use crate::skills::{skills_present, user_home};
-use crate::stop;
+use crate::stop::Ending;
 use crate::workflow_file::{WorkflowFileError, load, runs_claude, warn};
 
 /// What `patchbayd start` takes.
@@ -78,8 +78,8 @@ impl From<anyhow::Error> for StartError {
 
 /// Runs `start`: exit 0 once the patch is closed or stdin ends at an ask, 2 for an invalid
 /// workflow or bad arguments, 1 for any other error.
-pub(crate) fn run(args: StartArgs) -> ExitCode {
-    match start(args) {
+pub(crate) fn run(args: StartArgs, ending: &Ending) -> ExitCode {
+    match start(args, ending) {
         Ok(()) => ExitCode::SUCCESS,
         Err(StartError::Invalid(message)) => {
             eprintln!("{message}");
@@ -92,9 +92,9 @@ pub(crate) fn run(args: StartArgs) -> ExitCode {
     }
 }
 
-fn start(args: StartArgs) -> Result<(), StartError> {
+fn start(args: StartArgs, ending: &Ending) -> Result<(), StartError> {
     let workflow = load(&args.workflow)?;
-    let environment = StepEnvironment::default();
+    let environment = StepEnvironment::new(ending);
     warn(&workflow);
     let wanted = match &args.name {
         Some(name) => PatchName::new(name.as_str())
@@ -120,7 +120,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
     // Found now, so a workflow that can't run is refused before it opens; after
     // the skills, so a missing skill is named even where `claude` isn't there.
     let program = if runs_claude(&workflow) {
-        ForegroundClaude::new(&environment)
+        ForegroundClaude::new(&environment, ending)
             .find()
             .map_err(StartError::Invalid)?
     } else {
@@ -134,7 +134,7 @@ fn start(args: StartArgs) -> Result<(), StartError> {
         &data,
         &repo,
         &name,
-        (&environment, &program),
+        (&environment, &program, ending),
         home.as_deref(),
     )?;
     Ok(())
@@ -165,7 +165,7 @@ fn open_and_carry(
     data: &Path,
     repo: &Path,
     name: &PatchName,
-    (environment, program): (&StepEnvironment, &Path),
+    (environment, program, ending): (&StepEnvironment, &Path, &Ending),
     home: Option<&Path>,
 ) -> anyhow::Result<()> {
     let git = GitCli;
@@ -191,8 +191,9 @@ fn open_and_carry(
         ids: &mut ids,
         git: &git,
         restore_points: &restore_points,
-        shells: &mut ForegroundShell::new(environment, &stop::Ending::new()),
-        agents: &mut ForegroundClaude::new(environment),
+        ending,
+        shells: &mut ForegroundShell::new(environment, ending),
+        agents: &mut ForegroundClaude::new(environment, ending),
         claude: program,
         events: &mut TerminalLines,
         data,

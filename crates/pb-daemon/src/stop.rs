@@ -243,16 +243,18 @@ impl Endings {
     /// may exit.
     pub(crate) fn on_signal(&self) -> bool {
         let endings = self.endings().clone();
-        // Every patch is asked, even after one that is idle.
-        endings
+        // Every patch is asked, even after one that is busy: collect before judging.
+        let on_signals: Vec<OnSignal> = endings.iter().map(Ending::end).collect();
+        on_signals
             .iter()
-            .map(Ending::end)
-            .fold(true, |idle, on_signal| idle && on_signal == OnSignal::Exit)
+            .all(|on_signal| *on_signal == OnSignal::Exit)
     }
 
     fn endings(&self) -> std::sync::MutexGuard<'_, Vec<Ending>> {
         // A panic elsewhere doesn't make the list wrong.
-        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Nothing is running: the patches are open and their logs are on disk.
