@@ -257,7 +257,7 @@ fn events_round_trip_for_every_body() {
     let events = vec![
         Event {
             topic: Topic::Patch(patch_id()),
-            body: EventBody::Patch(view()),
+            body: EventBody::Patch(Box::new(view())),
         },
         Event {
             topic: Topic::Terminal(TerminalId::from_uuid(uuid(4))),

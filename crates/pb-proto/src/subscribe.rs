@@ -115,7 +115,7 @@ pub struct Event {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum EventBody {
     Patches(Vec<PatchSummary>),
-    Patch(PatchView),
+    Patch(Box<PatchView>),
     Terminal(Frame),
 }
 
