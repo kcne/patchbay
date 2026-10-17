@@ -925,4 +925,43 @@ mod tests {
             "temp left behind"
         );
     }
+
+    #[test]
+    fn qa_stale_temp_file_from_a_crash_does_not_block_the_handoff() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workdir = dir.path().join("work");
+        let path = workdir.join(".patchbay/handoffs/01-test-r1.md");
+        fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        fs::write(
+            temp_beside(&path),
+            "stale leftover, longer than the handoff ".repeat(10),
+        )
+        .expect("leftover");
+
+        let written = write_handoff(&workdir, &path, "Found the bug.\n").expect("written");
+
+        assert_eq!(
+            fs::read_to_string(&written.path).expect("handoff"),
+            "Found the bug.\n"
+        );
+        assert!(fs::symlink_metadata(temp_beside(&path)).is_err());
+    }
+
+    #[test]
+    fn qa_folder_at_the_temp_name_is_an_error_and_leaves_no_handoff() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workdir = dir.path().join("work");
+        let path = workdir.join(".patchbay/handoffs/01-test-r1.md");
+        fs::create_dir_all(temp_beside(&path)).expect("folder at temp");
+
+        assert!(write_handoff(&workdir, &path, "Found the bug.\n").is_err());
+        assert!(
+            fs::symlink_metadata(&path).is_err(),
+            "handoff written anyway"
+        );
+        assert!(
+            temp_beside(&path).is_dir(),
+            "the folder is not Patchbay's to remove"
+        );
+    }
 }
