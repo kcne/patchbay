@@ -2044,3 +2044,69 @@ fn turn_end_handoff_is_not_read_through_a_symlinked_folder() {
     assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
     assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
 }
+
+#[test]
+fn qa_refused_previous_handoff_warning_names_the_link_not_its_target() {
+    let fixture = Fixture::new();
+    let moved = fixture.root.join("moved-handoffs");
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\nprintf 'Found the bug in parser %s.\\n' $n >> \"$PATCHBAY_HANDOFF\""
+    ));
+    let swap = format!(
+        "mv .patchbay/handoffs {0} && ln -s {0} .patchbay/handoffs",
+        moved.display()
+    );
+
+    let output = fixture.start(&agent_swap_agent(&swap), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("not quoted"), "{err}");
+    assert!(err.contains(".patchbay/handoffs is a symlink"), "{err}");
+    assert!(!err.contains("moved-handoffs"), "names the target: {err}");
+}
+
+#[test]
+fn qa_report_behind_a_symlinked_folder_is_not_taken() {
+    let fixture = Fixture::new();
+    let moved = fixture.root.join("moved-handoffs");
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\n{report}\nmv \"$(dirname \"$PATCHBAY_HANDOFF\")\" {moved} && ln -s {moved} \"$(dirname \"$PATCHBAY_HANDOFF\")\"",
+        report = report_shell("\"$PATCHBAY_RUN\"", "big"),
+        moved = moved.display()
+    ));
+
+    let output = fixture.start(ROUTE, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        of_type(&log, "OutcomeReported").is_empty(),
+        "{:?}",
+        types(&log)
+    );
+    assert!(of_type(&log, "EdgeTaken").is_empty(), "{:?}", types(&log));
+    assert!(stderr(&output).contains("no report"), "{}", stderr(&output));
+}
+
+#[test]
+fn qa_handoff_file_linked_outside_counts_as_none_at_turn_end() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside.md");
+    fixture.fake(&format!(
+        "printf '## Summary\\nDone.\\n' > {0}\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {0} \"$PATCHBAY_HANDOFF\"",
+        outside.display()
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
+    assert_eq!(ask_kinds(&log), ["no-report"], "{:?}", types(&log));
+    assert!(
+        !stderr(&output).contains("outside.md"),
+        "{}",
+        stderr(&output)
+    );
+}

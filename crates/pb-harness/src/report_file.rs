@@ -433,4 +433,54 @@ mod tests {
 
         assert!(read.is_err(), "{read:?}");
     }
+
+    #[test]
+    fn qa_report_is_not_read_through_a_link_at_its_own_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        let outside = dir.path().join("outside.md");
+        write(&outside, &report()).expect("written");
+        std::os::unix::fs::symlink(path(&outside), path(&handoff)).expect("link");
+
+        assert!(read(&handoff).is_err());
+    }
+
+    #[test]
+    fn qa_report_dangling_link_at_its_own_path_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), path(&handoff)).expect("link");
+
+        assert!(read(&handoff).is_err());
+    }
+
+    #[test]
+    fn qa_report_is_not_written_through_a_dangling_patchbay_link() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        let nowhere = dir.path().join("nowhere");
+        std::os::unix::fs::symlink(&nowhere, dir.path().join(".patchbay")).expect("link");
+
+        assert!(write(&handoff, &report()).is_err());
+        assert!(!nowhere.exists(), "made the link's target");
+    }
+
+    #[test]
+    fn qa_report_write_makes_missing_folders_real() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+
+        write(&handoff, &report()).expect("written");
+
+        for folder in [
+            dir.path().join(".patchbay"),
+            dir.path().join(".patchbay/handoffs"),
+        ] {
+            let meta = fs::symlink_metadata(&folder).expect("folder");
+            assert!(meta.is_dir() && !meta.is_symlink());
+        }
+        assert_eq!(read(&handoff).expect("read"), Some(report()));
+    }
 }

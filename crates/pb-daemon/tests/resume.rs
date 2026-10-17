@@ -1031,3 +1031,103 @@ fn handoff_is_not_written_through_a_symlinked_file() {
     let text = or_panic(fs::read_to_string(path), "handoff");
     assert!(!text.is_empty(), "empty handoff");
 }
+
+#[test]
+fn qa_handoff_is_not_written_through_a_dangling_patchbay_link() {
+    let fixture = Fixture::new();
+    let nowhere = fixture.root.join("nowhere");
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "rm -rf .patchbay && ln -s {} .patchbay",
+            nowhere.display()
+        )),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!nowhere.exists(), "made the link's target");
+    let log = fixture.log();
+    assert!(of_type(&log, "HandoffWritten").is_empty());
+    assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
+    let err = stderr(&output);
+    assert!(err.contains(".patchbay is a symlink"), "{err}");
+    assert!(!err.contains("nowhere"), "names the target: {err}");
+}
+
+#[test]
+fn qa_handoff_when_patchbay_is_a_file_ends_the_run_with_none() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(
+        &Fixture::workflow("rm -rf .patchbay && printf keep > .patchbay"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(of_type(&log, "HandoffWritten").is_empty());
+    assert_eq!(of_type(&log, "RunDone")[0]["handoff"], Value::Null);
+    assert!(stderr(&output).contains("handoff:"), "{}", stderr(&output));
+}
+
+#[test]
+fn qa_missing_handoff_folders_are_made_as_real_folders() {
+    let fixture = Fixture::new();
+
+    let output = fixture.start(&Fixture::workflow("rm -rf .patchbay"), "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    let written = of_type(&log, "HandoffWritten");
+    let path = PathBuf::from(written[0]["path"].as_str().unwrap_or_default());
+    let handoffs = or_panic(path.parent().ok_or("none"), "handoffs");
+    let patchbay = or_panic(handoffs.parent().ok_or("none"), ".patchbay");
+    for dir in [patchbay, handoffs] {
+        let meta = or_panic(fs::symlink_metadata(dir), "folder");
+        assert!(meta.is_dir() && !meta.is_symlink(), "{}", dir.display());
+    }
+    let names: Vec<_> = or_panic(fs::read_dir(handoffs), "handoffs")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["01-test-r1.md"], "debris beside the handoff");
+}
+
+#[test]
+fn qa_link_at_the_handoff_name_leaves_no_temp_file_and_matches_its_sha() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside.md");
+    or_panic(fs::write(&outside, "untouched"), "outside file");
+
+    let output = fixture.start(
+        &Fixture::workflow(&format!(
+            "mkdir -p .patchbay/handoffs && ln -s {} .patchbay/handoffs/01-test-r1.md",
+            outside.display()
+        )),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    let written = of_type(&log, "HandoffWritten");
+    let path = PathBuf::from(written[0]["path"].as_str().unwrap_or_default());
+    let names: Vec<_> = or_panic(
+        fs::read_dir(or_panic(path.parent().ok_or("none"), "folder")),
+        "handoffs",
+    )
+    .filter_map(Result::ok)
+    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    .collect();
+    assert_eq!(names, ["01-test-r1.md"]);
+    let text = or_panic(fs::read(&path), "handoff");
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(written[0]["sha"], sha.as_str());
+    assert_eq!(
+        of_type(&log, "RunDone")[0]["handoff"]["path"],
+        written[0]["path"]
+    );
+}
