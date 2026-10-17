@@ -73,6 +73,8 @@ pub struct PatchState {
     answering: Option<Answering>,
     /// Set while the patch is closed.
     closed: Option<Closed>,
+    /// True from `PatchPaused` until `PatchResumed` or `PatchClosed`.
+    paused: bool,
     /// True once the daemon removed a deleted patch's workdir.
     workdir_removed: bool,
     /// How many times anyone but a person reopened the patch (D43).
@@ -880,7 +882,8 @@ impl Decider for Patch {
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
-            PatchCommand::Pause { .. } | PatchCommand::Resume { .. } => todo!(),
+            PatchCommand::Pause { by, now } => state.pause(*by, *now),
+            PatchCommand::Resume { by, now } => state.resume(*by, *now),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
@@ -945,13 +948,16 @@ impl Decider for Patch {
 
 impl PatchState {
     /// The patch's status: None before `PatchOpened`; Closed once closed;
-    /// NeedsYou while an ask is open; else Running.
+    /// Paused while a person has it paused; NeedsYou while an ask is open; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
         if !self.opened {
             return None;
         }
         if self.closed.is_some() {
             return Some(PatchStatus::Closed);
+        }
+        if self.paused {
+            return Some(PatchStatus::Paused);
         }
         if self.asks.is_empty() {
             Some(PatchStatus::Running)
@@ -960,13 +966,15 @@ impl PatchState {
         }
     }
 
-    /// A closed patch takes only Reopen and WorkdirRemoved; a late exit from
+    /// A closed patch takes only Reopen and WorkdirRemoved (and ignores Pause
+    /// and Resume); a late exit from
     /// a terminal one of its runs had before changes nothing.
     fn decide_closed(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         match cmd {
             PatchCommand::Open { .. } => Err(PatchError::AlreadyOpened),
             PatchCommand::Reopen { by, ask, now } => self.reopen(*by, *ask, *now),
             PatchCommand::WorkdirRemoved { now } => self.remove_workdir(*now),
+            PatchCommand::Pause { .. } | PatchCommand::Resume { .. } => Ok(vec![]),
             PatchCommand::TerminalExited { key, terminal, .. }
             | PatchCommand::LimitReached { key, terminal, .. }
                 if self
@@ -978,6 +986,28 @@ impl PatchState {
             }
             _ => Err(PatchError::PatchClosed),
         }
+    }
+
+    /// `by` pauses the open patch; pausing a paused patch changes nothing.
+    fn pause(&self, by: By, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        if self.paused {
+            return Ok(vec![]);
+        }
+        Ok(vec![PatchEvent::PatchPaused { by, at: now }])
+    }
+
+    /// `by` resumes the paused patch; an unpaused one changes nothing.
+    fn resume(&self, by: By, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        if !self.paused {
+            return Ok(vec![]);
+        }
+        Ok(vec![PatchEvent::PatchResumed { by, at: now }])
     }
 
     /// How the patch was closed; an error unless it is.
@@ -1561,6 +1591,7 @@ impl PatchState {
             // up's SweepStarted replaces it.
             PatchEvent::SweepEnded { .. } => {}
             PatchEvent::PatchClosed { cleanup, at, .. } => {
+                self.paused = false;
                 self.closed = Some(Closed {
                     cleanup: *cleanup,
                     at: *at,
@@ -1572,7 +1603,8 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
-            PatchEvent::PatchPaused { .. } | PatchEvent::PatchResumed { .. } => {}
+            PatchEvent::PatchPaused { .. } => self.paused = true,
+            PatchEvent::PatchResumed { .. } => self.paused = false,
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { .. } => self.workdir_ready = true,
             PatchEvent::RunSpawned {
@@ -1742,6 +1774,10 @@ impl PatchState {
         if let Some(closed) = &self.closed {
             return closed.wants(self.workdir_removed);
         }
+        // A paused patch does nothing on its own; resume restores the rest.
+        if self.paused {
+            return self.asks_wanted();
+        }
         let mut wants = Vec::new();
         if self.wants_workdir() {
             wants.push(PatchWant::Workdir);
@@ -1751,10 +1787,16 @@ impl PatchState {
                 wants.extend(run.wants(key));
             }
         }
-        for open in &self.asks {
-            wants.push(PatchWant::Ask { ask: open.ask });
-        }
+        wants.extend(self.asks_wanted());
         wants
+    }
+
+    /// Every open ask is in the ask queue.
+    fn asks_wanted(&self) -> Vec<PatchWant> {
+        self.asks
+            .iter()
+            .map(|open| PatchWant::Ask { ask: open.ask })
+            .collect()
     }
 }
 

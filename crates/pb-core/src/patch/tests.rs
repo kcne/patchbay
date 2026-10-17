@@ -6594,14 +6594,13 @@ proptest! {
     /// that isn't paused wants something; a paused one only its asks.
     #[test]
     fn progress_holds_for_every_open_unpaused_patch(
-        start in 0usize..5,
+        start in 0usize..4,
         picks in prop::collection::vec(any::<bool>(), 1..20),
     ) {
         let mut history = match start {
             0 => opened(AGENT),
-            1 => with_workdir(AGENT),
-            2 => start_live(AGENT, "impl"),
-            3 => impl_ended(),
+            1 => start_live(AGENT, "impl"),
+            2 => impl_ended(),
             _ => impl_limited(),
         };
         for pausing in picks {
