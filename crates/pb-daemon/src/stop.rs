@@ -75,6 +75,9 @@ struct Inner {
     asked: AtomicBool,
     /// The patch being carried, for the line that says how to resume it.
     patch: OnceLock<PatchId>,
+    /// Whether the patch's last line (closed, still needs you, or how to
+    /// resume it) was said: the carry and the signal listener race to say it.
+    said_last: Mutex<bool>,
 }
 
 /// One carried patch's way to end its live run. Clones share the same state.
@@ -99,6 +102,21 @@ impl Ending {
 
     fn set_group(&self, group: i32) {
         self.inner.step_group.store(group, Ordering::SeqCst);
+    }
+
+    /// Says the patch's last line unless it was said already, by the carry
+    /// or by the signal listener's resume line.
+    pub(crate) fn say_last(&self, say: impl FnOnce()) {
+        // A panic elsewhere doesn't make the flag wrong.
+        let mut said = self
+            .inner
+            .said_last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*said {
+            say();
+            *said = true;
+        }
     }
 
     /// Whether a signal asked this patch to end.
@@ -276,11 +294,21 @@ impl Endings {
         let mut out = io::stdout().lock();
         // Ctrl-C leaves the cursor after `^C` or the prompt.
         let _ = writeln!(out);
-        for patch in endings.iter().filter_map(|ending| ending.inner.patch.get()) {
-            let _ = writeln!(out, "{}", resume_text(*patch));
-        }
+        self.say_resume_lines(&mut out);
         let _ = out.flush();
         process::exit(0)
+    }
+
+    /// How to resume each patch whose carry hasn't said its last line.
+    fn say_resume_lines(&self, out: &mut impl Write) {
+        let endings = self.endings().clone();
+        for ending in &endings {
+            if let Some(patch) = ending.inner.patch.get() {
+                ending.say_last(|| {
+                    let _ = writeln!(out, "{}", resume_text(*patch));
+                });
+            }
+        }
     }
 }
 
@@ -478,14 +506,21 @@ mod tests {
         endings.say_resume_lines(&mut out);
 
         assert_eq!(carry_said, vec![resume_text(patch)]);
-        assert!(!String::from_utf8(out).expect("utf-8").contains(&resume_text(patch)));
+        assert!(
+            !String::from_utf8(out)
+                .expect("utf-8")
+                .contains(&resume_text(patch))
+        );
     }
 
     #[test]
     fn a_closed_patch_gets_no_resume_line() {
         let endings = Endings::default();
         let (closed, open) = (Ending::new(), Ending::new());
-        let (closed_patch, open_patch) = (PatchId::from_uuid(uuid::Uuid::new_v4()), PatchId::from_uuid(uuid::Uuid::new_v4()));
+        let (closed_patch, open_patch) = (
+            PatchId::from_uuid(uuid::Uuid::new_v4()),
+            PatchId::from_uuid(uuid::Uuid::new_v4()),
+        );
         closed.carrying(closed_patch);
         open.carrying(open_patch);
         endings.register(&closed);
