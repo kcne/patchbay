@@ -1,0 +1,83 @@
+//! Snapshots the daemon folds from a patch's events; events never cross the wire (D25).
+
+use pb_core::{
+    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RepoId, RunKey, StepId, StepKind,
+    TerminalId,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Where a run is in its life.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// Wants a terminal.
+    Pending,
+    /// Its terminal is running.
+    Live,
+    /// Its terminal ended with no outcome.
+    Exited,
+    /// It ended with an outcome.
+    Done,
+}
+
+/// One row of the Patches view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchSummary {
+    pub id: PatchId,
+    pub name: String,
+    pub brief: String,
+    pub repo: RepoId,
+    /// Where the workdir is, on the daemon's disk.
+    pub workdir: String,
+    pub branch: String,
+    /// The step the patch is in.
+    pub step: Option<StepId>,
+    pub run_state: Option<RunState>,
+    pub open_asks: u32,
+    pub status: PatchStatus,
+}
+
+/// A patch with its steps, runs and asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchView {
+    pub summary: PatchSummary,
+    pub steps: Vec<StepView>,
+    pub edges_taken: Vec<EdgeId>,
+    pub asks: Vec<AskView>,
+}
+
+/// A step with the runs it has had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepView {
+    pub id: StepId,
+    pub kind: StepKind,
+    pub runs: Vec<RunView>,
+}
+
+/// One run of a step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunView {
+    pub key: RunKey,
+    pub state: RunState,
+    pub outcome: Option<Outcome>,
+    pub runs_used: u32,
+    pub terminal: Option<TerminalId>,
+    /// Whether the run wrote a handoff.
+    pub handoff: bool,
+}
+
+/// An open ask in the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskView {
+    pub id: AskId,
+    pub patch: PatchId,
+    pub kind: AskKind,
+    /// For a `next` ask, why it opened (`failed(workdir)`, `reopened`…).
+    pub why: Option<String>,
+    pub run: Option<RunKey>,
+    pub text: Option<String>,
+    /// The steps a `next` ask can go to.
+    pub steps: Vec<StepId>,
+}

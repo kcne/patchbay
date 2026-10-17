@@ -1,0 +1,32 @@
+//! The protocol's JSON Schema, for `schema/protocol.json`.
+
+use schemars::{JsonSchema, schema_for};
+use serde_json::Value;
+
+use crate::{
+    ErrorResponse, InitializeResult, Method, Notification, PatchList, PatchStarted,
+    PatchSummary, PatchView, AskList, Empty, RequestId, RpcError,
+};
+
+/// Every type that crosses the wire, one property each.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct Protocol {
+    id: RequestId,
+    method: Method,
+    notification: Notification,
+    error: ErrorResponse,
+    rpc_error: RpcError,
+    initialize_result: InitializeResult,
+    patch_started: PatchStarted,
+    patch_list: PatchList,
+    patch_view: PatchView,
+    patch_summary: PatchSummary,
+    ask_list: AskList,
+    empty: Empty,
+}
+
+/// The JSON Schema of every request, result, notification and error.
+pub fn protocol_schema() -> Value {
+    todo!()
+}

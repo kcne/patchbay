@@ -1,0 +1,369 @@
+//! The wire protocol: lines, methods, errors, versions and the schema.
+
+use pb_core::{
+    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, RepoId, StepId, StepKind,
+    TerminalId,
+};
+use pb_proto::{
+    AnswerAction, AskAnswer, AskList, AskView, Cleanup, Empty, ErrorData, ErrorResponse, Event,
+    EventBody, Frame, InitializeParams, InitializeResult, Line, Method, Notification,
+    PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
+    ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunState,
+    RunView, StepView, Subscribe, Topic, WorkflowSource, check_version, code, from_line,
+    protocol_schema, to_line,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+fn uuid(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn patch_id() -> PatchId {
+    PatchId::from_uuid(uuid(1))
+}
+
+fn ask_id() -> AskId {
+    AskId::from_uuid(uuid(2))
+}
+
+fn version(text: &str) -> ProtocolVersion {
+    text.parse().unwrap()
+}
+
+fn step(id: &str) -> StepId {
+    StepId::new(id).unwrap()
+}
+
+fn workflow() -> WorkflowSource {
+    WorkflowSource {
+        text: "[[step]]\nid = \"plan\"\n".into(),
+        path: ".patchbay/workflows/feature.toml".into(),
+    }
+}
+
+fn summary() -> PatchSummary {
+    PatchSummary {
+        id: patch_id(),
+        name: "fix-login".into(),
+        brief: "Fix the login redirect".into(),
+        repo: RepoId::from_uuid(uuid(3)),
+        workdir: "/work/fix-login".into(),
+        branch: "pb/fix-login".into(),
+        step: Some(step("impl")),
+        run_state: Some(RunState::Live),
+        open_asks: 1,
+        status: PatchStatus::NeedsYou,
+    }
+}
+
+fn view() -> PatchView {
+    PatchView {
+        summary: summary(),
+        steps: vec![StepView {
+            id: step("impl"),
+            kind: StepKind::Agent,
+            runs: vec![RunView {
+                key: "s1/impl#1".parse().unwrap(),
+                state: RunState::Done,
+                outcome: Some(Outcome::Success),
+                runs_used: 1,
+                terminal: Some(TerminalId::from_uuid(uuid(4))),
+                handoff: true,
+            }],
+        }],
+        edges_taken: vec![EdgeId::new(0)],
+        asks: vec![ask_view()],
+    }
+}
+
+fn ask_view() -> AskView {
+    AskView {
+        id: ask_id(),
+        patch: patch_id(),
+        kind: AskKind::Next,
+        why: Some("failed(workdir)".into()),
+        run: Some("s1/impl#1".parse().unwrap()),
+        text: Some("What next?".into()),
+        steps: vec![step("plan"), step("impl")],
+    }
+}
+
+fn answer(action: AnswerAction, confirm: bool) -> AskAnswer {
+    AskAnswer {
+        ask: ask_id(),
+        choice: None,
+        text: Some("done here".into()),
+        action: Some(action),
+        review: None,
+        confirm,
+    }
+}
+
+fn through_line(line: Line) -> Line {
+    let text = to_line(&line).unwrap();
+    from_line(&text).unwrap()
+}
+
+fn request(id: i64, method: Method) -> Request {
+    Request {
+        id: RequestId::Number(id),
+        method,
+    }
+}
+
+/// A method's result goes into a response line and comes back out equal.
+fn result_round_trips<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T) {
+    let response = Response::new(RequestId::Number(1), &value).unwrap();
+
+    let Line::Response(back) = through_line(Line::Response(response)) else {
+        panic!("not a response");
+    };
+
+    assert_eq!(back.result_as::<T>().unwrap(), value);
+}
+
+#[test]
+fn messages_round_trip_one_per_line() {
+    let lines = vec![
+        Line::Request(request(1, Method::PatchList)),
+        Line::Response(Response::new(RequestId::Text("a".into()), &Empty {}).unwrap()),
+        Line::Error(ErrorResponse {
+            id: Some(RequestId::Number(2)),
+            error: RpcError {
+                code: code::ASK_CLOSED,
+                message: "ask was answered\nalready".into(),
+                data: Some(ErrorData::AskClosed { ask: ask_id() }),
+            },
+        }),
+        Line::Notification(Notification::Event(Event {
+            topic: Topic::Patches,
+            body: EventBody::Patches(vec![summary()]),
+        })),
+    ];
+
+    for line in lines {
+        let text = to_line(&line).unwrap();
+
+        assert!(!text.contains('\n'), "{text}");
+        assert_eq!(from_line(&text).unwrap(), line);
+    }
+}
+
+#[test]
+fn initialize_rejects_another_major_version() {
+    for client in ["0.2.0", "1.0.0"] {
+        let error = check_version(&version(client)).unwrap_err();
+
+        assert_eq!(error.code, code::VERSION_MISMATCH);
+        assert_eq!(
+            error.data,
+            Some(ErrorData::VersionMismatch {
+                daemon: PROTOCOL_VERSION,
+                client: version(client),
+            })
+        );
+    }
+    assert_eq!(PROTOCOL_VERSION, version("0.1.0"));
+    assert!(check_version(&version("0.1.7")).is_ok());
+}
+
+#[test]
+fn every_method_round_trips() {
+    let methods = vec![
+        (
+            "initialize",
+            Method::Initialize(InitializeParams {
+                client: "patchbay-cli".into(),
+                protocol_version: PROTOCOL_VERSION,
+                token: Some("t".into()),
+            }),
+        ),
+        (
+            "patch.start",
+            Method::PatchStart(PatchStart {
+                repo: RepoId::from_uuid(uuid(3)),
+                workflow: workflow(),
+                brief: "Fix it".into(),
+                branch: None,
+                autonomy: Autonomy::Auto,
+            }),
+        ),
+        ("patch.list", Method::PatchList),
+        ("patch.get", Method::PatchGet { patch: patch_id() }),
+        ("patch.pause", Method::PatchPause { patch: patch_id() }),
+        ("patch.resume", Method::PatchResume { patch: patch_id() }),
+        ("ask.list", Method::AskList),
+        (
+            "ask.answer",
+            Method::AskAnswer(AskAnswer {
+                ask: ask_id(),
+                choice: Some("yes".into()),
+                text: None,
+                action: None,
+                review: Some(ReviewAnswer::Changes { fresh: true }),
+                confirm: false,
+            }),
+        ),
+        (
+            "subscribe",
+            Method::Subscribe(Subscribe {
+                topics: vec![Topic::Patches, Topic::Terminal(TerminalId::from_uuid(uuid(4)))],
+                since: Some(7),
+            }),
+        ),
+    ];
+
+    for (name, method) in methods {
+        let line = Line::Request(request(1, method));
+        let text = to_line(&line).unwrap();
+
+        assert!(text.contains(&format!("\"method\":\"{name}\"")), "{text}");
+        assert_eq!(through_line(line.clone()), line);
+    }
+
+    result_round_trips(InitializeResult {
+        daemon_version: "0.0.1".into(),
+        protocol_version: PROTOCOL_VERSION,
+    });
+    result_round_trips(PatchStarted { patch: patch_id() });
+    result_round_trips(PatchList {
+        patches: vec![summary()],
+    });
+    result_round_trips(view());
+    result_round_trips(summary());
+    result_round_trips(AskList {
+        asks: vec![ask_view()],
+    });
+    result_round_trips(Empty {});
+}
+
+#[test]
+fn events_round_trip_for_every_body() {
+    let frame = Frame {
+        seq: 3,
+        t: 1500,
+        bytes_b64: "aGk=".into(),
+    };
+    let events = vec![
+        Event {
+            topic: Topic::Patch(patch_id()),
+            body: EventBody::Patch(view()),
+        },
+        Event {
+            topic: Topic::Terminal(TerminalId::from_uuid(uuid(4))),
+            body: EventBody::Terminal(frame),
+        },
+    ];
+
+    for event in events {
+        let line = Line::Notification(Notification::Event(event));
+
+        assert_eq!(through_line(line.clone()), line);
+    }
+}
+
+#[test]
+fn close_with_unfinished_work_round_trips_its_error() {
+    let close = AnswerAction::Close {
+        resolution: Resolution::Dropped,
+        cleanup: Cleanup::Delete,
+    };
+    let refused = Line::Error(ErrorResponse {
+        id: Some(RequestId::Number(5)),
+        error: RpcError {
+            code: code::UNFINISHED_WORK,
+            message: "closing would lose work".into(),
+            data: Some(ErrorData::UnfinishedWork {
+                changed: vec!["src/lib.rs".into()],
+                commits: 2,
+                tip: Some("abc123".into()),
+                locked: None,
+            }),
+        },
+    });
+
+    assert_eq!(code::UNFINISHED_WORK, -32002);
+    assert_eq!(through_line(refused.clone()), refused);
+    for confirm in [false, true] {
+        let resend = Line::Request(request(6, Method::AskAnswer(answer(close.clone(), confirm))));
+        assert_eq!(through_line(resend.clone()), resend);
+    }
+}
+
+#[test]
+fn compatible_within_zero_minor() {
+    let cases = [
+        ("0.1.0", "0.1.3", true),
+        ("0.1.0", "0.2.0", false),
+        ("1.2.0", "1.9.4", true),
+        ("1.0.0", "2.0.0", false),
+        ("0.1.0", "1.1.0", false),
+    ];
+
+    for (a, b, expected) in cases {
+        assert_eq!(version(a).is_compatible(&version(b)), expected, "{a} {b}");
+        assert_eq!(version(b).is_compatible(&version(a)), expected, "{b} {a}");
+    }
+}
+
+#[test]
+fn versions_parse_only_three_numbers() {
+    for text in ["0.1", "1.2.3.4", "a.b.c", "", "-1.0.0"] {
+        assert!(text.parse::<ProtocolVersion>().is_err(), "{text}");
+    }
+    assert_eq!(version("0.1.0").to_string(), "0.1.0");
+}
+
+#[test]
+fn topics_parse_from_strings() {
+    let patch = patch_id();
+    let terminal = TerminalId::from_uuid(uuid(4));
+    let cases = [
+        ("patches".to_string(), Topic::Patches),
+        (format!("patch:{patch}"), Topic::Patch(patch)),
+        (format!("terminal:{terminal}"), Topic::Terminal(terminal)),
+    ];
+
+    for (text, topic) in cases {
+        assert_eq!(text.parse::<Topic>().unwrap(), topic);
+        assert_eq!(topic.to_string(), text);
+    }
+    assert!("patch:nope".parse::<Topic>().is_err());
+    assert!("asks".parse::<Topic>().is_err());
+}
+
+#[test]
+fn unknown_method_is_an_error() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"method":"patch.explode"}"#;
+
+    let error = from_line(text).unwrap_err();
+
+    assert_eq!(error.rpc_error().code, code::METHOD_NOT_FOUND);
+}
+
+#[test]
+fn wrong_params_and_bad_json_have_their_standard_codes() {
+    let params = r#"{"jsonrpc":"2.0","id":1,"method":"patch.get","params":{"patch":"nope"}}"#;
+    let json = "{not json";
+    let old = r#"{"jsonrpc":"1.0","id":1,"method":"patch.list"}"#;
+
+    assert_eq!(
+        from_line(params).unwrap_err().rpc_error().code,
+        code::INVALID_PARAMS
+    );
+    assert_eq!(
+        from_line(json).unwrap_err().rpc_error().code,
+        code::PARSE_ERROR
+    );
+    assert_eq!(
+        from_line(old).unwrap_err().rpc_error().code,
+        code::INVALID_REQUEST
+    );
+}
+
+#[test]
+fn schema_snapshot() {
+    insta::assert_json_snapshot!(protocol_schema());
+}
