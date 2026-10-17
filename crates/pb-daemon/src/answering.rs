@@ -30,22 +30,28 @@ pub(crate) fn carry_answering(
         let asks = match carried.carry(log, world)? {
             Carried::Waits(asks) => asks,
             Carried::Stopped => {
-                // Ctrl-C leaves the cursor after `^C`, as `stop` does with no step.
-                say("");
-                say(&resume_text(patch));
+                world.ending.say_last(|| {
+                    // Ctrl-C leaves the cursor after `^C`, as `stop` does with no step.
+                    say("");
+                    say(&resume_text(patch));
+                });
                 return Ok(());
             }
         };
         // Only a closed patch waits on nothing (D43).
         let Some(ask) = asks.into_iter().next() else {
-            say(&format!("patch {patch} is closed."));
+            world
+                .ending
+                .say_last(|| say(&format!("patch {patch} is closed.")));
             return Ok(());
         };
         say(&ask_text(&ask));
         if !answer(carried, log, world, answers, &ask)? {
-            say(&format!(
-                "patch {patch} still needs you; its ask stays open."
-            ));
+            world.ending.say_last(|| {
+                say(&format!(
+                    "patch {patch} still needs you; its ask stays open."
+                ))
+            });
             return Ok(());
         }
     }
