@@ -378,6 +378,24 @@ fn close_events() -> Vec<PatchEvent> {
     ]
 }
 
+/// A pause and the resumes that end it, by a person and by Patchbay (#223).
+fn pause_events() -> Vec<PatchEvent> {
+    vec![
+        PatchEvent::PatchPaused {
+            by: By::Person,
+            at: at(20),
+        },
+        PatchEvent::PatchResumed {
+            by: By::Person,
+            at: at(21),
+        },
+        PatchEvent::PatchResumed {
+            by: By::Patchbay,
+            at: at(22),
+        },
+    ]
+}
+
 /// `s2/impl#1`: the first run of a Follow up's sweep.
 fn graph_key_in_sweep_2() -> RunKey {
     match "s2/impl#1".parse() {
@@ -393,6 +411,7 @@ fn every_event() -> Vec<PatchEvent> {
     events.extend(next_ask_events());
     events.extend(handoff_events());
     events.extend(close_events());
+    events.extend(pause_events());
     events
 }
 
@@ -514,6 +533,8 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::SweepEnded { .. } => "SweepEnded",
         PatchEvent::PatchClosed { .. } => "PatchClosed",
         PatchEvent::PatchReopened { .. } => "PatchReopened",
+        PatchEvent::PatchPaused { .. } => "PatchPaused",
+        PatchEvent::PatchResumed { .. } => "PatchResumed",
         PatchEvent::WorkdirRemoved { .. } => "WorkdirRemoved",
         other => panic!("no type name for {other:?}"),
     }
@@ -588,6 +609,13 @@ fn next_ask_events_snapshot() {
 #[test]
 fn close_events_snapshot() {
     let log: Vec<Value> = close_events().iter().map(PatchEvent::to_json).collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn pause_events_snapshot() {
+    let log: Vec<Value> = pause_events().iter().map(PatchEvent::to_json).collect();
 
     insta::assert_json_snapshot!(log);
 }

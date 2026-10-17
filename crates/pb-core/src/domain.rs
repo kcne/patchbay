@@ -210,6 +210,8 @@ pub enum PatchStatus {
     NeedsYou,
     /// It waits on a wake-up, a limit or the orchestrator.
     Waiting,
+    /// A person paused it; nothing moves until it is resumed.
+    Paused,
     /// Someone closed it.
     Closed,
 }
@@ -220,6 +222,7 @@ impl fmt::Display for PatchStatus {
             Self::Running => "running",
             Self::NeedsYou => "needs-you",
             Self::Waiting => "waiting",
+            Self::Paused => "paused",
             Self::Closed => "closed",
         };
         f.write_str(name)
