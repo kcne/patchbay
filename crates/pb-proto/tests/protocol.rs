@@ -410,3 +410,43 @@ fn a_summary_that_is_not_stuck_and_an_ask_without_choices_omit_them() {
     assert!(ask_json.get("choices").is_none(), "{ask_json}");
     assert_eq!(serde_json::from_value::<AskView>(ask_json).unwrap(), ask);
 }
+
+#[test]
+fn a_method_without_params_takes_empty_or_null_params() {
+    for params in [r#","params":{}"#, r#","params":null"#, ""] {
+        for (name, method) in [("patch.list", Method::PatchList), ("ask.list", Method::AskList)] {
+            let text = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{name}"{params}}}"#);
+
+            let line = from_line(&text).unwrap();
+
+            assert_eq!(
+                line,
+                Line::Request(Request {
+                    id: RequestId::Number(1),
+                    method: method.clone(),
+                }),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_method_without_params_still_refuses_params_with_fields() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"method":"patch.list","params":{"all":true}}"#;
+
+    assert_eq!(
+        from_line(text).unwrap_err().rpc_error().code,
+        code::INVALID_PARAMS
+    );
+}
+
+#[test]
+fn a_request_without_an_id_is_invalid_not_an_unknown_method() {
+    let text = r#"{"jsonrpc":"2.0","method":"patch.list"}"#;
+
+    let error = from_line(text).unwrap_err().rpc_error();
+
+    assert_eq!(error.code, code::INVALID_REQUEST);
+    assert!(error.message.contains("`id`"), "{}", error.message);
+}
