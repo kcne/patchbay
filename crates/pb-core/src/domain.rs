@@ -210,7 +210,7 @@ pub enum PatchStatus {
     NeedsYou,
     /// It waits on a wake-up, a limit or the orchestrator.
     Waiting,
-    /// A person paused it; nothing moves until it is resumed.
+    /// Someone paused it; nothing moves until it is resumed.
     Paused,
     /// Someone closed it.
     Closed,
