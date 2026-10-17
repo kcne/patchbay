@@ -511,4 +511,39 @@ mod tests {
         }
         assert_eq!(read(&handoff).expect("read"), Some(report()));
     }
+
+    #[test]
+    fn qa_report_dangling_link_at_its_temp_name_is_not_followed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        let target = dir.path().join("never-made.json");
+        std::os::unix::fs::symlink(&target, temp_path(&path(&handoff))).expect("link");
+
+        write(&handoff, &report()).expect("written");
+
+        assert!(
+            fs::symlink_metadata(&target).is_err(),
+            "link target was made"
+        );
+        assert!(fs::symlink_metadata(temp_path(&path(&handoff))).is_err());
+        assert_eq!(read(&handoff).expect("read"), Some(report()));
+    }
+
+    #[test]
+    fn qa_report_stale_temp_file_is_replaced_not_appended() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        fs::write(
+            temp_path(&path(&handoff)),
+            "a much longer stale leftover from a crash ".repeat(20),
+        )
+        .expect("leftover");
+
+        write(&handoff, &report()).expect("written");
+
+        assert_eq!(read(&handoff).expect("read"), Some(report()));
+        assert!(fs::symlink_metadata(temp_path(&path(&handoff))).is_err());
+    }
 }
