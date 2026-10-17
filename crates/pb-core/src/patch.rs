@@ -884,7 +884,14 @@ impl Decider for Patch {
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
-            PatchCommand::PermissionRequested { .. } => todo!(),
+            PatchCommand::PermissionRequested {
+                key,
+                terminal,
+                tool,
+                input,
+                ask,
+                now,
+            } => state.request_permission(key, *terminal, tool, input, *ask, *now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
             PatchCommand::TurnEnded {
@@ -1304,6 +1311,53 @@ impl PatchState {
         }
     }
 
+    /// Run `key`'s harness asks to use `tool` with `input`: a `permission`
+    /// ask opens, with `allow` and `deny` as its choices. The run stays live
+    /// and no `next` ask follows; it is the harness's question, not a
+    /// decision point (D43). A terminal the run left, or a run that isn't
+    /// live, changes nothing; a second request while one is open is
+    /// rejected, since the harness asks one at a time.
+    fn request_permission(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        tool: &str,
+        input: &str,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        if run.left.contains(&terminal) {
+            return Ok(vec![]);
+        }
+        match run.state {
+            RunState::Live { terminal: live } if live != terminal => {
+                return Err(PatchError::WrongTerminal(terminal));
+            }
+            RunState::Live { .. } => {}
+            RunState::Pending { .. } | RunState::Exited | RunState::Done => return Ok(vec![]),
+        }
+        if self.permission_ask_open(key) {
+            return Err(PatchError::PermissionAskOpen(key.clone()));
+        }
+        Ok(vec![PatchEvent::AskOpened {
+            ask,
+            kind: AskKind::Permission,
+            run: Some(key.clone()),
+            why: None,
+            text: format!("{tool}: {input}"),
+            choices: vec!["allow".to_string(), "deny".to_string()],
+            at: now,
+        }])
+    }
+
+    /// Whether run `key` waits on a `permission` ask.
+    fn permission_ask_open(&self, key: &RunKey) -> bool {
+        self.asks
+            .iter()
+            .any(|open| open.kind == AskKind::Permission && open.run.as_ref() == Some(key))
+    }
+
     /// Run `key`'s terminal exited. One it had before or was done in
     /// changes nothing. With
     /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
@@ -1601,6 +1655,7 @@ impl PatchState {
             // A run the gate finished keeps its terminal open (an interactive
             // one); its later reports and exit change nothing.
             PatchEvent::RunDone { key, handoff, .. } => {
+                self.close_permission_ask(key);
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
                     run.state = RunState::Done;
@@ -1642,6 +1697,7 @@ impl PatchState {
                 restore_point,
                 ..
             } => {
+                self.close_permission_ask(key);
                 if let Some(run) = self.runs.get_mut(key) {
                     run.review = Some(PendingReview {
                         outcome: outcome.clone(),
@@ -1656,6 +1712,7 @@ impl PatchState {
                 }
             }
             PatchEvent::StopBlocked { key, .. } => {
+                self.close_permission_ask(key);
                 if let Some(run) = self.runs.get_mut(key) {
                     run.blocks = run.blocks.saturating_add(1);
                 }
@@ -1670,6 +1727,7 @@ impl PatchState {
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
             PatchEvent::RunExited { key, .. } => {
+                self.close_permission_ask(key);
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
                     run.state = RunState::Exited;
@@ -1682,6 +1740,14 @@ impl PatchState {
                 }
             }
         }
+    }
+
+    /// Run `key` ended its turn or its terminal: a `permission` ask about it
+    /// closes unanswered, since its answer would reach no one. Claude Code
+    /// asks again on Continue.
+    fn close_permission_ask(&mut self, key: &RunKey) {
+        self.asks
+            .retain(|open| !(open.kind == AskKind::Permission && open.run.as_ref() == Some(key)));
     }
 
     /// Records run `key` as pending, and as its step's latest run in the

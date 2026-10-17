@@ -151,6 +151,18 @@ impl PatchState {
         if reply.review.is_some() {
             return Err(PatchError::AnswerDoesntFit(ask));
         }
+        if open.kind == AskKind::Permission {
+            // `allow` takes no reason; `deny`'s text is the agent's.
+            let fits = match reply.choice.as_deref() {
+                Some("allow") => reply.text.is_none(),
+                Some("deny") => true,
+                _ => false,
+            };
+            if !fits || reply.action.is_some() {
+                return Err(PatchError::AnswerDoesntFit(ask));
+            }
+            return Ok(vec![answered(ask, reply, now)]);
+        }
         if open.kind != AskKind::Next {
             if reply.action.is_some() || said_nothing {
                 return Err(PatchError::AnswerDoesntFit(ask));
