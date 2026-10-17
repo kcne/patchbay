@@ -933,7 +933,13 @@ proptest! {
             }
             let wants = Patch::wants(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
-            prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
+            let paused = state.status() == Some(PatchStatus::Paused);
+            prop_assert!(closed || paused || !wants.is_empty(), "no wants after {:?}", events);
+            prop_assert!(
+                !paused || wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
+                "a paused patch wants {:?}",
+                wants
+            );
 
             let id = u128::try_from(i).unwrap() + 100;
             let ask = AskId::from_uuid(Uuid::from_u128(id));
@@ -944,6 +950,28 @@ proptest! {
                     _ if state.workdir_removed => break,
                     _ => PatchCommand::Reopen { by: By::Person, ask, now: at(7) },
                 };
+                continue;
+            }
+            // A paused patch: the harness of a run it was starting may fail,
+            // else a person resumes it.
+            if paused {
+                let starting = state.unpaused_wants().into_iter().any(|want| {
+                    matches!(want, PatchWant::Run { key, .. } if !live.contains_key(&key))
+                });
+                command = if starting && pick % 3 == 0 {
+                    PatchCommand::EffectFailed {
+                        want: WantKind::Run,
+                        error: "spawn failed".to_string(),
+                        ask,
+                        now: at(9),
+                    }
+                } else {
+                    PatchCommand::Resume { by: By::Person, now: at(9) }
+                };
+                continue;
+            }
+            if pick % 11 == 10 {
+                command = PatchCommand::Pause { by: By::Person, now: at(9) };
                 continue;
             }
             let run = wants.iter().find_map(|want| match want {
