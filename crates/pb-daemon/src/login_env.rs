@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::stop::Ending;
+
 use crate::stop;
 
 /// Printed around `env -0`, so a shell's banners and prompts don't mix into it.
@@ -25,17 +27,25 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The environment steps and agents get, read at the first one, once for the
 /// process: shell and agent runners share one.
-#[derive(Default)]
 pub(crate) struct StepEnvironment {
     login_env: OnceCell<Vec<(OsString, OsString)>>,
+    /// The patch whose ending kills the login shell while it is read.
+    ending: Ending,
 }
 
 impl StepEnvironment {
+    pub(crate) fn new(ending: &Ending) -> Self {
+        Self {
+            login_env: OnceCell::new(),
+            ending: ending.clone(),
+        }
+    }
+
     /// The login shell's environment, else this process's own; the daemon's
     /// `PATCHBAY_*` variables win.
     pub(crate) fn get(&self) -> &[(OsString, OsString)] {
         self.login_env.get_or_init(|| {
-            let mut env = match read_login_environment() {
+            let mut env = match read_login_environment(&self.ending) {
                 Ok(env) => env,
                 Err(error) => {
                     eprintln!("warning: {error}; steps get patchbayd's own environment");
@@ -54,13 +64,14 @@ impl StepEnvironment {
     pub(crate) fn fixed(env: Vec<(OsString, OsString)>) -> Self {
         Self {
             login_env: OnceCell::from(env),
+            ending: Ending::new(),
         }
     }
 }
 
-fn read_login_environment() -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
+fn read_login_environment(ending: &Ending) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
     let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
-    login_environment(&shell, TIMEOUT)
+    login_environment(&shell, TIMEOUT, ending)
 }
 
 /// Why the login shell's environment couldn't be read.
@@ -79,6 +90,7 @@ pub(crate) enum LoginEnvError {
 pub(crate) fn login_environment(
     shell: &OsStr,
     timeout: Duration,
+    ending: &Ending,
 ) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
     let script = format!("printf '%s' '{START}'; env -0; printf '%s' '{END}'");
     let mut child = Command::new(shell)
@@ -88,7 +100,7 @@ pub(crate) fn login_environment(
         .stderr(Stdio::null())
         .spawn()
         .map_err(LoginEnvError::Spawn)?;
-    stop::login_shell_started(child.id());
+    ending.login_shell_started(child.id());
     let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
     let (sent, printed) = mpsc::channel();
     thread::spawn(move || {
@@ -99,7 +111,7 @@ pub(crate) fn login_environment(
     // unless a job it started in the background still holds it.
     let _ = child.kill();
     // Before the reap: until then its pid can't belong to another process.
-    stop::login_shell_ended();
+    ending.login_shell_ended();
     let _ = child.wait();
     let bytes = printed.map_err(|_| LoginEnvError::TimedOut(timeout))?;
     parse(&bytes).ok_or(LoginEnvError::NothingPrinted)
@@ -191,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_shell_that_prints_nothing_is_an_error() {
-        let env = login_environment(OsStr::new("/usr/bin/true"), Duration::from_secs(5));
+        let env = login_environment(OsStr::new("/usr/bin/true"), Duration::from_secs(5), &Ending::new());
 
         assert!(matches!(env, Err(LoginEnvError::NothingPrinted)));
     }
@@ -215,7 +227,7 @@ mod tests {
         };
         let shell = shell(&dir, "sleep 30");
 
-        let env = login_environment(shell.as_os_str(), Duration::from_millis(300));
+        let env = login_environment(shell.as_os_str(), Duration::from_millis(300), &Ending::new());
 
         assert!(
             matches!(env, Err(LoginEnvError::TimedOut(t)) if t == Duration::from_millis(300)),
@@ -231,7 +243,7 @@ mod tests {
         let shell = shell(&dir, "sleep 30 &\nexport PB_LOGIN_MARKER=yes");
         let began = std::time::Instant::now();
 
-        let env = login_environment(shell.as_os_str(), Duration::from_secs(10));
+        let env = login_environment(shell.as_os_str(), Duration::from_secs(10), &Ending::new());
 
         assert!(
             began.elapsed() < Duration::from_secs(3),
