@@ -8,9 +8,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -22,6 +22,9 @@ const END: &str = "\u{1e}PATCHBAY_ENV_END\u{1e}";
 
 /// How long a login shell gets to print its environment.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often a read looks whether its patch was asked to end.
+const TICK: Duration = Duration::from_millis(50);
 
 /// The environment steps and agents get, read at the first one, once for the
 /// process: shell and agent runners share one.
@@ -45,6 +48,8 @@ impl StepEnvironment {
         self.login_env.get_or_init(|| {
             let mut env = match read_login_environment(&self.ending) {
                 Ok(env) => env,
+                // The step it was for is ended as it spawns.
+                Err(LoginEnvError::Ended) => env::vars_os().collect(),
                 Err(error) => {
                     eprintln!("warning: {error}; steps get patchbayd's own environment");
                     env::vars_os().collect()
@@ -106,15 +111,33 @@ pub(crate) fn login_environment(
     thread::spawn(move || {
         let _ = sent.send(read_until_end(&mut out));
     });
-    let printed = printed.recv_timeout(timeout);
+    let printed = wait_for(&printed, timeout, ending);
     // The shell is done or overdue; killing it also closes the reader's pipe
     // unless a job it started in the background still holds it.
     let _ = child.kill();
     // Before the reap: until then its pid can't belong to another process.
     ending.login_shell_ended();
     let _ = child.wait();
-    let bytes = printed.map_err(|_| LoginEnvError::TimedOut(timeout))?;
-    parse(&bytes).ok_or(LoginEnvError::NothingPrinted)
+    parse(&printed?).ok_or(LoginEnvError::NothingPrinted)
+}
+
+/// The shell's output, unless `timeout` passes or the patch is asked to end
+/// first: a shell's children can hold its pipe open after it is killed.
+fn wait_for(
+    printed: &mpsc::Receiver<Vec<u8>>,
+    timeout: Duration,
+    ending: &Ending,
+) -> Result<Vec<u8>, LoginEnvError> {
+    let began = Instant::now();
+    loop {
+        let left = timeout.saturating_sub(began.elapsed());
+        match printed.recv_timeout(left.min(TICK)) {
+            Ok(bytes) => return Ok(bytes),
+            Err(RecvTimeoutError::Timeout) if ending.asked() => return Err(LoginEnvError::Ended),
+            Err(RecvTimeoutError::Timeout) if left > TICK => {}
+            Err(_) => return Err(LoginEnvError::TimedOut(timeout)),
+        }
+    }
 }
 
 /// Reads until the END marker or EOF. Not to EOF alone: a background job the
