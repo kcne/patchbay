@@ -218,6 +218,49 @@ fn exit_stopped() -> ! {
     process::exit(0)
 }
 
+/// One carried patch's way to end its live run (scaffold).
+#[derive(Clone, Default)]
+pub(crate) struct Ending;
+
+impl Ending {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+    pub(crate) fn end(&self) -> OnSignal {
+        todo!()
+    }
+    pub(crate) fn spawned(&self, _group: i32) {
+        todo!()
+    }
+    pub(crate) fn making_workdir(&self) {
+        todo!()
+    }
+    pub(crate) fn workdir_made(&self) -> bool {
+        todo!()
+    }
+    pub(crate) fn stop_step_with(
+        &self,
+        _term: Duration,
+        _kill: Duration,
+    ) -> thread::JoinHandle<()> {
+        todo!()
+    }
+}
+
+/// The signal listener's registry of live handles (scaffold).
+#[derive(Clone, Default)]
+pub(crate) struct Endings;
+
+impl Endings {
+    pub(crate) fn register(&self, _ending: &Ending) {
+        todo!()
+    }
+    /// True when every handle is idle: the foreground exits.
+    pub(crate) fn on_signal(&self) -> bool {
+        todo!()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +287,168 @@ mod tests {
         assert!(!ended());
 
         assert_eq!(on_signal(), OnSignal::Exit);
+    }
+
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    use crate::carry::{ShellEnd, ShellRun, ShellRuns};
+    use crate::login_env::StepEnvironment;
+    use crate::shell::ForegroundShell;
+    use std::os::unix::process::CommandExt;
+
+    /// Runs `command` as a shell step of `ending` on a thread of its own.
+    fn step(ending: &Ending, command: String, workdir: &Path) -> thread::JoinHandle<ShellEnd> {
+        let (ending, workdir) = (ending.clone(), workdir.to_path_buf());
+        thread::spawn(move || {
+            let environment = StepEnvironment::fixed(vec![(
+                OsString::from("PATH"),
+                OsString::from("/usr/bin:/bin"),
+            )]);
+            let mut shell = ForegroundShell::new(&environment, &ending);
+            shell
+                .run(ShellRun {
+                    command: &command,
+                    workdir: &workdir,
+                })
+                .end
+        })
+    }
+
+    /// Waits until `path` exists: the step is running.
+    fn until_exists(path: &Path) {
+        while !path.exists() {
+            thread::yield_now();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A step that marks that it runs, then waits for `go`.
+    fn waits_for_go(dir: &Path, name: &str) -> String {
+        let (marker, go) = (dir.join(name), dir.join("go"));
+        format!(
+            "touch {}; while [ ! -e {} ]; do sleep 0.05; done",
+            marker.display(),
+            go.display()
+        )
+    }
+
+    #[test]
+    fn ending_one_patch_leaves_another_running() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (one, other) = (Ending::new(), Ending::new());
+        let ended = step(
+            &one,
+            format!("touch {}; sleep 30", dir.path().join("one").display()),
+            dir.path(),
+        );
+        let running = step(&other, waits_for_go(dir.path(), "other"), dir.path());
+        until_exists(&dir.path().join("one"));
+        until_exists(&dir.path().join("other"));
+
+        one.end();
+
+        assert_eq!(ended.join().expect("thread"), ShellEnd::Stopped);
+        assert!(!running.is_finished());
+        fs::write(dir.path().join("go"), "").expect("go");
+        assert_eq!(running.join().expect("thread"), ShellEnd::Exit(0));
+    }
+
+    #[test]
+    fn a_signal_ends_every_patch() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endings = Endings::default();
+        let (one, other) = (Ending::new(), Ending::new());
+        endings.register(&one);
+        endings.register(&other);
+        let first = step(
+            &one,
+            format!("touch {}; sleep 30", dir.path().join("one").display()),
+            dir.path(),
+        );
+        let second = step(
+            &other,
+            format!("touch {}; sleep 30", dir.path().join("other").display()),
+            dir.path(),
+        );
+        until_exists(&dir.path().join("one"));
+        until_exists(&dir.path().join("other"));
+
+        let idle = endings.on_signal();
+
+        assert!(!idle);
+        assert_eq!(first.join().expect("thread"), ShellEnd::Stopped);
+        assert_eq!(second.join().expect("thread"), ShellEnd::Stopped);
+    }
+
+    #[test]
+    fn a_signal_with_nothing_running_exits() {
+        let endings = Endings::default();
+        endings.register(&Ending::new());
+
+        assert!(endings.on_signal());
+    }
+
+    #[test]
+    fn second_signal_kills_every_live_step() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endings = Endings::default();
+        let (one, other) = (Ending::new(), Ending::new());
+        endings.register(&one);
+        endings.register(&other);
+        // Both ignore INT, so only the second signal ends them.
+        let stubborn = |name: &str| {
+            format!(
+                "trap '' INT; touch {}; sleep 30",
+                dir.path().join(name).display()
+            )
+        };
+        let first = step(&one, stubborn("one"), dir.path());
+        let second = step(&other, stubborn("other"), dir.path());
+        until_exists(&dir.path().join("one"));
+        until_exists(&dir.path().join("other"));
+        endings.on_signal();
+
+        endings.on_signal();
+
+        assert_eq!(first.join().expect("thread"), ShellEnd::Stopped);
+        assert_eq!(second.join().expect("thread"), ShellEnd::Stopped);
+    }
+
+    #[test]
+    fn ending_mid_workdir_waits_for_its_event() {
+        let (one, other) = (Ending::new(), Ending::new());
+        one.making_workdir();
+
+        assert_eq!(one.end(), OnSignal::Wait);
+
+        assert_eq!(other.end(), OnSignal::Exit);
+        assert!(one.workdir_made());
+    }
+
+    #[test]
+    fn escalation_never_signals_another_handles_group() {
+        let (one, other) = (Ending::new(), Ending::new());
+        let mut own = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        let mut neighbour = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        one.spawned(i32::try_from(own.id()).expect("pid"));
+        other.spawned(i32::try_from(neighbour.id()).expect("pid"));
+
+        let escalation = one.stop_step_with(Duration::ZERO, Duration::ZERO);
+
+        own.wait().expect("own ends");
+        escalation.join().expect("timer");
+        assert!(neighbour.try_wait().expect("status").is_none());
+        neighbour.kill().expect("kill");
     }
 }
