@@ -1220,9 +1220,10 @@ impl PatchState {
     }
 
     /// The run whose Restore is wanted now: the first of the wants, so none
-    /// held back by a `failed(restore)` ask.
+    /// held back by a `failed(restore)` ask. A pause doesn't hide it: the
+    /// daemon may have been restoring when the pause came in.
     fn wanted_restore(&self) -> Option<RunKey> {
-        self.wants().into_iter().find_map(|want| match want {
+        self.unpaused_wants().into_iter().find_map(|want| match want {
             PatchWant::Restore { key, .. } => Some(key),
             _ => None,
         })
@@ -1231,8 +1232,10 @@ impl PatchState {
     /// The run whose harness is wanted now: the first of the wants, so none
     /// held back by a `failed(restore)` or `failed(run)` ask. Only a pending
     /// run can fail to start; a live one is wanted too, but it already has.
+    /// A pause doesn't hide it: the daemon may have been spawning the
+    /// harness when the pause came in.
     fn wanted_run(&self) -> Option<RunKey> {
-        self.wants().into_iter().find_map(|want| match want {
+        self.unpaused_wants().into_iter().find_map(|want| match want {
             PatchWant::Run { key, .. } => self
                 .runs
                 .get(&key)
@@ -1761,22 +1764,27 @@ impl PatchState {
         }
     }
 
+    /// What the patch wants now: its unpaused wants, but only its open asks
+    /// while it is paused, since a paused patch does nothing on its own and
+    /// resume restores the rest.
+    fn wants(&self) -> Vec<PatchWant> {
+        if self.paused {
+            return self.asks_wanted();
+        }
+        self.unpaused_wants()
+    }
+
     /// The workdir until it is ready, unless an ask holds it back (a
     /// `failed(workdir)` one, or a `reopened` one before it was made); a
-    /// terminal for every pending or
-    /// live run; every open ask. A closed patch wants only its
-    /// workdir's cleanup, when it was closed with `delete` and the workdir
-    /// is still there.
-    fn wants(&self) -> Vec<PatchWant> {
+    /// terminal for every pending or live run; every open ask. A closed
+    /// patch wants only its workdir's cleanup, when it was closed with
+    /// `delete` and the workdir is still there.
+    fn unpaused_wants(&self) -> Vec<PatchWant> {
         if !self.opened {
             return vec![];
         }
         if let Some(closed) = &self.closed {
             return closed.wants(self.workdir_removed);
-        }
-        // A paused patch does nothing on its own; resume restores the rest.
-        if self.paused {
-            return self.asks_wanted();
         }
         let mut wants = Vec::new();
         if self.wants_workdir() {
