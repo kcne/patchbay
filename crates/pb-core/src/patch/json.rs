@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Cleanup, Driver, HandoffRef, Origin, PatchEvent, Resolution,
-    ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    ActionTaken, Branch, Brief, By, Cleanup, Driver, HandoffRef, Origin, PatchEvent, PatchName,
+    Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -147,6 +147,20 @@ fn messages(diagnostics: &[Diagnostic]) -> String {
         .join("; ")
 }
 
+/// The name of a patch stored without one (before #240): the branch's
+/// `pb/<name>`, else the patch id's text.
+fn name_from_branch(branch: &Branch, patch: PatchId) -> Result<PatchName, EventReadError> {
+    let from_branch = branch
+        .as_str()
+        .strip_prefix("pb/")
+        .and_then(|name| PatchName::new(name).ok());
+    match from_branch {
+        Some(name) => Ok(name),
+        None => PatchName::new(patch.to_string())
+            .map_err(|error| malformed(Some("PatchOpened".to_string()), &error.to_string())),
+    }
+}
+
 fn malformed(event_type: Option<String>, message: &str) -> EventReadError {
     EventReadError::Malformed {
         event_type,
@@ -176,6 +190,9 @@ fn located(event_type: &str, error: &serde_path_to_error::Error<serde_json::Erro
 enum StoredEvent {
     PatchOpened {
         patch: PatchId,
+        /// Missing in a log written before #240: read from the branch.
+        #[serde(default)]
+        name: Option<PatchName>,
         brief: Brief,
         workdir: StoredWorkdir,
         branch: Branch,
@@ -706,6 +723,7 @@ impl From<&PatchEvent> for StoredEvent {
         match event {
             PatchEvent::PatchOpened {
                 patch,
+                name,
                 brief,
                 workdir,
                 branch,
@@ -713,6 +731,7 @@ impl From<&PatchEvent> for StoredEvent {
                 at,
             } => Self::PatchOpened {
                 patch: *patch,
+                name: Some(name.clone()),
                 brief: brief.clone(),
                 workdir: match workdir {
                     WorkdirSpec::Worktree { repo, path } => StoredWorkdir::Worktree {
@@ -958,12 +977,17 @@ impl StoredEvent {
         let event = match self {
             Self::PatchOpened {
                 patch,
+                name,
                 brief,
                 workdir,
                 branch,
                 autonomy,
                 at,
             } => PatchEvent::PatchOpened {
+                name: match name {
+                    Some(name) => name,
+                    None => name_from_branch(&branch, patch)?,
+                },
                 patch,
                 brief,
                 workdir: match workdir {
@@ -1422,6 +1446,7 @@ mod tests {
     #[test]
     fn patch_opened_round_trips_the_worktrees_repo_and_planned_path() {
         let opened = PatchEvent::PatchOpened {
+            name: crate::PatchName::new("rate-limit").unwrap(),
             patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
             brief: Brief::new("x"),
             workdir: WorkdirSpec::Worktree {
@@ -1442,10 +1467,71 @@ mod tests {
         assert_eq!(PatchEvent::from_json(json), Ok(opened));
     }
 
+    fn opened_on(branch: &str) -> PatchEvent {
+        PatchEvent::PatchOpened {
+            name: crate::PatchName::new("rate-limit").unwrap(),
+            patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+            brief: Brief::new("x"),
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/repo"),
+                path: PathBuf::from("/worktrees/x"),
+            },
+            branch: Branch::new(branch),
+            autonomy: Autonomy::Manual,
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+        }
+    }
+
+    fn name_of(event: &PatchEvent) -> String {
+        match event {
+            PatchEvent::PatchOpened { name, .. } => name.to_string(),
+            other => panic!("not PatchOpened: {other:?}"),
+        }
+    }
+
+    fn without_name(event: &PatchEvent) -> Value {
+        let mut json = event.to_json();
+        if let Value::Object(fields) = &mut json {
+            fields.remove("name");
+        }
+        json
+    }
+
+    #[test]
+    fn patch_opened_round_trips_its_name() {
+        let opened = opened_on("pb/some-branch");
+
+        let json = opened.to_json();
+
+        assert_eq!(json["name"], "rate-limit");
+        assert_eq!(PatchEvent::from_json(json), Ok(opened));
+    }
+
+    #[test]
+    fn patch_opened_without_a_name_reads_it_from_the_branch() {
+        let read = PatchEvent::from_json(without_name(&opened_on("pb/rate-limit"))).unwrap();
+        let odd = PatchEvent::from_json(without_name(&opened_on("feature/X y"))).unwrap();
+
+        assert_eq!(name_of(&read), "rate-limit");
+        assert_eq!(name_of(&odd), "00000000-0000-0000-0000-000000000001");
+    }
+
+    #[test]
+    fn patch_opened_with_an_invalid_name_is_a_read_error() {
+        let mut json = opened_on("pb/x").to_json();
+        json["name"] = json!("Not Valid");
+
+        assert!(matches!(
+            PatchEvent::from_json(json),
+            Err(EventReadError::Malformed { .. })
+        ));
+    }
+
     #[test]
     fn patch_opened_and_workdir_ready_round_trip_without_env_or_port() {
         let at = Timestamp::from_second(1_800_000_000).unwrap();
         let opened = PatchEvent::PatchOpened {
+            name: crate::PatchName::new("rate-limit").unwrap(),
             patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
             brief: Brief::new("Rate-limit the API"),
             workdir: WorkdirSpec::Worktree {

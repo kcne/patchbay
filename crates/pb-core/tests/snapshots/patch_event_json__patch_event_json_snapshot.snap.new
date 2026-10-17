@@ -1,0 +1,260 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+assertion_line: 593
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:00Z",
+    "autonomy": "manual",
+    "branch": "pb/rate-limit",
+    "brief": "Rate-limit the API",
+    "name": "rate-limit",
+    "patch": "00000000-0000-0000-0000-000000000001",
+    "type": "PatchOpened",
+    "v": 1,
+    "workdir": {
+      "kind": "worktree",
+      "path": "/worktrees/rate-limit",
+      "repo": "/repo"
+    }
+  },
+  {
+    "at": "2027-01-15T08:00:00Z",
+    "driver": {
+      "kind": "graph"
+    },
+    "input": null,
+    "origin": {
+      "kind": "brief"
+    },
+    "sweep": 1,
+    "type": "SweepStarted",
+    "v": 1,
+    "workflow": {
+      "edges": [
+        {
+          "from": "plan",
+          "to": "impl"
+        },
+        {
+          "from": "impl",
+          "to": "tc"
+        },
+        {
+          "from": "tc",
+          "to": "pr"
+        },
+        {
+          "from": "tc",
+          "on": "fail",
+          "session": "continue",
+          "to": "impl"
+        },
+        {
+          "from": "tc",
+          "on": "changes",
+          "to": "impl"
+        }
+      ],
+      "id": "feature",
+      "layout": {
+        "impl": [
+          220,
+          190
+        ],
+        "plan": [
+          30,
+          190
+        ],
+        "pr": [
+          600,
+          190
+        ],
+        "tc": [
+          410,
+          190
+        ]
+      },
+      "max_runs": 3,
+      "name": "Feature",
+      "start": "plan",
+      "steps": [
+        {
+          "effort": "high",
+          "handoff": {
+            "required": [
+              "What I did",
+              "Decisions and why",
+              "Known gaps",
+              "For the next step"
+            ]
+          },
+          "harness": "claude-code",
+          "id": "plan",
+          "kind": "agent",
+          "label": "Plan",
+          "model": "opus",
+          "prompt": "prompts/plan.md"
+        },
+        {
+          "effort": "high",
+          "harness": "claude-code",
+          "id": "impl",
+          "kind": "agent",
+          "label": "Implement",
+          "max_runs": 4,
+          "model": "sonnet",
+          "permissions": {
+            "allow": [
+              "Edit",
+              "Bash(pnpm *)"
+            ],
+            "deny": [
+              "Bash(git push *)"
+            ]
+          }
+        },
+        {
+          "command": "pnpm tsc --noEmit",
+          "id": "tc",
+          "kind": "shell",
+          "label": "Typecheck",
+          "review": {
+            "by": "human",
+            "scope": "sweep"
+          }
+        },
+        {
+          "command": "gh pr create --fill",
+          "id": "pr",
+          "kind": "shell",
+          "label": "Open PR"
+        }
+      ]
+    },
+    "workflow_fingerprint": "98ebc02a9b5a6e1e8bda168c7d01e6be779f33918205d0f292329f4f99eaab26"
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "branch": "pb/rate-limit",
+    "path": "/worktrees/rate-limit",
+    "type": "WorkdirReady",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "base": null,
+    "branch": "pb/rate-limit",
+    "path": "/worktrees/rate-limit",
+    "type": "WorkdirReady",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "by": {
+      "kind": "graph"
+    },
+    "key": "s1/impl#2",
+    "note": null,
+    "parent": null,
+    "seq": 1,
+    "session": null,
+    "type": "RunSpawned",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:02Z",
+    "by": {
+      "kind": "graph"
+    },
+    "key": "s1/research#1/reader.2#1",
+    "note": null,
+    "parent": "s1/research#1",
+    "seq": 2,
+    "session": null,
+    "type": "RunSpawned",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:03Z",
+    "key": "s1/impl#2",
+    "restore_point": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "terminal": "00000000-0000-0000-0000-000000000201",
+    "type": "TerminalStarted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:03Z",
+    "key": "s1/impl#2",
+    "restore_point": null,
+    "terminal": "00000000-0000-0000-0000-000000000201",
+    "type": "TerminalStarted",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:04Z",
+    "handoff": null,
+    "key": "s1/impl#2",
+    "outcome": "fail",
+    "restore_point": "cccccccccccccccccccccccccccccccccccccccc",
+    "type": "RunDone",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:04Z",
+    "handoff": null,
+    "key": "s1/impl#2",
+    "outcome": null,
+    "restore_point": null,
+    "type": "RunDone",
+    "v": 1
+  },
+  {
+    "at": "2027-01-15T08:00:05Z",
+    "edge": 3,
+    "from": "s1/tc#1",
+    "outcome": "fail",
+    "type": "EdgeTaken",
+    "v": 1
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000101",
+    "at": "2027-01-15T08:00:06Z",
+    "choices": [],
+    "kind": "next",
+    "run": "s1/impl#2",
+    "text": "run `s1/impl#2` ended with `fail`",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "ended",
+      "outcome": "fail"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000102",
+    "at": "2027-01-15T08:00:07Z",
+    "choices": [],
+    "kind": "next",
+    "run": "s1/impl#4",
+    "text": "`impl` has had all 4 of its runs",
+    "type": "AskOpened",
+    "v": 1,
+    "why": {
+      "kind": "cap"
+    }
+  },
+  {
+    "ask": "00000000-0000-0000-0000-000000000103",
+    "at": "2027-01-15T08:00:08Z",
+    "choices": [],
+    "kind": "review",
+    "run": null,
+    "text": "Review the diff",
+    "type": "AskOpened",
+    "v": 1,
+    "why": null
+  }
+]

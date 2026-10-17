@@ -419,6 +419,7 @@ fn every_event() -> Vec<PatchEvent> {
 fn first_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::PatchOpened {
+            name: pb_core::PatchName::new("rate-limit").unwrap(),
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
             workdir: worktree_spec(),
@@ -772,6 +773,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
     let implement = graph_key("impl", 1);
     let commands = vec![
         PatchCommand::Open {
+            name: pb_core::PatchName::new("rate-limit").unwrap(),
             patch: patch_id(),
             workflow: feature(),
             brief: Brief::new("Rate-limit the API"),

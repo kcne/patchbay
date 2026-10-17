@@ -201,6 +201,7 @@ fn small() -> Outcome {
 
 fn open(text: &str) -> PatchCommand {
     PatchCommand::Open {
+        name: crate::PatchName::new("rate-limit").unwrap(),
         patch: patch_id(),
         workflow: workflow(text),
         brief: Brief::new("Rate-limit the API"),
@@ -273,6 +274,7 @@ fn opened(text: &str) -> Vec<PatchEvent> {
     let workflow = workflow(text);
     vec![
         PatchEvent::PatchOpened {
+            name: crate::PatchName::new("rate-limit").unwrap(),
             patch: patch_id(),
             brief: Brief::new("Rate-limit the API"),
             workdir: WorkdirSpec::Worktree {
@@ -910,6 +912,7 @@ proptest! {
         };
         let mut state = Patch::initial();
         let mut command = PatchCommand::Open {
+            name: crate::PatchName::new("rate-limit").unwrap(),
             patch: patch_id(),
             workflow: workflow.clone(),
             brief: Brief::new("brief"),
@@ -6843,4 +6846,161 @@ proptest! {
             }
         }
     }
+}
+
+// The Patches-list row (#240).
+
+fn current(id: &str, phase: RunPhase) -> Option<CurrentRun> {
+    Some(CurrentRun {
+        step: step(id),
+        phase,
+    })
+}
+
+fn second_ask() -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: AskId::from_uuid(Uuid::from_u128(20)),
+        kind: AskKind::Next,
+        run: None,
+        why: None,
+        text: "another".to_string(),
+        choices: vec![],
+        at: at(4),
+    }
+}
+
+#[test]
+fn new_patch_summary_has_no_current_step() {
+    let summary = fold(&opened(AGENT)).summary().unwrap();
+
+    assert_eq!(
+        summary,
+        PatchSummary {
+            name: PatchName::new("rate-limit").unwrap(),
+            brief: Brief::new("Rate-limit the API"),
+            repo: PathBuf::from("/repo"),
+            workdir: path(),
+            branch: branch(),
+            current: None,
+            open_asks: 0,
+            status: PatchStatus::Running,
+        }
+    );
+}
+
+#[test]
+fn summary_follows_the_live_run() {
+    let mut history = with_workdir(AGENT);
+    history.push(spawned("impl", 1, 1, 1));
+    assert_eq!(
+        fold(&history).summary().unwrap().current,
+        current("impl", RunPhase::Pending)
+    );
+
+    history.push(live("impl", 1));
+
+    assert_eq!(
+        fold(&history).summary().unwrap().current,
+        current("impl", RunPhase::Live)
+    );
+}
+
+#[test]
+fn summary_counts_open_asks() {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([next_ask("impl", 1, Why::Exited, "exited"), second_ask()]);
+    let two = fold(&history).summary().unwrap();
+    history.push(answered(Some("go on"), None));
+
+    let one = fold(&history).summary().unwrap();
+
+    assert_eq!((two.open_asks, two.status), (2, PatchStatus::NeedsYou));
+    assert_eq!(one.open_asks, 1);
+}
+
+#[test]
+fn closed_patch_keeps_its_last_step() {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([
+        done("impl", 1, Outcome::Success),
+        closed(Resolution::Done, Cleanup::Keep),
+    ]);
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.current, current("impl", RunPhase::Done));
+    assert_eq!(summary.status, PatchStatus::Closed);
+}
+
+#[test]
+fn a_rerun_becomes_the_current_step() {
+    let mut history = impl_ended();
+    history.extend([
+        answered(None, rerun()),
+        left_done("impl", 1),
+        answer_spawned("impl", 2, 2, None, None),
+    ]);
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.current, current("impl", RunPhase::Pending));
+}
+
+#[test]
+fn a_go_to_step_moves_the_row_to_the_new_steps_run() {
+    let mut history = plan_failed();
+    history.extend([
+        answered(None, go_to("impl")),
+        left_done("plan", 1),
+        answer_spawned("impl", 1, 2, None, None),
+    ]);
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.current, current("impl", RunPhase::Pending));
+}
+
+#[test]
+fn an_exited_run_shows_as_exited() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(run_exited("impl", 1));
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.current, current("impl", RunPhase::Exited));
+}
+
+#[test]
+fn paused_patch_keeps_its_step() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(PatchEvent::PatchPaused {
+        by: By::Person,
+        at: at(4),
+    });
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.current, current("impl", RunPhase::Live));
+    assert_eq!(summary.status, PatchStatus::Paused);
+}
+
+#[test]
+fn summary_is_none_before_open() {
+    assert_eq!(PatchState::default().summary(), None);
+}
+
+#[test]
+fn summary_takes_the_ready_workdirs_branch() {
+    let mut history = opened(AGENT);
+    history.push(PatchEvent::WorkdirReady {
+        path: path(),
+        branch: Branch::new("pb/rate-limit-2"),
+        base: Some(base()),
+        at: at(1),
+    });
+
+    let summary = fold(&history).summary().unwrap();
+
+    assert_eq!(summary.branch, Branch::new("pb/rate-limit-2"));
+    assert_eq!(summary.workdir, path());
 }
