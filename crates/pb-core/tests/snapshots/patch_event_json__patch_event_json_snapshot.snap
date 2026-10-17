@@ -8,6 +8,7 @@ expression: log
     "autonomy": "manual",
     "branch": "pb/rate-limit",
     "brief": "Rate-limit the API",
+    "name": "rate-limit",
     "patch": "00000000-0000-0000-0000-000000000001",
     "type": "PatchOpened",
     "v": 1,
