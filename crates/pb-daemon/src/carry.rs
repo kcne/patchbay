@@ -299,6 +299,10 @@ impl CarriedPatch {
                     wants.iter().filter_map(|want| self.ask(want)).collect(),
                 ));
             }
+            // Ended between steps: no new run starts, and the patch stays open.
+            if world.ending.asked() {
+                return Ok(Carried::Stopped);
+            }
             match &wants[0] {
                 PatchWant::Workdir => {
                     if self.make_workdir(log, world)? {
