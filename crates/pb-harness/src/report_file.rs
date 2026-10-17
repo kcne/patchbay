@@ -338,4 +338,68 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["02-triage-r1.md.outcome.json".to_string()]);
     }
+
+    /// A report for `handoff` under `<root>/.patchbay/handoffs`, with `outside` a folder elsewhere.
+    fn report() -> Report {
+        Report::from_file("s1/triage#1", "big").expect("a report")
+    }
+
+    #[test]
+    fn report_is_not_written_through_a_symlinked_folder() {
+        for linked in [".patchbay", ".patchbay/handoffs"] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).expect("outside");
+            let workdir = dir.path().join("work");
+            fs::create_dir_all(workdir.join(".patchbay")).expect("workdir");
+            let link = workdir.join(linked);
+            if linked == ".patchbay" {
+                fs::remove_dir(&link).expect("remove");
+            } else {
+                fs::create_dir_all(workdir.join(".patchbay")).expect("folder");
+            }
+            std::os::unix::fs::symlink(&outside, &link).expect("link");
+            let handoff = workdir.join(".patchbay/handoffs/01-triage-r1.md");
+
+            let written = write(&handoff, &report());
+
+            assert!(written.is_err(), "{linked}: wrote");
+            let left = fs::read_dir(&outside).expect("outside").count();
+            assert_eq!(left, 0, "{linked}: wrote outside");
+        }
+    }
+
+    #[test]
+    fn report_link_at_its_own_path_is_replaced() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        fs::create_dir_all(handoff.parent().expect("folder")).expect("folder");
+        let target = dir.path().join("target.json");
+        fs::write(&target, "untouched").expect("target");
+        std::os::unix::fs::symlink(&target, path(&handoff)).expect("link");
+
+        write(&handoff, &report()).expect("written");
+
+        assert_eq!(fs::read_to_string(&target).expect("target"), "untouched");
+        let meta = fs::symlink_metadata(path(&handoff)).expect("report");
+        assert!(meta.is_file());
+        assert_eq!(read(&handoff).expect("read"), Some(report()));
+    }
+
+    #[test]
+    fn report_is_not_read_through_a_symlinked_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handoff = handoff_in(dir.path());
+        let real = dir.path().join("real");
+        fs::create_dir_all(&real).expect("real");
+        let there = real.join(handoff.file_name().expect("name"));
+        write(&there, &report()).expect("written");
+        let folder = handoff.parent().expect("folder");
+        fs::create_dir_all(folder.parent().expect("parent")).expect("parent");
+        std::os::unix::fs::symlink(&real, folder).expect("link");
+
+        let read = read(&handoff);
+
+        assert!(read.is_err(), "{read:?}");
+    }
 }
