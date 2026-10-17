@@ -406,10 +406,10 @@ mod tests {
         fs::create_dir(&repo).expect("repo");
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        let file = dir.join("retry.toml");
+        let file = dir.join("fix.toml");
         fs::write(
             &file,
-            "name = \"Retry\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"test\"\nto = \"test\"\non = \"fail\"\n",
+            "name = \"Fix\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = \"exit 1\"\n\n[[step]]\nid = \"fix\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"test\"\nto = \"fix\"\non = \"fail\"\n",
         )
         .expect("workflow");
         let workflow = load(&file).expect("valid workflow");
