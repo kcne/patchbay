@@ -1,6 +1,5 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
-assertion_line: 375
 expression: protocol_schema()
 ---
 {
