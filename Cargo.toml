@@ -51,7 +51,7 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 signal-hook = "0.4"
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 # `patchbayd serve` (pb-daemon): the socket server and the patch actors' blocking threads.
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 # The `patchbay` CLI's subcommands (pb-cli).
 clap = { version = "4", features = ["derive"] }
 
