@@ -1544,3 +1544,56 @@ fn qa_two_starts_checked_while_the_daemon_stops_both_hear_it() {
         assert!(error.message.contains("shutting down"), "{error:?}");
     }
 }
+
+#[test]
+fn a_client_that_never_reads_its_replies_doesnt_hold_a_stopping_daemon_up() {
+    let fixture = Fixture::new();
+    let mut daemon = fixture.serve();
+    let mut stream = or_panic(
+        UnixStream::connect(fixture.home.join("patchbayd.sock")),
+        "connect",
+    );
+    or_panic(stream.set_nonblocking(true), "nonblocking");
+    let line = or_panic(
+        pb_proto::to_line(&Line::Request(Request {
+            id: RequestId::Number(1),
+            method: Method::PatchList,
+        })),
+        "request line",
+    );
+    let line = format!("{line}\n");
+    // Sends lists, reading no reply, until the daemon stops reading: it is
+    // stuck writing a reply into a full socket.
+    let mut full_since: Option<Instant> = None;
+    let mut written = 0;
+    while full_since.is_none_or(|since| since.elapsed() < Duration::from_secs(1)) {
+        match stream.write(&line.as_bytes()[written..]) {
+            Ok(n) => {
+                written = (written + n) % line.len();
+                full_since = None;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                full_since.get_or_insert_with(Instant::now);
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("write: {error}"),
+        }
+    }
+
+    let asked = Instant::now();
+    let pid = daemon.child.id().to_string();
+    or_panic(
+        Command::new("kill").args(["-TERM", &pid]).status(),
+        "kill -TERM",
+    );
+    let status = eventually("the daemon exits", || {
+        daemon.child.try_wait().ok().flatten()
+    });
+
+    assert!(status.success(), "{status:?}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        asked.elapsed()
+    );
+}
