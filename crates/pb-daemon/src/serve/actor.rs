@@ -42,9 +42,15 @@ pub(super) fn run(patch: PatchId, tools: &Actors) {
         ending.end();
     }
     if let Err(error) = carry(patch, &ending, tools) {
-        let _ = tools.inbox.send(Inbox::Stuck(patch, format!("{error:#}")));
+        stuck(patch, format!("{error:#}"), &tools.inbox);
     }
     tools.endings.unregister(&ending);
+}
+
+/// Lists `patch` stuck and says why on stderr, the daemon's log until #243.
+pub(super) fn stuck(patch: PatchId, error: String, inbox: &mpsc::UnboundedSender<Inbox>) {
+    eprintln!("error: patch {patch} is stuck: {error}");
+    let _ = inbox.send(Inbox::Stuck(patch, error));
 }
 
 fn carry(patch: PatchId, ending: &Ending, tools: &Actors) -> anyhow::Result<()> {
