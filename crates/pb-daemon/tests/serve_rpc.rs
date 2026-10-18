@@ -644,3 +644,454 @@ fn resume_carries_a_stuck_patch_again() {
     });
     assert!(client.listed(&patch).stuck.is_none());
 }
+
+// qa: attacks on pause, resume and start.
+
+/// Runs `patchbayd serve` on `fixture` and gives the child back, for tests
+/// that signal it.
+fn serve_child(fixture: &Fixture) -> Child {
+    let mut daemon = fixture.serve();
+    let child = std::mem::replace(
+        &mut daemon.child,
+        or_panic(Command::new("true").spawn(), "placeholder"),
+    );
+    drop(daemon);
+    child
+}
+
+#[test]
+fn pausing_right_after_start_pauses_and_resume_carries_on() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "quick")),
+        "patch.start",
+    );
+
+    let paused = or_panic(client.pause(&patch), "patch.pause");
+
+    assert_eq!(paused.status, PatchStatus::Paused, "{paused:?}");
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Paused);
+    assert!(listed.stuck.is_none(), "{listed:?}");
+    let resumed = or_panic(client.resume(&patch), "patch.resume");
+    assert!(resumed.stuck.is_none(), "{resumed:?}");
+    eventually("the patch carries to its ask", || {
+        let summary = client.listed(&patch);
+        (summary.status == PatchStatus::NeedsYou).then_some(())
+    });
+    assert!(client.listed(&patch).stuck.is_none());
+}
+
+#[test]
+fn pausing_a_waiting_patch_keeps_its_ask_and_resume_waits_again() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "wait")),
+        "patch.start",
+    );
+    eventually("the patch waits on its ask", || {
+        (client.listed(&patch).status == PatchStatus::NeedsYou).then_some(())
+    });
+
+    let paused = or_panic(client.pause(&patch), "patch.pause");
+
+    assert_eq!(paused.status, PatchStatus::Paused);
+    assert_eq!(paused.open_asks, 1);
+    let resumed = or_panic(client.resume(&patch), "patch.resume");
+    assert_eq!(resumed.status, PatchStatus::NeedsYou, "{resumed:?}");
+    assert_eq!(resumed.open_asks, 1);
+    // No second run: the ask is still what the patch waits on.
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "RunSpawned").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(fixture.ask_kinds(&patch), ["ended"]);
+    // The waiting actor is still there: a second pause records it.
+    let again = or_panic(client.pause(&patch), "second patch.pause");
+    assert_eq!(again.status, PatchStatus::Paused);
+    assert_eq!(
+        fixture.log_types(&patch).last().map(String::as_str),
+        Some("PatchPaused")
+    );
+}
+
+#[test]
+fn a_paused_patch_stays_paused_across_a_restart_and_resumes_its_session() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fake_sleeping_once(&fixture, &pid);
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "work")),
+        "patch.start",
+    );
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    or_panic(client.pause(&patch), "patch.pause");
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Paused);
+    assert!(listed.stuck.is_none(), "{listed:?}");
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !fixture.root.join("calls").join("argv-2").exists(),
+        "a paused patch was carried at startup"
+    );
+    or_panic(client.resume(&patch), "patch.resume");
+    eventually("the run continues to its end", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunDone".to_string())
+            .then_some(())
+    });
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+}
+
+#[test]
+fn pause_and_resume_of_an_unknown_patch_are_invalid_params() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let nobody = "22222222-2222-4222-8222-222222222222";
+
+    let pause = client.pause(nobody).expect_err("no such patch");
+    let resume = client.resume(nobody).expect_err("no such patch");
+
+    assert_eq!(pause.code, code::INVALID_PARAMS, "{pause:?}");
+    assert_eq!(resume.code, code::INVALID_PARAMS, "{resume:?}");
+    assert!(pause.message.contains(nobody), "{}", pause.message);
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+fn resuming_a_live_unpaused_patch_records_nothing() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "live")),
+        "patch.start",
+    );
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+
+    let resumed = or_panic(client.resume(&patch), "patch.resume");
+
+    assert_ne!(resumed.status, PatchStatus::Paused);
+    or_panic(fs::write(&release, ""), "release");
+    eventually("the patch waits on its ask", || {
+        (client.listed(&patch).status == PatchStatus::NeedsYou).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert!(!types.contains(&"PatchResumed".to_string()), "{types:?}");
+    // One actor: one run, one call of claude.
+    assert!(!fixture.root.join("calls").join("argv-2").exists());
+}
+
+#[test]
+fn two_pauses_at_once_record_one_pause() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fake_sleeping_once(&fixture, &pid);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "twice")),
+        "patch.start",
+    );
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    let (mut one, mut other) = (fixture.connect(), fixture.connect());
+
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(|| one.pause(&patch));
+        let second = scope.spawn(|| other.pause(&patch));
+        (
+            or_panic(first.join().map_err(|_| "panic"), "first thread"),
+            or_panic(second.join().map_err(|_| "panic"), "second thread"),
+        )
+    });
+
+    assert_eq!(or_panic(first, "first").status, PatchStatus::Paused);
+    assert_eq!(or_panic(second, "second").status, PatchStatus::Paused);
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "PatchPaused").count(),
+        1,
+        "{types:?}"
+    );
+}
+
+#[test]
+fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fake_sleeping_once(&fixture, &pid);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "race")),
+        "patch.start",
+    );
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    let (mut one, mut other) = (fixture.connect(), fixture.connect());
+
+    let (paused, resumed) = thread::scope(|scope| {
+        let paused = scope.spawn(|| one.pause(&patch));
+        // The pause is on its way out (its process takes a while to end).
+        thread::sleep(Duration::from_millis(50));
+        let resumed = scope.spawn(|| other.resume(&patch));
+        (
+            or_panic(paused.join().map_err(|_| "panic"), "pause thread"),
+            or_panic(resumed.join().map_err(|_| "panic"), "resume thread"),
+        )
+    });
+
+    assert_eq!(or_panic(paused, "pause").status, PatchStatus::Paused);
+    assert_ne!(or_panic(resumed, "resume").status, PatchStatus::Paused);
+    eventually("the run continues to its end", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunDone".to_string())
+            .then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    let paused_at = types.iter().position(|t| t == "PatchPaused");
+    let resumed_at = types.iter().position(|t| t == "PatchResumed");
+    assert!(paused_at < resumed_at && paused_at.is_some(), "{types:?}");
+}
+
+#[test]
+#[ignore = "qa: a repo path that doesn't exist is -32603, not invalid params"]
+fn patch_start_refuses_a_missing_repo_or_a_folder_outside_git() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let plain = fixture.root.join("plain");
+    or_panic(fs::create_dir(&plain), "plain dir");
+
+    let mut missing = fixture.start_params(AGENT, "x");
+    missing.repo = fixture.root.join("nowhere").display().to_string();
+    let mut outside = fixture.start_params(AGENT, "x");
+    outside.repo = plain.display().to_string();
+    let missing = client.start(missing).expect_err("a missing repo");
+    let outside = client.start(outside).expect_err("not a repo");
+
+    assert_eq!(outside.code, code::INVALID_PARAMS, "{outside:?}");
+    assert_eq!(missing.code, code::INVALID_PARAMS, "{missing:?}");
+    assert!(missing.message.contains("nowhere"), "{}", missing.message);
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+fn patch_start_refuses_a_bad_name_and_writes_nothing() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "x");
+    params.name = Some("Not A Name".to_string());
+
+    let error = client.start(params).expect_err("a bad name");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("name"), "{}", error.message);
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+#[ignore = "qa: a taken or invalid `branch` opens a patch whose workdir fails, instead of a refusal"]
+fn patch_start_refuses_a_taken_or_bad_branch_and_writes_nothing() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    git(&fixture.repo, &["branch", "taken"]);
+
+    for branch in ["taken", "bad..branch"] {
+        let mut params = fixture.start_params(AGENT, "x");
+        params.branch = Some(branch.to_string());
+
+        let error = client
+            .start(params)
+            .expect_err("a branch that can't be made");
+
+        assert_eq!(error.code, code::INVALID_PARAMS, "{branch}: {error:?}");
+        assert!(error.message.contains(branch), "{}", error.message);
+        assert_eq!(fixture.patch_dirs(), 0, "{branch}");
+    }
+}
+
+#[test]
+fn patch_start_with_a_branch_uses_it() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "x");
+    params.branch = Some("feature/mine".to_string());
+
+    let patch = or_panic(client.start(params), "patch.start");
+
+    let summary = eventually("the patch waits on its ask", || {
+        let summary = client.listed(&patch);
+        (summary.status == PatchStatus::NeedsYou).then_some(summary)
+    });
+    assert!(summary.stuck.is_none(), "{summary:?}");
+    let opened = &fixture.log(&patch)[0];
+    assert_eq!(opened["branch"], "feature/mine", "{opened}");
+}
+
+#[test]
+fn a_name_a_listed_patch_has_is_taken_even_when_its_branch_is_gone() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = or_panic(
+        client.start(fixture.start_params(AGENT, "again")),
+        "first patch.start",
+    );
+    eventually("the first waits on its ask", || {
+        (client.listed(&first).status == PatchStatus::NeedsYou).then_some(())
+    });
+    let worktree = PathBuf::from(
+        fixture.log(&first)[0]["workdir"]["path"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &worktree.display().to_string(),
+        ],
+    );
+    git(&fixture.repo, &["branch", "-D", "pb/again"]);
+
+    let second = or_panic(
+        client.start(fixture.start_params(AGENT, "again")),
+        "second patch.start",
+    );
+
+    assert_eq!(client.listed(&second).name, "again-2");
+}
+
+#[test]
+fn the_daemon_stops_with_waiting_and_paused_patches() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let mut daemon = serve_child(&fixture);
+    let mut client = fixture.connect();
+    let waiting = or_panic(
+        client.start(fixture.start_params(AGENT, "waits")),
+        "patch.start",
+    );
+    let paused = or_panic(
+        client.start(fixture.start_params(AGENT, "pauses")),
+        "patch.start",
+    );
+    eventually("both wait on their asks", || {
+        (client.listed(&waiting).status == PatchStatus::NeedsYou
+            && client.listed(&paused).status == PatchStatus::NeedsYou)
+            .then_some(())
+    });
+    or_panic(client.pause(&paused), "patch.pause");
+    let before = fixture.log_types(&waiting);
+
+    let pid = daemon.id().to_string();
+    or_panic(
+        Command::new("kill").args(["-TERM", &pid]).status(),
+        "kill -TERM",
+    );
+
+    let status = eventually("the daemon exits", || daemon.try_wait().ok().flatten());
+    assert!(status.success(), "{status:?}");
+    assert_eq!(fixture.log_types(&waiting), before);
+    // The waiting patch's log is free: a new daemon carries it.
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    assert_eq!(client.listed(&waiting).status, PatchStatus::NeedsYou);
+    assert!(client.listed(&waiting).stuck.is_none());
+}
+
+#[test]
+fn a_bad_workflow_path_is_refused_and_writes_nothing() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "x");
+    params.workflow.path = String::new();
+
+    let error = client.start(params).expect_err("no workflow id");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+fn resuming_a_patch_still_stuck_is_an_error_and_lists_it_stuck() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    let before = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
+
+    let resumed = client.resume(&patch);
+    let paused = client.pause(&patch);
+
+    let resumed = resumed.expect_err("the fault is still there");
+    assert_eq!(resumed.code, code::INTERNAL_ERROR, "{resumed:?}");
+    let paused = paused.expect_err("the fault is still there");
+    assert_eq!(paused.code, code::INTERNAL_ERROR, "{paused:?}");
+    let listed = eventually("the patch is stuck again", || {
+        let listed = client.listed(&patch);
+        listed.stuck.is_some().then_some(listed)
+    });
+    assert_ne!(listed.status, PatchStatus::Paused);
+    let after = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
+    assert_eq!(before, after);
+    fixture.unlock_log(&patch);
+}
