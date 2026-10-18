@@ -105,6 +105,43 @@ fn start(args: StartArgs, ending: &Ending) -> Result<(), StartError> {
         Some(repo) => repo.clone(),
         None => env::current_dir().context("couldn't read the current directory")?,
     };
+    let data = data_dir()?;
+    let checked = check(workflow, &repo, wanted, &[], &data, (&environment, ending))?;
+    open_and_carry(
+        checked.workflow,
+        (Brief::new(args.brief), args.autonomy),
+        &data,
+        &checked.repo,
+        &checked.name,
+        (&environment, &checked.program, ending),
+        checked.home.as_deref(),
+    )?;
+    Ok(())
+}
+
+/// A start that was checked and is ready to open.
+pub(crate) struct Checked {
+    pub(crate) workflow: ValidWorkflow,
+    /// The repo's top level.
+    pub(crate) repo: PathBuf,
+    /// The first free name from the wanted one on.
+    pub(crate) name: PatchName,
+    /// The `claude` to run.
+    pub(crate) program: PathBuf,
+    pub(crate) home: Option<PathBuf>,
+}
+
+/// Checks what a start needs before it writes anything: the repo, the
+/// workflow's skills, `claude`, and a free name. `listed` are names patches
+/// already have, besides the branches and worktrees that are taken.
+pub(crate) fn check(
+    workflow: ValidWorkflow,
+    repo: &Path,
+    wanted: PatchName,
+    listed: &[String],
+    data: &Path,
+    (environment, ending): (&StepEnvironment, &Ending),
+) -> Result<Checked, StartError> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
@@ -120,34 +157,36 @@ fn start(args: StartArgs, ending: &Ending) -> Result<(), StartError> {
     // Found now, so a workflow that can't run is refused before it opens; after
     // the skills, so a missing skill is named even where `claude` isn't there.
     let program = if runs_claude(&workflow) {
-        ForegroundClaude::new(&environment, ending)
+        ForegroundClaude::new(environment, ending)
             .find()
             .map_err(StartError::Invalid)?
     } else {
         claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
     };
-    let data = data_dir()?;
-    let name = free_name(&data, &repo, &wanted)?;
-    open_and_carry(
+    let name = free_name(data, &repo, &wanted, listed)?;
+    Ok(Checked {
         workflow,
-        (Brief::new(args.brief), args.autonomy),
-        &data,
-        &repo,
-        &name,
-        (&environment, &program, ending),
-        home.as_deref(),
-    )?;
-    Ok(())
+        repo,
+        name,
+        program,
+        home,
+    })
 }
 
 /// The first free name from `wanted` on: chosen before the patch opens, since
 /// a taken name in the log would fail the same way on every retry. A repo
 /// outside git is a bad argument, refused before anything is written.
-fn free_name(data: &Path, repo: &Path, wanted: &PatchName) -> Result<PatchName, StartError> {
+fn free_name(
+    data: &Path,
+    repo: &Path,
+    wanted: &PatchName,
+    listed: &[String],
+) -> Result<PatchName, StartError> {
     let git = GitCli;
     name::first_free(wanted, |candidate| {
         let path = default_worktree_path(data, repo, candidate);
-        Ok(git.branch_exists(repo, &branch(candidate))? || path.exists())
+        let listed = listed.iter().any(|name| name == candidate.as_str());
+        Ok(listed || git.branch_exists(repo, &branch(candidate))? || path.exists())
     })
     .map_err(|error| match error.downcast_ref::<GitError>() {
         Some(not_a_repo @ GitError::NotARepo { .. }) => {
@@ -207,7 +246,7 @@ fn open_and_carry(
 }
 
 /// `pb/<name>`.
-fn branch(name: &PatchName) -> Branch {
+pub(crate) fn branch(name: &PatchName) -> Branch {
     Branch::new(format!("pb/{name}"))
 }
 

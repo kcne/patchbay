@@ -25,14 +25,19 @@ pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, WorkflowFileError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let stem = path
+    parse(&text, &path.display().to_string())
+}
+
+/// Checks a workflow sent as text, as `load` checks a file; `path` only
+/// names it in errors, and its stem is the workflow's id.
+pub(crate) fn parse(text: &str, path: &str) -> Result<ValidWorkflow, WorkflowFileError> {
+    let stem = Path::new(path)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let invalid =
-        |message: String| WorkflowFileError::Invalid(format!("{}: {message}", path.display()));
+    let invalid = |message: String| WorkflowFileError::Invalid(format!("{path}: {message}"));
     let id = WorkflowId::new(stem).map_err(|error| invalid(error.to_string()))?;
-    let workflow = Workflow::from_toml(id, &text).map_err(|error| invalid(error.to_string()))?;
+    let workflow = Workflow::from_toml(id, text).map_err(|error| invalid(error.to_string()))?;
     workflow.validate().map_err(|diagnostics| {
         let lines: Vec<String> = diagnostics.iter().map(diagnostic_line).collect();
         invalid(format!(
@@ -53,11 +58,19 @@ pub(crate) fn runs_claude(workflow: &ValidWorkflow) -> bool {
 
 /// Prints the workflow's warnings.
 pub(crate) fn warn(workflow: &ValidWorkflow) {
-    for diagnostic in workflow.diagnostics() {
-        if diagnostic.severity == Severity::Warning {
-            eprintln!("{}", diagnostic_line(diagnostic));
-        }
+    for line in warnings(workflow) {
+        eprintln!("{line}");
     }
+}
+
+/// The workflow's warnings, one line each.
+pub(crate) fn warnings(workflow: &ValidWorkflow) -> Vec<String> {
+    workflow
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Warning)
+        .map(diagnostic_line)
+        .collect()
 }
 
 /// `error MissingStart (step): message`.
