@@ -39,7 +39,8 @@ impl Checked {
 /// The slow part of a start, run off the registry's task so `patch.list`
 /// never waits on a login shell: the workflow, the name's spelling, the repo,
 /// the skills and `claude`. A refusal writes nothing.
-pub(super) fn check(params: PatchStart) -> Result<Checked, RpcError> {
+/// `stopping` is the daemon's: its end kills the login shell being read.
+pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, RpcError> {
     let workflow =
         parse(&params.workflow.text, &params.workflow.path).map_err(|error| match error {
             WorkflowFileError::Invalid(message) => invalid(message),
@@ -63,9 +64,8 @@ pub(super) fn check(params: PatchStart) -> Result<Checked, RpcError> {
         )));
     }
     // Not tied to the patch's own run: it only reads the login shell.
-    let ending = Ending::new();
-    let environment = StepEnvironment::new(&ending);
-    let checked = start::check(workflow, repo, (&environment, &ending)).map_err(refusal)?;
+    let environment = StepEnvironment::new(stopping);
+    let checked = start::check(workflow, repo, (&environment, stopping)).map_err(refusal)?;
     Ok(Checked {
         params,
         wanted,
