@@ -130,7 +130,9 @@ async fn daemon(
         handle: tokio::runtime::Handle::current(),
     };
     let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
-    let accepting = tokio::spawn(accept(listener, inbox.clone()));
+    // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
+    let (busy, mut idle) = mpsc::channel::<()>(1);
+    let accepting = tokio::spawn(accept(listener, inbox.clone(), busy.downgrade()));
     if let Some(report) = report {
         report.ready();
     }
@@ -144,16 +146,23 @@ async fn daemon(
         let _ = ended.await;
     }
     let _ = registry.await;
+    // A reply the registry gave or dropped as it stopped is still to be written.
+    drop(busy);
+    let _ = idle.recv().await;
     // A stale socket file would only make the next start remove it.
     let _ = fs::remove_file(&socket);
     Ok(())
 }
 
-async fn accept(listener: UnixListener, inbox: mpsc::UnboundedSender<Inbox>) {
+async fn accept(
+    listener: UnixListener,
+    inbox: mpsc::UnboundedSender<Inbox>,
+    busy: mpsc::WeakSender<()>,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(connection::serve(stream, inbox.clone()));
+                tokio::spawn(connection::serve(stream, inbox.clone(), busy.clone()));
             }
             Err(error) => warn!("couldn't accept a connection: {error}"),
         }

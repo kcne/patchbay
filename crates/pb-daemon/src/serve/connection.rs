@@ -10,11 +10,17 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::registry::Inbox;
 
-/// Answers the client's lines until it hangs up.
-pub(super) async fn serve(stream: UnixStream, inbox: mpsc::UnboundedSender<Inbox>) {
+/// Answers the client's lines until it hangs up. While it makes and sends
+/// an answer it holds `busy`, so a stopping daemon sends it before it exits.
+pub(super) async fn serve(
+    stream: UnixStream,
+    inbox: mpsc::UnboundedSender<Inbox>,
+    busy: mpsc::WeakSender<()>,
+) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(text)) = lines.next_line().await {
+        let _busy = busy.upgrade();
         let Some(mut answer) = answer(&text, &inbox).await else {
             continue;
         };

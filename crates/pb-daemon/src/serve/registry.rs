@@ -129,6 +129,8 @@ struct Registry {
     live: HashMap<PatchId, Live>,
     deferred: HashMap<PatchId, Vec<Deferred>>,
     actors: JoinSet<()>,
+    /// Starts being checked off this task; a stop waits for them.
+    checks: JoinSet<()>,
     tools: Actors,
     stopping: bool,
 }
@@ -145,6 +147,7 @@ pub(super) async fn keep(
         live: HashMap::new(),
         deferred: HashMap::new(),
         actors: JoinSet::new(),
+        checks: JoinSet::new(),
         tools,
         stopping: false,
     };
@@ -212,19 +215,19 @@ impl Registry {
 
     /// Checks a start off this task, which goes on answering meanwhile; a
     /// start that passes comes back as [`Inbox::Checked`].
-    fn check(&self, params: PatchStart, reply: oneshot::Sender<Result<PatchId, RpcError>>) {
+    fn check(&mut self, params: PatchStart, reply: oneshot::Sender<Result<PatchId, RpcError>>) {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
         }
         let inbox = self.tools.inbox.clone();
-        tokio::spawn(async move {
+        self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || opening::check(params))
                 .await
                 .map_err(|error| internal(format!("the start broke: {error}")))
                 .and_then(|checked| checked);
             match checked {
                 Ok(checked) => {
-                    // A daemon that stopped meanwhile drops `reply`: the client hears so.
+                    // A stop waits for this, then drops the inbox and `reply` in it: the client hears so.
                     let _ = inbox.send(Inbox::Checked(Box::new(checked), reply));
                 }
                 Err(error) => {
@@ -356,6 +359,8 @@ impl Registry {
         }
         // `outlive` turns an actor's panic into its patch's stuck row.
         while self.actors.join_next().await.is_some() {}
+        // Else the runtime drops a check's task, and its client's reply with it.
+        while self.checks.join_next().await.is_some() {}
     }
 }
 
