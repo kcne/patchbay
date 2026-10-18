@@ -103,7 +103,8 @@ fn wait_for(pipe: OwnedFd, socket: &Path, log: &Path, patience: Duration) -> Exi
                 eprintln!("error: {}", String::from_utf8_lossy(&said[1..]));
                 return ExitCode::FAILURE;
             }
-            None if ended => {
+            // Ended after its word, or before it: either way it won't answer.
+            Some(&READY) | None if ended => {
                 eprintln!(
                     "error: patchbayd ended before it answered; see {}",
                     log.display()
