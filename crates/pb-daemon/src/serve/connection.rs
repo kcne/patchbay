@@ -1,13 +1,14 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
 use pb_proto::{
-    ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, PatchStarted,
+    AskList, Empty, ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, PatchStarted,
     Request, RequestId, Response, RpcError, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
+use super::asks::{Answer, via};
 use super::registry::Inbox;
 
 /// Answers the client's lines until it hangs up. While it makes and sends
@@ -19,9 +20,11 @@ pub(super) async fn serve(
 ) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
+    // Who `initialize` said is calling; it decides the `via` of the answers.
+    let mut client = None;
     while let Ok(Some(text)) = lines.next_line().await {
         let _busy = busy.upgrade();
-        let Some(mut answer) = answer(&text, &inbox).await else {
+        let Some(mut answer) = answer(&text, &inbox, &mut client).await else {
             continue;
         };
         answer.push('\n');
@@ -33,9 +36,13 @@ pub(super) async fn serve(
 
 /// The line to send back for one line received; none for a line that
 /// wants no answer.
-async fn answer(text: &str, inbox: &mpsc::UnboundedSender<Inbox>) -> Option<String> {
+async fn answer(
+    text: &str,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    client: &mut Option<String>,
+) -> Option<String> {
     let line = match pb_proto::from_line(text) {
-        Ok(Line::Request(request)) => match call(request.clone(), inbox).await {
+        Ok(Line::Request(request)) => match call(request.clone(), inbox, client).await {
             Ok(result) => Line::Response(result),
             Err(error) => Line::Error(ErrorResponse {
                 id: Some(request.id),
@@ -54,11 +61,13 @@ async fn answer(text: &str, inbox: &mpsc::UnboundedSender<Inbox>) -> Option<Stri
 async fn call(
     request: Request,
     inbox: &mpsc::UnboundedSender<Inbox>,
+    client: &mut Option<String>,
 ) -> Result<Response, RpcError> {
     let Request { id, method } = request;
     match method {
         Method::Initialize(params) => {
             check_version(&params.protocol_version)?;
+            *client = Some(params.client);
             Response::new(
                 id,
                 &InitializeResult {
@@ -81,6 +90,24 @@ async fn call(
                 .map_err(|_| internal())?;
             let patch = receive.await.map_err(|_| internal())??;
             Response::new(id, &PatchStarted { patch }).map_err(|_| internal())
+        }
+        Method::AskList => {
+            let (send, receive) = oneshot::channel();
+            inbox.send(Inbox::AskList(send)).map_err(|_| internal())?;
+            let asks = receive.await.map_err(|_| internal())?;
+            Response::new(id, &AskList { asks }).map_err(|_| internal())
+        }
+        Method::AskAnswer(params) => {
+            let (send, receive) = oneshot::channel();
+            let answer = Answer {
+                params,
+                via: via(client.as_deref()),
+            };
+            inbox
+                .send(Inbox::Answer(answer, send))
+                .map_err(|_| internal())?;
+            receive.await.map_err(|_| internal())??;
+            Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchPause { patch } => {
             let (send, receive) = oneshot::channel();

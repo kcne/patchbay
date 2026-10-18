@@ -162,6 +162,9 @@ pub(crate) struct AskView {
     pub(crate) run: Option<RunKey>,
     pub(crate) why: Option<Why>,
     pub(crate) text: String,
+    /// A harness question's choices.
+    pub(crate) choices: Vec<String>,
+    pub(crate) opened: Timestamp,
 }
 
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
@@ -348,6 +351,38 @@ impl CarriedPatch {
                 want => bail!("patchbayd can't make {want:?} true yet"),
             }
         }
+    }
+
+    /// The open asks as the ask queue lists them, oldest first. A `next` ask
+    /// can go to any step of the workflow.
+    pub(crate) fn open_asks(&self) -> Vec<pb_proto::AskView> {
+        let (Some(patch), Some(workflow)) = (self.patch, &self.workflow) else {
+            return Vec::new();
+        };
+        let steps: Vec<pb_core::StepId> = workflow
+            .workflow()
+            .steps
+            .iter()
+            .map(|step| step.id().clone())
+            .collect();
+        let mut asks: Vec<&AskView> = self.asks.values().collect();
+        asks.sort_by_key(|ask| (ask.opened, ask.ask.to_string()));
+        asks.into_iter()
+            .map(|ask| pb_proto::AskView {
+                id: ask.ask,
+                patch,
+                kind: ask.kind,
+                why: ask.why.as_ref().map(crate::foreground::why_text),
+                run: ask.run.clone(),
+                text: Some(ask.text.clone()),
+                steps: if ask.kind == AskKind::Next {
+                    steps.clone()
+                } else {
+                    Vec::new()
+                },
+                choices: ask.choices.clone(),
+            })
+            .collect()
     }
 
     /// What deleting the workdir would lose, if anything; none when there is no workdir.
@@ -709,7 +744,8 @@ impl CarriedPatch {
                 run,
                 why,
                 text,
-                ..
+                choices,
+                at,
             } => {
                 let view = AskView {
                     ask: *ask,
@@ -717,6 +753,8 @@ impl CarriedPatch {
                     run: run.clone(),
                     why: why.clone(),
                     text: text.clone(),
+                    choices: choices.clone(),
+                    opened: *at,
                 };
                 self.asks.insert(*ask, view);
             }
