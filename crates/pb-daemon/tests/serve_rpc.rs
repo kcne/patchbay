@@ -11,10 +11,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pb_core::{PatchId, PatchStatus};
+use pb_core::{AskId, PatchId, PatchStatus};
 use pb_proto::{
-    Line, Method, PatchList, PatchStart, PatchStarted, PatchSummary, Request, RequestId, RpcError,
-    WorkflowSource, code,
+    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, InitializeParams, Line, Method,
+    PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted, PatchSummary, Request, RequestId,
+    Resolution, RpcError, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -317,6 +318,56 @@ impl Client {
             Line::Error(error) => Err(error.error),
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    /// `initialize` as `client`.
+    fn initialize(&mut self, client: &str) {
+        let line = self.call(Method::Initialize(InitializeParams {
+            client: client.to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: None,
+        }));
+        assert!(matches!(line, Line::Response(_)), "initialize: {line:?}");
+    }
+
+    /// `ask.list`.
+    fn asks(&mut self) -> Vec<AskView> {
+        match self.call(Method::AskList) {
+            Line::Response(response) => or_panic(response.result_as::<AskList>(), "AskList").asks,
+            other => panic!("ask.list: {other:?}"),
+        }
+    }
+
+    /// `ask.answer` with `action`.
+    fn answer(&mut self, ask: AskId, action: AnswerAction) -> Result<(), RpcError> {
+        self.answer_with(AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: Some(action),
+            review: None,
+            confirm: false,
+        })
+    }
+
+    fn answer_with(&mut self, params: AskAnswer) -> Result<(), RpcError> {
+        match self.call(Method::AskAnswer(params)) {
+            Line::Response(response) => {
+                assert_eq!(response.result, serde_json::json!({}), "{response:?}");
+                Ok(())
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("ask.answer: {other:?}"),
+        }
+    }
+
+    /// The patch's open ask, once it has one.
+    fn ask_of(&mut self, patch: &str) -> AskView {
+        eventually("the patch has an open ask", || {
+            self.asks()
+                .into_iter()
+                .find(|ask| ask.patch.to_string() == patch)
+        })
     }
 
     fn list(&mut self) -> Vec<PatchSummary> {
@@ -1596,4 +1647,373 @@ fn a_client_that_never_reads_its_replies_doesnt_hold_a_stopping_daemon_up() {
         "{:?}",
         asked.elapsed()
     );
+}
+
+// #246: `ask.list` and `ask.answer`.
+
+/// One shell step `work` with no edges: its run ends and a `next` ask opens.
+fn shell_flow(command: &str) -> String {
+    format!(
+        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+    )
+}
+
+fn continue_on() -> AnswerAction {
+    AnswerAction::Continue
+}
+
+fn answered_events(fixture: &Fixture, patch: &str) -> Vec<Value> {
+    fixture
+        .log(patch)
+        .into_iter()
+        .filter(|event| event["type"] == "Answered")
+        .collect()
+}
+
+#[test]
+fn answer_over_rpc_carries_the_patch_on() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.patch.to_string(), patch);
+
+    let answered = client.answer(ask.id, continue_on());
+
+    assert_eq!(answered, Ok(()));
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(types.iter().filter(|t| *t == "RunSpawned").count(), 2);
+    let asks = client.asks();
+    assert!(asks.iter().all(|listed| listed.id != ask.id), "{asks:?}");
+}
+
+#[test]
+fn second_answer_to_the_same_ask_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.answer(ask, continue_on()), "first answer");
+
+    let error = client.answer(ask, continue_on()).expect_err("answered");
+
+    assert_eq!(error.code, code::ASK_CLOSED, "{error:?}");
+    assert_eq!(error.data, Some(ErrorData::AskClosed { ask }));
+    let nobody = AskId::from_uuid(Uuid::new_v4());
+    let error = client.answer(nobody, continue_on()).expect_err("unknown");
+    assert_eq!(error.code, code::ASK_CLOSED, "{error:?}");
+    assert_eq!(error.data, Some(ErrorData::AskClosed { ask: nobody }));
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
+}
+
+#[test]
+fn follow_up_takes_the_workflow_text() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let follow_up = AnswerAction::FollowUp {
+        workflow: WorkflowSource {
+            text: shell_flow("echo second"),
+            path: "/nowhere/on/this/disk/second.toml".to_string(),
+        },
+    };
+
+    let answered = client.answer(ask, follow_up);
+
+    assert_eq!(answered, Ok(()));
+    eventually("a second sweep starts", || {
+        fixture
+            .log_types(&patch)
+            .iter()
+            .any(|t| t == "SweepStarted")
+            .then_some(())
+    });
+    let sweeps = fixture
+        .log(&patch)
+        .into_iter()
+        .filter(|event| event["type"] == "SweepStarted")
+        .count();
+    assert_eq!(sweeps, 2);
+}
+
+#[test]
+fn close_with_unfinished_work_needs_confirm() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi > dirty.txt"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Dropped,
+        cleanup: Cleanup::Delete,
+    };
+
+    let error = client.answer(ask, close.clone()).expect_err("unfinished");
+
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    match error.data {
+        Some(ErrorData::UnfinishedWork { changed, .. }) => {
+            assert_eq!(changed, ["dirty.txt"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(answered_events(&fixture, &patch).is_empty());
+    assert!(client.asks().iter().any(|listed| listed.id == ask));
+    let resent = client.answer_with(AskAnswer {
+        ask,
+        choice: None,
+        text: None,
+        action: Some(close),
+        review: None,
+        confirm: true,
+    });
+    assert_eq!(resent, Ok(()));
+    eventually("the patch closes", || {
+        (client.listed(&patch).status == PatchStatus::Closed).then_some(())
+    });
+}
+
+#[test]
+fn answer_to_a_paused_patch_resumes_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+
+    or_panic(client.answer(ask, continue_on()), "ask.answer");
+
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    let answered = types.iter().position(|t| t == "Answered");
+    let resumed = types.iter().position(|t| t == "PatchResumed");
+    assert!(answered < resumed, "{types:?}");
+    assert!(resumed.is_some(), "{types:?}");
+    let resumed = &fixture.log(&patch)[resumed.unwrap_or_default()];
+    assert_eq!(resumed["by"]["kind"], "person");
+}
+
+#[test]
+fn closing_answer_to_a_paused_patch_only_closes_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    let close = AnswerAction::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Keep,
+    };
+
+    or_panic(client.answer(ask, close), "ask.answer");
+
+    assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
+    let types = fixture.log_types(&patch);
+    assert!(!types.iter().any(|t| t == "PatchResumed"), "{types:?}");
+}
+
+#[test]
+fn answer_to_a_stuck_patch_carries_it_again() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    drop(_daemon);
+    // A restart finds the paused patch; its log can be read, not appended to.
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let resumed = client.resume(&patch);
+    assert!(resumed.is_err(), "{resumed:?}");
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    fixture.unlock_log(&patch);
+
+    let answered = client.answer(ask, continue_on());
+
+    assert_eq!(answered, Ok(()));
+    assert!(client.listed(&patch).stuck.is_none());
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
+}
+
+#[test]
+fn answer_that_doesnt_fit_is_refused_and_the_ask_stays_open() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+
+    // Nothing at all doesn't answer a `next` ask.
+    let error = client
+        .answer_with(AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: None,
+            review: None,
+            confirm: false,
+        })
+        .expect_err("doesn't fit");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("doesn't fit"), "{}", error.message);
+    assert!(client.listed(&patch).stuck.is_none());
+    assert!(client.asks().iter().any(|listed| listed.id == ask));
+    assert_eq!(client.answer(ask, continue_on()), Ok(()));
+}
+
+#[test]
+fn racing_second_answer_doesnt_wait_for_the_run() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    // The first run ends at once; the one the answer starts waits for `release`.
+    let command = format!(
+        "if [ -e first ]; then while [ ! -e {} ]; do sleep 0.05; done; fi; touch first",
+        release.display()
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow(&command), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let mut other = fixture.connect();
+    assert_eq!(client.answer(ask, continue_on()), Ok(()));
+
+    let started = Instant::now();
+    let error = other.answer(ask, continue_on()).expect_err("answered");
+
+    assert_eq!(error.code, code::ASK_CLOSED, "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn answers_racing_when_the_first_is_refused_let_the_second_through() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let mut other = fixture.connect();
+    let bad = thread::spawn(move || {
+        other.answer_with(AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: None,
+            review: None,
+            confirm: false,
+        })
+    });
+
+    let good = client.answer(ask, continue_on());
+
+    assert_eq!(good, Ok(()));
+    let bad = bad.join().expect("the other client ran");
+    assert!(bad.is_err(), "{bad:?}");
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
+}
+
+#[test]
+fn answer_records_via_from_the_initialize_client() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    let second = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "two")),
+        "patch.start",
+    );
+    let third = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "three")),
+        "patch.start",
+    );
+    let cases = [
+        (first, Some("patchbay-app"), "app"),
+        (second, Some("patchbay-mcp"), "mcp"),
+        (third, None, "cli"),
+    ];
+
+    for (patch, name, via) in cases {
+        let mut caller = fixture.connect();
+        if let Some(name) = name {
+            caller.initialize(name);
+        }
+        let ask = caller.ask_of(&patch).id;
+        or_panic(caller.answer(ask, continue_on()), "ask.answer");
+        let events = answered_events(&fixture, &patch);
+        assert_eq!(events[0]["via"], via, "{name:?}");
+    }
+}
+
+#[test]
+fn ask_list_shows_asks_of_patches_not_carried() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let asks = client.asks();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0].id, ask);
+    assert_eq!(asks[0].patch.to_string(), patch);
 }
