@@ -375,6 +375,9 @@ impl Registry {
     }
 }
 
+/// Forgets the tasks in `tasks` that have ended.
+fn reap(_tasks: &mut JoinSet<()>) {}
+
 fn refuse(reply: Reply, error: RpcError) {
     let _ = reply.send(Err(error));
 }
@@ -406,5 +409,27 @@ mod tests {
         assert_eq!(patch_id(&uuid.simple().to_string()), None);
         assert_eq!(patch_id(&uuid.urn().to_string()), None);
         assert_eq!(patch_id("not-a-uuid"), None);
+    }
+
+    /// A daemon runs for weeks; each start leaves a check task behind.
+    #[test]
+    fn a_finished_task_leaves_no_entry() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let mut tasks = JoinSet::new();
+            let (done, finished) = oneshot::channel();
+            tasks.spawn(async move {
+                let _ = done.send(());
+            });
+            tasks.spawn(std::future::pending());
+            finished.await.expect("the first task ran");
+            tokio::task::yield_now().await;
+
+            reap(&mut tasks);
+
+            assert_eq!(tasks.len(), 1);
+        });
     }
 }
