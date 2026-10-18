@@ -1,0 +1,98 @@
+//! One client's connection: JSON-RPC lines in, a line out for each.
+
+use pb_proto::{
+    ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, Request, RequestId,
+    Response, RpcError, check_version, code,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot};
+
+use super::registry::Inbox;
+
+/// Answers the client's lines until it hangs up.
+pub(super) async fn serve(stream: UnixStream, inbox: mpsc::UnboundedSender<Inbox>) {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    while let Ok(Some(text)) = lines.next_line().await {
+        let Some(mut answer) = answer(&text, &inbox).await else {
+            continue;
+        };
+        answer.push('\n');
+        if write.write_all(answer.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The line to send back for one line received; none for a line that
+/// wants no answer.
+async fn answer(text: &str, inbox: &mpsc::UnboundedSender<Inbox>) -> Option<String> {
+    let line = match pb_proto::from_line(text) {
+        Ok(Line::Request(request)) => match call(request.clone(), inbox).await {
+            Ok(result) => Line::Response(result),
+            Err(error) => Line::Error(ErrorResponse {
+                id: Some(request.id),
+                error,
+            }),
+        },
+        Ok(_) => return None,
+        Err(error) => Line::Error(ErrorResponse {
+            id: request_id(text),
+            error: error.rpc_error(),
+        }),
+    };
+    pb_proto::to_line(&line).ok()
+}
+
+async fn call(
+    request: Request,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+) -> Result<Response, RpcError> {
+    let Request { id, method } = request;
+    match method {
+        Method::Initialize(params) => {
+            check_version(&params.protocol_version)?;
+            Response::new(
+                id,
+                &InitializeResult {
+                    daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+                    protocol_version: PROTOCOL_VERSION,
+                },
+            )
+            .map_err(|_| internal())
+        }
+        Method::PatchList => {
+            let (send, receive) = oneshot::channel();
+            inbox.send(Inbox::List(send)).map_err(|_| internal())?;
+            let patches = receive.await.map_err(|_| internal())?;
+            Response::new(id, &PatchList { patches }).map_err(|_| internal())
+        }
+        other => Err(RpcError {
+            code: code::METHOD_NOT_FOUND,
+            message: format!("`{}` isn't served yet", method_name(&other)),
+            data: None,
+        }),
+    }
+}
+
+fn internal() -> RpcError {
+    RpcError {
+        code: code::INTERNAL_ERROR,
+        message: "the daemon is shutting down".to_string(),
+        data: None,
+    }
+}
+
+fn method_name(method: &Method) -> String {
+    serde_json::to_value(method)
+        .ok()
+        .and_then(|value| value["method"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The `id` of a line that couldn't be read as a request, so the error can answer it.
+fn request_id(text: &str) -> Option<RequestId> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    serde_json::from_value(value.get("id")?.clone()).ok()
+}

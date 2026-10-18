@@ -1,0 +1,92 @@
+//! The server's list of patches: one task owns it, and everything else
+//! talks to it through [`Inbox`] (actors over locks).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::Context;
+use pb_core::{PatchId, PatchStatus};
+use pb_proto::{PatchSummary, Stuck};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+use super::wire;
+use crate::carry::CarriedPatch;
+use crate::log::PatchLog;
+
+/// What reaches the task that owns the list.
+pub(super) enum Inbox {
+    /// A patch's actor recorded an event.
+    Summary(PatchSummary),
+    /// A patch's actor couldn't carry it on.
+    Stuck(PatchId, String),
+    /// A client wants every patch.
+    List(oneshot::Sender<Vec<PatchSummary>>),
+}
+
+/// A patch found under `patches/` at startup.
+pub(super) struct Found {
+    pub(super) summary: PatchSummary,
+    /// Whether it is open and unpaused: its actor carries it.
+    pub(super) carry: bool,
+}
+
+/// Folds every patch under `<data>/patches/` once. A folder that isn't a
+/// patch id is ignored; a log that can't be read is listed stuck.
+pub(super) fn scan(data: &Path) -> Vec<Found> {
+    let Ok(dirs) = fs::read_dir(data.join("patches")) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<PatchId> = dirs
+        .filter_map(Result::ok)
+        .filter_map(|dir| Uuid::parse_str(&dir.file_name().to_string_lossy()).ok())
+        .map(PatchId::from_uuid)
+        .collect();
+    ids.sort_by_key(PatchId::to_string);
+    ids.into_iter()
+        .map(|patch| match fold(data, patch) {
+            Ok(summary) => Found {
+                carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
+                summary,
+            },
+            Err(error) => Found {
+                summary: wire::unreadable(patch, format!("{error:#}")),
+                carry: false,
+            },
+        })
+        .collect()
+}
+
+fn fold(data: &Path, patch: PatchId) -> anyhow::Result<PatchSummary> {
+    let log = PatchLog::open_unlocked(data, patch)?;
+    let carried = CarriedPatch::fold(&log)?;
+    let folded = carried
+        .state()
+        .summary()
+        .context("the log has no PatchOpened")?;
+    Ok(wire::summary(patch, &folded))
+}
+
+/// Owns the list until every sender is gone.
+pub(super) async fn keep(found: Vec<PatchSummary>, mut inbox: mpsc::UnboundedReceiver<Inbox>) {
+    let mut patches: BTreeMap<String, PatchSummary> = found
+        .into_iter()
+        .map(|summary| (summary.id.to_string(), summary))
+        .collect();
+    while let Some(message) = inbox.recv().await {
+        match message {
+            Inbox::Summary(summary) => {
+                patches.insert(summary.id.to_string(), summary);
+            }
+            Inbox::Stuck(patch, error) => {
+                if let Some(summary) = patches.get_mut(&patch.to_string()) {
+                    summary.stuck = Some(Stuck { error });
+                }
+            }
+            Inbox::List(reply) => {
+                let _ = reply.send(patches.values().cloned().collect());
+            }
+        }
+    }
+}

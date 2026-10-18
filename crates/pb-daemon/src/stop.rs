@@ -36,16 +36,34 @@ const TERM_AFTER: Duration = Duration::from_secs(10);
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
 /// Starts listening for INT, TERM and HUP. A first one ends every registered
-/// patch's live run; a second kills every running step now.
+/// patch's live run and, once nothing runs, exits; a second kills every
+/// running step now.
 pub(crate) fn listen() -> io::Result<Endings> {
+    listen_with(|registry| {
+        if registry.on_signal() {
+            registry.exit_stopped();
+        }
+    })
+}
+
+/// Like [`listen`] for `patchbayd serve`, which never exits from here: it
+/// calls `stopping` first, so that an actor registered after the signal knows
+/// to end, then ends every registered patch's live run. The patches' actors
+/// return, and the daemon exits once they all have.
+pub(crate) fn listen_serving(stopping: impl Fn() + Send + 'static) -> io::Result<Endings> {
+    listen_with(move |registry| {
+        stopping();
+        registry.on_signal();
+    })
+}
+
+fn listen_with(on_signal: impl Fn(&Endings) + Send + 'static) -> io::Result<Endings> {
     let endings = Endings::default();
     let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
     let registry = endings.clone();
     thread::spawn(move || {
         for _ in signals.forever() {
-            if registry.on_signal() {
-                registry.exit_stopped();
-            }
+            on_signal(&registry);
         }
     });
     Ok(endings)

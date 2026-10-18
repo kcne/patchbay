@@ -49,6 +49,8 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 # Ctrl-C and SIGTERM end a foreground patchbayd (pb-daemon): a listener thread, and signals to a step's process group.
 signal-hook = "0.4"
 nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+# `patchbayd serve` (pb-daemon): the socket server and the patch actors' blocking threads.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync"] }
 # The `patchbay` CLI's subcommands (pb-cli).
 clap = { version = "4", features = ["derive"] }
 

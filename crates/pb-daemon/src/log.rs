@@ -68,21 +68,30 @@ impl PatchLog {
     /// `open_locked` fails with `Locked` until this log is dropped or its
     /// process ends, however it ends (D11). Reads and appends go on as usual.
     pub(crate) fn open_locked(data: &Path, patch: PatchId) -> Result<Self, LogError> {
+        let (file, path) = Self::open_file(data, patch)?;
+        Self::lock(file, path, patch)
+    }
+
+    /// Opens the patch's existing log to read it, taking no lock: whoever
+    /// carries the patch may append meanwhile.
+    pub(crate) fn open_unlocked(data: &Path, patch: PatchId) -> Result<Self, LogError> {
+        let (_, path) = Self::open_file(data, patch)?;
+        Ok(Self { path, _lock: None })
+    }
+
+    fn open_file(data: &Path, patch: PatchId) -> Result<(File, PathBuf), LogError> {
         let path = data
             .join("patches")
             .join(patch.to_string())
             .join("log.jsonl");
-        let file = match OpenOptions::new().read(true).open(&path) {
-            Ok(file) => file,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                return Err(LogError::NoSuchPatch {
-                    patch,
-                    data: data.to_path_buf(),
-                });
-            }
-            Err(source) => return Err(io_error(&path, source)),
-        };
-        Self::lock(file, path, patch)
+        match OpenOptions::new().read(true).open(&path) {
+            Ok(file) => Ok((file, path)),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Err(LogError::NoSuchPatch {
+                patch,
+                data: data.to_path_buf(),
+            }),
+            Err(source) => Err(io_error(&path, source)),
+        }
     }
 
     /// Takes the exclusive lock on the open log file.

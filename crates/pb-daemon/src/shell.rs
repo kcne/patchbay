@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
@@ -129,10 +130,22 @@ pub(crate) fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Ve
     }
 }
 
+/// Set once by `patchbayd serve`: nobody is at its terminal, and the
+/// patches' steps would print into each other.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+/// From now on [`show`] echoes nothing.
+pub(crate) fn mute_steps() {
+    MUTED.store(true, Ordering::SeqCst);
+}
+
 /// Echoes a line as the process printed it, to the same stream. An
 /// unterminated last line gets a newline, so the next human line starts its
 /// own line.
 pub(crate) fn show(stream: Stream, line: &[u8]) {
+    if MUTED.load(Ordering::SeqCst) {
+        return;
+    }
     let end: &[u8] = if line.ends_with(b"\n") { b"" } else { b"\n" };
     // A closed terminal doesn't stop the run.
     let _ = match stream {
