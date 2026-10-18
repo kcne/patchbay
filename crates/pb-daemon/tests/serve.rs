@@ -1011,3 +1011,21 @@ fn a_stuck_patch_is_logged_on_stderr() {
     let _ = foreground.kill();
     let _ = foreground.wait();
 }
+
+#[test]
+fn an_unreadable_patch_is_logged_on_stderr() {
+    let fixture = Fixture::new();
+    let garbage = "00000000-0000-4000-8000-000000000003";
+    or_panic(
+        fs::write(fixture.patch_dir(garbage).join("log.jsonl"), "not json\n"),
+        "garbage log",
+    );
+    let daemon = fixture.serve();
+
+    let logged = eventually("the unreadable patch is logged", || {
+        let errors = daemon.stderr();
+        errors.contains(garbage).then_some(errors)
+    });
+
+    assert!(logged.contains("line 1"), "{logged}");
+}
