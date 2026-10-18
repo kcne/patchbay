@@ -33,7 +33,7 @@ pub(super) struct Found {
 }
 
 /// Folds every patch under `<data>/patches/` once. A folder that isn't a
-/// patch id is ignored; a log that can't be read is listed stuck.
+/// patch id is ignored; a log that can't be read is listed stuck and logged.
 pub(super) fn scan(data: &Path) -> Vec<Found> {
     let Ok(dirs) = fs::read_dir(data.join("patches")) else {
         return Vec::new();
@@ -49,10 +49,13 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                 carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
                 summary,
             },
-            Err(error) => Found {
-                summary: wire::unreadable(patch, format!("{error:#}")),
-                carry: false,
-            },
+            Err(error) => {
+                eprintln!("error: patch {patch} is stuck: {error:#}");
+                Found {
+                    summary: wire::unreadable(patch, format!("{error:#}")),
+                    carry: false,
+                }
+            }
         })
         .collect()
 }
