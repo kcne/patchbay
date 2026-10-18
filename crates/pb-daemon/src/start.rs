@@ -140,14 +140,14 @@ pub(crate) fn check(
     // A repo that isn't there is a bad argument, like one outside git.
     let repo = repo.canonicalize().map_err(|error| {
         StartError::Invalid(format!(
-            "--repo {}: couldn't find the repo: {error}",
+            "repo {}: couldn't find the repo: {error}",
             repo.display()
         ))
     })?;
     // Started from a subfolder, the patch is still of the whole repo, `.claude/skills` and all.
     let repo = top_level(&repo).map_err(|error| match error {
         GitError::NotARepo { .. } => {
-            StartError::Invalid(format!("--repo {}: {error}", repo.display()))
+            StartError::Invalid(format!("repo {}: {error}", repo.display()))
         }
         _ => StartError::Other(error.into()),
     })?;
@@ -203,7 +203,7 @@ pub(crate) fn free_name(
     })
     .map_err(|error| match error.downcast_ref::<GitError>() {
         Some(not_a_repo @ GitError::NotARepo { .. }) => {
-            StartError::Invalid(format!("--repo {}: {not_a_repo}", repo.display()))
+            StartError::Invalid(format!("repo {}: {not_a_repo}", repo.display()))
         }
         _ => StartError::Other(error),
     })
