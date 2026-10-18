@@ -1,8 +1,8 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
 use pb_proto::{
-    ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, Request, RequestId,
-    Response, RpcError, check_version, code,
+    ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, PatchStarted,
+    Request, RequestId, Response, RpcError, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -67,6 +67,30 @@ async fn call(
             inbox.send(Inbox::List(send)).map_err(|_| internal())?;
             let patches = receive.await.map_err(|_| internal())?;
             Response::new(id, &PatchList { patches }).map_err(|_| internal())
+        }
+        Method::PatchStart(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Start(params, send))
+                .map_err(|_| internal())?;
+            let patch = receive.await.map_err(|_| internal())??;
+            Response::new(id, &PatchStarted { patch }).map_err(|_| internal())
+        }
+        Method::PatchPause { patch } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Pause(patch, send))
+                .map_err(|_| internal())?;
+            let summary = receive.await.map_err(|_| internal())??;
+            Response::new(id, &summary).map_err(|_| internal())
+        }
+        Method::PatchResume { patch } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Resume(patch, send))
+                .map_err(|_| internal())?;
+            let summary = receive.await.map_err(|_| internal())??;
+            Response::new(id, &summary).map_err(|_| internal())
         }
         other => Err(RpcError {
             code: code::METHOD_NOT_FOUND,

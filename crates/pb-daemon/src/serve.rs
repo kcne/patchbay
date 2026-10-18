@@ -20,7 +20,7 @@ use nix::sys::stat::{Mode, umask};
 use nix::unistd::Pid;
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{error, warn};
 
 use crate::log::data_dir;
@@ -31,6 +31,7 @@ use crate::stop::{self, Endings};
 mod actor;
 mod connection;
 mod detach;
+mod opening;
 mod registry;
 mod rows;
 
@@ -128,21 +129,8 @@ async fn daemon(
         endings,
         handle: tokio::runtime::Handle::current(),
     };
-    let mut actors = Vec::new();
-    let mut summaries = Vec::new();
-    for patch in found {
-        if patch.carry {
-            let id = patch.summary.id;
-            let actor = tokio::task::spawn_blocking({
-                let tools = tools.clone();
-                move || actor::run(id, &tools)
-            });
-            actors.push(tokio::spawn(actor::outlive(id, actor, inbox.clone())));
-        }
-        summaries.push(patch.summary);
-    }
-    tokio::spawn(registry::keep(summaries, inbox_rx));
-    let accepting = tokio::spawn(accept(listener, inbox));
+    let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
+    let accepting = tokio::spawn(accept(listener, inbox.clone()));
     if let Some(report) = report {
         report.ready();
     }
@@ -150,10 +138,12 @@ async fn daemon(
     // The sender is dropped only when the process ends.
     let _ = signalled.wait_for(|signalled| *signalled).await;
     accepting.abort();
-    for actor in actors {
-        // `outlive` turns an actor's panic into its patch's stuck row.
-        let _ = actor.await;
+    // The registry ends every actor and waits for them.
+    let (done, ended) = oneshot::channel();
+    if inbox.send(Inbox::Shutdown(done)).is_ok() {
+        let _ = ended.await;
     }
+    let _ = registry.await;
     // A stale socket file would only make the next start remove it.
     let _ = fs::remove_file(&socket);
     Ok(())
