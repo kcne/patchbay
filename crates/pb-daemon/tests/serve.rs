@@ -1459,7 +1459,6 @@ fn a_login_shell_warning_is_logged_in_its_patch() {
 }
 
 #[test]
-#[ignore = "qa: a start-up error is printed but never reaches the log file"]
 fn a_daemon_that_cannot_start_says_why_in_its_log() {
     let fixture = Fixture::new();
     let _first = fixture.serve();

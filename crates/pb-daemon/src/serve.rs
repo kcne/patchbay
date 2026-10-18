@@ -16,7 +16,7 @@ use nix::sys::stat::{Mode, umask};
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, watch};
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::log::data_dir;
 use crate::logging;
@@ -55,13 +55,22 @@ pub(crate) fn run(args: ServeArgs) -> ExitCode {
     } else {
         None
     };
+    if let Err(error) = logging::serve_logs(report.is_some()) {
+        // No log to write to: the parent or the terminal says why.
+        match report {
+            Some(mut report) => report.failed(&format!("{error:#}")),
+            None => eprintln!("error: {error:#}"),
+        }
+        return ExitCode::FAILURE;
+    }
     match serve(report.as_mut()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            match report {
-                // Detached, stderr is /dev/null: the parent prints it.
-                Some(mut report) => report.failed(&format!("{error:#}")),
-                None => eprintln!("error: {error:#}"),
+            // Logged, so a daemon nobody watched start leaves its reason behind.
+            error!("{error:#}");
+            // Detached, stderr is /dev/null: the parent prints it.
+            if let Some(mut report) = report {
+                report.failed(&format!("{error:#}"));
             }
             ExitCode::FAILURE
         }
@@ -75,7 +84,6 @@ fn forked() -> anyhow::Result<detach::Side> {
 }
 
 fn serve(report: Option<&mut Report>) -> anyhow::Result<()> {
-    logging::serve_logs(report.is_some())?;
     let data = data_dir()?;
     fs::create_dir_all(&data).with_context(|| format!("couldn't make {}", data.display()))?;
     // Held until the daemon ends; a crash frees it too.
