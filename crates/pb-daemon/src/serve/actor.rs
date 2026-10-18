@@ -226,7 +226,9 @@ enum Next {
     End,
 }
 
-/// Records and answers what clients asked, in order; ends at a pause or a stop.
+/// Records and answers what clients asked, in order; ends at a pause or a
+/// stop. A command that can't be recorded fails the actor, so its patch is
+/// listed stuck; it and those after it are answered with why.
 fn answer(
     patch: PatchId,
     carried: &mut CarriedPatch,
@@ -235,7 +237,8 @@ fn answer(
     commands: Vec<Command>,
 ) -> anyhow::Result<Next> {
     let mut next = Next::Carry;
-    for command in commands {
+    let mut commands = commands.into_iter();
+    while let Some(command) = commands.next() {
         let now = world.clock.now();
         let (cmd, reply) = match command {
             Command::Pause(reply) => (
@@ -257,14 +260,26 @@ fn answer(
                 continue;
             }
         };
-        let pausing = matches!(cmd, PatchCommand::Pause { .. });
-        let result = carried
-            .record_if_new(log, &mut *world.events, &cmd)
-            .and_then(|()| row(patch, carried));
-        if pausing {
+        if matches!(cmd, PatchCommand::Pause { .. }) {
             next = Next::End;
         }
-        let _ = reply.send(result.map_err(|error| failed(&format!("{error:#}"))));
+        let summary = match carried
+            .record_if_new(log, &mut *world.events, &cmd)
+            .and_then(|()| row(patch, carried))
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                let text = format!("{error:#}");
+                let _ = reply.send(Err(failed(&text)));
+                for command in commands {
+                    if let Command::Pause(reply) | Command::Resume(reply) = command {
+                        let _ = reply.send(Err(failed(&text)));
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let _ = reply.send(Ok(summary));
     }
     Ok(next)
 }
