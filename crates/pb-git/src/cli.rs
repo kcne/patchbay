@@ -532,6 +532,13 @@ pub fn top_level(at: &Path) -> Result<PathBuf, GitError> {
     Ok(PathBuf::from(run.stdout))
 }
 
+/// Whether git would make a branch named `branch`: `check-ref-format --branch`,
+/// so `a..b`, `-x` or `HEAD` are refused before anything is written.
+pub fn branch_name_is_valid(at: &Path, branch: &Branch) -> Result<bool, GitError> {
+    let run = git(at, &["check-ref-format", "--branch", branch.as_str()])?;
+    Ok(run.success)
+}
+
 /// Adds `.patchbay/handoffs/` to `<common dir>/info/exclude` unless a line already says it.
 pub(crate) fn exclude_handoffs(common_dir: &Path) -> Result<(), GitError> {
     let path = common_dir.join("info").join("exclude");
@@ -610,6 +617,19 @@ mod tests {
         let args = [OsStr::new("worktree"), OsStr::new("add")];
         let err = worktree_add_failed(&Branch::new("pb/x"), &args, stderr.to_string());
         assert!(matches!(err, GitError::BranchExists { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn only_a_branch_git_can_make_is_valid() {
+        let at = std::env::temp_dir();
+        for good in ["feature/mine", "pb/x", "taken"] {
+            let valid = branch_name_is_valid(&at, &Branch::new(good));
+            assert!(matches!(valid, Ok(true)), "{good}: {valid:?}");
+        }
+        for bad in ["bad..branch", "-x", "HEAD", "a b", ""] {
+            let valid = branch_name_is_valid(&at, &Branch::new(bad));
+            assert!(matches!(valid, Ok(false)), "{bad}: {valid:?}");
+        }
     }
 
     #[test]
