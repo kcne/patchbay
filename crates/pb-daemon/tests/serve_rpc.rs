@@ -202,9 +202,7 @@ impl Fixture {
     /// first step leaves it: the foreground `start` carried it, then died.
     fn patch_cut_off(&self, name: &str) -> String {
         let file = self.root.join(format!("{name}.toml"));
-        let flow = format!(
-            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1'''\n"
-        );
+        let flow = "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1'''\n".to_string();
         or_panic(fs::write(&file, flow), "workflow file");
         let mut child = or_panic(
             self.command(&["start", file.to_str().unwrap_or_default(), name])
