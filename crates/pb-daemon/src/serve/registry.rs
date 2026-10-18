@@ -17,6 +17,7 @@ use super::actor::{self, Actors, Command, Reply};
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
 use crate::log::{LogError, PatchLog};
+use crate::start::Taken;
 use crate::stop::Ending;
 
 /// What reaches the task that owns the list.
@@ -31,6 +32,8 @@ pub(super) enum Inbox {
     List(oneshot::Sender<Vec<PatchSummary>>),
     /// A client starts a patch.
     Start(PatchStart, oneshot::Sender<Result<PatchId, RpcError>>),
+    /// A start passed its checks and waits for its name.
+    Checked(opening::Checked, oneshot::Sender<Result<PatchId, RpcError>>),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
@@ -163,8 +166,9 @@ pub(super) async fn keep(
             Inbox::List(reply) => {
                 let _ = reply.send(registry.patches.values().cloned().collect());
             }
-            Inbox::Start(params, reply) => {
-                let _ = reply.send(registry.start(params).await);
+            Inbox::Start(params, reply) => registry.check(params, reply),
+            Inbox::Checked(checked, reply) => {
+                let _ = reply.send(registry.open(checked).await);
             }
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
@@ -203,17 +207,54 @@ impl Registry {
         );
     }
 
-    /// Opens a patch, off this task, and carries it. One start at a time, so
-    /// two with one brief see each other's names.
-    async fn start(&mut self, params: PatchStart) -> Result<PatchId, RpcError> {
+    /// Checks a start off this task, which goes on answering meanwhile; a
+    /// start that passes comes back as [`Inbox::Checked`].
+    fn check(&self, params: PatchStart, reply: oneshot::Sender<Result<PatchId, RpcError>>) {
+        if self.stopping {
+            return drop(reply.send(Err(shutting_down())));
+        }
+        let inbox = self.tools.inbox.clone();
+        tokio::spawn(async move {
+            let checked = tokio::task::spawn_blocking(move || opening::check(params))
+                .await
+                .map_err(|error| internal(format!("the start broke: {error}")))
+                .and_then(|checked| checked);
+            match checked {
+                Ok(checked) => {
+                    // A daemon that stopped meanwhile drops `reply`: the client hears so.
+                    let _ = inbox.send(Inbox::Checked(checked, reply));
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        });
+    }
+
+    /// Names a checked start, opens it and carries it. One at a time, so two
+    /// with one brief or one branch see each other's.
+    async fn open(&mut self, checked: opening::Checked) -> Result<PatchId, RpcError> {
         if self.stopping {
             return Err(shutting_down());
         }
-        let listed: Vec<String> = self.patches.values().map(|p| p.name.clone()).collect();
+        let repo = checked.repo();
+        let names: Vec<String> = self.patches.values().map(|p| p.name.clone()).collect();
+        let branches: Vec<String> = self
+            .patches
+            .values()
+            .filter(|p| p.repo == repo)
+            .map(|p| p.branch.clone())
+            .collect();
         let data = self.tools.data.clone();
-        let opened = tokio::task::spawn_blocking(move || opening::open(&data, params, &listed))
-            .await
-            .map_err(|error| internal(format!("the start broke: {error}")))??;
+        let opened = tokio::task::spawn_blocking(move || {
+            let taken = Taken {
+                names: &names,
+                branches: &branches,
+            };
+            opening::open(&data, checked, taken)
+        })
+        .await
+        .map_err(|error| internal(format!("the start broke: {error}")))??;
         let patch = opened.id;
         self.patches.insert(patch.to_string(), opened);
         self.spawn_actor(patch, None);
