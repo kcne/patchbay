@@ -199,6 +199,11 @@ impl CarriedPatch {
         Ok(patch)
     }
 
+    /// What the log folded to.
+    pub(crate) fn state(&self) -> &PatchState {
+        &self.state
+    }
+
     /// The patch's id.
     pub(crate) fn patch(&self) -> anyhow::Result<PatchId> {
         self.patch.context("the patch has no id")

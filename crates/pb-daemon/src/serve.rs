@@ -1,8 +1,33 @@
-//! `patchbayd serve`: carries every open patch and answers clients on a socket.
+//! `patchbayd serve`: the daemon. It takes `<data>/patchbayd.lock`, serves
+//! JSON-RPC lines on `<data>/patchbayd.sock`, and carries every open,
+//! unpaused patch on an actor of its own (D11: startup and recovery are the
+//! same). INT, TERM and HUP end every live run as Ctrl-C does in the
+//! foreground, then the daemon exits 0: a patch that could not be carried is
+//! listed stuck, never the daemon's exit code.
 
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::{Context, bail};
 use clap::Args;
+use tokio::net::UnixListener;
+use tokio::runtime::Builder;
+use tokio::sync::{mpsc, watch};
+
+use crate::log::data_dir;
+use crate::shell::mute_steps;
+use crate::stop::{self, Endings};
+
+mod actor;
+mod connection;
+mod registry;
+mod wire;
+
+use actor::Actors;
+use registry::Inbox;
 
 /// What `patchbayd serve` takes: nothing yet.
 #[derive(Args)]
@@ -10,5 +35,144 @@ pub(crate) struct ServeArgs;
 
 /// Runs the daemon until a signal; 0 after a signal, 1 if it couldn't start.
 pub(crate) fn run(_args: ServeArgs) -> ExitCode {
-    todo!("serve")
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve() -> anyhow::Result<()> {
+    let data = data_dir()?;
+    fs::create_dir_all(&data).with_context(|| format!("couldn't make {}", data.display()))?;
+    // Held until the daemon ends; a crash frees it too.
+    let _lock = DaemonLock::take(&data.join("patchbayd.lock"))?;
+    mute_steps();
+    let (stopping_tx, stopping) = watch::channel(false);
+    let endings = stop::listen_serving(move || {
+        let _ = stopping_tx.send(true);
+    })
+    .context("couldn't listen for signals")?;
+    let runtime = Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .context("couldn't start the runtime")?;
+    runtime.block_on(daemon(data, endings, stopping))
+}
+
+/// Serves until `stopping` flips, then waits for every actor to end.
+async fn daemon(
+    data: PathBuf,
+    endings: Endings,
+    mut stopping: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let socket = data.join("patchbayd.sock");
+    let listener = bind(&socket)?;
+    let (inbox, inbox_rx) = mpsc::unbounded_channel();
+
+    let found = {
+        let data = data.clone();
+        tokio::task::spawn_blocking(move || registry::scan(&data)).await?
+    };
+    let tools = Actors {
+        data,
+        inbox: inbox.clone(),
+        stopping: stopping.clone(),
+        endings,
+        handle: tokio::runtime::Handle::current(),
+    };
+    let mut actors = Vec::new();
+    let mut summaries = Vec::new();
+    for patch in found {
+        if patch.carry {
+            actors.push(tokio::task::spawn_blocking({
+                let (tools, id) = (tools.clone(), patch.summary.id);
+                move || actor::run(id, &tools)
+            }));
+        }
+        summaries.push(patch.summary);
+    }
+    tokio::spawn(registry::keep(summaries, inbox_rx));
+    let accepting = tokio::spawn(accept(listener, inbox));
+
+    // The sender is dropped only when the process ends.
+    let _ = stopping.wait_for(|stopped| *stopped).await;
+    accepting.abort();
+    for actor in actors {
+        actor.await?;
+    }
+    // A stale socket file would only make the next start remove it.
+    let _ = fs::remove_file(&socket);
+    Ok(())
+}
+
+async fn accept(listener: UnixListener, inbox: mpsc::UnboundedSender<Inbox>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(connection::serve(stream, inbox.clone()));
+            }
+            Err(error) => eprintln!("warning: couldn't accept a connection: {error}"),
+        }
+    }
+}
+
+/// Binds the socket, owner only. The lock is held, so a file already there
+/// is a dead daemon's.
+fn bind(socket: &Path) -> anyhow::Result<UnixListener> {
+    match fs::remove_file(socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => bail!(
+            "couldn't remove the old socket {}: {error}",
+            socket.display()
+        ),
+    }
+    let listener = UnixListener::bind(socket).with_context(|| {
+        format!(
+            "couldn't bind {} (a socket path is at most about 100 bytes)",
+            socket.display()
+        )
+    })?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("couldn't restrict {}", socket.display()))?;
+    Ok(listener)
+}
+
+/// The one-daemon lock: an exclusive lock on `patchbayd.lock`, holding the
+/// daemon's pid for the message of the daemon that finds it taken.
+struct DaemonLock {
+    _file: File,
+}
+
+impl DaemonLock {
+    fn take(path: &Path) -> anyhow::Result<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .with_context(|| format!("couldn't open {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let pid = fs::read_to_string(path).unwrap_or_default();
+                bail!(
+                    "patchbayd is already running (pid {}); lock {}",
+                    pid.trim(),
+                    path.display()
+                );
+            }
+            Err(TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("couldn't lock {}", path.display()));
+            }
+        }
+        file.set_len(0)?;
+        write!(file, "{}", std::process::id())?;
+        file.flush()?;
+        Ok(Self { _file: file })
+    }
 }
