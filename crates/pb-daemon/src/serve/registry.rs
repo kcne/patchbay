@@ -33,7 +33,10 @@ pub(super) enum Inbox {
     /// A client starts a patch.
     Start(PatchStart, oneshot::Sender<Result<PatchId, RpcError>>),
     /// A start passed its checks and waits for its name.
-    Checked(opening::Checked, oneshot::Sender<Result<PatchId, RpcError>>),
+    Checked(
+        Box<opening::Checked>,
+        oneshot::Sender<Result<PatchId, RpcError>>,
+    ),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
@@ -168,7 +171,7 @@ pub(super) async fn keep(
             }
             Inbox::Start(params, reply) => registry.check(params, reply),
             Inbox::Checked(checked, reply) => {
-                let _ = reply.send(registry.open(checked).await);
+                let _ = reply.send(registry.open(*checked).await);
             }
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
@@ -222,7 +225,7 @@ impl Registry {
             match checked {
                 Ok(checked) => {
                     // A daemon that stopped meanwhile drops `reply`: the client hears so.
-                    let _ = inbox.send(Inbox::Checked(checked, reply));
+                    let _ = inbox.send(Inbox::Checked(Box::new(checked), reply));
                 }
                 Err(error) => {
                     let _ = reply.send(Err(error));

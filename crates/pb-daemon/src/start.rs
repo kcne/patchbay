@@ -9,9 +9,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
-use pb_git::{
-    Git, GitCli, GitError, branch_name_is_valid, default_worktree_path, top_level,
-};
+use pb_git::{Git, GitCli, GitError, branch_name_is_valid, default_worktree_path, top_level};
 use pb_harness::claude_code::claude_program;
 
 use crate::answering::carry_answering;
@@ -218,13 +216,15 @@ pub(crate) fn free_branch(
     wanted: Branch,
     taken: Taken<'_>,
 ) -> Result<Branch, StartError> {
-    let refused = |why: &str| {
-        StartError::Invalid(format!("branch `{}` {why}", wanted.as_str()))
-    };
+    let refused = |why: &str| StartError::Invalid(format!("branch `{}` {why}", wanted.as_str()));
     if !branch_name_is_valid(repo, &wanted).map_err(anyhow::Error::from)? {
         return Err(refused("is not a name git can give a branch"));
     }
-    if taken.branch(&wanted) || GitCli.branch_exists(repo, &wanted).map_err(anyhow::Error::from)? {
+    if taken.branch(&wanted)
+        || GitCli
+            .branch_exists(repo, &wanted)
+            .map_err(anyhow::Error::from)?
+    {
         return Err(refused("is taken"));
     }
     Ok(wanted)
