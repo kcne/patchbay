@@ -1137,3 +1137,114 @@ fn the_startup_scan_leaves_unreadable_logs_as_they_were_and_unlocked() {
     let file = or_panic(File::open(&garbage_log), "open");
     or_panic(file.try_lock(), "the scan still holds the log's lock");
 }
+
+// build (#243): `serve --detach` and the log file.
+
+impl Fixture {
+    fn log_file(&self) -> PathBuf {
+        self.home.join("patchbayd.log")
+    }
+
+    /// The log file's lines, each parsed; one that isn't JSON fails the test.
+    fn log_lines(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(self.log_file())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| or_panic(serde_json::from_str(line), "a log line is JSON"))
+            .collect()
+    }
+
+    fn detach(&self) -> Output {
+        or_panic(
+            self.command(&["serve", "--detach"])
+                .stdin(Stdio::null())
+                .output(),
+            "serve --detach did not run",
+        )
+    }
+
+    /// The pid in `patchbayd.lock`.
+    fn locked_pid(&self) -> String {
+        or_panic(
+            fs::read_to_string(self.home.join("patchbayd.lock")),
+            "patchbayd.lock",
+        )
+        .trim()
+        .to_string()
+    }
+}
+
+/// Kills the detached daemon whose pid is in the lock, however the test ends.
+struct Detached(String);
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-KILL", &self.0]).status();
+    }
+}
+
+#[test]
+fn detach_returns_once_the_socket_answers() {
+    let fixture = Fixture::new();
+
+    let output = fixture.detach();
+    let _daemon = Detached(fixture.locked_pid());
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fixture.connect().initialize().protocol_version,
+        PROTOCOL_VERSION
+    );
+    assert!(alive(&fixture.locked_pid()));
+}
+
+#[test]
+fn detach_reports_a_second_daemon() {
+    let fixture = Fixture::new();
+    let first = fixture.serve();
+
+    let second = fixture.detach();
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let message = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(message.contains("already running"), "{message}");
+    assert!(message.contains(&first.pid().to_string()), "{message}");
+}
+
+#[test]
+fn stuck_error_is_in_the_log_file() {
+    let fixture = Fixture::new();
+    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let _daemon = fixture.serve();
+
+    let line = eventually("the stuck patch is in the log file", || {
+        fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line.to_string().contains("already being carried"))
+    });
+
+    assert_eq!(line["level"], "ERROR", "{line}");
+    let spans = line["spans"].as_array().cloned().unwrap_or_default();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span["name"] == "patch" && span["id"] == patch.as_str()),
+        "{line}"
+    );
+    let _ = foreground.kill();
+    let _ = foreground.wait();
+}
+
+#[test]
+fn log_follows_patchbay_home() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+
+    eventually("the log file exists", || {
+        fixture.log_file().exists().then_some(())
+    });
+
+    fixture.log_lines();
+    assert!(!fixture.login.join("Library/Logs").exists());
+}
