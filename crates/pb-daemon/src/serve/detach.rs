@@ -72,9 +72,15 @@ pub(super) fn detach(socket: &Path, log: &Path) -> anyhow::Result<Side> {
 }
 
 /// The daemon's side once it tried to leave the terminal.
-fn daemon(report: Report, left: anyhow::Result<()>) -> Side {
-    let _ = left;
-    Side::Daemon(report)
+fn daemon(mut report: Report, left: anyhow::Result<()>) -> Side {
+    match left {
+        Ok(()) => Side::Daemon(report),
+        // Its stderr may still be the terminal: the parent prints it, once.
+        Err(error) => {
+            report.failed(&format!("{error:#}"));
+            Side::Ended(ExitCode::FAILURE)
+        }
+    }
 }
 
 /// A session of its own (no terminal, so no SIGHUP when it closes) and no stdio.
