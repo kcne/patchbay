@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Args;
+use nix::errno::Errno;
+use nix::sys::signal::kill;
 use nix::sys::stat::{Mode, umask};
+use nix::unistd::Pid;
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, watch};
@@ -227,15 +230,24 @@ impl DaemonLock {
 }
 
 /// The pid in a taken lock. Its holder writes it just after taking the lock,
-/// so a daemon that lost a race waits a moment for it.
+/// over what a crashed daemon may have left, so a daemon that lost a race
+/// waits a moment for a pid that is alive.
 fn holder(lock: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         let pid = fs::read_to_string(lock).unwrap_or_default();
-        if !pid.trim().is_empty() || Instant::now() >= deadline {
+        if alive(pid.trim()) || Instant::now() >= deadline {
             return pid.trim().to_string();
         }
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether `pid` names a live process; EPERM means alive, someone else's.
+fn alive(pid: &str) -> bool {
+    match pid.parse::<i32>() {
+        Ok(pid) if pid > 0 => !matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH)),
+        _ => false,
     }
 }
 
