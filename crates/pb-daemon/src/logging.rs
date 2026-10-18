@@ -58,6 +58,12 @@ pub(crate) fn serve_logs(detached: bool) -> anyhow::Result<()> {
         .context("couldn't install the log")
 }
 
+/// Logs a panic before the default hook prints it: a detached daemon's
+/// stderr is /dev/null.
+fn log_panics() {
+    todo!()
+}
+
 /// Installs start/resume's subscriber: stderr only, `warning: …` / `error: …`.
 pub(crate) fn foreground_logs() {
     // Already installed (a test in this process): keep it.
@@ -96,5 +102,49 @@ where
         }
         ctx.field_format().format_fields(writer.by_ref(), event)?;
         writeln!(writer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// Lines written through it, for the test to read.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("not poisoned").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_is_logged() {
+        let written = Written::default();
+        let subscriber = tracing_subscriber::registry().with(
+            layer::layer().json().with_writer({
+                let written = written.clone();
+                move || written.clone()
+            }),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_panics();
+            let _ = std::panic::catch_unwind(|| panic!("the set-up broke"));
+        });
+
+        let text = String::from_utf8(written.0.lock().expect("not poisoned").clone())
+            .expect("utf-8");
+        assert!(text.contains("the set-up broke"), "{text}");
+        assert!(text.contains("\"ERROR\""), "{text}");
     }
 }
