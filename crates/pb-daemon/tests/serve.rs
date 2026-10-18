@@ -1098,3 +1098,42 @@ fn a_signal_during_the_startup_scan_leaves_every_patch_resumable() {
         assert!(!types.contains(&"PatchClosed".to_string()), "{types:?}");
     }
 }
+
+#[test]
+fn an_uppercase_patch_dir_is_ignored() {
+    let fixture = Fixture::new();
+    let fine = fixture.patch_at_an_ask("fine");
+    // The same patch's id in capitals: a second spelling, not a second patch.
+    fixture.patch_dir(&fine.to_uppercase());
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patches = client.list();
+
+    assert_eq!(patches.len(), 1, "{patches:?}");
+    assert!(listed(&mut client, &fine).stuck.is_none());
+}
+
+#[test]
+fn the_startup_scan_leaves_unreadable_logs_as_they_were_and_unlocked() {
+    let fixture = Fixture::new();
+    let no_log = "00000000-0000-4000-8000-000000000002";
+    fixture.patch_dir(no_log);
+    let garbage = "00000000-0000-4000-8000-000000000003";
+    let garbage_log = fixture.patch_dir(garbage).join("log.jsonl");
+    or_panic(fs::write(&garbage_log, "not json\n"), "garbage log");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patches = client.list();
+
+    assert_eq!(patches.len(), 2, "{patches:?}");
+    assert!(!fixture.patch_dir(no_log).join("log.jsonl").exists());
+    assert_eq!(
+        or_panic(fs::read_to_string(&garbage_log), "read"),
+        "not json\n"
+    );
+    // The lock probe let go: a foreground patchbayd could take this log.
+    let file = or_panic(File::open(&garbage_log), "open");
+    or_panic(file.try_lock(), "the scan still holds the log's lock");
+}
