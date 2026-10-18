@@ -26,8 +26,9 @@ const FAILED: u8 = b'E';
 
 /// Which side of the fork this process is.
 pub(super) enum Side {
-    /// The terminal's process: it has already waited, and ends with this code.
-    Parent(ExitCode),
+    /// Nothing left to serve: the parent has waited, or the daemon told it why
+    /// it can't serve. The process ends with this code.
+    Ended(ExitCode),
     /// The daemon, to serve and to report to its parent.
     Daemon(Report),
 }
@@ -61,14 +62,19 @@ pub(super) fn detach(socket: &Path, log: &Path) -> anyhow::Result<Side> {
     match unsafe { fork() }.context("couldn't fork")? {
         ForkResult::Parent { .. } => {
             drop(write);
-            Ok(Side::Parent(wait_for(read, socket, log, PATIENCE)))
+            Ok(Side::Ended(wait_for(read, socket, log, PATIENCE)))
         }
         ForkResult::Child => {
             drop(read);
-            leave_terminal()?;
-            Ok(Side::Daemon(Report { pipe: write.into() }))
+            Ok(daemon(Report { pipe: write.into() }, leave_terminal()))
         }
     }
+}
+
+/// The daemon's side once it tried to leave the terminal.
+fn daemon(report: Report, left: anyhow::Result<()>) -> Side {
+    let _ = left;
+    Side::Daemon(report)
 }
 
 /// A session of its own (no terminal, so no SIGHUP when it closes) and no stdio.
@@ -195,6 +201,19 @@ mod tests {
             patience,
         );
         (code, started.elapsed())
+    }
+
+    #[test]
+    fn a_daemon_that_cannot_leave_its_terminal_tells_the_parent() {
+        let (read, write) = pipe().expect("a pipe");
+        let report = Report { pipe: write.into() };
+
+        let side = daemon(report, Err(anyhow::anyhow!("couldn't leave the terminal")));
+
+        assert!(matches!(side, Side::Ended(code) if code == ExitCode::FAILURE));
+        let mut said = String::new();
+        File::from(read).read_to_string(&mut said).expect("read");
+        assert_eq!(said, "Ecouldn't leave the terminal");
     }
 
     #[test]

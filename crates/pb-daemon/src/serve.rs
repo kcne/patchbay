@@ -47,7 +47,7 @@ pub(crate) struct ServeArgs {
 pub(crate) fn run(args: ServeArgs) -> ExitCode {
     let mut report = if args.detach {
         match forked() {
-            Ok(detach::Side::Parent(code)) => return code,
+            Ok(detach::Side::Ended(code)) => return code,
             Ok(detach::Side::Daemon(report)) => Some(report),
             Err(error) => {
                 eprintln!("error: {error:#}");
