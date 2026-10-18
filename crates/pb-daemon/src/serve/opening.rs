@@ -27,16 +27,18 @@ pub(super) fn open(
     params: PatchStart,
     listed: &[String],
 ) -> Result<PatchSummary, RpcError> {
-    let workflow = parse(&params.workflow.text, &params.workflow.path).map_err(|error| match error {
-        WorkflowFileError::Invalid(message) => invalid(message),
-        other => internal(other.to_string()),
-    })?;
+    let workflow =
+        parse(&params.workflow.text, &params.workflow.path).map_err(|error| match error {
+            WorkflowFileError::Invalid(message) => invalid(message),
+            other => internal(other.to_string()),
+        })?;
     for line in warnings(&workflow) {
         warn!("{}: {line}", params.workflow.path);
     }
     let wanted = match &params.name {
-        Some(name) => PatchName::new(name.as_str())
-            .map_err(|error| invalid(format!("name: {error}")))?,
+        Some(name) => {
+            PatchName::new(name.as_str()).map_err(|error| invalid(format!("name: {error}")))?
+        }
         None => name::slug(&params.brief),
     };
     // Not tied to the patch's own run: it only reads the login shell.
@@ -82,9 +84,9 @@ fn write(
     let events = Patch::decide(&PatchState::default(), &open).context("PatchOpened was refused")?;
     let mut log = PatchLog::create(data, patch)?;
     log.append(&events)?;
-    let state = events
-        .iter()
-        .fold(PatchState::default(), |state, event| Patch::evolve(state, event));
+    let state = events.iter().fold(PatchState::default(), |state, event| {
+        Patch::evolve(state, event)
+    });
     let folded = state.summary().context("the log has no PatchOpened")?;
     Ok(rows::summary(patch, &folded))
 }
