@@ -238,3 +238,30 @@ fn holder(lock: &Path) -> String {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_daemons_pid_is_not_named_while_the_winner_writes_its_own() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let lock = home.path().join("patchbayd.lock");
+        let mut ended = std::process::Command::new("true").spawn().expect("true");
+        let dead = ended.id();
+        ended.wait().expect("waited");
+        fs::write(&lock, dead.to_string()).expect("a crashed daemon's pid");
+        let winner = thread::spawn({
+            let lock = lock.clone();
+            move || {
+                thread::sleep(Duration::from_millis(100));
+                fs::write(&lock, std::process::id().to_string()).expect("the winner's pid");
+            }
+        });
+
+        let named = holder(&lock);
+
+        winner.join().expect("joined");
+        assert_eq!(named, std::process::id().to_string());
+    }
+}
