@@ -1048,3 +1048,22 @@ fn a_log_being_written_by_another_patchbayd_is_listed_as_carried_there() {
     let stuck = stuck.unwrap_or_default();
     assert!(stuck.contains("already being carried"), "{stuck}");
 }
+
+#[test]
+fn a_socket_path_too_long_is_a_clear_error() {
+    let fixture = Fixture::new();
+    let home = fixture.root.join("h".repeat(120));
+
+    let output = or_panic(
+        fixture
+            .command(&["serve"])
+            .env("PATCHBAY_HOME", &home)
+            .stdin(Stdio::null())
+            .output(),
+        "serve did not run",
+    );
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("at most about 100 bytes"), "{errors}");
+}
