@@ -25,10 +25,12 @@ use crate::stop::{self, Endings};
 
 mod actor;
 mod connection;
+mod detach;
 mod registry;
 mod rows;
 
 use actor::Actors;
+use detach::Report;
 use registry::Inbox;
 
 /// What `patchbayd serve` takes.
@@ -41,17 +43,39 @@ pub(crate) struct ServeArgs {
 
 /// Runs the daemon until a signal; 0 after a signal, 1 if it couldn't start.
 pub(crate) fn run(args: ServeArgs) -> ExitCode {
-    match serve(args.detach) {
+    let mut report = if args.detach {
+        match forked() {
+            Ok(detach::Side::Parent(code)) => return code,
+            Ok(detach::Side::Daemon(report)) => Some(report),
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    match serve(report.as_mut()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            match report {
+                // Detached, stderr is /dev/null: the parent prints it.
+                Some(mut report) => report.failed(&format!("{error:#}")),
+                None => eprintln!("error: {error:#}"),
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn serve(detached: bool) -> anyhow::Result<()> {
-    logging::serve_logs(detached)?;
+/// Forks the daemon off the terminal; paths are read before, as the parent prints them.
+fn forked() -> anyhow::Result<detach::Side> {
+    let socket = data_dir()?.join("patchbayd.sock");
+    detach::detach(&socket, &logging::log_file()?)
+}
+
+fn serve(report: Option<&mut Report>) -> anyhow::Result<()> {
+    logging::serve_logs(report.is_some())?;
     let data = data_dir()?;
     fs::create_dir_all(&data).with_context(|| format!("couldn't make {}", data.display()))?;
     // Held until the daemon ends; a crash frees it too.
@@ -66,7 +90,7 @@ fn serve(detached: bool) -> anyhow::Result<()> {
         .enable_io()
         .build()
         .context("couldn't start the runtime")?;
-    runtime.block_on(daemon(data, endings, signalled))
+    runtime.block_on(daemon(data, endings, signalled, report))
 }
 
 /// Serves until `signalled` flips, then waits for every actor to end.
@@ -74,6 +98,7 @@ async fn daemon(
     data: PathBuf,
     endings: Endings,
     mut signalled: watch::Receiver<bool>,
+    report: Option<&mut Report>,
 ) -> anyhow::Result<()> {
     let socket = data.join("patchbayd.sock");
     let listener = bind(&socket)?;
@@ -105,6 +130,9 @@ async fn daemon(
     }
     tokio::spawn(registry::keep(summaries, inbox_rx));
     let accepting = tokio::spawn(accept(listener, inbox));
+    if let Some(report) = report {
+        report.ready();
+    }
 
     // The sender is dropped only when the process ends.
     let _ = signalled.wait_for(|signalled| *signalled).await;
