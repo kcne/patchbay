@@ -1741,3 +1741,27 @@ fn a_branch_git_would_expand_is_not_valid() {
 
     assert!(matches!(valid, Ok(false)), "{valid:?}");
 }
+
+#[test]
+fn qa_a_branch_git_would_expand_to_an_upstream_is_not_valid() {
+    // `@{u}`, `main@{upstream}` print the upstream's name, as `@{-1}` prints the last one.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["branch", "-q", "other"]).unwrap();
+    git(&repo, &["branch", "-q", "--set-upstream-to=other"]).unwrap();
+
+    for branch in ["@{u}", "@{upstream}", "main@{u}"] {
+        let valid = branch_name_is_valid(&repo, &Branch::new(branch));
+        assert!(matches!(valid, Ok(false)), "{branch}: {valid:?}");
+    }
+}
+
+#[test]
+fn qa_a_branch_git_keeps_as_is_stays_valid() {
+    // Comparing git's printed name must not refuse an ordinary one.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+
+    for branch in ["feature/x", "pb/a-b_c.1", "é", "@"] {
+        let valid = branch_name_is_valid(&repo, &Branch::new(branch));
+        assert!(matches!(valid, Ok(true)), "{branch}: {valid:?}");
+    }
+}
