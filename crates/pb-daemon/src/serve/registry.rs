@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::wire;
 use crate::carry::CarriedPatch;
-use crate::log::PatchLog;
+use crate::log::{LogError, PatchLog};
 
 /// What reaches the task that owns the list.
 pub(super) enum Inbox {
@@ -44,16 +44,18 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
         .collect();
     ids.sort_by_key(PatchId::to_string);
     ids.into_iter()
-        .map(|patch| match fold(data, patch) {
-            Ok(summary) => Found {
-                carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
-                summary,
-            },
-            Err(error) => {
-                eprintln!("error: patch {patch} is stuck: {error:#}");
-                Found {
-                    summary: wire::unreadable(patch, format!("{error:#}")),
-                    carry: false,
+        .map(|patch| {
+            match fold(data, patch).map_err(|error| carried_elsewhere(data, patch, error)) {
+                Ok(summary) => Found {
+                    carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
+                    summary,
+                },
+                Err(error) => {
+                    eprintln!("error: patch {patch} is stuck: {error:#}");
+                    Found {
+                        summary: wire::unreadable(patch, format!("{error:#}")),
+                        carry: false,
+                    }
                 }
             }
         })
@@ -75,6 +77,15 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<PatchSummary> {
         .summary()
         .context("the log has no PatchOpened")?;
     Ok(wire::summary(patch, &folded))
+}
+
+/// A log that can't be folded may be one another patchbayd is still
+/// writing, e.g. a `start` before its first line: that is the error to list.
+fn carried_elsewhere(data: &Path, patch: PatchId, error: anyhow::Error) -> anyhow::Error {
+    match PatchLog::open_locked(data, patch) {
+        Err(locked @ LogError::Locked { .. }) => locked.into(),
+        _ => error,
+    }
 }
 
 /// Owns the list until every sender is gone.
