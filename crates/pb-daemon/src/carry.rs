@@ -9,6 +9,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use tracing::info_span;
+
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
@@ -551,6 +553,7 @@ impl CarriedPatch {
         continuation: Option<Continuation>,
         message: Option<String>,
     ) -> anyhow::Result<RunEnd> {
+        let _in_run = info_span!("run", key = %key).entered();
         match self.step(key)? {
             Step::Shell(step) => self.run_shell(log, world, key, &step),
             step @ (Step::Agent(_) | Step::Route(_)) => {

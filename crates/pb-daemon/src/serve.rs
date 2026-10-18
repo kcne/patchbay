@@ -16,8 +16,10 @@ use nix::sys::stat::{Mode, umask};
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, watch};
+use tracing::warn;
 
 use crate::log::data_dir;
+use crate::logging;
 use crate::shell::mute_steps;
 use crate::stop::{self, Endings};
 
@@ -29,13 +31,17 @@ mod rows;
 use actor::Actors;
 use registry::Inbox;
 
-/// What `patchbayd serve` takes: nothing yet.
+/// What `patchbayd serve` takes.
 #[derive(Args)]
-pub(crate) struct ServeArgs;
+pub(crate) struct ServeArgs {
+    /// Returns once the daemon answers on its socket; the daemon runs on with no terminal.
+    #[arg(long)]
+    detach: bool,
+}
 
 /// Runs the daemon until a signal; 0 after a signal, 1 if it couldn't start.
-pub(crate) fn run(_args: ServeArgs) -> ExitCode {
-    match serve() {
+pub(crate) fn run(args: ServeArgs) -> ExitCode {
+    match serve(args.detach) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -44,7 +50,8 @@ pub(crate) fn run(_args: ServeArgs) -> ExitCode {
     }
 }
 
-fn serve() -> anyhow::Result<()> {
+fn serve(detached: bool) -> anyhow::Result<()> {
+    logging::serve_logs(detached)?;
     let data = data_dir()?;
     fs::create_dir_all(&data).with_context(|| format!("couldn't make {}", data.display()))?;
     // Held until the daemon ends; a crash frees it too.
@@ -117,7 +124,7 @@ async fn accept(listener: UnixListener, inbox: mpsc::UnboundedSender<Inbox>) {
             Ok((stream, _)) => {
                 tokio::spawn(connection::serve(stream, inbox.clone()));
             }
-            Err(error) => eprintln!("warning: couldn't accept a connection: {error}"),
+            Err(error) => warn!("couldn't accept a connection: {error}"),
         }
     }
 }

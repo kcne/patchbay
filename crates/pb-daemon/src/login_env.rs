@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, setsid};
 use thiserror::Error;
+use tracing::warn;
 
 use crate::stop::Ending;
 
@@ -54,7 +55,7 @@ impl StepEnvironment {
                 // The step it was for is ended as it spawns.
                 Err(LoginEnvError::Ended) => env::vars_os().collect(),
                 Err(error) => {
-                    eprintln!("warning: {error}; steps get patchbayd's own environment");
+                    warn!("{error}; steps get patchbayd's own environment");
                     env::vars_os().collect()
                 }
             };
