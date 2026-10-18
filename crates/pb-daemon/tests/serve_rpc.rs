@@ -941,6 +941,28 @@ fn patch_start_refuses_a_missing_repo_or_a_folder_outside_git() {
 }
 
 #[test]
+fn patch_start_refuses_a_repo_by_its_field_not_a_cli_flag() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let plain = fixture.root.join("plain");
+    or_panic(fs::create_dir(&plain), "plain dir");
+
+    let mut missing = fixture.start_params(AGENT, "x");
+    missing.repo = fixture.root.join("nowhere").display().to_string();
+    let mut outside = fixture.start_params(AGENT, "x");
+    outside.repo = plain.display().to_string();
+    let missing = client.start(missing).expect_err("a missing repo");
+    let outside = client.start(outside).expect_err("not a repo");
+
+    // An RPC client sent a `repo` field, never `--repo`.
+    for error in [missing, outside] {
+        assert!(error.message.starts_with("repo "), "{}", error.message);
+    }
+}
+
+#[test]
 fn patch_start_refuses_a_bad_name_and_writes_nothing() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
