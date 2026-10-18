@@ -47,12 +47,12 @@ pub(crate) fn listen() -> io::Result<Endings> {
 }
 
 /// Like [`listen`] for `patchbayd serve`, which never exits from here: it
-/// calls `stopping` first, so that an actor registered after the signal knows
+/// calls `signalled` first, so that an actor registered after the signal knows
 /// to end, then ends every registered patch's live run. The patches' actors
 /// return, and the daemon exits once they all have.
-pub(crate) fn listen_serving(stopping: impl Fn() + Send + 'static) -> io::Result<Endings> {
+pub(crate) fn listen_serving(signalled: impl Fn() + Send + 'static) -> io::Result<Endings> {
     listen_with(move |registry| {
-        stopping();
+        signalled();
         registry.on_signal();
     })
 }
