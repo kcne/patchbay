@@ -1029,3 +1029,22 @@ fn an_unreadable_patch_is_logged_on_stderr() {
 
     assert!(logged.contains("line 1"), "{logged}");
 }
+
+#[test]
+fn a_log_being_written_by_another_patchbayd_is_listed_as_carried_there() {
+    let fixture = Fixture::new();
+    // A foreground `start` that made the log and holds it, before its first line.
+    let patch = "00000000-0000-4000-8000-000000000004";
+    let log = or_panic(
+        File::create(fixture.patch_dir(patch).join("log.jsonl")),
+        "empty log",
+    );
+    or_panic(log.lock(), "lock the log");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let stuck = listed(&mut client, patch).stuck.map(|stuck| stuck.error);
+
+    let stuck = stuck.unwrap_or_default();
+    assert!(stuck.contains("already being carried"), "{stuck}");
+}
