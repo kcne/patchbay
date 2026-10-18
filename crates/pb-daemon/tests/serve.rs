@@ -846,7 +846,6 @@ fn unreadable_patch_dirs_are_listed_stuck_and_others_are_ignored() {
 }
 
 #[test]
-#[ignore = "qa: scan takes any Uuid::parse_str form (simple, urn) as a patch dir and lists it stuck"]
 fn a_dir_named_by_a_non_canonical_uuid_is_ignored() {
     let fixture = Fixture::new();
     // A uuid, but not as patchbayd names a patch's dir.
@@ -956,7 +955,6 @@ fn many_clients_list_at_once() {
 }
 
 #[test]
-#[ignore = "qa: a non-canonical dir of a patch's id spawns a second actor that marks the carried patch stuck"]
 fn a_second_spelling_of_a_patch_id_never_makes_it_stuck() {
     let fixture = Fixture::new();
     // At an ask: its actor records nothing that would hide a stuck row.

@@ -40,8 +40,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
     };
     let mut ids: Vec<PatchId> = dirs
         .filter_map(Result::ok)
-        .filter_map(|dir| Uuid::parse_str(&dir.file_name().to_string_lossy()).ok())
-        .map(PatchId::from_uuid)
+        .filter_map(|dir| patch_id(&dir.file_name().to_string_lossy()))
         .collect();
     ids.sort_by_key(PatchId::to_string);
     ids.into_iter()
@@ -56,6 +55,13 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
             },
         })
         .collect()
+}
+
+/// The patch a dir under `patches/` is named for: only the spelling
+/// patchbayd gives it, so another spelling of the same uuid is no second patch.
+fn patch_id(dir: &str) -> Option<PatchId> {
+    let patch = PatchId::from_uuid(Uuid::parse_str(dir).ok()?);
+    (patch.to_string() == dir).then_some(patch)
 }
 
 fn fold(data: &Path, patch: PatchId) -> anyhow::Result<PatchSummary> {
