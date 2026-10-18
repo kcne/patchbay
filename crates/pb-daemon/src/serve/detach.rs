@@ -61,7 +61,7 @@ pub(super) fn detach(socket: &Path, log: &Path) -> anyhow::Result<Side> {
     match unsafe { fork() }.context("couldn't fork")? {
         ForkResult::Parent { .. } => {
             drop(write);
-            Ok(Side::Parent(wait_for(read, socket, log)))
+            Ok(Side::Parent(wait_for(read, socket, log, PATIENCE)))
         }
         ForkResult::Child => {
             drop(read);
@@ -86,8 +86,8 @@ fn leave_terminal() -> anyhow::Result<()> {
 }
 
 /// Waits for the daemon's word and its answer; 0 once it answers.
-fn wait_for(pipe: OwnedFd, socket: &Path, log: &Path) -> ExitCode {
-    let deadline = Instant::now() + PATIENCE;
+fn wait_for(pipe: OwnedFd, socket: &Path, log: &Path, patience: Duration) -> ExitCode {
+    let deadline = Instant::now() + patience;
     let mut pipe = File::from(pipe);
     if fcntl(&pipe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).is_err() {
         eprintln!("error: couldn't set up a pipe");
@@ -116,7 +116,7 @@ fn wait_for(pipe: OwnedFd, socket: &Path, log: &Path) -> ExitCode {
             // Not killed: it may only be slow, and it owns the patches.
             eprintln!(
                 "error: patchbayd didn't answer within {} s; see {}",
-                PATIENCE.as_secs(),
+                patience.as_secs(),
                 log.display()
             );
             return ExitCode::FAILURE;
@@ -172,5 +172,51 @@ fn answers(socket: &Path) -> bool {
     match pb_proto::from_line(&answer) {
         Ok(Line::Response(response)) => response.result_as::<InitializeResult>().is_ok(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parent's wait on a pipe the test speaks for the daemon on.
+    fn waited(said: &[u8], ends: bool, patience: Duration) -> (ExitCode, Duration) {
+        let (read, write) = pipe().expect("a pipe");
+        let mut write = File::from(write);
+        write.write_all(said).expect("written");
+        let _open = (!ends).then_some(write);
+        let home = tempfile::tempdir().expect("a temp dir");
+        let started = Instant::now();
+        let code = wait_for(
+            read,
+            &home.path().join("patchbayd.sock"),
+            &home.path().join("patchbayd.log"),
+            patience,
+        );
+        (code, started.elapsed())
+    }
+
+    #[test]
+    fn a_daemon_that_ends_after_its_ready_is_reported_at_once() {
+        let (code, took) = waited(&[READY], true, PATIENCE);
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(took < Duration::from_secs(5), "waited {took:?}");
+    }
+
+    #[test]
+    fn a_daemon_that_ends_without_a_word_is_reported_at_once() {
+        let (code, took) = waited(&[], true, PATIENCE);
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(took < Duration::from_secs(5), "waited {took:?}");
+    }
+
+    #[test]
+    fn a_daemon_that_never_answers_is_given_up_on() {
+        let (code, took) = waited(&[], false, Duration::from_millis(200));
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(took >= Duration::from_millis(200), "waited {took:?}");
     }
 }
