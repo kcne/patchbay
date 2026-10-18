@@ -9,6 +9,7 @@ use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
 use super::registry::Inbox;
 use super::wire;
@@ -45,6 +46,15 @@ pub(super) fn run(patch: PatchId, tools: &Actors) {
         stuck(patch, format!("{error:#}"), &tools.inbox);
     }
     tools.endings.unregister(&ending);
+}
+
+/// Waits for `patch`'s actor to end.
+pub(super) async fn outlive(
+    _patch: PatchId,
+    actor: JoinHandle<()>,
+    _inbox: mpsc::UnboundedSender<Inbox>,
+) {
+    let _ = actor.await;
 }
 
 /// Lists `patch` stuck and says why on stderr, the daemon's log until #243.
@@ -119,5 +129,32 @@ impl EventSink for Reporting {
 
     fn warning(&mut self, text: &str) {
         eprintln!("warning: patch {}: {text}", self.patch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_actor_that_panics_leaves_its_patch_stuck() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
+        let (inbox, mut received) = mpsc::unbounded_channel();
+
+        runtime.block_on(async {
+            let actor = tokio::task::spawn_blocking(|| panic!("the carry broke"));
+            outlive(patch, actor, inbox).await;
+        });
+
+        match received.try_recv() {
+            Ok(Inbox::Stuck(stuck, error)) => {
+                assert_eq!(stuck, patch);
+                assert!(error.contains("the carry broke"), "{error}");
+            }
+            _ => panic!("the patch wasn't listed stuck"),
+        }
     }
 }
