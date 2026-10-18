@@ -98,9 +98,9 @@ One daemon per user owns every agent on its machine, so agents keep running when
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user.
+- **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd serve --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user.
 - **Shutdown:** the daemon stays up while any patch is active, and exits after 10 minutes idle with no clients (a setting).
-- **Logs:** `~/Library/Logs/Patchbay/patchbayd.log` (JSON, `tracing`).
+- **Logs:** `~/Library/Logs/Patchbay/patchbayd.log` (JSON, `tracing`; spans `patch{id}` > `run{key}`), or `$PATCHBAY_HOME/patchbayd.log` when `PATCHBAY_HOME` is set. Not detached, the daemon also prints plain `warning:` / `error:` lines on stderr.
 - **Data:** `~/Library/Application Support/Patchbay/` holds `patchbay.db`, `patches/` (each patch's log as JSON lines in `patches/<id>/log.jsonl` until the store lands: each event is appended before anything acts on it, so a torn last line, from dying mid-write, is dropped on read as if the daemon had died a moment earlier; any other malformed line is an error naming it, never skipped), `recordings/`, `worktrees/`, `devices/`.
 
 ## Crates
