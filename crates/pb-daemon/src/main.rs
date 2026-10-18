@@ -45,12 +45,16 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    // The daemon listens for signals its own way: it carries many patches.
-    let command = match cli.command {
-        Command::Serve(args) => return serve::run(args),
-        command => command,
-    };
+    match Cli::parse().command {
+        // The daemon listens for signals its own way: it carries many patches.
+        Command::Serve(args) => serve::run(args),
+        Command::Start(args) => foreground(|ending| start::run(args, ending)),
+        Command::Resume(args) => foreground(|ending| resume::run(args, ending)),
+    }
+}
+
+/// Carries one patch in the foreground, where a signal ends its live run.
+fn foreground(carry: impl FnOnce(&stop::Ending) -> ExitCode) -> ExitCode {
     let endings = match stop::listen() {
         Ok(endings) => endings,
         Err(error) => {
@@ -58,14 +62,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The foreground carries one patch.
     let ending = stop::Ending::new();
     endings.register(&ending);
-    let code = match command {
-        Command::Start(args) => start::run(args, &ending),
-        Command::Resume(args) => resume::run(args, &ending),
-        Command::Serve(_) => ExitCode::FAILURE,
-    };
+    let code = carry(&ending);
     // No longer carried: a late signal has no run of it to end or resume line to print.
     endings.unregister(&ending);
     code
