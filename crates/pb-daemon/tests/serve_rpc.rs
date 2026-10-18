@@ -1246,3 +1246,60 @@ fn a_pause_that_meets_a_log_it_cant_write_is_an_error_naming_it() {
         client.listed(&patch).stuck.map(drop)
     });
 }
+
+#[test]
+fn pausing_a_patch_a_foreground_start_carries_is_an_error_and_it_goes_on() {
+    let fixture = Fixture::new();
+    let done = fixture.root.join("done");
+    let file = fixture.root.join("fg.toml");
+    let flow = format!(
+        "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1; touch {}'''\n",
+        done.display()
+    );
+    or_panic(fs::write(&file, flow), "workflow file");
+    let mut foreground = or_panic(
+        fixture
+            .command(&["start", file.to_str().unwrap_or_default(), "fg"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn(),
+        "start did not run",
+    );
+    let out = or_panic(foreground.stdout.take().ok_or("no stdout"), "stdout");
+    let mut lines = BufReader::new(out).lines();
+    for line in lines.by_ref() {
+        if or_panic(line, "read line").contains("ready") {
+            break;
+        }
+    }
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client
+            .list()
+            .first()
+            .map(|row| row.id.to_string())
+            .ok_or("not listed"),
+        "the foreground patch",
+    );
+    let before = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
+
+    let error = client
+        .pause(&patch)
+        .expect_err("another patchbayd carries it");
+
+    assert_eq!(error.code, code::INTERNAL_ERROR, "{error:?}");
+    assert!(
+        error.message.contains("another patchbayd"),
+        "{}",
+        error.message
+    );
+    let after = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
+    assert!(after.starts_with(&before), "the pause wrote to the log");
+    assert!(!after.contains("PatchPaused"), "{after}");
+    eventually("the foreground run goes on", || done.exists().then_some(()));
+    drop(foreground.stdin.take());
+    let _ = foreground.kill();
+    let _ = foreground.wait();
+}
