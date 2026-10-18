@@ -1488,3 +1488,59 @@ fn a_stopping_daemon_ends_a_login_shell_a_start_still_reads() {
     let error = or_panic(started_patch, "patch.start").expect_err("a start the stop cut off");
     assert!(error.message.contains("shutting down"), "{error:?}");
 }
+
+#[test]
+fn qa_two_starts_checked_while_the_daemon_stops_both_hear_it() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let shells = fixture.root.join("shells");
+    or_panic(fs::create_dir(&shells), "shells dir");
+    // A login shell that never prints; each one marks that it started.
+    let shell = fixture.root.join("hung-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            format!("#!/bin/sh\ntouch {}/$$\nexec sleep 60\n", shells.display()),
+        ),
+        "hung shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    let mut daemon = fixture.serve_with(&[
+        ("SHELL", shell.as_path()),
+        ("PATCHBAY_CLAUDE", Path::new("claude")),
+    ]);
+    let mut daemon = std::mem::replace(
+        &mut daemon.child,
+        or_panic(Command::new("true").spawn(), "placeholder"),
+    );
+    let (mut first, mut second) = (fixture.connect(), fixture.connect());
+
+    let (one, two, stopped_in) = thread::scope(|scope| {
+        let one = scope.spawn(|| first.start(fixture.start_params(AGENT, "one")));
+        let two = scope.spawn(|| second.start(fixture.start_params(AGENT, "two")));
+        eventually("both starts read a login shell", || {
+            (or_panic(fs::read_dir(&shells), "read shells").count() >= 2).then_some(())
+        });
+        let asked = Instant::now();
+        let pid = daemon.id().to_string();
+        or_panic(
+            Command::new("kill").args(["-TERM", &pid]).status(),
+            "kill -TERM",
+        );
+        let status = eventually("the daemon exits", || daemon.try_wait().ok().flatten());
+        assert!(status.success(), "{status:?}");
+        let one = one.join().map_err(|_| "no reply to one");
+        let two = two.join().map_err(|_| "no reply to two");
+        (one, two, asked.elapsed())
+    });
+
+    assert!(stopped_in < Duration::from_secs(5), "{stopped_in:?}");
+    assert_eq!(fixture.patch_dirs(), 0);
+    for started in [one, two] {
+        let error = or_panic(started, "patch.start").expect_err("a start the stop cut off");
+        assert!(error.message.contains("shutting down"), "{error:?}");
+    }
+}
