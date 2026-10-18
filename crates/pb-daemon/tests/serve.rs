@@ -1512,3 +1512,83 @@ fn a_warning_in_a_run_is_logged_in_its_patch_then_its_run() {
         "{line}"
     );
 }
+
+// qa (#243, recheck)
+
+#[test]
+fn a_second_foreground_daemon_says_why_once() {
+    let fixture = Fixture::new();
+    let first = fixture.serve();
+
+    let second = or_panic(
+        fixture.command(&["serve"]).stdin(Stdio::null()).output(),
+        "second serve",
+    );
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let message = String::from_utf8_lossy(&second.stderr).into_owned();
+    let lines: Vec<_> = message.lines().collect();
+    assert_eq!(lines.len(), 1, "{message}");
+    assert!(
+        lines[0].starts_with(&format!(
+            "error: patchbayd is already running (pid {}); lock ",
+            first.pid()
+        )),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_second_detached_daemon_says_why_once() {
+    let fixture = Fixture::new();
+    let first = fixture.serve();
+
+    let second = fixture.detach();
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let message = String::from_utf8_lossy(&second.stderr).into_owned();
+    let lines: Vec<_> = message.lines().collect();
+    assert_eq!(lines.len(), 1, "{message}");
+    assert!(
+        lines[0].starts_with(&format!(
+            "error: patchbayd is already running (pid {}); lock ",
+            first.pid()
+        )),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_foreground_daemon_without_a_log_says_why_once() {
+    let fixture = Fixture::new();
+    or_panic(fs::write(&fixture.home, "not a dir"), "home file");
+
+    let output = or_panic(
+        fixture.command(&["serve"]).stdin(Stdio::null()).output(),
+        "serve did not run",
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    let lines: Vec<_> = message.lines().collect();
+    assert_eq!(lines.len(), 1, "{message}");
+    assert!(lines[0].starts_with("error: couldn't "), "{message}");
+}
+
+#[test]
+fn a_lock_left_by_a_dead_daemon_is_taken_and_rewritten() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir_all(&fixture.home), "home dir");
+    // A crashed daemon leaves its pid behind; the lock itself is free.
+    or_panic(
+        fs::write(fixture.home.join("patchbayd.lock"), "999999"),
+        "stale lock",
+    );
+
+    let output = fixture.detach();
+    let _daemon = Detached(fixture.locked_pid());
+
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(fixture.locked_pid(), "999999");
+    assert!(alive(&fixture.locked_pid()));
+}
