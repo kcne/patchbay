@@ -194,6 +194,7 @@ impl Registry {
     /// Starts one actor for `patch`, with `first` already asked of it. The
     /// registry is the only place that spawns one: two would fight over the log.
     fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>) {
+        reap(&mut self.actors);
         let ending = Ending::new();
         let (commands, received) = mpsc::unbounded_channel();
         let pausing = matches!(first, Some(Command::Pause(_)));
@@ -222,6 +223,7 @@ impl Registry {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
         }
+        reap(&mut self.checks);
         let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking({
@@ -375,8 +377,11 @@ impl Registry {
     }
 }
 
-/// Forgets the tasks in `tasks` that have ended.
-fn reap(_tasks: &mut JoinSet<()>) {}
+/// Forgets the tasks in `tasks` that have ended, so a long-lived daemon
+/// keeps no entry per start. `outlive` already turned a panic into a row.
+fn reap(tasks: &mut JoinSet<()>) {
+    while tasks.try_join_next().is_some() {}
+}
 
 fn refuse(reply: Reply, error: RpcError) {
     let _ = reply.send(Err(error));
