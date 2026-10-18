@@ -2,6 +2,7 @@
 //! and `patchbayd resume` carry one patch in the foreground (D34).
 
 mod answer;
+mod answer_command;
 mod answering;
 mod carry;
 mod foreground;
