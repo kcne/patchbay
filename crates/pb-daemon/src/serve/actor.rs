@@ -9,7 +9,7 @@ use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
 use super::registry::Inbox;
 use super::wire;
@@ -36,25 +36,63 @@ pub(super) struct Actors {
 /// Carries `patch` until it closes, waits on an ask, or the daemon stops. A
 /// carry that fails makes this patch stuck and nothing else.
 pub(super) fn run(patch: PatchId, tools: &Actors) {
-    let ending = Ending::new();
-    tools.endings.register(&ending);
+    let registered = Registered::new(&tools.endings);
+    let ending = &registered.ending;
     // A signal before the registration found nobody to end.
     if *tools.stopping.borrow() {
         ending.end();
     }
-    if let Err(error) = carry(patch, &ending, tools) {
+    if let Err(error) = carry(patch, ending, tools) {
         stuck(patch, format!("{error:#}"), &tools.inbox);
     }
-    tools.endings.unregister(&ending);
 }
 
-/// Waits for `patch`'s actor to end.
+/// An actor's `Ending`, registered with the signal listener until the actor
+/// ends, however it ends.
+struct Registered<'a> {
+    endings: &'a Endings,
+    ending: Ending,
+}
+
+impl<'a> Registered<'a> {
+    fn new(endings: &'a Endings) -> Self {
+        let ending = Ending::new();
+        endings.register(&ending);
+        Self { endings, ending }
+    }
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.endings.unregister(&self.ending);
+    }
+}
+
+/// Waits for `patch`'s actor to end. An actor that panicked leaves its
+/// patch stuck, never the daemon's exit code.
 pub(super) async fn outlive(
-    _patch: PatchId,
+    patch: PatchId,
     actor: JoinHandle<()>,
-    _inbox: mpsc::UnboundedSender<Inbox>,
+    inbox: mpsc::UnboundedSender<Inbox>,
 ) {
-    let _ = actor.await;
+    if let Err(error) = actor.await {
+        stuck(
+            patch,
+            format!("the carry panicked: {}", panic_text(error)),
+            &inbox,
+        );
+    }
+}
+
+fn panic_text(error: JoinError) -> String {
+    match error.try_into_panic() {
+        Ok(panic) => panic
+            .downcast_ref::<&str>()
+            .map(|text| text.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default(),
+        Err(error) => error.to_string(),
+    }
 }
 
 /// Lists `patch` stuck and says why on stderr, the daemon's log until #243.

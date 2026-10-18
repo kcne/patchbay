@@ -87,10 +87,12 @@ async fn daemon(
     let mut summaries = Vec::new();
     for patch in found {
         if patch.carry {
-            actors.push(tokio::task::spawn_blocking({
-                let (tools, id) = (tools.clone(), patch.summary.id);
+            let id = patch.summary.id;
+            let actor = tokio::task::spawn_blocking({
+                let tools = tools.clone();
                 move || actor::run(id, &tools)
-            }));
+            });
+            actors.push(tokio::spawn(actor::outlive(id, actor, inbox.clone())));
         }
         summaries.push(patch.summary);
     }
@@ -101,7 +103,8 @@ async fn daemon(
     let _ = stopping.wait_for(|stopped| *stopped).await;
     accepting.abort();
     for actor in actors {
-        actor.await?;
+        // `outlive` turns an actor's panic into its patch's stuck row.
+        let _ = actor.await;
     }
     // A stale socket file would only make the next start remove it.
     let _ = fs::remove_file(&socket);
