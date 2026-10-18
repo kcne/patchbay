@@ -1476,3 +1476,36 @@ fn a_daemon_that_cannot_start_says_why_in_its_log() {
     });
     assert_eq!(line["level"], "ERROR", "{line}");
 }
+
+#[test]
+fn a_warning_in_a_run_is_logged_in_its_patch_then_its_run() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+
+    let _daemon = {
+        let errors = fixture.root.join("serve.err");
+        let child = or_panic(
+            fixture
+                .command(&["serve"])
+                .env("SHELL", fixture.root.join("no-such-shell"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(or_panic(File::create(&errors), "stderr file"))
+                .spawn(),
+            "serve did not run",
+        );
+        Daemon { child, errors }
+    };
+
+    let line = eventually("the warning is in the log file", || {
+        fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line.to_string().contains("login shell"))
+    });
+    let spans = line["spans"].as_array().cloned().unwrap_or_default();
+    let names: Vec<_> = spans.iter().map(|span| span["name"].clone()).collect();
+    assert_eq!(names, ["patch", "run"], "{line}");
+    assert_eq!(spans[0]["id"], patch.as_str(), "{line}");
+    assert!(spans[1]["key"].as_str().is_some_and(|key| !key.is_empty()), "{line}");
+}
