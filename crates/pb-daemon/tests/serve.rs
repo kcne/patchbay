@@ -1067,3 +1067,34 @@ fn a_socket_path_too_long_is_a_clear_error() {
     assert_eq!(output.status.code(), Some(1), "{errors}");
     assert!(errors.contains("at most about 100 bytes"), "{errors}");
 }
+
+#[test]
+fn a_signal_during_the_startup_scan_leaves_every_patch_resumable() {
+    let fixture = Fixture::new();
+    let names = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    let patches: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let patch = fixture.patch_before_its_step(name, &fixture.sleeps(name));
+            let _ = fs::remove_file(fixture.marker(name));
+            patch
+        })
+        .collect();
+    let mut daemon = fixture.spawn_serve();
+    let socket = fixture.home.join("patchbayd.sock");
+    // The socket is bound before the scan: signal as soon as it appears.
+    eventually("the socket appears", || socket.exists().then_some(()));
+
+    daemon.signal("TERM");
+
+    assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
+    for name in names {
+        if let Ok(pid) = fs::read_to_string(fixture.marker(name)) {
+            assert!(!alive(pid.trim()), "{name}'s step outlived the daemon");
+        }
+    }
+    for patch in &patches {
+        let types = fixture.log_types(patch);
+        assert!(!types.contains(&"PatchClosed".to_string()), "{types:?}");
+    }
+}
