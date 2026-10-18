@@ -536,7 +536,8 @@ pub fn top_level(at: &Path) -> Result<PathBuf, GitError> {
 /// so `a..b`, `-x` or `HEAD` are refused before anything is written.
 pub fn branch_name_is_valid(at: &Path, branch: &Branch) -> Result<bool, GitError> {
     let run = git(at, &["check-ref-format", "--branch", branch.as_str()])?;
-    Ok(run.success)
+    // It expands `@{-1}` to an earlier branch and prints that; only a name kept as is can be made.
+    Ok(run.success && run.stdout == branch.as_str())
 }
 
 /// Adds `.patchbay/handoffs/` to `<common dir>/info/exclude` unless a line already says it.
