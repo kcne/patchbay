@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use pb_core::{Branch, CommitSha};
 
-pub use cli::{GitCli, common_dir, top_level};
+pub use cli::{GitCli, branch_name_is_valid, common_dir, top_level};
 pub use error::GitError;
 #[cfg(feature = "fake")]
 pub use fake::{FakeGit, FakeRestorePoints, RestorePointCall};
