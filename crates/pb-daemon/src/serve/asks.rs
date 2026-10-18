@@ -54,7 +54,9 @@ pub(super) fn refused(message: String) -> RpcError {
 pub(super) fn unfinished_work(work: &UnfinishedWork) -> RpcError {
     RpcError {
         code: code::UNFINISHED_WORK,
-        message: "closing with delete would lose unfinished work; send the answer again with `confirm`".to_string(),
+        message:
+            "closing with delete would lose unfinished work; send the answer again with `confirm`"
+                .to_string(),
         data: Some(ErrorData::UnfinishedWork {
             changed: work
                 .changed
@@ -118,7 +120,9 @@ pub(super) fn review(answer: pb_proto::ReviewAnswer) -> Result<ReviewAnswer, Rpc
     match answer {
         pb_proto::ReviewAnswer::Approve => Ok(ReviewAnswer::Approve),
         pb_proto::ReviewAnswer::Changes { fresh } => Ok(ReviewAnswer::Changes { fresh }),
-        _ => Err(refused("a review answer this daemon doesn't know".to_string())),
+        _ => Err(refused(
+            "a review answer this daemon doesn't know".to_string(),
+        )),
     }
 }
 
