@@ -1356,7 +1356,6 @@ fn patch_start_refuses_a_branch_git_would_expand() {
 }
 
 #[test]
-#[ignore = "qa: a start checked while the daemon stops gets its connection closed, not \"shutting down\""]
 fn a_start_checked_while_the_daemon_stops_writes_nothing() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
