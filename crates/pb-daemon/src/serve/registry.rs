@@ -110,3 +110,21 @@ pub(super) async fn keep(found: Vec<PatchSummary>, mut inbox: mpsc::UnboundedRec
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a case-insensitive filesystem an uppercase dir is the lowercase
+    /// one, so the spelling rule is tested here, away from the filesystem.
+    #[test]
+    fn only_the_canonical_spelling_names_a_patch() {
+        let uuid = Uuid::new_v4();
+        let patch = PatchId::from_uuid(uuid);
+        assert_eq!(patch_id(&patch.to_string()), Some(patch));
+        assert_eq!(patch_id(&patch.to_string().to_uppercase()), None);
+        assert_eq!(patch_id(&uuid.simple().to_string()), None);
+        assert_eq!(patch_id(&uuid.urn().to_string()), None);
+        assert_eq!(patch_id("not-a-uuid"), None);
+    }
+}
