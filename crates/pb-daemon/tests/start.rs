@@ -2384,3 +2384,35 @@ fn follow_up_refuses_a_missing_skill() {
     assert!(printed.contains(".claude/skills/fix"), "{printed}");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
+
+// build (#243): warnings go through `tracing`, and a person still reads them as before.
+
+#[test]
+fn a_warning_keeps_its_stderr_text() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("check.toml");
+    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
+
+    let output = or_panic(
+        patchbayd()
+            .env("SHELL", fixture.root.join("no-such-shell"))
+            .arg("start")
+            .arg(&file)
+            .arg("x")
+            .current_dir(&fixture.repo)
+            .env("PATCHBAY_HOME", &fixture.home)
+            .output(),
+        "patchbayd did not run",
+    );
+
+    let errors = stderr(&output);
+    let warning = errors
+        .lines()
+        .find(|line| line.starts_with("warning: "))
+        .unwrap_or_default();
+    assert!(
+        warning.starts_with("warning: couldn't run the login shell: ")
+            && warning.ends_with("; steps get patchbayd's own environment"),
+        "{errors}"
+    );
+}
