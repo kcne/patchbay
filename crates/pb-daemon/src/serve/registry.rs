@@ -11,7 +11,7 @@ use pb_proto::{PatchSummary, Stuck};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::wire;
+use super::rows;
 use crate::carry::CarriedPatch;
 use crate::log::{LogError, PatchLog};
 
@@ -53,7 +53,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                 Err(error) => {
                     eprintln!("error: patch {patch} is stuck: {error:#}");
                     Found {
-                        summary: wire::unreadable(patch, format!("{error:#}")),
+                        summary: rows::unreadable(patch, format!("{error:#}")),
                         carry: false,
                     }
                 }
@@ -76,7 +76,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<PatchSummary> {
         .state()
         .summary()
         .context("the log has no PatchOpened")?;
-    Ok(wire::summary(patch, &folded))
+    Ok(rows::summary(patch, &folded))
 }
 
 /// A log that can't be folded may be one another patchbayd is still

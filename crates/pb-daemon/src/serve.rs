@@ -24,7 +24,7 @@ use crate::stop::{self, Endings};
 mod actor;
 mod connection;
 mod registry;
-mod wire;
+mod rows;
 
 use actor::Actors;
 use registry::Inbox;
@@ -50,23 +50,23 @@ fn serve() -> anyhow::Result<()> {
     // Held until the daemon ends; a crash frees it too.
     let _lock = DaemonLock::take(&data.join("patchbayd.lock"))?;
     mute_steps();
-    let (stopping_tx, stopping) = watch::channel(false);
+    let (signalled_tx, signalled) = watch::channel(false);
     let endings = stop::listen_serving(move || {
-        let _ = stopping_tx.send(true);
+        let _ = signalled_tx.send(true);
     })
     .context("couldn't listen for signals")?;
     let runtime = Builder::new_multi_thread()
         .enable_io()
         .build()
         .context("couldn't start the runtime")?;
-    runtime.block_on(daemon(data, endings, stopping))
+    runtime.block_on(daemon(data, endings, signalled))
 }
 
-/// Serves until `stopping` flips, then waits for every actor to end.
+/// Serves until `signalled` flips, then waits for every actor to end.
 async fn daemon(
     data: PathBuf,
     endings: Endings,
-    mut stopping: watch::Receiver<bool>,
+    mut signalled: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let socket = data.join("patchbayd.sock");
     let listener = bind(&socket)?;
@@ -79,7 +79,7 @@ async fn daemon(
     let tools = Actors {
         data,
         inbox: inbox.clone(),
-        stopping: stopping.clone(),
+        signalled: signalled.clone(),
         endings,
         handle: tokio::runtime::Handle::current(),
     };
@@ -100,7 +100,7 @@ async fn daemon(
     let accepting = tokio::spawn(accept(listener, inbox));
 
     // The sender is dropped only when the process ends.
-    let _ = stopping.wait_for(|stopped| *stopped).await;
+    let _ = signalled.wait_for(|signalled| *signalled).await;
     accepting.abort();
     for actor in actors {
         // `outlive` turns an actor's panic into its patch's stuck row.

@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 
 use super::registry::Inbox;
-use super::wire;
+use super::rows;
 use crate::carry::{Carried, CarriedPatch, EventSink, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
@@ -28,7 +28,7 @@ pub(super) struct Actors {
     pub(super) data: PathBuf,
     pub(super) inbox: mpsc::UnboundedSender<Inbox>,
     /// True once a signal asked the daemon to stop.
-    pub(super) stopping: watch::Receiver<bool>,
+    pub(super) signalled: watch::Receiver<bool>,
     pub(super) endings: Endings,
     pub(super) handle: Handle,
 }
@@ -39,7 +39,7 @@ pub(super) fn run(patch: PatchId, tools: &Actors) {
     let registered = Registered::new(&tools.endings);
     let ending = &registered.ending;
     // A signal before the registration found nobody to end.
-    if *tools.stopping.borrow() {
+    if *tools.signalled.borrow() {
         ending.end();
     }
     if let Err(error) = carry(patch, ending, tools) {
@@ -139,8 +139,10 @@ fn carry(patch: PatchId, ending: &Ending, tools: &Actors) -> anyhow::Result<()> 
     match carried.carry(&mut log, &mut world)? {
         Carried::Waits(asks) if !asks.is_empty() => {
             // Nobody can answer yet (#225); the log stays locked until the daemon stops.
-            let mut stopping = tools.stopping.clone();
-            let _ = tools.handle.block_on(stopping.wait_for(|stopped| *stopped));
+            let mut signalled = tools.signalled.clone();
+            let _ = tools
+                .handle
+                .block_on(signalled.wait_for(|signalled| *signalled));
         }
         Carried::Waits(_) | Carried::Stopped => {}
     }
@@ -161,7 +163,7 @@ impl EventSink for Reporting {
         if let Some(folded) = self.state.summary() {
             let _ = self
                 .inbox
-                .send(Inbox::Summary(wire::summary(self.patch, &folded)));
+                .send(Inbox::Summary(rows::summary(self.patch, &folded)));
         }
     }
 
