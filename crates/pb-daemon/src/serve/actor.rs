@@ -5,7 +5,9 @@ use std::mem;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use pb_core::{By, Decider, Patch, PatchCommand, PatchEvent, PatchId, PatchState};
+use pb_core::{
+    By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus,
+};
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 use pb_proto::{PatchSummary, RpcError, code};
@@ -14,8 +16,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tracing::{error, info_span, warn};
 
+use super::asks::{self, Answer, AnswerReply};
 use super::registry::Inbox;
 use super::rows;
+use crate::answer_command::{self, Reply as Said, deletes};
 use crate::carry::{Carried, CarriedPatch, EventSink, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
@@ -42,6 +46,9 @@ pub(super) enum Command {
     Pause(Reply),
     /// Record the resume, if the patch is paused, answer, and carry on.
     Resume(Reply),
+    /// Record the answer, and a resume if the patch is paused, answer, and
+    /// carry on.
+    Answer(Answer, AnswerReply),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -71,11 +78,22 @@ pub(super) fn run(
         // Nobody else answers what was asked of an actor that couldn't start.
         commands.close();
         while let Ok(command) = commands.try_recv() {
-            if let Command::Pause(reply) | Command::Resume(reply) = command {
-                let _ = reply.send(Err(failed(&error)));
-            }
+            fail(command, &error);
         }
         stuck(patch, error, &tools.inbox);
+    }
+}
+
+/// Answers `command` with why it can't be done.
+fn fail(command: Command, error: &str) {
+    match command {
+        Command::Pause(reply) | Command::Resume(reply) => {
+            let _ = reply.send(Err(failed(error)));
+        }
+        Command::Answer(_, reply) => {
+            let _ = reply.send(Err(failed(error)));
+        }
+        Command::Stop => {}
     }
 }
 
@@ -193,12 +211,15 @@ fn carry(
             &mut carried,
             &mut log,
             &mut world,
+            &tools.inbox,
             mem::take(&mut asked),
         )? == Next::End
         {
             break;
         }
-        match carried.carry(&mut log, &mut world)? {
+        let carry = carried.carry(&mut log, &mut world)?;
+        report_asks(patch, &carried, &tools.inbox);
+        match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
                 // Until a client asks something; the daemon's stop is a command too.
                 match tools.handle.block_on(commands.recv()) {
@@ -215,7 +236,7 @@ fn carry(
     while let Ok(command) = commands.try_recv() {
         late.push(command);
     }
-    answer(patch, &mut carried, &mut log, &mut world, late)?;
+    answer(patch, &mut carried, &mut log, &mut world, &tools.inbox, late)?;
     Ok(())
 }
 
@@ -234,6 +255,7 @@ fn answer(
     carried: &mut CarriedPatch,
     log: &mut PatchLog,
     world: &mut World<'_>,
+    inbox: &mpsc::UnboundedSender<Inbox>,
     commands: Vec<Command>,
 ) -> anyhow::Result<Next> {
     let mut next = Next::Carry;
@@ -255,6 +277,27 @@ fn answer(
                 },
                 reply,
             ),
+            Command::Answer(answer, reply) => {
+                match record_answer(carried, log, world, answer) {
+                    Ok(()) => {
+                        // Before the reply: the next answer to the ask finds it closed.
+                        report_asks(patch, carried, inbox);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(Rejected::Client(error)) => {
+                        let _ = reply.send(Err(error));
+                    }
+                    Err(Rejected::Log(error)) => {
+                        let text = format!("{error:#}");
+                        let _ = reply.send(Err(failed(&text)));
+                        for command in commands {
+                            fail(command, &text);
+                        }
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
             Command::Stop => {
                 next = Next::End;
                 continue;
@@ -272,9 +315,7 @@ fn answer(
                 let text = format!("{error:#}");
                 let _ = reply.send(Err(failed(&text)));
                 for command in commands {
-                    if let Command::Pause(reply) | Command::Resume(reply) = command {
-                        let _ = reply.send(Err(failed(&text)));
-                    }
+                    fail(command, &text);
                 }
                 return Err(error);
             }
@@ -282,6 +323,76 @@ fn answer(
         let _ = reply.send(Ok(summary));
     }
     Ok(next)
+}
+
+/// Why an answer wasn't recorded.
+enum Rejected {
+    /// The client sent one the patch refuses: it may send another, and
+    /// the patch goes on as it was.
+    Client(RpcError),
+    /// The log couldn't be written: the patch can't be carried on.
+    Log(anyhow::Error),
+}
+
+impl From<RpcError> for Rejected {
+    fn from(error: RpcError) -> Self {
+        Self::Client(error)
+    }
+}
+
+/// Decides, checks and records a client's answer, as the stdin loop does
+/// from a line. A paused patch resumes unless the answer closed it.
+fn record_answer(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    answer: Answer,
+) -> Result<(), Rejected> {
+    let Answer { params, via } = answer;
+    let action = params
+        .action
+        .map(|action| asks::action(action, carried, world.home))
+        .transpose()?;
+    let review = params.review.map(asks::review).transpose()?;
+    let cmd = answer_command::command(
+        world,
+        Said {
+            ask: params.ask,
+            choice: params.choice,
+            text: params.text,
+            action,
+            review,
+            via,
+        },
+    );
+    let events = carried.decide(&cmd).map_err(|error| match error {
+        PatchError::AskNotOpen(ask) => asks::ask_closed(ask),
+        other => asks::refused(other.to_string()),
+    })?;
+    if deletes(&cmd) && !params.confirm {
+        let work = carried
+            .unfinished_work(world)
+            .map_err(|error| failed(&format!("{error:#}")))?;
+        if let Some(work) = work {
+            return Err(asks::unfinished_work(&work).into());
+        }
+    }
+    carried.append(log, world, &events).map_err(Rejected::Log)?;
+    if carried.state().status() == Some(PatchStatus::Paused) {
+        let resume = PatchCommand::Resume {
+            by: By::Person,
+            now: world.clock.now(),
+        };
+        carried
+            .record_if_new(log, &mut *world.events, &resume)
+            .map_err(Rejected::Log)?;
+    }
+    Ok(())
+}
+
+/// Tells the registry the patch's open asks.
+fn report_asks(patch: PatchId, carried: &CarriedPatch, inbox: &mpsc::UnboundedSender<Inbox>) {
+    let _ = inbox.send(Inbox::Asks(patch, carried.open_asks()));
 }
 
 fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {

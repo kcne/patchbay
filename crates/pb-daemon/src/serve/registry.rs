@@ -6,14 +6,15 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
-use pb_core::{PatchId, PatchStatus};
-use pb_proto::{PatchStart, PatchSummary, RpcError, Stuck, code};
+use pb_core::{AskId, PatchId, PatchStatus};
+use pb_proto::{AskView, PatchStart, PatchSummary, RpcError, Stuck, code};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{error, info_span};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
+use super::asks::{Answer, AnswerReply, ask_closed};
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
 use crate::log::{LogError, PatchLog};
@@ -24,6 +25,8 @@ use crate::stop::Ending;
 pub(super) enum Inbox {
     /// A patch's actor recorded an event.
     Summary(PatchSummary),
+    /// A patch's actor says which asks are open now.
+    Asks(PatchId, Vec<AskView>),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
     /// A patch's actor ended and let go of its log.
@@ -37,6 +40,12 @@ pub(super) enum Inbox {
         Box<opening::Checked>,
         oneshot::Sender<Result<PatchId, RpcError>>,
     ),
+    /// A client wants every open ask.
+    AskList(oneshot::Sender<Vec<AskView>>),
+    /// A client answers an ask.
+    Answer(Answer, AnswerReply),
+    /// The actor answered a client's answer to `ask`: whether it was recorded.
+    Answered(AskId, bool),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
@@ -48,6 +57,8 @@ pub(super) enum Inbox {
 /// A patch found under `patches/` at startup.
 pub(super) struct Found {
     pub(super) summary: PatchSummary,
+    /// The asks it has open.
+    pub(super) asks: Vec<AskView>,
     /// Whether it is open and unpaused: its actor carries it.
     pub(super) carry: bool,
 }
@@ -66,15 +77,17 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
     ids.into_iter()
         .map(|patch| {
             match fold(data, patch).map_err(|error| carried_elsewhere(data, patch, error)) {
-                Ok(summary) => Found {
+                Ok((summary, asks)) => Found {
                     carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
                     summary,
+                    asks,
                 },
                 Err(error) => {
                     info_span!("patch", id = %patch)
                         .in_scope(|| error!("patch {patch} is stuck: {error:#}"));
                     Found {
                         summary: rows::unreadable(patch, format!("{error:#}")),
+                        asks: Vec::new(),
                         carry: false,
                     }
                 }
@@ -90,14 +103,14 @@ fn patch_id(dir: &str) -> Option<PatchId> {
     (patch.to_string() == dir).then_some(patch)
 }
 
-fn fold(data: &Path, patch: PatchId) -> anyhow::Result<PatchSummary> {
+fn fold(data: &Path, patch: PatchId) -> anyhow::Result<(PatchSummary, Vec<AskView>)> {
     let log = PatchLog::open_unlocked(data, patch)?;
     let carried = CarriedPatch::fold(&log)?;
     let folded = carried
         .state()
         .summary()
         .context("the log has no PatchOpened")?;
-    Ok(rows::summary(patch, &folded))
+    Ok((rows::summary(patch, &folded), carried.open_asks()))
 }
 
 /// A log that can't be folded may be one another patchbayd is still
@@ -121,6 +134,7 @@ struct Live {
 enum Deferred {
     Pause(Reply),
     Resume(Reply),
+    Answer(Answer, AnswerReply),
 }
 
 /// The list of patches and their live actors; one task owns it.
@@ -128,6 +142,11 @@ struct Registry {
     patches: BTreeMap<String, PatchSummary>,
     live: HashMap<PatchId, Live>,
     deferred: HashMap<PatchId, Vec<Deferred>>,
+    /// The open asks of each patch, from its actor's reports and the startup fold.
+    asks: HashMap<PatchId, Vec<AskView>>,
+    /// The asks one answer is in flight for, with the answers that arrived
+    /// meanwhile: the first answer wins, and the rest wait only for its reply.
+    answering: HashMap<AskId, Vec<(Answer, AnswerReply)>>,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -148,6 +167,8 @@ pub(super) async fn keep(
         patches: BTreeMap::new(),
         live: HashMap::new(),
         deferred: HashMap::new(),
+        asks: HashMap::new(),
+        answering: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -157,6 +178,7 @@ pub(super) async fn keep(
     for patch in found {
         let id = patch.summary.id;
         registry.patches.insert(id.to_string(), patch.summary);
+        registry.asks.insert(id, patch.asks);
         if patch.carry {
             registry.spawn_actor(id, None);
         }
@@ -165,6 +187,9 @@ pub(super) async fn keep(
         match message {
             Inbox::Summary(summary) => {
                 registry.patches.insert(summary.id.to_string(), summary);
+            }
+            Inbox::Asks(patch, asks) => {
+                registry.asks.insert(patch, asks);
             }
             Inbox::Stuck(patch, error) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
@@ -179,6 +204,11 @@ pub(super) async fn keep(
             Inbox::Checked(checked, reply) => {
                 let _ = reply.send(registry.open(*checked).await);
             }
+            Inbox::AskList(reply) => {
+                let _ = reply.send(registry.ask_list());
+            }
+            Inbox::Answer(answer, reply) => registry.answer(answer, reply),
+            Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Shutdown(done) => {
@@ -348,6 +378,85 @@ impl Registry {
         }
     }
 
+    /// Every open ask, patch by patch.
+    fn ask_list(&self) -> Vec<AskView> {
+        self.patches
+            .values()
+            .filter_map(|summary| self.asks.get(&summary.id))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// A client answers `ask`. The first answer is forwarded to the patch;
+    /// one that arrives while it is in flight waits for its reply, which is
+    /// at once, never after the run the answer starts.
+    fn answer(&mut self, answer: Answer, reply: AnswerReply) {
+        if self.stopping {
+            return drop(reply.send(Err(shutting_down())));
+        }
+        let ask = answer.params.ask;
+        let patch = self
+            .asks
+            .iter()
+            .find(|(_, asks)| asks.iter().any(|open| open.id == ask))
+            .map(|(patch, _)| *patch);
+        let Some(patch) = patch else {
+            return drop(reply.send(Err(ask_closed(ask))));
+        };
+        if let Some(waiting) = self.answering.get_mut(&ask) {
+            waiting.push((answer, reply));
+            return;
+        }
+        self.answering.insert(ask, Vec::new());
+        self.forward(patch, answer, reply);
+    }
+
+    /// Sends the answer to `patch`'s actor, starting one if the patch has none.
+    /// The actor's result passes through a task that tells the registry first.
+    fn forward(&mut self, patch: PatchId, answer: Answer, reply: AnswerReply) {
+        let ask = answer.params.ask;
+        let (send, receive) = oneshot::channel();
+        let inbox = self.tools.inbox.clone();
+        tokio::spawn(async move {
+            let result = receive.await.unwrap_or_else(|_| Err(shutting_down()));
+            let _ = inbox.send(Inbox::Answered(ask, result.is_ok()));
+            let _ = reply.send(result);
+        });
+        match self.live.get(&patch) {
+            // Waits for the pause's actor to let go of its log.
+            Some(live) if live.pausing => self.defer(patch, Deferred::Answer(answer, send)),
+            Some(live) => {
+                if let Err(mpsc::error::SendError(Command::Answer(answer, send))) =
+                    live.commands.send(Command::Answer(answer, send))
+                {
+                    // The actor is already gone; its end is on its way here.
+                    self.defer(patch, Deferred::Answer(answer, send));
+                }
+            }
+            // Paused or stuck: no actor holds the log, so one is started to record it.
+            None => {
+                if let Some(row) = self.patches.get_mut(&patch.to_string()) {
+                    row.stuck = None;
+                }
+                self.spawn_actor(patch, Some(Command::Answer(answer, send)));
+            }
+        }
+    }
+
+    /// The answer in flight for `ask` got its reply. Recorded, the answers that
+    /// waited find the ask closed; refused, the next one gets its turn.
+    fn answered(&mut self, ask: AskId, recorded: bool) {
+        let waiting = self.answering.remove(&ask).unwrap_or_default();
+        for (answer, reply) in waiting {
+            if recorded {
+                let _ = reply.send(Err(ask_closed(ask)));
+            } else {
+                self.answer(answer, reply);
+            }
+        }
+    }
+
     fn defer(&mut self, patch: PatchId, ask: Deferred) {
         self.deferred.entry(patch).or_default().push(ask);
     }
@@ -359,6 +468,7 @@ impl Registry {
             match ask {
                 Deferred::Pause(reply) => self.pause(patch, reply),
                 Deferred::Resume(reply) => self.resume(patch, reply),
+                Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
             }
         }
     }

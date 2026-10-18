@@ -167,7 +167,7 @@ pub(crate) fn ask_text(ask: &AskView) -> String {
 }
 
 /// A `next` ask's why, as D38 names it: `ended(success)`, `cap`, `failed(workdir)`…
-fn why_text(why: &Why) -> String {
+pub(crate) fn why_text(why: &Why) -> String {
     match why {
         Why::Ended(outcome) => format!("ended({outcome})"),
         Why::Cap => "cap".to_string(),
