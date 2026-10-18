@@ -7,12 +7,12 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use clap::Args;
+use nix::sys::stat::{Mode, umask};
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, watch};
@@ -133,15 +133,17 @@ fn bind(socket: &Path) -> anyhow::Result<UnixListener> {
             socket.display()
         ),
     }
-    let listener = UnixListener::bind(socket).with_context(|| {
+    // Made owner-only, not chmod'ed after: a connection made in between
+    // would outlive the chmod. No other thread makes files yet.
+    let before = umask(Mode::from_bits_truncate(0o177));
+    let bound = UnixListener::bind(socket);
+    umask(before);
+    bound.with_context(|| {
         format!(
             "couldn't bind {} (a socket path is at most about 100 bytes)",
             socket.display()
         )
-    })?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("couldn't restrict {}", socket.display()))?;
-    Ok(listener)
+    })
 }
 
 /// The one-daemon lock: an exclusive lock on `patchbayd.lock`, holding the
