@@ -116,8 +116,15 @@ impl Fixture {
 
     /// `patchbayd serve`, once its socket answers.
     fn serve(&self) -> Daemon {
+        self.serve_with(&[])
+    }
+
+    /// `patchbayd serve` with `env` set on top of the fixture's own.
+    fn serve_with(&self, env: &[(&str, &Path)]) -> Daemon {
+        let mut command = self.command(&["serve"]);
+        command.envs(env.iter().copied());
         let child = or_panic(
-            self.command(&["serve"])
+            command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(or_panic(
@@ -726,8 +733,14 @@ fn pausing_a_waiting_patch_keeps_its_ask_and_resume_waits_again() {
 #[test]
 fn a_paused_patch_stays_paused_across_a_restart_and_resumes_its_session() {
     let fixture = Fixture::new();
-    let pid = fixture.root.join("pid");
-    fake_sleeping_once(&fixture, &pid);
+    let resume_sent = fixture.root.join("resume-sent");
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then exec sleep 30; fi\n\
+         [ -e {} ] || touch {}\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        resume_sent.display(),
+        fixture.root.join("carried-early").display()
+    ));
     let daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(
@@ -750,11 +763,8 @@ fn a_paused_patch_stays_paused_across_a_restart_and_resumes_its_session() {
     let listed = client.listed(&patch);
     assert_eq!(listed.status, PatchStatus::Paused);
     assert!(listed.stuck.is_none(), "{listed:?}");
-    thread::sleep(Duration::from_millis(300));
-    assert!(
-        !fixture.root.join("calls").join("argv-2").exists(),
-        "a paused patch was carried at startup"
-    );
+    // A call of claude before this file is there was a carry at startup.
+    or_panic(fs::write(&resume_sent, ""), "resume sent");
     or_panic(client.resume(&patch), "patch.resume");
     eventually("the run continues to its end", || {
         fixture
@@ -764,6 +774,10 @@ fn a_paused_patch_stays_paused_across_a_restart_and_resumes_its_session() {
     });
     let argv = fixture.argv(2);
     assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    assert!(
+        !fixture.root.join("carried-early").exists(),
+        "a paused patch was carried at startup"
+    );
 }
 
 #[test]
@@ -854,8 +868,15 @@ fn two_pauses_at_once_record_one_pause() {
 #[test]
 fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
     let fixture = Fixture::new();
-    let pid = fixture.root.join("pid");
-    fake_sleeping_once(&fixture, &pid);
+    let interrupted = fixture.root.join("interrupted");
+    // The first call marks the pause's interrupt, then takes a while to end.
+    fixture.fake(&format!(
+        "{}\nif [ $n = 1 ]; then\n\
+         trap 'touch {}; sleep 1; exit 130' INT\n\
+         while :; do sleep 0.1; done\nfi\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        interrupted.display()
+    ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(
@@ -872,8 +893,10 @@ fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
 
     let (paused, resumed) = thread::scope(|scope| {
         let paused = scope.spawn(|| one.pause(&patch));
-        // The pause is on its way out (its process takes a while to end).
-        thread::sleep(Duration::from_millis(50));
+        // The pause reached the actor and is on its way out.
+        eventually("the pause interrupts the run", || {
+            interrupted.exists().then_some(())
+        });
         let resumed = scope.spawn(|| other.resume(&patch));
         (
             or_panic(paused.join().map_err(|_| "panic"), "pause thread"),
@@ -896,7 +919,6 @@ fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
 }
 
 #[test]
-#[ignore = "qa: a repo path that doesn't exist is -32603, not invalid params"]
 fn patch_start_refuses_a_missing_repo_or_a_folder_outside_git() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
@@ -935,7 +957,6 @@ fn patch_start_refuses_a_bad_name_and_writes_nothing() {
 }
 
 #[test]
-#[ignore = "qa: a taken or invalid `branch` opens a patch whose workdir fails, instead of a refusal"]
 fn patch_start_refuses_a_taken_or_bad_branch_and_writes_nothing() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
@@ -1094,4 +1115,102 @@ fn resuming_a_patch_still_stuck_is_an_error_and_lists_it_stuck() {
     let after = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
     assert_eq!(before, after);
     fixture.unlock_log(&patch);
+}
+
+#[test]
+fn patch_start_refuses_a_relative_repo() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "x");
+    // The daemon runs in the repo, so `.` would be found there: it must not be.
+    params.repo = ".".to_string();
+
+    let error = client.start(params).expect_err("a relative repo");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("absolute"), "{}", error.message);
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+fn a_branch_a_listed_patch_has_is_taken_even_when_it_is_gone() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "first");
+    params.branch = Some("shared".to_string());
+    let first = or_panic(client.start(params), "first patch.start");
+    eventually("the first waits on its ask", || {
+        (client.listed(&first).status == PatchStatus::NeedsYou).then_some(())
+    });
+    let worktree = PathBuf::from(
+        fixture.log(&first)[0]["workdir"]["path"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &worktree.display().to_string(),
+        ],
+    );
+    git(&fixture.repo, &["branch", "-D", "shared"]);
+    let mut params = fixture.start_params(AGENT, "second");
+    params.branch = Some("shared".to_string());
+
+    let error = client.start(params).expect_err("a listed patch's branch");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("shared"), "{}", error.message);
+    assert_eq!(fixture.patch_dirs(), 1);
+}
+
+#[test]
+fn patch_list_answers_while_a_start_is_checked() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let (started, release) = (fixture.root.join("started"), fixture.root.join("release"));
+    // A login shell that waits for the test: finding a bare `claude` reads it.
+    let shell = fixture.root.join("slow-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\ntouch {}\nwhile [ ! -e {} ]; do sleep 0.05; done\nexec /bin/sh \"$@\"\n",
+                started.display(),
+                release.display()
+            ),
+        ),
+        "slow shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    let _daemon = fixture.serve_with(&[
+        ("SHELL", shell.as_path()),
+        ("PATCHBAY_CLAUDE", Path::new("claude")),
+    ]);
+    let mut starter = fixture.connect();
+    let mut client = fixture.connect();
+
+    thread::scope(|scope| {
+        let start = scope.spawn(|| starter.start(fixture.start_params(AGENT, "slow")));
+        eventually("the start reads the login shell", || {
+            started.exists().then_some(())
+        });
+
+        let listed = client.list();
+
+        assert!(listed.is_empty(), "{listed:?}");
+        or_panic(fs::write(&release, ""), "release");
+        // Found or not, the start answers once its shell is done.
+        let _ = or_panic(start.join().map_err(|_| "panic"), "start thread");
+    });
 }
