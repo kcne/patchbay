@@ -1337,7 +1337,6 @@ fn two_starts_with_one_branch_open_one_patch() {
 }
 
 #[test]
-#[ignore = "qa: branch `@{-1}` passes check-ref-format --branch (it expands) and opens a patch"]
 fn patch_start_refuses_a_branch_git_would_expand() {
     let fixture = Fixture::new();
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
