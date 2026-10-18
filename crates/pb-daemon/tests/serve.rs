@@ -1507,5 +1507,8 @@ fn a_warning_in_a_run_is_logged_in_its_patch_then_its_run() {
     let names: Vec<_> = spans.iter().map(|span| span["name"].clone()).collect();
     assert_eq!(names, ["patch", "run"], "{line}");
     assert_eq!(spans[0]["id"], patch.as_str(), "{line}");
-    assert!(spans[1]["key"].as_str().is_some_and(|key| !key.is_empty()), "{line}");
+    assert!(
+        spans[1]["key"].as_str().is_some_and(|key| !key.is_empty()),
+        "{line}"
+    );
 }
