@@ -1214,3 +1214,35 @@ fn patch_list_answers_while_a_start_is_checked() {
         let _ = or_panic(start.join().map_err(|_| "panic"), "start thread");
     });
 }
+
+#[test]
+fn a_pause_that_meets_a_log_it_cant_write_is_an_error_naming_it() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fake_sleeping_once(&fixture, &pid);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "readonly")),
+        "patch.start",
+    );
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    let log = fixture.log_path(&patch);
+    or_panic(
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o444)),
+        "read-only log",
+    );
+
+    let error = client.pause(&patch).expect_err("the log can't be written");
+
+    assert_eq!(error.code, code::INTERNAL_ERROR, "{error:?}");
+    assert!(error.message.contains("log.jsonl"), "{}", error.message);
+    eventually("the patch is listed stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+}
