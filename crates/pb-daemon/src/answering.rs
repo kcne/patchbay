@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use pb_core::{Action, By, Cleanup, PatchCommand, ValidWorkflow, Via};
+use pb_core::{Action, PatchCommand, ValidWorkflow, Via};
 use pb_git::UnfinishedWork;
 
 use crate::answer::{Answers, LineAction, read_answer};
+use crate::answer_command::{Reply, command, deletes};
 use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
@@ -107,20 +108,6 @@ fn answer(
     Ok(false)
 }
 
-/// Whether `cmd` closes the patch and deletes its workdir.
-fn deletes(cmd: &PatchCommand) -> bool {
-    matches!(
-        cmd,
-        PatchCommand::Answer {
-            action: Some(Action::Close {
-                cleanup: Cleanup::Delete,
-                ..
-            }),
-            ..
-        }
-    )
-}
-
 /// Asks before a delete loses work: none to lose, or a `y`, is a yes. `None` once the
 /// answers end, with nothing recorded. Not stored: the `y` only stands for the flag an RPC
 /// client will pass (D47).
@@ -210,17 +197,17 @@ fn answer_command(
         }),
         None => None,
     };
-    Ok(PatchCommand::Answer {
-        ask: ask.ask,
-        choice: None,
-        text: read.text,
-        action,
-        review: read.review,
-        next: world.ids.ask(),
-        by: By::Person,
-        via: Via::Cli,
-        now: world.clock.now(),
-    })
+    Ok(command(
+        world,
+        Reply {
+            ask: ask.ask,
+            choice: None,
+            text: read.text,
+            action,
+            review: read.review,
+            via: Via::Cli,
+        },
+    ))
 }
 
 /// The workflow a Follow up names: a path when it has a `/` or ends in
