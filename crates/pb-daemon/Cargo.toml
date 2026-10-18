@@ -28,6 +28,8 @@ signal-hook.workspace = true
 tokio.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 # Patch, terminal and ask IDs are made here, never in pb-core (D21).
 uuid = { workspace = true, features = ["v4"] }
 

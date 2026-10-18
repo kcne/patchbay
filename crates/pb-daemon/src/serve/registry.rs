@@ -9,6 +9,7 @@ use anyhow::Context;
 use pb_core::{PatchId, PatchStatus};
 use pb_proto::{PatchSummary, Stuck};
 use tokio::sync::{mpsc, oneshot};
+use tracing::{error, info_span};
 use uuid::Uuid;
 
 use super::rows;
@@ -51,7 +52,8 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     summary,
                 },
                 Err(error) => {
-                    eprintln!("error: patch {patch} is stuck: {error:#}");
+                    info_span!("patch", id = %patch)
+                        .in_scope(|| error!("patch {patch} is stuck: {error:#}"));
                     Found {
                         summary: rows::unreadable(patch, format!("{error:#}")),
                         carry: false,

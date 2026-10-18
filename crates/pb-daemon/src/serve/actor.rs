@@ -10,6 +10,7 @@ use pb_harness::claude_code::claude_program;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
+use tracing::{error, info_span, warn};
 
 use super::registry::Inbox;
 use super::rows;
@@ -42,7 +43,9 @@ pub(super) fn run(patch: PatchId, tools: &Actors) {
     if *tools.signalled.borrow() {
         ending.end();
     }
-    if let Err(error) = carry(patch, ending, tools) {
+    // The span ends before `stuck`, which opens its own.
+    let carried = info_span!("patch", id = %patch).in_scope(|| carry(patch, ending, tools));
+    if let Err(error) = carried {
         stuck(patch, format!("{error:#}"), &tools.inbox);
     }
 }
@@ -95,9 +98,9 @@ fn panic_text(error: JoinError) -> String {
     }
 }
 
-/// Lists `patch` stuck and says why on stderr, the daemon's log until #243.
+/// Lists `patch` stuck and says why in the log.
 pub(super) fn stuck(patch: PatchId, error: String, inbox: &mpsc::UnboundedSender<Inbox>) {
-    eprintln!("error: patch {patch} is stuck: {error}");
+    info_span!("patch", id = %patch).in_scope(|| error!("patch {patch} is stuck: {error}"));
     let _ = inbox.send(Inbox::Stuck(patch, error));
 }
 
@@ -168,7 +171,7 @@ impl EventSink for Reporting {
     }
 
     fn warning(&mut self, text: &str) {
-        eprintln!("warning: patch {}: {text}", self.patch);
+        warn!("patch {}: {text}", self.patch);
     }
 }
 

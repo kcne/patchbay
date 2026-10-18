@@ -12,6 +12,7 @@ use std::thread;
 
 use pb_harness::claude_code::{StreamError, claude_program, signal};
 use serde_json::Value;
+use tracing::warn;
 
 use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ShellEnd};
 use crate::login_env::StepEnvironment;
@@ -147,7 +148,7 @@ fn stream_line(line: &str, on: &mut dyn FnMut(AgentSignal)) {
         Ok(Some(signal)) => on(AgentSignal::Stream(signal)),
         Ok(None) => {}
         Err(StreamError::NotJson(_)) => show(Stream::Out, line.as_bytes()),
-        Err(error) => eprintln!("warning: {error}"),
+        Err(error) => warn!("{error}"),
     }
     if let Some(text) = shown(line) {
         show(Stream::Out, text.as_bytes());

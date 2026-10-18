@@ -8,6 +8,7 @@ mod foreground;
 mod handoff;
 mod headless;
 mod log;
+mod logging;
 mod login_env;
 mod name;
 mod resume;
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
 
 /// Carries one patch in the foreground, where a signal ends its live run.
 fn foreground(carry: impl FnOnce(&stop::Ending) -> ExitCode) -> ExitCode {
+    logging::foreground_logs();
     let endings = match stop::listen() {
         Ok(endings) => endings,
         Err(error) => {
