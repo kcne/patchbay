@@ -11,6 +11,7 @@ mod log;
 mod login_env;
 mod name;
 mod resume;
+mod serve;
 mod shell;
 mod skills;
 mod start;
@@ -39,10 +40,17 @@ enum Command {
     Start(start::StartArgs),
     /// Carries on a patch that stopped: after Ctrl-C, a crash or a reboot.
     Resume(resume::ResumeArgs),
+    /// Serves every open patch over a socket until a signal ends it.
+    Serve(serve::ServeArgs),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The daemon listens for signals its own way: it carries many patches.
+    let command = match cli.command {
+        Command::Serve(args) => return serve::run(args),
+        command => command,
+    };
     let endings = match stop::listen() {
         Ok(endings) => endings,
         Err(error) => {
@@ -53,9 +61,10 @@ fn main() -> ExitCode {
     // The foreground carries one patch.
     let ending = stop::Ending::new();
     endings.register(&ending);
-    let code = match cli.command {
+    let code = match command {
         Command::Start(args) => start::run(args, &ending),
         Command::Resume(args) => resume::run(args, &ending),
+        Command::Serve(_) => ExitCode::FAILURE,
     };
     // No longer carried: a late signal has no run of it to end or resume line to print.
     endings.unregister(&ending);
