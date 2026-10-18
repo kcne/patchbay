@@ -55,13 +55,15 @@ pub(crate) fn serve_logs(detached: bool) -> anyhow::Result<()> {
         .with(json)
         .with(stderr)
         .try_init()
-        .context("couldn't install the log")
+        .context("couldn't install the log")?;
+    log_panics();
+    Ok(())
 }
 
-/// Logs a panic before the default hook prints it: a detached daemon's
-/// stderr is /dev/null.
+/// Panics go through the log too: a detached daemon's stderr is /dev/null,
+/// and the stderr layer prints them in the foreground.
 fn log_panics() {
-    todo!()
+    std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
 }
 
 /// Installs start/resume's subscriber: stderr only, `warning: …` / `error: …`.
