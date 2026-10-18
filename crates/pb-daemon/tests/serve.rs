@@ -993,3 +993,21 @@ fn a_log_with_a_torn_last_line_is_carried_like_resume_does() {
     });
     assert!(listed(&mut client, &patch).stuck.is_none());
 }
+
+// resolve (#224): findings from qa and inspect.
+
+#[test]
+fn a_stuck_patch_is_logged_on_stderr() {
+    let fixture = Fixture::new();
+    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let daemon = fixture.serve();
+
+    let logged = eventually("the stuck patch is logged", || {
+        let errors = daemon.stderr();
+        errors.contains(&patch).then_some(errors)
+    });
+
+    assert!(logged.contains("already being carried"), "{logged}");
+    let _ = foreground.kill();
+    let _ = foreground.wait();
+}
