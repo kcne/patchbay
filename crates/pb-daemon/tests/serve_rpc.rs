@@ -1433,3 +1433,58 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
     let error = or_panic(started_patch, "patch.start").expect_err("a start the stop cut off");
     assert!(error.message.contains("shutting down"), "{error:?}");
 }
+
+#[test]
+fn a_stopping_daemon_ends_a_login_shell_a_start_still_reads() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let started = fixture.root.join("started");
+    // A login shell that never prints: only the daemon's stop ends it.
+    let shell = fixture.root.join("hung-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            format!("#!/bin/sh\ntouch {}\nexec sleep 60\n", started.display()),
+        ),
+        "hung shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    // A bare `claude` makes the start's check read the login shell to find it.
+    let mut daemon = fixture.serve_with(&[
+        ("SHELL", shell.as_path()),
+        ("PATCHBAY_CLAUDE", Path::new("claude")),
+    ]);
+    let mut daemon = std::mem::replace(
+        &mut daemon.child,
+        or_panic(Command::new("true").spawn(), "placeholder"),
+    );
+    let mut starter = fixture.connect();
+
+    let (started_patch, stopped_in) = thread::scope(|scope| {
+        let start = scope.spawn(|| starter.start(fixture.start_params(AGENT, "late")));
+        eventually("the start reads the login shell", || {
+            started.exists().then_some(())
+        });
+        let asked = Instant::now();
+        let pid = daemon.id().to_string();
+        or_panic(
+            Command::new("kill").args(["-TERM", &pid]).status(),
+            "kill -TERM",
+        );
+        let status = eventually("the daemon exits", || daemon.try_wait().ok().flatten());
+        assert!(status.success(), "{status:?}");
+        let started_patch = start
+            .join()
+            .map_err(|_| "the connection closed with no reply");
+        (started_patch, asked.elapsed())
+    });
+
+    // Well under the login shell's own 10 s timeout.
+    assert!(stopped_in < Duration::from_secs(5), "{stopped_in:?}");
+    assert_eq!(fixture.patch_dirs(), 0);
+    let error = or_panic(started_patch, "patch.start").expect_err("a start the stop cut off");
+    assert!(error.message.contains("shutting down"), "{error:?}");
+}
