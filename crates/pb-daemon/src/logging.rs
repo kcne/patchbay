@@ -120,7 +120,10 @@ mod tests {
 
     impl io::Write for Written {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("not poisoned").extend_from_slice(bytes);
+            self.0
+                .lock()
+                .expect("not poisoned")
+                .extend_from_slice(bytes);
             Ok(bytes.len())
         }
 
@@ -132,20 +135,18 @@ mod tests {
     #[test]
     fn a_panic_is_logged() {
         let written = Written::default();
-        let subscriber = tracing_subscriber::registry().with(
-            layer::layer().json().with_writer({
-                let written = written.clone();
-                move || written.clone()
-            }),
-        );
+        let subscriber = tracing_subscriber::registry().with(layer::layer().json().with_writer({
+            let written = written.clone();
+            move || written.clone()
+        }));
 
         tracing::subscriber::with_default(subscriber, || {
             log_panics();
             let _ = std::panic::catch_unwind(|| panic!("the set-up broke"));
         });
 
-        let text = String::from_utf8(written.0.lock().expect("not poisoned").clone())
-            .expect("utf-8");
+        let text =
+            String::from_utf8(written.0.lock().expect("not poisoned").clone()).expect("utf-8");
         assert!(text.contains("the set-up broke"), "{text}");
         assert!(text.contains("\"ERROR\""), "{text}");
     }
