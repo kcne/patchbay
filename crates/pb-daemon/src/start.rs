@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::Args;
 use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
-use pb_git::{Git, GitCli, GitError, default_worktree_path, top_level};
+use pb_git::{
+    Git, GitCli, GitError, branch_name_is_valid, default_worktree_path, top_level,
+};
 use pb_harness::claude_code::claude_program;
 
 use crate::answering::carry_answering;
@@ -106,13 +108,14 @@ fn start(args: StartArgs, ending: &Ending) -> Result<(), StartError> {
         None => env::current_dir().context("couldn't read the current directory")?,
     };
     let data = data_dir()?;
-    let checked = check(workflow, &repo, wanted, &[], &data, (&environment, ending))?;
+    let checked = check(workflow, &repo, (&environment, ending))?;
+    let name = free_name(&data, &checked.repo, &wanted, Taken::default())?;
     open_and_carry(
         checked.workflow,
         (Brief::new(args.brief), args.autonomy),
         &data,
         &checked.repo,
-        &checked.name,
+        &name,
         (&environment, &checked.program, ending),
         checked.home.as_deref(),
     )?;
@@ -124,27 +127,25 @@ pub(crate) struct Checked {
     pub(crate) workflow: ValidWorkflow,
     /// The repo's top level.
     pub(crate) repo: PathBuf,
-    /// The first free name from the wanted one on.
-    pub(crate) name: PatchName,
     /// The `claude` to run.
     pub(crate) program: PathBuf,
     pub(crate) home: Option<PathBuf>,
 }
 
 /// Checks what a start needs before it writes anything: the repo, the
-/// workflow's skills, `claude`, and a free name. `listed` are names patches
-/// already have, besides the branches and worktrees that are taken.
+/// workflow's skills and `claude`. The name comes after, from [`free_name`].
 pub(crate) fn check(
     workflow: ValidWorkflow,
     repo: &Path,
-    wanted: PatchName,
-    listed: &[String],
-    data: &Path,
     (environment, ending): (&StepEnvironment, &Ending),
 ) -> Result<Checked, StartError> {
-    let repo = repo
-        .canonicalize()
-        .with_context(|| format!("couldn't find the repo at {}", repo.display()))?;
+    // A repo that isn't there is a bad argument, like one outside git.
+    let repo = repo.canonicalize().map_err(|error| {
+        StartError::Invalid(format!(
+            "--repo {}: couldn't find the repo: {error}",
+            repo.display()
+        ))
+    })?;
     // Started from a subfolder, the patch is still of the whole repo, `.claude/skills` and all.
     let repo = top_level(&repo).map_err(|error| match error {
         GitError::NotARepo { .. } => {
@@ -163,30 +164,44 @@ pub(crate) fn check(
     } else {
         claude_program(env::var_os("PATCHBAY_CLAUDE").as_deref())
     };
-    let name = free_name(data, &repo, &wanted, listed)?;
     Ok(Checked {
         workflow,
         repo,
-        name,
         program,
         home,
     })
 }
 
+/// What patches already listed have taken, besides what is on disk.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Taken<'a> {
+    /// Every listed patch's name.
+    pub(crate) names: &'a [String],
+    /// The branches listed patches of this repo have.
+    pub(crate) branches: &'a [String],
+}
+
+impl Taken<'_> {
+    fn branch(&self, branch: &Branch) -> bool {
+        self.branches.iter().any(|taken| taken == branch.as_str())
+    }
+}
+
 /// The first free name from `wanted` on: chosen before the patch opens, since
 /// a taken name in the log would fail the same way on every retry. A repo
 /// outside git is a bad argument, refused before anything is written.
-fn free_name(
+pub(crate) fn free_name(
     data: &Path,
     repo: &Path,
     wanted: &PatchName,
-    listed: &[String],
+    taken: Taken<'_>,
 ) -> Result<PatchName, StartError> {
     let git = GitCli;
     name::first_free(wanted, |candidate| {
         let path = default_worktree_path(data, repo, candidate);
-        let listed = listed.iter().any(|name| name == candidate.as_str());
-        Ok(listed || git.branch_exists(repo, &branch(candidate))? || path.exists())
+        let listed = taken.names.iter().any(|name| name == candidate.as_str());
+        let branch = branch(candidate);
+        Ok(listed || taken.branch(&branch) || git.branch_exists(repo, &branch)? || path.exists())
     })
     .map_err(|error| match error.downcast_ref::<GitError>() {
         Some(not_a_repo @ GitError::NotARepo { .. }) => {
@@ -194,6 +209,25 @@ fn free_name(
         }
         _ => StartError::Other(error),
     })
+}
+
+/// `wanted`, when git can make it and no branch or listed patch has it yet:
+/// an existing branch is never reused, and a refusal writes nothing.
+pub(crate) fn free_branch(
+    repo: &Path,
+    wanted: Branch,
+    taken: Taken<'_>,
+) -> Result<Branch, StartError> {
+    let refused = |why: &str| {
+        StartError::Invalid(format!("branch `{}` {why}", wanted.as_str()))
+    };
+    if !branch_name_is_valid(repo, &wanted).map_err(anyhow::Error::from)? {
+        return Err(refused("is not a name git can give a branch"));
+    }
+    if taken.branch(&wanted) || GitCli.branch_exists(repo, &wanted).map_err(anyhow::Error::from)? {
+        return Err(refused("is taken"));
+    }
+    Ok(wanted)
 }
 
 /// Opens the patch as `name` and carries it, printing each ask it waits on

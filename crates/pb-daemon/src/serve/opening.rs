@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use anyhow::Context;
-use pb_core::{Autonomy, Brief, Decider, Patch, PatchCommand, PatchName, PatchState, WorkdirSpec};
+use pb_core::{
+    Autonomy, Branch, Brief, Decider, Patch, PatchCommand, PatchName, PatchState, WorkdirSpec,
+};
 use pb_git::default_worktree_path;
 use pb_proto::{PatchStart, PatchSummary, RpcError, code};
 use tracing::warn;
@@ -16,17 +18,28 @@ use crate::foreground::{RandomIds, SystemClock};
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
 use crate::name;
-use crate::start::{StartError, branch, check};
+use crate::start::{self, StartError, Taken, branch, free_branch, free_name};
 use crate::stop::Ending;
 use crate::workflow_file::{WorkflowFileError, parse, warnings};
 
-/// Checks `params` and opens the patch it asks for; the row of the opened
-/// patch. A refusal writes nothing. `listed` are the names patches already have.
-pub(super) fn open(
-    data: &Path,
+/// A `patch.start` that was checked and waits for its name.
+pub(super) struct Checked {
     params: PatchStart,
-    listed: &[String],
-) -> Result<PatchSummary, RpcError> {
+    wanted: PatchName,
+    checked: start::Checked,
+}
+
+impl Checked {
+    /// The repo's top level, as patch rows give it.
+    pub(super) fn repo(&self) -> String {
+        self.checked.repo.display().to_string()
+    }
+}
+
+/// The slow part of a start, run off the registry's task so `patch.list`
+/// never waits on a login shell: the workflow, the name's spelling, the repo,
+/// the skills and `claude`. A refusal writes nothing.
+pub(super) fn check(params: PatchStart) -> Result<Checked, RpcError> {
     let workflow =
         parse(&params.workflow.text, &params.workflow.path).map_err(|error| match error {
             WorkflowFileError::Invalid(message) => invalid(message),
@@ -41,28 +54,57 @@ pub(super) fn open(
         }
         None => name::slug(&params.brief),
     };
+    // The daemon's own cwd means nothing to a client (D48).
+    let repo = Path::new(&params.repo);
+    if !repo.is_absolute() {
+        return Err(invalid(format!(
+            "repo {}: must be an absolute path on the daemon's machine",
+            params.repo
+        )));
+    }
     // Not tied to the patch's own run: it only reads the login shell.
     let ending = Ending::new();
     let environment = StepEnvironment::new(&ending);
-    let checked = check(
-        workflow,
-        Path::new(&params.repo),
+    let checked = start::check(workflow, repo, (&environment, &ending)).map_err(refusal)?;
+    Ok(Checked {
+        params,
         wanted,
-        listed,
-        data,
-        (&environment, &ending),
-    )
-    .map_err(|error| match error {
+        checked,
+    })
+}
+
+/// Names a checked start and opens it; the row of the opened patch. Run in
+/// the registry's order, so two starts see each other's names and branches.
+pub(super) fn open(
+    data: &Path,
+    checked: Checked,
+    taken: Taken<'_>,
+) -> Result<PatchSummary, RpcError> {
+    let Checked {
+        params,
+        wanted,
+        checked,
+    } = checked;
+    let name = free_name(data, &checked.repo, &wanted, taken).map_err(refusal)?;
+    let branch = match &params.branch {
+        Some(wanted) => free_branch(&checked.repo, Branch::new(wanted), taken).map_err(refusal)?,
+        None => branch(&name),
+    };
+    write(data, params, checked, (name, branch)).map_err(|error| internal(format!("{error:#}")))
+}
+
+fn refusal(error: StartError) -> RpcError {
+    match error {
         StartError::Invalid(message) => invalid(message),
         StartError::Other(error) => internal(format!("{error:#}")),
-    })?;
-    write(data, params, checked).map_err(|error| internal(format!("{error:#}")))
+    }
 }
 
 fn write(
     data: &Path,
     params: PatchStart,
-    checked: crate::start::Checked,
+    checked: start::Checked,
+    (name, branch): (PatchName, Branch),
 ) -> anyhow::Result<PatchSummary> {
     let mut ids = RandomIds;
     let patch = ids.patch();
@@ -70,12 +112,10 @@ fn write(
         patch,
         workdir: WorkdirSpec::Worktree {
             repo: checked.repo.clone(),
-            path: default_worktree_path(data, &checked.repo, &checked.name),
+            path: default_worktree_path(data, &checked.repo, &name),
         },
-        branch: params
-            .branch
-            .map_or_else(|| branch(&checked.name), pb_core::Branch::new),
-        name: checked.name,
+        branch,
+        name,
         workflow: checked.workflow,
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
