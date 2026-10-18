@@ -1303,3 +1303,113 @@ fn pausing_a_patch_a_foreground_start_carries_is_an_error_and_it_goes_on() {
     let _ = foreground.kill();
     let _ = foreground.wait();
 }
+
+#[test]
+fn two_starts_with_one_branch_open_one_patch() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let (mut one, mut other) = (fixture.connect(), fixture.connect());
+    let with_branch = |brief: &str| {
+        let mut params = fixture.start_params(AGENT, brief);
+        params.branch = Some("shared".to_string());
+        params
+    };
+
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(|| one.start(with_branch("first")));
+        let second = scope.spawn(|| other.start(with_branch("second")));
+        (
+            or_panic(first.join().map_err(|_| "panic"), "first thread"),
+            or_panic(second.join().map_err(|_| "panic"), "second thread"),
+        )
+    });
+
+    let (opened, refused): (Vec<_>, Vec<_>) = [first, second].into_iter().partition(Result::is_ok);
+    assert_eq!(opened.len(), 1, "{opened:?} {refused:?}");
+    let error = refused
+        .into_iter()
+        .find_map(Result::err)
+        .unwrap_or_else(|| panic!("one start is refused"));
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("shared"), "{}", error.message);
+    assert_eq!(fixture.patch_dirs(), 1);
+}
+
+#[test]
+#[ignore = "qa: branch `@{-1}` passes check-ref-format --branch (it expands) and opens a patch"]
+fn patch_start_refuses_a_branch_git_would_expand() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    // `@{-1}` names the branch checked out before: git expands it, never makes it.
+    git(&fixture.repo, &["checkout", "-q", "-b", "before"]);
+    git(&fixture.repo, &["checkout", "-q", "-"]);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut params = fixture.start_params(AGENT, "x");
+    params.branch = Some("@{-1}".to_string());
+
+    let error = client.start(params).expect_err("a branch git would expand");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("@{-1}"), "{}", error.message);
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+#[ignore = "qa: a start checked while the daemon stops gets its connection closed, not \"shutting down\""]
+fn a_start_checked_while_the_daemon_stops_writes_nothing() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let (started, release) = (fixture.root.join("started"), fixture.root.join("release"));
+    // A login shell that waits for the test, then finds the fake `claude`.
+    let shell = fixture.root.join("slow-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\ntouch {}\nwhile [ ! -e {} ]; do sleep 0.05; done\nPATH={}:$PATH exec /bin/sh \"$@\"\n",
+                started.display(),
+                release.display(),
+                fixture.root.display()
+            ),
+        ),
+        "slow shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    let mut daemon = fixture.serve_with(&[
+        ("SHELL", shell.as_path()),
+        ("PATCHBAY_CLAUDE", Path::new("claude")),
+    ]);
+    let mut daemon = std::mem::replace(
+        &mut daemon.child,
+        or_panic(Command::new("true").spawn(), "placeholder"),
+    );
+    let mut starter = fixture.connect();
+
+    let started_patch = thread::scope(|scope| {
+        let start = scope.spawn(|| starter.start(fixture.start_params(AGENT, "late")));
+        eventually("the start reads the login shell", || {
+            started.exists().then_some(())
+        });
+        let pid = daemon.id().to_string();
+        or_panic(
+            Command::new("kill").args(["-TERM", &pid]).status(),
+            "kill -TERM",
+        );
+        or_panic(fs::write(&release, ""), "release");
+        // A client that hears nothing back panics in its reader.
+        start
+            .join()
+            .map_err(|_| "the connection closed with no reply")
+    });
+
+    let status = eventually("the daemon exits", || daemon.try_wait().ok().flatten());
+    assert!(status.success(), "{status:?}");
+    assert_eq!(fixture.patch_dirs(), 0);
+    let error = or_panic(started_patch, "patch.start").expect_err("a start the stop cut off");
+    assert!(error.message.contains("shutting down"), "{error:?}");
+}
