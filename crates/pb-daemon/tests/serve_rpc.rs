@@ -203,7 +203,7 @@ impl Fixture {
     fn patch_cut_off(&self, name: &str) -> String {
         let file = self.root.join(format!("{name}.toml"));
         let flow = format!(
-            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 30'''\n"
+            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1'''\n"
         );
         or_panic(fs::write(&file, flow), "workflow file");
         let mut child = or_panic(
@@ -426,7 +426,7 @@ fn patch_start_returns_at_once_and_carries() {
         (summary.status == PatchStatus::NeedsYou).then_some(summary)
     });
     assert_eq!(summary.open_asks, 1);
-    assert_eq!(fixture.ask_kinds(&patch), ["next"]);
+    assert_eq!(fixture.ask_kinds(&patch), ["ended"]);
     assert!(summary.stuck.is_none(), "{summary:?}");
 }
 

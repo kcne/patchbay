@@ -4,11 +4,13 @@
 use std::mem;
 use std::path::PathBuf;
 
-use pb_core::{Decider, Patch, PatchEvent, PatchId, PatchState};
+use anyhow::Context;
+use pb_core::{By, Decider, Patch, PatchCommand, PatchEvent, PatchId, PatchState};
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
+use pb_proto::{PatchSummary, RpcError, code};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tracing::{error, info_span, warn};
 
@@ -34,19 +36,54 @@ pub(super) struct Actors {
     pub(super) handle: Handle,
 }
 
-/// Carries `patch` until it closes, waits on an ask, or the daemon stops. A
-/// carry that fails makes this patch stuck and nothing else.
-pub(super) fn run(patch: PatchId, tools: &Actors) {
-    let registered = Registered::new(&tools.endings);
+/// What a client asks of a patch's actor.
+pub(super) enum Command {
+    /// Record the pause, answer with the patch's row, and end.
+    Pause(Reply),
+    /// Record the resume, if the patch is paused, answer, and carry on.
+    Resume(Reply),
+    /// The daemon is stopping: end, as a signal ends a run.
+    Stop,
+}
+
+/// Where an actor answers a client.
+pub(super) type Reply = oneshot::Sender<Result<PatchSummary, RpcError>>;
+
+/// Carries `patch` until it closes, waits on an ask, is paused, or the daemon
+/// stops. A carry that fails makes this patch stuck and nothing else.
+pub(super) fn run(
+    patch: PatchId,
+    tools: &Actors,
+    ending: Ending,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+) {
+    let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
     // A signal before the registration found nobody to end.
     if *tools.signalled.borrow() {
         ending.end();
     }
     // The span ends before `stuck`, which opens its own.
-    let carried = info_span!("patch", id = %patch).in_scope(|| carry(patch, ending, tools));
+    let carried =
+        info_span!("patch", id = %patch).in_scope(|| carry(patch, ending, &mut commands, tools));
     if let Err(error) = carried {
-        stuck(patch, format!("{error:#}"), &tools.inbox);
+        let error = format!("{error:#}");
+        // Nobody else answers what was asked of an actor that couldn't start.
+        commands.close();
+        while let Ok(command) = commands.try_recv() {
+            if let Command::Pause(reply) | Command::Resume(reply) = command {
+                let _ = reply.send(Err(failed(&error)));
+            }
+        }
+        stuck(patch, error, &tools.inbox);
+    }
+}
+
+fn failed(error: &str) -> RpcError {
+    RpcError {
+        code: code::INTERNAL_ERROR,
+        message: error.to_string(),
+        data: None,
     }
 }
 
@@ -58,8 +95,7 @@ struct Registered<'a> {
 }
 
 impl<'a> Registered<'a> {
-    fn new(endings: &'a Endings) -> Self {
-        let ending = Ending::new();
+    fn new(endings: &'a Endings, ending: Ending) -> Self {
         endings.register(&ending);
         Self { endings, ending }
     }
@@ -85,6 +121,8 @@ pub(super) async fn outlive(
             &inbox,
         );
     }
+    // Its log is unlocked now: the registry may start another for the patch.
+    let _ = inbox.send(Inbox::Ended(patch));
 }
 
 fn panic_text(error: JoinError) -> String {
@@ -104,7 +142,12 @@ pub(super) fn stuck(patch: PatchId, error: String, inbox: &mpsc::UnboundedSender
     let _ = inbox.send(Inbox::Stuck(patch, error));
 }
 
-fn carry(patch: PatchId, ending: &Ending, tools: &Actors) -> anyhow::Result<()> {
+fn carry(
+    patch: PatchId,
+    ending: &Ending,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    tools: &Actors,
+) -> anyhow::Result<()> {
     let mut log = PatchLog::open_locked(&tools.data, patch)?;
     let mut carried = CarriedPatch::fold(&log)?;
     let git = GitCli;
@@ -139,17 +182,99 @@ fn carry(patch: PatchId, ending: &Ending, tools: &Actors) -> anyhow::Result<()> 
         data: &tools.data,
         home: home.as_deref(),
     };
-    match carried.carry(&mut log, &mut world)? {
-        Carried::Waits(asks) if !asks.is_empty() => {
-            // Nobody can answer yet (#225); the log stays locked until the daemon stops.
-            let mut signalled = tools.signalled.clone();
-            let _ = tools
-                .handle
-                .block_on(signalled.wait_for(|signalled| *signalled));
+    let mut asked = Vec::new();
+    loop {
+        // What was asked while the last carry ran, or before this actor began.
+        while let Ok(command) = commands.try_recv() {
+            asked.push(command);
         }
-        Carried::Waits(_) | Carried::Stopped => {}
+        if answer(
+            patch,
+            &mut carried,
+            &mut log,
+            &mut world,
+            mem::take(&mut asked),
+        )? == Next::End
+        {
+            break;
+        }
+        match carried.carry(&mut log, &mut world)? {
+            Carried::Waits(asks) if !asks.is_empty() => {
+                // Until a client asks something; the daemon's stop is a command too.
+                match tools.handle.block_on(commands.recv()) {
+                    Some(command) => asked.push(command),
+                    None => break,
+                }
+            }
+            Carried::Waits(_) | Carried::Stopped => break,
+        }
     }
+    // A command that raced the end of this actor is answered, never dropped.
+    commands.close();
+    let mut late = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        late.push(command);
+    }
+    answer(patch, &mut carried, &mut log, &mut world, late)?;
     Ok(())
+}
+
+/// Whether the actor goes on after answering.
+#[derive(PartialEq)]
+enum Next {
+    Carry,
+    End,
+}
+
+/// Records and answers what clients asked, in order; ends at a pause or a stop.
+fn answer(
+    patch: PatchId,
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    commands: Vec<Command>,
+) -> anyhow::Result<Next> {
+    let mut next = Next::Carry;
+    for command in commands {
+        let now = world.clock.now();
+        let (cmd, reply) = match command {
+            Command::Pause(reply) => (
+                PatchCommand::Pause {
+                    by: By::Person,
+                    now,
+                },
+                reply,
+            ),
+            Command::Resume(reply) => (
+                PatchCommand::Resume {
+                    by: By::Person,
+                    now,
+                },
+                reply,
+            ),
+            Command::Stop => {
+                next = Next::End;
+                continue;
+            }
+        };
+        let pausing = matches!(cmd, PatchCommand::Pause { .. });
+        let result = carried
+            .record_if_new(log, &mut *world.events, &cmd)
+            .and_then(|()| row(patch, carried));
+        if pausing {
+            next = Next::End;
+        }
+        let _ = reply.send(result.map_err(|error| failed(&format!("{error:#}"))));
+    }
+    Ok(next)
+}
+
+fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
+    let folded = carried
+        .state()
+        .summary()
+        .context("the log has no PatchOpened")?;
+    Ok(rows::summary(patch, &folded))
 }
 
 /// Tells the registry the patch's row after each event, so a client sees

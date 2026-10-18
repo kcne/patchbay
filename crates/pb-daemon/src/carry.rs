@@ -244,7 +244,7 @@ impl CarriedPatch {
 
     /// Like `record` for a command that may change nothing, which is no error,
     /// and that is recorded while another part of the world is in use.
-    fn record_if_new(
+    pub(crate) fn record_if_new(
         &mut self,
         log: &mut PatchLog,
         sink: &mut dyn EventSink,
