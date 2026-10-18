@@ -39,6 +39,9 @@ use actor::Actors;
 use detach::Report;
 use registry::Inbox;
 
+/// How long a stopping daemon waits for its last replies to be sent.
+const UNSENT: Duration = Duration::from_secs(2);
+
 /// What `patchbayd serve` takes.
 #[derive(Args)]
 pub(crate) struct ServeArgs {
@@ -102,6 +105,7 @@ fn serve(report: Option<&mut Report>) -> anyhow::Result<()> {
     .context("couldn't listen for signals")?;
     let runtime = Builder::new_multi_thread()
         .enable_io()
+        .enable_time()
         .build()
         .context("couldn't start the runtime")?;
     runtime.block_on(daemon(data, endings, signalled, report))
@@ -146,9 +150,12 @@ async fn daemon(
         let _ = ended.await;
     }
     let _ = registry.await;
-    // A reply the registry gave or dropped as it stopped is still to be written.
+    // A reply the registry gave or dropped as it stopped is still to be written;
+    // a client that never reads can't keep the daemon up past `UNSENT`.
     drop(busy);
-    let _ = idle.recv().await;
+    if tokio::time::timeout(UNSENT, idle.recv()).await.is_err() {
+        warn!("a client didn't read its replies; stopping without them");
+    }
     // A stale socket file would only make the next start remove it.
     let _ = fs::remove_file(&socket);
     Ok(())
