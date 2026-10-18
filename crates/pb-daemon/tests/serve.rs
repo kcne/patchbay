@@ -598,3 +598,400 @@ fn unknown_method_is_method_not_found() {
     }
     assert!(client.list().is_empty());
 }
+
+// qa (#224): edge cases beyond the acceptance tests.
+
+impl Client {
+    /// Writes `text` as one raw line and reads the line that answers it.
+    fn raw(&mut self, text: &str) -> serde_json::Value {
+        or_panic(writeln!(self.stream, "{text}"), "write raw line");
+        let mut answer = String::new();
+        or_panic(self.reader.read_line(&mut answer), "read answer");
+        or_panic(serde_json::from_str(answer.trim_end()), "answer is JSON")
+    }
+}
+
+impl Fixture {
+    /// A patch whose one step is done: foreground `start` ended at its ask.
+    fn patch_at_an_ask(&self, name: &str) -> String {
+        let file = self.workflow_file(name, "true");
+        let status = self
+            .command(&["start", file.to_str().unwrap_or_default(), name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        assert!(or_panic(status, "start").success());
+        self.patch_named(name)
+    }
+
+    fn patch_dir(&self, dir: &str) -> PathBuf {
+        let path = self.home.join("patches").join(dir);
+        or_panic(fs::create_dir_all(&path), "patch dir");
+        path
+    }
+}
+
+#[test]
+fn sigterm_with_a_patch_at_an_ask_exits_zero() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_at_an_ask("asking");
+    let before = fixture.log_text(&patch);
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let summary = listed(&mut client, &patch);
+    assert!(summary.open_asks >= 1, "{summary:?}");
+    assert!(summary.stuck.is_none(), "{summary:?}");
+
+    daemon.signal("TERM");
+
+    assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
+    assert_eq!(fixture.log_text(&patch), before);
+}
+
+#[test]
+fn sigint_and_sighup_stop_it_too() {
+    for signal in ["INT", "HUP"] {
+        let fixture = Fixture::new();
+        let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+        let _ = fs::remove_file(fixture.marker("a"));
+        let mut daemon = fixture.serve();
+        let pid = eventually("the step runs", || {
+            fs::read_to_string(fixture.marker("a"))
+                .ok()
+                .filter(|p| !p.is_empty())
+        });
+
+        daemon.signal(signal);
+
+        assert_eq!(daemon.exit_code(), Some(0), "{signal}: {}", daemon.stderr());
+        assert!(!alive(pid.trim()), "{signal}: the step is still there");
+        assert!(
+            !fixture
+                .log_types(&patch)
+                .contains(&"PatchClosed".to_string())
+        );
+    }
+}
+
+#[test]
+fn sigterm_kills_a_step_that_ignores_term() {
+    let fixture = Fixture::new();
+    let command = format!(
+        "trap '' TERM; echo $$ > {}/stubborn.pid; while :; do sleep 0.1; done",
+        fixture.root.display()
+    );
+    fixture.patch_before_its_step("stubborn", &command);
+    let _ = fs::remove_file(fixture.marker("stubborn"));
+    let mut daemon = fixture.serve();
+    let pid = eventually("the step runs", || {
+        fs::read_to_string(fixture.marker("stubborn"))
+            .ok()
+            .filter(|p| !p.is_empty())
+    });
+
+    daemon.signal("TERM");
+
+    assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
+    assert!(!alive(pid.trim()), "the step outlived the daemon");
+}
+
+#[test]
+fn a_restarted_daemon_carries_the_patch_on() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+    let _ = fs::remove_file(fixture.marker("a"));
+    let mut first = fixture.serve();
+    eventually("the step runs", || {
+        fixture.marker("a").exists().then_some(())
+    });
+    first.signal("TERM");
+    assert_eq!(first.exit_code(), Some(0), "{}", first.stderr());
+
+    let _second = fixture.serve();
+    let mut client = fixture.connect();
+
+    // As foreground `resume` after Ctrl-C: the cut-off run is recorded as
+    // exited and the patch waits on its ask.
+    let summary = eventually("the patch waits on an ask", || {
+        let summary = listed(&mut client, &patch);
+        (summary.open_asks >= 1).then_some(summary)
+    });
+    assert!(summary.stuck.is_none(), "{summary:?}");
+    assert!(fixture.log_types(&patch).contains(&"RunExited".to_string()));
+}
+
+#[test]
+fn a_dead_daemons_socket_is_replaced() {
+    let fixture = Fixture::new();
+    let mut first = fixture.serve();
+    or_panic(first.child.kill(), "kill -9 the daemon");
+    let _ = first.child.wait();
+    assert!(fixture.home.join("patchbayd.sock").exists());
+
+    let _second = fixture.serve();
+
+    assert_eq!(
+        fixture.connect().initialize().protocol_version,
+        PROTOCOL_VERSION
+    );
+}
+
+#[test]
+fn a_stopped_daemon_leaves_no_socket() {
+    let fixture = Fixture::new();
+    let mut daemon = fixture.serve();
+
+    daemon.signal("TERM");
+
+    assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
+    assert!(!fixture.home.join("patchbayd.sock").exists());
+}
+
+#[test]
+fn a_carried_patch_is_listed_in_its_live_step() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let summary = eventually("the run is live", || {
+        let summary = listed(&mut client, &patch);
+        (summary.run_state == Some(pb_proto::RunState::Live)).then_some(summary)
+    });
+
+    assert_eq!(
+        summary.step.map(|step| step.to_string()).as_deref(),
+        Some("test")
+    );
+    assert_eq!(summary.name, "a");
+    assert!(summary.stuck.is_none());
+}
+
+#[test]
+fn the_daemon_prints_no_step_output() {
+    let fixture = Fixture::new();
+    fixture.patch_before_its_step("loud", "echo shouting-into-the-void; echo to-err >&2");
+    let out = fixture.root.join("serve.out");
+    let mut child = or_panic(
+        fixture
+            .command(&["serve"])
+            .stdin(Stdio::null())
+            .stdout(or_panic(File::create(&out), "stdout file"))
+            .stderr(or_panic(
+                File::create(fixture.root.join("serve.err")),
+                "stderr file",
+            ))
+            .spawn(),
+        "serve did not run",
+    );
+    let patch = fixture.patch_named("loud");
+    eventually("the step is done", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunDone".to_string())
+            .then_some(())
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let printed = fs::read_to_string(&out).unwrap_or_default();
+    let errors = fs::read_to_string(fixture.root.join("serve.err")).unwrap_or_default();
+    assert!(!printed.contains("shouting"), "{printed}");
+    assert!(!errors.contains("to-err"), "{errors}");
+}
+
+#[test]
+fn unreadable_patch_dirs_are_listed_stuck_and_others_are_ignored() {
+    let fixture = Fixture::new();
+    let fine = fixture.patch_at_an_ask("fine");
+    let empty = "00000000-0000-4000-8000-000000000001";
+    or_panic(
+        fs::write(fixture.patch_dir(empty).join("log.jsonl"), ""),
+        "empty log",
+    );
+    let no_log = "00000000-0000-4000-8000-000000000002";
+    fixture.patch_dir(no_log);
+    let garbage = "00000000-0000-4000-8000-000000000003";
+    or_panic(
+        fs::write(fixture.patch_dir(garbage).join("log.jsonl"), "not json\n"),
+        "garbage log",
+    );
+    fixture.patch_dir("notes");
+    or_panic(
+        fs::write(fixture.home.join("patches").join("README"), "hi"),
+        "a stray file",
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patches = client.list();
+
+    let mut ids: Vec<String> = patches.iter().map(|p| p.id.to_string()).collect();
+    ids.sort();
+    let mut expected = vec![
+        fine.clone(),
+        empty.to_string(),
+        no_log.to_string(),
+        garbage.to_string(),
+    ];
+    expected.sort();
+    assert_eq!(ids, expected);
+    for broken in [empty, no_log, garbage] {
+        let summary = listed(&mut client, broken);
+        assert!(summary.stuck.is_some(), "{summary:?}");
+        assert!(summary.name.is_empty(), "{summary:?}");
+    }
+    assert!(listed(&mut client, &fine).stuck.is_none());
+}
+
+#[test]
+#[ignore = "qa: scan takes any Uuid::parse_str form (simple, urn) as a patch dir and lists it stuck"]
+fn a_dir_named_by_a_non_canonical_uuid_is_ignored() {
+    let fixture = Fixture::new();
+    // A uuid, but not as patchbayd names a patch's dir.
+    fixture.patch_dir("0123456789abcdef0123456789abcdef");
+    fixture.patch_dir("urn:uuid:01234567-89ab-cdef-0123-456789abcdef");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patches = client.list();
+
+    assert!(patches.is_empty(), "{patches:?}");
+}
+
+#[test]
+fn a_bad_line_gets_an_error_and_the_connection_goes_on() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let garbage = client.raw("this is not json");
+    let unknown = client.raw(r#"{"jsonrpc":"2.0","id":41,"method":"patch.explode"}"#);
+    let bad_params =
+        client.raw(r#"{"jsonrpc":"2.0","id":42,"method":"initialize","params":{"nope":1}}"#);
+
+    assert_eq!(garbage["error"]["code"], code::PARSE_ERROR, "{garbage}");
+    assert!(garbage["id"].is_null(), "{garbage}");
+    assert_eq!(unknown["id"], 41, "{unknown}");
+    assert!(unknown["error"]["code"].is_i64(), "{unknown}");
+    assert_eq!(bad_params["id"], 42, "{bad_params}");
+    assert!(bad_params["error"]["code"].is_i64(), "{bad_params}");
+    assert_eq!(client.initialize().protocol_version, PROTOCOL_VERSION);
+    assert!(client.list().is_empty());
+}
+
+#[test]
+fn an_incompatible_client_is_refused_and_can_retry() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let refused = client.raw(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":"old","protocol_version":"9.0.0"}}"#,
+    );
+
+    assert_eq!(refused["id"], 1, "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        code::VERSION_MISMATCH,
+        "{refused}"
+    );
+    assert_eq!(client.initialize().protocol_version, PROTOCOL_VERSION);
+}
+
+#[test]
+fn a_client_that_hangs_up_mid_request_harms_no_one() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_at_an_ask("kept");
+    let _daemon = fixture.serve();
+    for _ in 0..20 {
+        let mut stream = or_panic(
+            UnixStream::connect(fixture.home.join("patchbayd.sock")),
+            "connect",
+        );
+        let _ = write!(stream, r#"{{"jsonrpc":"2.0","id":1,"method":"patch.li"#);
+        drop(stream);
+        let mut stream = or_panic(
+            UnixStream::connect(fixture.home.join("patchbayd.sock")),
+            "connect",
+        );
+        let _ = writeln!(
+            stream,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"patch.list"}}"#
+        );
+        drop(stream);
+    }
+
+    let mut client = fixture.connect();
+
+    assert!(listed(&mut client, &patch).stuck.is_none());
+}
+
+#[test]
+fn many_clients_list_at_once() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_at_an_ask("shared");
+    let _daemon = fixture.serve();
+    let mut clients: Vec<Client> = (0..8).map(|_| fixture.connect()).collect();
+
+    let found = thread::scope(|scope| {
+        let handles: Vec<_> = clients
+            .iter_mut()
+            .map(|client| {
+                scope.spawn(|| {
+                    client.initialize();
+                    client.list().len()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_default())
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(found, vec![1; 8]);
+    assert!(listed(&mut clients[0], &patch).stuck.is_none());
+}
+
+#[test]
+#[ignore = "qa: a non-canonical dir of a patch's id spawns a second actor that marks the carried patch stuck"]
+fn a_second_spelling_of_a_patch_id_never_makes_it_stuck() {
+    let fixture = Fixture::new();
+    // At an ask: its actor records nothing that would hide a stuck row.
+    let patch = fixture.patch_at_an_ask("a");
+    // The same id without hyphens: a stray dir, not a second patch.
+    fixture.patch_dir(&patch.replace('-', ""));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    // Both actors have had time to take, or fail to take, the log's lock.
+    thread::sleep(Duration::from_millis(500));
+
+    let patches = client.list();
+
+    assert_eq!(patches.len(), 1, "{patches:?}");
+    assert!(listed(&mut client, &patch).stuck.is_none(), "{patches:?}");
+}
+
+#[test]
+fn a_log_with_a_torn_last_line_is_carried_like_resume_does() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_before_its_step("torn", &fixture.sleeps("torn"));
+    let _ = fs::remove_file(fixture.marker("torn"));
+    let mut file = or_panic(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.log_path(&patch)),
+        "open log",
+    );
+    or_panic(file.write_all(b"{\"type\":\"RunSta"), "torn line");
+    drop(file);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    eventually("the step runs", || {
+        fixture.marker("torn").exists().then_some(())
+    });
+    assert!(listed(&mut client, &patch).stuck.is_none());
+}
