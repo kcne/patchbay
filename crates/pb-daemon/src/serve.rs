@@ -9,6 +9,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Args;
@@ -207,10 +209,9 @@ impl DaemonLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                let pid = fs::read_to_string(path).unwrap_or_default();
                 bail!(
                     "patchbayd is already running (pid {}); lock {}",
-                    pid.trim(),
+                    holder(path),
                     path.display()
                 );
             }
@@ -222,5 +223,18 @@ impl DaemonLock {
         write!(file, "{}", std::process::id())?;
         file.flush()?;
         Ok(Self { _file: file })
+    }
+}
+
+/// The pid in a taken lock. Its holder writes it just after taking the lock,
+/// so a daemon that lost a race waits a moment for it.
+fn holder(lock: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let pid = fs::read_to_string(lock).unwrap_or_default();
+        if !pid.trim().is_empty() || Instant::now() >= deadline {
+            return pid.trim().to_string();
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
