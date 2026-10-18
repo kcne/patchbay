@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pb_core::Branch;
-use pb_git::{FakeGit, Git, GitCli, GitError, Removed, top_level};
+use pb_git::{FakeGit, Git, GitCli, GitError, Removed, branch_name_is_valid, top_level};
 use tempfile::TempDir;
 
 /// Helpers fail with a message; the tests unwrap it.
@@ -1727,4 +1727,17 @@ fn qa3_pruned_worktree_of_a_repo_given_in_other_case_counts_commits() {
         .unwrap();
 
     assert_eq!(work.commits, 1);
+}
+
+#[test]
+fn a_branch_git_would_expand_is_not_valid() {
+    // `check-ref-format --branch` turns `@{-1}` into the branch checked out before and
+    // succeeds, but `worktree add -b @{-1}` can't make it.
+    let (_tmp, repo) = repo_with_one_commit().unwrap();
+    git(&repo, &["checkout", "-q", "-b", "other"]).unwrap();
+    git(&repo, &["checkout", "-q", "main"]).unwrap();
+
+    let valid = branch_name_is_valid(&repo, &Branch::new("@{-1}"));
+
+    assert!(matches!(valid, Ok(false)), "{valid:?}");
 }
