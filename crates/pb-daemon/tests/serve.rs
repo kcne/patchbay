@@ -1248,3 +1248,232 @@ fn log_follows_patchbay_home() {
     fixture.log_lines();
     assert!(!fixture.login.join("Library/Logs").exists());
 }
+
+// qa (#243): edge cases of `serve --detach` and the log file.
+
+/// The process group of `pid`, as `ps` sees it.
+fn process_group(pid: &str) -> String {
+    let output = or_panic(
+        Command::new("ps").args(["-o", "pgid=", "-p", pid]).output(),
+        "ps",
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_detached_daemon_leads_its_own_session() {
+    let fixture = Fixture::new();
+
+    let output = fixture.detach();
+    let pid = fixture.locked_pid();
+    let _daemon = Detached(pid.clone());
+
+    assert!(output.status.success(), "{output:?}");
+    // setsid makes it the leader of a new group, away from the terminal's.
+    assert_eq!(process_group(&pid), pid);
+}
+
+#[test]
+fn sigterm_stops_a_detached_daemon_and_removes_its_socket() {
+    let fixture = Fixture::new();
+    let output = fixture.detach();
+    let pid = fixture.locked_pid();
+    let _daemon = Detached(pid.clone());
+    assert!(output.status.success(), "{output:?}");
+
+    let _ = Command::new("kill").args(["-TERM", &pid]).status();
+
+    eventually("the daemon ends", || (!alive(&pid)).then_some(()));
+    assert!(!fixture.home.join("patchbayd.sock").exists());
+}
+
+#[test]
+fn detach_replaces_a_killed_detached_daemon() {
+    let fixture = Fixture::new();
+    let first = fixture.detach();
+    assert!(first.status.success(), "{first:?}");
+    let first_pid = fixture.locked_pid();
+    drop(Detached(first_pid.clone()));
+    eventually("the first daemon is gone", || {
+        (!alive(&first_pid)).then_some(())
+    });
+
+    let second = fixture.detach();
+    let _daemon = Detached(fixture.locked_pid());
+
+    assert!(second.status.success(), "{second:?}");
+    assert_ne!(fixture.locked_pid(), first_pid);
+    assert_eq!(
+        fixture.connect().initialize().protocol_version,
+        PROTOCOL_VERSION
+    );
+}
+
+#[test]
+fn of_two_detaches_at_once_exactly_one_serves() {
+    let fixture = Fixture::new();
+    let spawn = || {
+        or_panic(
+            fixture
+                .command(&["serve", "--detach"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "serve --detach did not run",
+        )
+    };
+    let (a, b) = (spawn(), spawn());
+
+    let outputs = [
+        or_panic(a.wait_with_output(), "wait a"),
+        or_panic(b.wait_with_output(), "wait b"),
+    ];
+    let _daemon = Detached(fixture.locked_pid());
+
+    let served = outputs.iter().filter(|o| o.status.success()).count();
+    assert_eq!(served, 1, "{outputs:?}");
+    let loser = outputs.iter().find(|o| !o.status.success());
+    let loser = or_panic(loser.ok_or("no loser"), "loser");
+    assert_eq!(loser.status.code(), Some(1), "{loser:?}");
+    let message = String::from_utf8_lossy(&loser.stderr).into_owned();
+    assert!(message.contains("already running"), "{message}");
+    assert!(message.contains(&fixture.locked_pid()), "{message}");
+}
+
+#[test]
+fn detach_reports_a_daemon_that_cannot_start() {
+    let fixture = Fixture::new();
+    // PATCHBAY_HOME names a file: neither the log nor the socket can live there.
+    or_panic(fs::write(&fixture.home, "not a dir"), "home file");
+
+    let started = Instant::now();
+    let output = fixture.detach();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(message.starts_with("error: "), "{message}");
+    assert!(message.contains("couldn't"), "{message}");
+    // It said why, it didn't time out.
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_detached_daemon_logs_a_stuck_patch_to_the_file_only() {
+    let fixture = Fixture::new();
+    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+
+    let output = fixture.detach();
+    let _daemon = Detached(fixture.locked_pid());
+
+    assert!(output.status.success(), "{output:?}");
+    let line = eventually("the stuck patch is in the log file", || {
+        fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line.to_string().contains("already being carried"))
+    });
+    assert_eq!(line["level"], "ERROR", "{line}");
+    assert!(line.to_string().contains(&patch), "{line}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let _ = foreground.kill();
+    let _ = foreground.wait();
+}
+
+#[test]
+fn the_log_file_is_the_owners_alone() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+
+    eventually("the log file exists", || {
+        fixture.log_file().exists().then_some(())
+    });
+
+    let mode = or_panic(fs::metadata(fixture.log_file()), "log metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_restarted_daemon_appends_to_its_log() {
+    let fixture = Fixture::new();
+    let (mut foreground, _patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let stuck = |fixture: &Fixture| {
+        fixture
+            .log_lines()
+            .iter()
+            .filter(|line| line.to_string().contains("already being carried"))
+            .count()
+    };
+    let first = fixture.serve();
+    eventually("the first daemon logs", || {
+        (stuck(&fixture) == 1).then_some(())
+    });
+    first.signal("TERM");
+    drop(first);
+
+    let _second = fixture.serve();
+
+    eventually("the second daemon logs too", || {
+        (stuck(&fixture) == 2).then_some(())
+    });
+    let _ = foreground.kill();
+    let _ = foreground.wait();
+}
+
+#[test]
+fn a_login_shell_warning_is_logged_in_its_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+
+    let _daemon = {
+        let errors = fixture.root.join("serve.err");
+        let child = or_panic(
+            fixture
+                .command(&["serve"])
+                .env("SHELL", fixture.root.join("no-such-shell"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(or_panic(File::create(&errors), "stderr file"))
+                .spawn(),
+            "serve did not run",
+        );
+        Daemon { child, errors }
+    };
+
+    let line = eventually("the warning is in the log file", || {
+        fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line.to_string().contains("login shell"))
+    });
+    assert_eq!(line["level"], "WARN", "{line}");
+    let spans = line["spans"].as_array().cloned().unwrap_or_default();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span["name"] == "patch" && span["id"] == patch.as_str()),
+        "{line}"
+    );
+}
+
+#[test]
+#[ignore = "qa: a start-up error is printed but never reaches the log file"]
+fn a_daemon_that_cannot_start_says_why_in_its_log() {
+    let fixture = Fixture::new();
+    let _first = fixture.serve();
+
+    let second = fixture.detach();
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    // The plan: run's error goes through `tracing` too, so a person who only
+    // has the log (a daemon #227 spawned) can read why it didn't start.
+    let line = eventually("the start-up error is in the log file", || {
+        fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line.to_string().contains("already running"))
+    });
+    assert_eq!(line["level"], "ERROR", "{line}");
+}
