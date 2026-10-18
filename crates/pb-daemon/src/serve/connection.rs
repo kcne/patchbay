@@ -1,8 +1,8 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
 use pb_proto::{
-    AskList, Empty, ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, PatchStarted,
-    Request, RequestId, Response, RpcError, check_version, code,
+    AskList, Empty, ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList,
+    PatchStarted, Request, RequestId, Response, RpcError, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;

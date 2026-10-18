@@ -236,7 +236,14 @@ fn carry(
     while let Ok(command) = commands.try_recv() {
         late.push(command);
     }
-    answer(patch, &mut carried, &mut log, &mut world, &tools.inbox, late)?;
+    answer(
+        patch,
+        &mut carried,
+        &mut log,
+        &mut world,
+        &tools.inbox,
+        late,
+    )?;
     Ok(())
 }
 
