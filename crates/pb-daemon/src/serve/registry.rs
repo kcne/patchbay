@@ -131,6 +131,8 @@ struct Registry {
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
+    /// Ended by a stop, so a login shell a check reads doesn't hold it up.
+    checks_ending: Ending,
     tools: Actors,
     stopping: bool,
 }
@@ -148,6 +150,7 @@ pub(super) async fn keep(
         deferred: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
+        checks_ending: Ending::new(),
         tools,
         stopping: false,
     };
@@ -219,12 +222,19 @@ impl Registry {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
         }
-        let inbox = self.tools.inbox.clone();
+        let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
-            let checked = tokio::task::spawn_blocking(move || opening::check(params))
-                .await
-                .map_err(|error| internal(format!("the start broke: {error}")))
-                .and_then(|checked| checked);
+            let checked = tokio::task::spawn_blocking({
+                let ending = ending.clone();
+                move || opening::check(params, &ending)
+            })
+            .await
+            .map_err(|error| internal(format!("the start broke: {error}")))
+            .and_then(|checked| checked);
+            // Cut off mid-read, a check finds no `claude`; the stop is the answer.
+            if ending.asked() {
+                return drop(reply.send(Err(shutting_down())));
+            }
             match checked {
                 Ok(checked) => {
                     // A stop waits for this, then drops the inbox and `reply` in it: the client hears so.
@@ -360,6 +370,7 @@ impl Registry {
         // `outlive` turns an actor's panic into its patch's stuck row.
         while self.actors.join_next().await.is_some() {}
         // Else the runtime drops a check's task, and its client's reply with it.
+        self.checks_ending.end();
         while self.checks.join_next().await.is_some() {}
     }
 }
