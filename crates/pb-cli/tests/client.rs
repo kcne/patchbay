@@ -1016,3 +1016,56 @@ fn a_closed_ask_by_id_answered_again_changes_nothing() {
     assert!(stderr(&output).contains("closed"), "{}", stderr(&output));
     assert_eq!(fixture.events(&patch, "Answered").len(), answered);
 }
+
+#[test]
+fn the_hint_pastes_into_a_shell_when_the_reason_has_shell_characters() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let reason = "don't need it; $HOME #1";
+    let refused = fixture.run(&[
+        "answer", "dirty", "close", "dropped", "delete", "--", reason,
+    ]);
+    let hint = stderr(&refused);
+    let line = hint
+        .lines()
+        .find_map(|line| line.split("to delete anyway: ").nth(1))
+        .unwrap_or_else(|| panic!("no hint in {hint}"));
+
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_patchbay"));
+    let bin = bin.parent().unwrap_or(&fixture.root);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = fixture.command(&[]);
+    let output = or_panic(
+        Command::new("/bin/sh")
+            .args(["-c", line])
+            .current_dir(&fixture.repo)
+            .envs(
+                env.get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .output(),
+        "sh did not run",
+    );
+
+    assert!(output.status.success(), "{line}: {}", stderr(&output));
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+    let answered = fixture.events(&patch, "Answered");
+    assert!(
+        answered
+            .iter()
+            .any(|event| event.to_string().contains(reason)),
+        "{answered:?}"
+    );
+}
