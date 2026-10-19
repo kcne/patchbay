@@ -224,7 +224,7 @@ fn subscribe(
             _ => "#251",
         };
         return Err(RpcError {
-            code: code::METHOD_NOT_FOUND,
+            code: code::INVALID_PARAMS,
             message: format!("`{topic}` isn't served yet ({issue})"),
             data: None,
         });
