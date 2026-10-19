@@ -48,3 +48,40 @@ pub(crate) fn ask(ask: &AskView, patch: &str) -> String {
         None => head,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(name: &str) -> PatchSummary {
+        let json = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "name": name,
+            "brief": "",
+            "repo": "/r",
+            "workdir": "/w",
+            "branch": "b",
+            "step": null,
+            "run_state": null,
+            "open_asks": 0,
+            "status": "running",
+        });
+        match serde_json::from_value(json) {
+            Ok(summary) => summary,
+            Err(error) => panic!("a summary: {error}"),
+        }
+    }
+
+    #[test]
+    fn status_aligns_names_that_are_not_ascii() {
+        let (wide, plain) = (summary("café"), summary("tea"));
+
+        let shown = status(&[&wide, &plain]);
+
+        let columns: Vec<usize> = shown
+            .lines()
+            .map(|line| line.chars().position(|c| c == '-').unwrap_or(0))
+            .collect();
+        assert_eq!(columns, vec![6, 6], "{shown}");
+    }
+}

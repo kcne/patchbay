@@ -8,7 +8,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Once;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,7 +34,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        build_the_daemon();
+        the_daemon_is_built();
         let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
         let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
         let (repo, home) = (root.join("repo"), root.join("home"));
@@ -194,18 +193,16 @@ impl Drop for Fixture {
     }
 }
 
-/// `patchbayd` is another package's binary: cargo builds it for this test
-/// only if asked, and `patchbay` looks for it beside itself.
-fn build_the_daemon() {
-    static BUILT: Once = Once::new();
-    BUILT.call_once(|| {
-        let cargo = option_env!("CARGO").unwrap_or("cargo");
-        let status = Command::new(cargo)
-            .args(["build", "--quiet", "-p", "pb-daemon", "--bin", "patchbayd"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .status();
-        assert!(or_panic(status, "cargo build").success(), "patchbayd build");
-    });
+/// `patchbayd` is another package's binary, which `patchbay` looks for beside
+/// itself. A test never builds it: a build here would replace the binary other
+/// crates' tests are running. `just test` and `just test-touched` build it first.
+fn the_daemon_is_built() {
+    let beside = Path::new(env!("CARGO_BIN_EXE_patchbay")).with_file_name("patchbayd");
+    assert!(
+        beside.is_file(),
+        "no {}: build it first with `cargo build -p pb-daemon --bin patchbayd` (`just test` does)",
+        beside.display()
+    );
 }
 
 /// A `patchbay` on a pseudo-terminal (through `script`), for what only asks a
@@ -841,4 +838,99 @@ fn a_second_start_with_the_same_name_gets_its_own_name() {
     let answered =
         fixture.events(&first, "Answered").len() + fixture.events(&second, "Answered").len();
     assert_eq!(answered, 1);
+}
+
+// resolve: findings from qa and inspect.
+
+#[test]
+fn off_a_terminal_the_hint_shows_where_yes_goes() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "dirty", "close", "dropped", "delete", "--", "x"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("patchbay answer --yes dirty close dropped delete -- x"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn yes_inside_the_reason_stays_text() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+
+    let output = fixture.run(&["answer", "dirty", "close", "dropped", "delete", "--", "--yes"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(workdir.exists());
+}
+
+#[test]
+fn a_patch_without_an_open_ask_says_so() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+    fixture.ok(&["answer", &ask, "continue"]);
+    eventually("the ask is answered", || {
+        fixture.open_asks().is_empty().then_some(())
+    });
+
+    let output = fixture.run(&["answer", "check", "continue"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("patch `check` has no open ask"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_bad_start_spawns_no_daemon() {
+    let fixture = Fixture::new();
+    fixture.workflow("lint", "true");
+
+    let missing = fixture.run(&["start", "nope", "brief"]);
+    let bad = fixture.run(&["start", "lint", "brief", "--autonomy", "yolo"]);
+
+    assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+    assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+    assert!(fixture.daemon_pid().is_none());
+    assert!(!fixture.socket().exists());
+}
+
+#[test]
+fn without_patchbayd_the_cli_says_it_couldnt_start_it() {
+    let fixture = Fixture::new();
+    let alone = fixture.root.join("alone");
+    or_panic(fs::create_dir(&alone), "a folder without patchbayd");
+    let patchbay = alone.join("patchbay");
+    or_panic(fs::copy(env!("CARGO_BIN_EXE_patchbay"), &patchbay), "copy patchbay");
+
+    let output = or_panic(
+        Command::new(&patchbay)
+            .arg("status")
+            .env("PATCHBAY_HOME", &fixture.home)
+            .env("PATH", &alone)
+            .stdin(Stdio::null())
+            .output(),
+        "patchbay did not run",
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("couldn't start patchbayd"),
+        "{}",
+        stderr(&output)
+    );
 }
