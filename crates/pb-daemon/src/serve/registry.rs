@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use pb_core::{AskId, PatchId, PatchStatus};
@@ -63,7 +64,8 @@ pub(super) struct ConnectionId(u64);
 
 impl ConnectionId {
     pub(super) fn next() -> Self {
-        todo!()
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -219,6 +221,7 @@ pub(super) async fn keep(
             registry.spawn_actor(id, None);
         }
     }
+    registry.publish();
     while let Some(message) = inbox.recv().await {
         match message {
             Inbox::Summary(summary) => {
@@ -254,6 +257,7 @@ pub(super) async fn keep(
                 return;
             }
         }
+        registry.publish();
     }
 }
 
@@ -437,12 +441,42 @@ impl Registry {
 
     /// Starts pushing to `subscriber`, its snapshots first.
     fn subscribe(&mut self, connection: ConnectionId, subscriber: Subscriber) {
-        todo!("{connection:?} {}", subscriber.patches.is_some())
+        let (current_patches, current_asks) =
+            (self.patches.values().cloned().collect(), self.ask_list());
+        let slot = self.subscribers.entry(connection).or_default();
+        if let Some(patches) = subscriber.patches {
+            patches.send_replace(Some(current_patches));
+            slot.patches = Some(patches);
+        }
+        if let Some(asks) = subscriber.asks {
+            asks.send_replace(Some(current_asks));
+            slot.asks = Some(asks);
+        }
     }
 
     /// Pushes a snapshot to every subscriber of a topic that changed since the last push.
     fn publish(&mut self) {
-        todo!()
+        // A connection that hung up dropped its receivers.
+        for subscriber in self.subscribers.values_mut() {
+            subscriber.patches.take_if(|sender| sender.is_closed());
+            subscriber.asks.take_if(|sender| sender.is_closed());
+        }
+        self.subscribers
+            .retain(|_, subscriber| subscriber.patches.is_some() || subscriber.asks.is_some());
+        let patches: Vec<PatchSummary> = self.patches.values().cloned().collect();
+        if patches != self.pushed_patches {
+            for sender in self.subscribers.values().filter_map(|s| s.patches.as_ref()) {
+                sender.send_replace(Some(patches.clone()));
+            }
+            self.pushed_patches = patches;
+        }
+        let asks = self.ask_list();
+        if asks != self.pushed_asks {
+            for sender in self.subscribers.values().filter_map(|s| s.asks.as_ref()) {
+                sender.send_replace(Some(asks.clone()));
+            }
+            self.pushed_asks = asks;
+        }
     }
 
     /// A client answers `ask`. The first answer is forwarded to the patch;

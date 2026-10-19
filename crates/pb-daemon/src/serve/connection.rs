@@ -1,18 +1,71 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
+use std::future::pending;
+
 use pb_proto::{
-    AskList, Empty, ErrorResponse, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList,
-    PatchStarted, Request, RequestId, Response, RpcError, check_version, code,
+    AskList, AskView, Empty, ErrorResponse, Event, EventBody, InitializeResult, Line, Method,
+    Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, Request, RequestId,
+    Response, RpcError, Subscribe, Topic, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::asks::{Answer, via};
-use super::registry::Inbox;
+use super::registry::{ConnectionId, Inbox, Subscriber};
 
-/// Answers the client's lines until it hangs up. While it makes and sends
-/// an answer it holds `busy`, so a stopping daemon sends it before it exits.
+/// What one connection keeps between lines.
+struct Session {
+    id: ConnectionId,
+    /// Who `initialize` said is calling; it decides the `via` of the answers.
+    client: Option<String>,
+    feeds: Feeds,
+}
+
+/// The snapshots the registry pushes to this connection. Each holds only
+/// the latest: a reader that falls behind skips the ones in between.
+#[derive(Default)]
+struct Feeds {
+    patches: Option<watch::Receiver<Option<Vec<PatchSummary>>>>,
+    asks: Option<watch::Receiver<Option<Vec<AskView>>>>,
+}
+
+impl Feeds {
+    /// The next topic to change; never ready while there is none.
+    async fn next(&mut self) -> Event {
+        tokio::select! {
+            patches = changed(&mut self.patches) => Event {
+                topic: Topic::Patches,
+                body: EventBody::Patches(patches),
+            },
+            asks = changed(&mut self.asks) => Event {
+                topic: Topic::Asks,
+                body: EventBody::Asks(asks),
+            },
+        }
+    }
+}
+
+/// The next snapshot `feed` gets. A feed whose registry is gone is dropped.
+async fn changed<T: Clone>(feed: &mut Option<watch::Receiver<Option<T>>>) -> T {
+    loop {
+        let Some(receiver) = feed else {
+            return pending().await;
+        };
+        if receiver.changed().await.is_err() {
+            *feed = None;
+            continue;
+        }
+        // Empty only before the registry's first push, which `changed` waits for.
+        if let Some(snapshot) = receiver.borrow_and_update().clone() {
+            return snapshot;
+        }
+    }
+}
+
+/// Answers the client's lines and pushes its subscriptions until it hangs
+/// up. While it makes and sends an answer it holds `busy`, so a stopping
+/// daemon sends it before it exits.
 pub(super) async fn serve(
     stream: UnixStream,
     inbox: mpsc::UnboundedSender<Inbox>,
@@ -20,15 +73,31 @@ pub(super) async fn serve(
 ) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    // Who `initialize` said is calling; it decides the `via` of the answers.
-    let mut client = None;
-    while let Ok(Some(text)) = lines.next_line().await {
-        let _busy = busy.upgrade();
-        let Some(mut answer) = answer(&text, &inbox, &mut client).await else {
-            continue;
+    let mut session = Session {
+        id: ConnectionId::next(),
+        client: None,
+        feeds: Feeds::default(),
+    };
+    loop {
+        // One writer for answers and events, so a line is never cut in two.
+        let mut text = tokio::select! {
+            line = lines.next_line() => {
+                let Ok(Some(text)) = line else { return };
+                let _busy = busy.upgrade();
+                let Some(answer) = answer(&text, &inbox, &mut session).await else {
+                    continue;
+                };
+                answer
+            }
+            event = session.feeds.next() => {
+                match pb_proto::to_line(&Line::Notification(Notification::Event(event))) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                }
+            }
         };
-        answer.push('\n');
-        if write.write_all(answer.as_bytes()).await.is_err() {
+        text.push('\n');
+        if write.write_all(text.as_bytes()).await.is_err() {
             return;
         }
     }
@@ -39,10 +108,10 @@ pub(super) async fn serve(
 async fn answer(
     text: &str,
     inbox: &mpsc::UnboundedSender<Inbox>,
-    client: &mut Option<String>,
+    session: &mut Session,
 ) -> Option<String> {
     let line = match pb_proto::from_line(text) {
-        Ok(Line::Request(request)) => match call(request.clone(), inbox, client).await {
+        Ok(Line::Request(request)) => match call(request.clone(), inbox, session).await {
             Ok(result) => Line::Response(result),
             Err(error) => Line::Error(ErrorResponse {
                 id: Some(request.id),
@@ -61,13 +130,13 @@ async fn answer(
 async fn call(
     request: Request,
     inbox: &mpsc::UnboundedSender<Inbox>,
-    client: &mut Option<String>,
+    session: &mut Session,
 ) -> Result<Response, RpcError> {
     let Request { id, method } = request;
     match method {
         Method::Initialize(params) => {
             check_version(&params.protocol_version)?;
-            *client = Some(params.client);
+            session.client = Some(params.client);
             Response::new(
                 id,
                 &InitializeResult {
@@ -101,7 +170,7 @@ async fn call(
             let (send, receive) = oneshot::channel();
             let answer = Answer {
                 params,
-                via: via(client.as_deref()),
+                via: via(session.client.as_deref()),
             };
             inbox
                 .send(Inbox::Answer(answer, send))
@@ -125,12 +194,58 @@ async fn call(
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
         }
+        Method::Subscribe(params) => {
+            subscribe(params, inbox, session)?;
+            Response::new(id, &Empty {}).map_err(|_| internal())
+        }
         other => Err(RpcError {
             code: code::METHOD_NOT_FOUND,
             message: format!("`{}` isn't served yet", method_name(&other)),
             data: None,
         }),
     }
+}
+
+/// Subscribes to every topic or none: a topic that isn't served refuses the request.
+fn subscribe(
+    params: Subscribe,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    session: &mut Session,
+) -> Result<(), RpcError> {
+    if let Some(topic) = params
+        .topics
+        .iter()
+        .find(|topic| !matches!(topic, Topic::Patches | Topic::Asks))
+    {
+        let issue = match topic {
+            Topic::Patch(_) => "#263",
+            _ => "#251",
+        };
+        return Err(RpcError {
+            code: code::METHOD_NOT_FOUND,
+            message: format!("`{topic}` isn't served yet ({issue})"),
+            data: None,
+        });
+    }
+    let mut subscriber = Subscriber::default();
+    for topic in &params.topics {
+        match topic {
+            Topic::Patches => {
+                let (send, receive) = watch::channel(None);
+                subscriber.patches = Some(send);
+                session.feeds.patches = Some(receive);
+            }
+            Topic::Asks => {
+                let (send, receive) = watch::channel(None);
+                subscriber.asks = Some(send);
+                session.feeds.asks = Some(receive);
+            }
+            _ => {}
+        }
+    }
+    inbox
+        .send(Inbox::Subscribe(session.id, subscriber))
+        .map_err(|_| internal())
 }
 
 fn internal() -> RpcError {
