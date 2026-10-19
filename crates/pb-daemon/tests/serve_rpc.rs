@@ -2569,3 +2569,69 @@ fn a_refused_answer_and_a_resume_at_once_leave_the_patch_carried() {
         assert_ne!(client.listed(&patch).status, PatchStatus::Paused);
     }
 }
+
+/// A pause right after a refused answer replies paused, and a valid answer
+/// then moves the patch on to its next ask.
+#[test]
+fn a_pause_right_after_a_refused_answer_lets_a_valid_answer_move_the_patch_on() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+
+    client.answer_with(bare(ask)).expect_err("doesn't fit");
+    let paused = or_panic(client.pause(&patch), "patch.pause");
+
+    assert_eq!(paused.status, PatchStatus::Paused);
+    assert_eq!(client.answer(ask, AnswerAction::Continue), Ok(()));
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    assert_ne!(client.listed(&patch).status, PatchStatus::Paused);
+}
+
+/// The daemon stopped while a refused answer and a resume race exits
+/// cleanly, and the next one finds the patch paused or carried on to an
+/// ask, never running with nothing carrying it.
+#[test]
+fn a_stop_during_a_refused_answer_and_a_resume_leaves_the_patch_paused_or_carried() {
+    // The race lands differently from one try to the next.
+    for _ in 0..5 {
+        let fixture = Fixture::new();
+        let mut daemon = serve_child(&fixture);
+        let mut client = fixture.connect();
+        let patch = or_panic(
+            client.start(fixture.start_params(&shell_flow("true"), "check")),
+            "patch.start",
+        );
+        let ask = client.ask_of(&patch).id;
+        or_panic(client.pause(&patch), "patch.pause");
+        let (mut bad, mut other) = (fixture.connect(), fixture.connect());
+        let resuming = patch.clone();
+        let refused = thread::spawn(move || bad.answer_with(bare(ask)));
+        let resumed = thread::spawn(move || other.resume(&resuming));
+        let pid = daemon.id().to_string();
+        or_panic(
+            Command::new("kill").args(["-TERM", &pid]).status(),
+            "kill -TERM",
+        );
+
+        let status = eventually("the daemon exits", || daemon.try_wait().ok().flatten());
+        assert!(status.success(), "{status:?}");
+        let _ = (refused.join(), resumed.join());
+        let _daemon = fixture.serve();
+        let mut client = fixture.connect();
+        eventually("the patch is paused or waits on an ask", || {
+            matches!(
+                client.listed(&patch).status,
+                PatchStatus::Paused | PatchStatus::NeedsYou
+            )
+            .then_some(())
+        });
+    }
+}
