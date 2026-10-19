@@ -3000,7 +3000,6 @@ fn unserved_topics_are_refused() {
 // qa #226.
 
 #[test]
-#[ignore = "qa: busy is dropped before the answer is written, so a stopping daemon cuts a reply it is still sending"]
 fn qa_a_stopping_daemon_finishes_a_reply_it_is_writing() {
     let fixture = Fixture::new();
     let mut daemon = fixture.serve();
