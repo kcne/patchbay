@@ -374,7 +374,7 @@ Code: `<terminal>.pbrec`. _Avoid:_ record (the event log has records), log, cast
 One JSON-RPC 2.0 object on its own line of a connection: a request, a response, an error or a notification. Code: `Line`, `to_line`, `from_line`. _Avoid:_ message (that is a run-to-run **Message**), packet, envelope.
 
 **Topic**
-What a client subscribes to: `patches`, `patch:<id>` or `terminal:<id>`. The daemon sends a topic's snapshot first, then its changes. Code: `Topic`. _Avoid:_ channel, feed.
+What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`. The daemon sends a topic's snapshot first, then its changes. The snapshot topics (`patches`, `asks`, `patch:<id>`) are latest-wins: a slow client finds only the newest snapshot pending. Code: `Topic`. _Avoid:_ channel, feed.
 
 **Frame**
 One timestamped chunk of output in a recording: `{seq, t, bytes}`. A recording is a list of frames.
