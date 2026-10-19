@@ -19,7 +19,7 @@ use tracing::{error, info_span, warn};
 use super::asks::{self, Answer, AnswerReply};
 use super::registry::Inbox;
 use super::rows;
-use crate::answer_command::{self, Reply as Said, deletes};
+use crate::answer_command::{self, deletes};
 use crate::carry::{Carried, CarriedPatch, EventSink, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
@@ -367,7 +367,7 @@ fn record_answer(
     let review = params.review.map(asks::review).transpose()?;
     let cmd = answer_command::command(
         world,
-        Said {
+        answer_command::Answer {
             ask: params.ask,
             choice: params.choice,
             text: params.text,

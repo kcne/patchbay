@@ -9,7 +9,7 @@ use pb_core::{Action, PatchCommand, ValidWorkflow, Via};
 use pb_git::UnfinishedWork;
 
 use crate::answer::{Answers, LineAction, read_answer};
-use crate::answer_command::{Reply, command, deletes};
+use crate::answer_command::{Answer, command, deletes};
 use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
 use crate::log::PatchLog;
@@ -199,7 +199,7 @@ fn answer_command(
     };
     Ok(command(
         world,
-        Reply {
+        Answer {
             ask: ask.ask,
             choice: None,
             text: read.text,

@@ -6,7 +6,7 @@ use pb_core::{Action, AskId, By, Cleanup, PatchCommand, ReviewAnswer, Via};
 use crate::carry::World;
 
 /// What a person answered, with the surface it came through.
-pub(crate) struct Reply {
+pub(crate) struct Answer {
     pub(crate) ask: AskId,
     pub(crate) choice: Option<String>,
     pub(crate) text: Option<String>,
@@ -15,18 +15,18 @@ pub(crate) struct Reply {
     pub(crate) via: Via,
 }
 
-/// The command for `reply`. A person answers, so `by` is always a person; the
+/// The command for `answer`. A person answers, so `by` is always a person; the
 /// id of the `next` ask the answer may open and the time come from `world`.
-pub(crate) fn command(world: &mut World<'_>, reply: Reply) -> PatchCommand {
+pub(crate) fn command(world: &mut World<'_>, answer: Answer) -> PatchCommand {
     PatchCommand::Answer {
-        ask: reply.ask,
-        choice: reply.choice,
-        text: reply.text,
-        action: reply.action,
-        review: reply.review,
+        ask: answer.ask,
+        choice: answer.choice,
+        text: answer.text,
+        action: answer.action,
+        review: answer.review,
         next: world.ids.ask(),
         by: By::Person,
-        via: reply.via,
+        via: answer.via,
         now: world.clock.now(),
     }
 }
