@@ -58,6 +58,9 @@ pub(crate) fn ask<'a>(
     };
     match matches.as_slice() {
         [one] => Ok(one),
+        [] if patches.iter().any(|patch| patch.name == word) => {
+            Err(NotOne(format!("patch `{word}` has no open ask")))
+        }
         [] => Err(NotOne(format!("no open ask or patch `{word}`"))),
         many => Err(NotOne(format!(
             "`{word}` names several asks:\n{}",
