@@ -590,11 +590,14 @@ fn unknown_method_is_method_not_found() {
     let mut client = fixture.connect();
     client.initialize();
 
-    let answer = client.call(Method::AskList);
+    let answer = client.call(Method::Subscribe(pb_proto::Subscribe {
+        topics: vec![],
+        since: None,
+    }));
 
     match answer {
         Line::Error(error) => assert_eq!(error.error.code, code::METHOD_NOT_FOUND),
-        other => panic!("ask.list: {other:?}"),
+        other => panic!("subscribe: {other:?}"),
     }
     assert!(client.list().is_empty());
 }
