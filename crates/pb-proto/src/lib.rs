@@ -21,6 +21,7 @@ pub use method::{
     AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult, Method,
     PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
 };
+pub use pb_core::{AskId, AskKind, PatchId, PatchStatus};
 pub use schema::protocol_schema;
 pub use subscribe::{Event, EventBody, Frame, Subscribe, Topic, TopicError};
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};

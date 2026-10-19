@@ -1,12 +1,20 @@
 //! patchbay: hook and statusline shims, recording export, init, status, attach, report.
 
+mod answer;
+mod client;
+mod naming;
+mod show;
+mod workflow;
+
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use pb_harness::report_file::{self, Report, ReportError};
-use pb_proto as _;
+use pb_proto::{AskList, Method, PatchList, PatchStart, PatchStarted, PatchStatus, PatchSummary};
+
+use client::{CallError, Client};
 
 /// Patchbay from the terminal.
 #[derive(Parser)]
@@ -24,13 +32,190 @@ enum Command {
         #[arg(long)]
         outcome: String,
     },
+    /// Starts a patch on the daemon, spawning the daemon if none runs; prints the patch id.
+    Start(StartArgs),
+    /// Lists the open patches, with their open asks and why a stuck one is stuck.
+    Status {
+        /// Closed patches too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Lists the open asks.
+    Asks,
+    /// Answers an ask: `answer <ask or patch> continue`, `close dropped delete -- why`, `approve`…
+    Answer {
+        /// Delete a workdir with unfinished work without asking.
+        #[arg(long)]
+        yes: bool,
+        /// A patch's name when it has one open ask, else an ask id or a unique prefix of one.
+        ask: String,
+        /// What to answer, as the foreground reads it.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        line: Vec<String>,
+    },
+    /// Pauses a patch.
+    Pause {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+    },
+    /// Resumes a paused or stuck patch.
+    Resume {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+    },
+}
+
+#[derive(Args)]
+struct StartArgs {
+    /// A workflow file, or the name of one in `.patchbay/workflows/`.
+    workflow: String,
+    /// The issue or note the patch carries out.
+    brief: String,
+    /// The repo the patch works on; the current directory by default.
+    #[arg(long)]
+    repo: Option<PathBuf>,
+    /// The patch's name; a slug of the brief by default.
+    #[arg(long)]
+    name: Option<String>,
+    /// The patch's branch; `pb/<name>` by default.
+    #[arg(long)]
+    branch: Option<String>,
+    /// `manual`, `auto` or `bypass`; the daemon's default otherwise.
+    #[arg(long)]
+    autonomy: Option<String>,
+}
+
+/// Why a command didn't do its job.
+enum Failure {
+    /// The arguments or a name are wrong. Exit 2.
+    Usage(String),
+    /// The daemon refused or failed. Exit 1.
+    Daemon(String),
+}
+
+impl From<CallError> for Failure {
+    fn from(error: CallError) -> Self {
+        Self::Daemon(error.message())
+    }
+}
+
+impl From<naming::NotOne> for Failure {
+    fn from(error: naming::NotOne) -> Self {
+        Self::Usage(error.0)
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Report { outcome } => report(&outcome),
+        Command::Start(args) => talk("start", |client| start(client, args)),
+        Command::Status { all } => talk("status", |client| status(client, all)),
+        Command::Asks => talk("asks", asks),
+        Command::Answer { yes, ask, line } => talk("answer", |client| {
+            answer::run(client, &ask, &line.join(" "), yes)
+        }),
+        Command::Pause { patch } => talk("pause", |client| {
+            patch_call(client, &patch, |patch| Method::PatchPause { patch })
+        }),
+        Command::Resume { patch } => talk("resume", |client| {
+            patch_call(client, &patch, |patch| Method::PatchResume { patch })
+        }),
     }
+}
+
+/// Connects to the daemon and runs `command`, printing why it failed.
+fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) -> ExitCode {
+    let mut client = match Client::connect() {
+        Ok(client) => client,
+        Err(message) => return failed(1, name, &message),
+    };
+    match command(&mut client) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage(message)) => failed(USAGE, name, &message),
+        Err(Failure::Daemon(message)) => failed(1, name, &message),
+    }
+}
+
+fn failed(code: u8, command: &str, message: &str) -> ExitCode {
+    eprintln!("patchbay {command}: {message}");
+    ExitCode::from(code)
+}
+
+fn start(client: &mut Client, args: StartArgs) -> Result<(), Failure> {
+    let usage = |message: String| Failure::Usage(message);
+    let repo = match args.repo {
+        Some(repo) => repo,
+        None => {
+            env::current_dir().map_err(|error| usage(format!("no current directory: {error}")))?
+        }
+    };
+    let repo = repo
+        .canonicalize()
+        .map_err(|error| usage(format!("{}: {error}", repo.display())))?;
+    let workflow = workflow::source(&args.workflow, &repo).map_err(usage)?;
+    // The daemon's own type reads the name, so it stays one place.
+    let autonomy = match args.autonomy {
+        Some(name) => Some(
+            serde_json::from_value(serde_json::Value::String(name.clone())).map_err(|_| {
+                usage(format!(
+                    "--autonomy: `{name}` is not one of manual, auto, bypass"
+                ))
+            })?,
+        ),
+        None => None,
+    };
+    let started: PatchStarted = client.call(Method::PatchStart(PatchStart {
+        repo: repo.display().to_string(),
+        workflow,
+        brief: args.brief,
+        name: args.name,
+        branch: args.branch,
+        autonomy,
+    }))?;
+    println!("{}", started.patch);
+    Ok(())
+}
+
+fn status(client: &mut Client, all: bool) -> Result<(), Failure> {
+    let list: PatchList = client.call(Method::PatchList)?;
+    let shown: Vec<&PatchSummary> = list
+        .patches
+        .iter()
+        .filter(|patch| all || patch.status != PatchStatus::Closed)
+        .collect();
+    println!("{}", show::status(&shown));
+    Ok(())
+}
+
+fn asks(client: &mut Client) -> Result<(), Failure> {
+    let patches: PatchList = client.call(Method::PatchList)?;
+    let asks: AskList = client.call(Method::AskList)?;
+    if asks.asks.is_empty() {
+        println!("no open asks");
+    }
+    for ask in &asks.asks {
+        let name = patches
+            .patches
+            .iter()
+            .find(|patch| patch.id == ask.patch)
+            .map_or_else(|| ask.patch.to_string(), |patch| patch.name.clone());
+        println!("{}", show::ask(ask, &name));
+    }
+    Ok(())
+}
+
+/// Pauses or resumes the patch `word` names, and prints where it is.
+fn patch_call(
+    client: &mut Client,
+    word: &str,
+    method: impl FnOnce(pb_proto::PatchId) -> Method,
+) -> Result<(), Failure> {
+    let list: PatchList = client.call(Method::PatchList)?;
+    let id = naming::patch(&list.patches, word)?.id;
+    let summary: PatchSummary = client.call(method(id))?;
+    println!("{}", show::status(&[&summary]));
+    Ok(())
 }
 
 /// Exit code for a usage error, as clap's own: missing or malformed

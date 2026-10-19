@@ -424,6 +424,8 @@ fn close_with_unfinished_work_asks_before_deleting() {
     let shown = pty.wait_for("delete anyway? [y/N]");
     assert!(shown.contains("dirty.txt"), "{shown:?}");
     pty.type_line("n");
+    // Its stdin stays open until it answers, or `script` ends it early.
+    pty.wait_for("not closed");
     pty.finish();
 
     assert!(workdir.exists());
@@ -436,12 +438,13 @@ fn close_with_unfinished_work_asks_before_deleting() {
     );
     pty.wait_for("delete anyway? [y/N]");
     pty.type_line("y");
+    pty.wait_for("answered");
     pty.finish();
 
     eventually("the patch closes", || {
         (fixture.listed(&patch)["status"] == "closed").then_some(())
     });
-    assert!(!workdir.exists());
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
 }
 
 #[test]
@@ -532,8 +535,8 @@ fn tests_never_reach_the_socket_in_their_environment() {
 fn answer_names_an_ask_by_its_patch() {
     let fixture = Fixture::new();
     let patch = fixture.start("lint-fix", "true");
-    fixture.start("other", "true");
     fixture.ask_of(&patch);
+    fixture.start("other", "true");
 
     let output = fixture.run(&["answer", "lint-fix", "continue"]);
 
@@ -545,10 +548,14 @@ fn answer_names_an_ask_by_its_patch() {
 fn ambiguous_ask_prefix_lists_the_matches() {
     let fixture = Fixture::new();
     // Ask ids start with one of 16 digits: 17 patches share one for sure.
-    let patches: Vec<String> = (0..17)
-        .map(|n| fixture.start(&format!("p{n}"), "true"))
-        .collect();
-    let asks: Vec<String> = patches.iter().map(|patch| fixture.ask_of(patch)).collect();
+    // One at a time: starts racing each other can strand a patch (#259).
+    let (patches, asks): (Vec<String>, Vec<String>) = (0..17)
+        .map(|n| {
+            let patch = fixture.start(&format!("p{n}"), "true");
+            let ask = fixture.ask_of(&patch);
+            (patch, ask)
+        })
+        .unzip();
     let first = asks
         .iter()
         .map(|ask| &ask[..1])
@@ -609,8 +616,8 @@ fn pause_and_resume_reach_the_daemon() {
 fn status_hides_closed_patches_unless_all() {
     let fixture = Fixture::new();
     let patch = fixture.start("gone", "true");
-    fixture.start("kept", "true");
     fixture.ask_of(&patch);
+    fixture.start("kept", "true");
     fixture.ok(&["answer", "gone", "close", "done"]);
     eventually("the patch closes", || {
         (fixture.listed(&patch)["status"] == "closed").then_some(())
@@ -626,7 +633,7 @@ fn status_hides_closed_patches_unless_all() {
 #[test]
 fn stuck_patch_shows_its_error_in_status() {
     let fixture = Fixture::new();
-    let patch = fixture.start("stuck", "sleep 3");
+    let patch = fixture.start("wedged", "sleep 3");
     // A daemon that dies mid-run leaves a log the next one can read, not append to.
     let pid = fixture.daemon_pid().unwrap_or_default();
     or_panic(Command::new("kill").args(["-KILL", &pid]).status(), "kill");
