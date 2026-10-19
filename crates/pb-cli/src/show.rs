@@ -9,7 +9,8 @@ pub(crate) fn status(patches: &[&PatchSummary]) -> String {
     }
     let width = patches
         .iter()
-        .map(|patch| patch.name.len())
+        // `{:width$}` pads by chars, so the width counts chars too.
+        .map(|patch| patch.name.chars().count())
         .max()
         .unwrap_or(0);
     let mut lines = Vec::new();
