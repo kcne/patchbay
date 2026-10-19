@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Context;
 use pb_core::{AskId, PatchId, PatchStatus};
 use pb_proto::{AskView, PatchStart, PatchSummary, RpcError, Stuck, code};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info_span};
 use uuid::Uuid;
@@ -47,12 +47,33 @@ pub(super) enum Inbox {
     Answer(Answer, AnswerReply),
     /// The actor answered a client's answer to `ask`: whether it was recorded.
     Answered(AskId, bool),
+    /// A client subscribes to snapshot topics.
+    Subscribe(ConnectionId, Subscriber),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
     Resume(PatchId, Reply),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
+}
+
+/// One client connection, so subscribing again replaces its own stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ConnectionId(u64);
+
+impl ConnectionId {
+    pub(super) fn next() -> Self {
+        todo!()
+    }
+}
+
+/// Where a connection wants snapshots. A topic it left out keeps whatever
+/// the connection subscribed to before. Latest wins: the registry replaces
+/// the value and never waits for the reader.
+#[derive(Default)]
+pub(super) struct Subscriber {
+    pub(super) patches: Option<watch::Sender<Option<Vec<PatchSummary>>>>,
+    pub(super) asks: Option<watch::Sender<Option<Vec<AskView>>>>,
 }
 
 /// A patch found under `patches/` at startup.
@@ -162,6 +183,10 @@ struct Registry {
     checks_ending: Ending,
     tools: Actors,
     stopping: bool,
+    subscribers: HashMap<ConnectionId, Subscriber>,
+    /// What was last pushed on each topic: a push happens only when it changes.
+    pushed_patches: Vec<PatchSummary>,
+    pushed_asks: Vec<AskView>,
 }
 
 /// Owns the list until the daemon stops: it carries every patch `found`
@@ -182,6 +207,9 @@ pub(super) async fn keep(
         checks_ending: Ending::new(),
         tools,
         stopping: false,
+        subscribers: HashMap::new(),
+        pushed_patches: Vec::new(),
+        pushed_asks: Vec::new(),
     };
     for patch in found {
         let id = patch.summary.id;
@@ -217,6 +245,7 @@ pub(super) async fn keep(
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
+            Inbox::Subscribe(connection, subscriber) => registry.subscribe(connection, subscriber),
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Shutdown(done) => {
@@ -404,6 +433,16 @@ impl Registry {
             .flatten()
             .cloned()
             .collect()
+    }
+
+    /// Starts pushing to `subscriber`, its snapshots first.
+    fn subscribe(&mut self, connection: ConnectionId, subscriber: Subscriber) {
+        todo!("{connection:?} {}", subscriber.patches.is_some())
+    }
+
+    /// Pushes a snapshot to every subscriber of a topic that changed since the last push.
+    fn publish(&mut self) {
+        todo!()
     }
 
     /// A client answers `ask`. The first answer is forwarded to the patch;
@@ -605,6 +644,9 @@ mod tests {
                 handle: tokio::runtime::Handle::current(),
             },
             stopping: false,
+            subscribers: HashMap::new(),
+            pushed_patches: Vec::new(),
+            pushed_asks: Vec::new(),
         };
         registry.asks.insert(
             patch,
@@ -629,6 +671,33 @@ mod tests {
             },
         );
         registry
+    }
+
+    /// A subscriber that hangs up is forgotten at the next change.
+    #[test]
+    fn a_connection_that_hangs_up_is_forgotten() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            let connection = ConnectionId::next();
+            let (patches, listening) = watch::channel(None);
+            registry.subscribe(
+                connection,
+                Subscriber {
+                    patches: Some(patches),
+                    asks: None,
+                },
+            );
+            assert_eq!(registry.subscribers.len(), 1);
+
+            drop(listening);
+            registry.publish();
+
+            assert!(registry.subscribers.is_empty());
+        });
     }
 
     fn continue_on(ask: AskId) -> Answer {
