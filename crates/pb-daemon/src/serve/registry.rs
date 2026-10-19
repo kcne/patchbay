@@ -126,7 +126,8 @@ fn carried_elsewhere(data: &Path, patch: PatchId, error: anyhow::Error) -> anyho
 struct Live {
     commands: mpsc::UnboundedSender<Command>,
     ending: Ending,
-    /// A pause was sent: the actor is on its way out.
+    /// A pause was sent, or an answer to a paused patch was refused: the
+    /// actor is on its way out.
     pausing: bool,
 }
 
@@ -396,12 +397,7 @@ impl Registry {
             return drop(reply.send(Err(shutting_down())));
         }
         let ask = answer.params.ask;
-        let patch = self
-            .asks
-            .iter()
-            .find(|(_, asks)| asks.iter().any(|open| open.id == ask))
-            .map(|(patch, _)| *patch);
-        let Some(patch) = patch else {
+        let Some(patch) = self.patch_of(ask) else {
             return drop(reply.send(Err(ask_closed(ask))));
         };
         if let Some(waiting) = self.answering.get_mut(&ask) {
@@ -409,13 +405,7 @@ impl Registry {
             return;
         }
         self.answering.insert(ask, Vec::new());
-        self.forward(patch, answer, reply);
-    }
-
-    /// Sends the answer to `patch`'s actor, starting one if the patch has none.
-    /// The actor's result passes through a task that tells the registry first.
-    fn forward(&mut self, patch: PatchId, answer: Answer, reply: AnswerReply) {
-        let ask = answer.params.ask;
+        // The actor's result passes through a task that tells the registry first.
         let (send, receive) = oneshot::channel();
         let inbox = self.tools.inbox.clone();
         tokio::spawn(async move {
@@ -423,6 +413,15 @@ impl Registry {
             let _ = inbox.send(Inbox::Answered(ask, result.is_ok()));
             let _ = reply.send(result);
         });
+        self.forward(patch, answer, send);
+    }
+
+    /// Sends the answer to `patch`'s actor, starting one if the patch has none.
+    fn forward(&mut self, patch: PatchId, answer: Answer, send: AnswerReply) {
+        // Deferred until a stop ended the actor it waited for.
+        if self.stopping {
+            return drop(send.send(Err(shutting_down())));
+        }
         match self.live.get(&patch) {
             // Waits for the pause's actor to let go of its log.
             Some(live) if live.pausing => self.defer(patch, Deferred::Answer(answer, send)),
@@ -447,6 +446,15 @@ impl Registry {
     /// The answer in flight for `ask` got its reply. Recorded, the answers that
     /// waited find the ask closed; refused, the next one gets its turn.
     fn answered(&mut self, ask: AskId, recorded: bool) {
+        let paused = self
+            .patch_of(ask)
+            .filter(|patch| self.row(*patch).is_ok_and(|row| row.status == PatchStatus::Paused));
+        // Refused on a paused patch, the actor ends: what comes next waits for it.
+        if let Some(live) = paused.and_then(|patch| self.live.get_mut(&patch))
+            && !recorded
+        {
+            live.pausing = true;
+        }
         let waiting = self.answering.remove(&ask).unwrap_or_default();
         for (answer, reply) in waiting {
             if recorded {
@@ -455,6 +463,14 @@ impl Registry {
                 self.answer(answer, reply);
             }
         }
+    }
+
+    /// The patch `ask` is open on.
+    fn patch_of(&self, ask: AskId) -> Option<PatchId> {
+        self.asks
+            .iter()
+            .find(|(_, asks)| asks.iter().any(|open| open.id == ask))
+            .map(|(patch, _)| *patch)
     }
 
     fn defer(&mut self, patch: PatchId, ask: Deferred) {
