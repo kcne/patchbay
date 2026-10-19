@@ -938,4 +938,63 @@ mod tests {
             registry.stop().await;
         });
     }
+
+    /// qa: a late resume reported while the daemon stops starts no actor:
+    /// the stop waits only for the actors it already ended.
+    #[test]
+    fn an_actor_that_resumed_its_patch_while_the_daemon_stops_is_followed_by_none() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.stopping = true;
+
+            registry.ended(patch, true);
+
+            assert!(registry.live.is_empty(), "an actor started during a stop");
+            assert!(registry.actors.is_empty());
+        });
+    }
+
+    /// qa: a pause that waited for an actor which ended on a resumed patch
+    /// goes to the actor that follows it, not answered as nothing to do.
+    #[test]
+    fn a_pause_that_waited_reaches_the_actor_that_follows_a_late_resume() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 0,
+                    status: PatchStatus::Running,
+                    stuck: None,
+                },
+            );
+            let (reply, mut paused) = oneshot::channel();
+            registry.pause(patch, reply);
+
+            registry.ended(patch, true);
+
+            assert!(
+                registry.live.get(&patch).is_some_and(|live| live.pausing),
+                "the pause that waited missed the actor carrying the patch"
+            );
+            assert!(paused.try_recv().is_err(), "answered without an actor");
+            registry.stop().await;
+        });
+    }
 }

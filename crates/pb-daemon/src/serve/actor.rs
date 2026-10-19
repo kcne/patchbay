@@ -661,4 +661,54 @@ mod tests {
             assert!(!carry_on, "an actor was asked for with nothing to carry");
         });
     }
+
+    /// qa: a resume and then a pause that both raced the end leave the patch
+    /// paused, so no other actor is asked for.
+    #[test]
+    fn a_late_resume_then_pause_asks_for_no_other() {
+        on_a_paused_patch(|patch, carried, log, world, _ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let (resumed, _) = oneshot::channel();
+            let (paused, _) = oneshot::channel();
+
+            let carry_on = answer_late(
+                patch,
+                carried,
+                log,
+                world,
+                &inbox,
+                vec![Command::Resume(resumed), Command::Pause(paused)],
+            )
+            .expect("answered");
+
+            assert_eq!(carried.state().status(), Some(PatchStatus::Paused));
+            assert!(!carry_on, "an actor was asked for on a paused patch");
+        });
+    }
+
+    /// qa: a refused answer alone that raced the end leaves the patch paused,
+    /// so no other actor is asked for.
+    #[test]
+    fn a_late_refused_answer_asks_for_no_other() {
+        on_a_paused_patch(|patch, carried, log, world, ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let (refused, mut replied) = oneshot::channel();
+
+            let carry_on = answer_late(
+                patch,
+                carried,
+                log,
+                world,
+                &inbox,
+                vec![Command::Answer(bare(ask), refused)],
+            )
+            .expect("answered");
+
+            assert!(
+                matches!(replied.try_recv(), Ok(Err(_))),
+                "the answer was not refused"
+            );
+            assert!(!carry_on, "an actor was asked for on a paused patch");
+        });
+    }
 }
