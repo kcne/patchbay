@@ -747,6 +747,49 @@ mod tests {
         });
     }
 
+    /// The refusing actor's end can beat the relay's `Answered`, and another
+    /// client's resume start a fresh actor meanwhile: the refusal is not that one's.
+    #[test]
+    fn a_late_refusal_leaves_the_actor_a_resume_started_carrying() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.live.clear();
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 1,
+                    status: PatchStatus::Paused,
+                    stuck: None,
+                },
+            );
+            let (reply, _replied) = oneshot::channel();
+            registry.answer(continue_on(ask), reply);
+
+            registry.ended(patch);
+            let (reply, _resumed) = oneshot::channel();
+            registry.resume(patch, reply);
+            registry.answered(ask, false);
+
+            assert!(
+                registry.live.get(&patch).is_some_and(|live| !live.pausing),
+                "the resume's actor was marked on its way out"
+            );
+            registry.stop().await;
+        });
+    }
+
     /// A stop ended the pause's actor the answer waited for: the answer is
     /// refused, and no actor is started for it.
     #[test]
