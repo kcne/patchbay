@@ -195,12 +195,12 @@ impl Drop for Fixture {
 
 /// `patchbayd` is another package's binary, which `patchbay` looks for beside
 /// itself. A test never builds it: a build here would replace the binary other
-/// crates' tests are running. `just test` and `just test-touched` build it first.
+/// crates' tests are running. `just test` builds it, and `just test-touched` builds it first.
 fn the_daemon_is_built() {
     let beside = Path::new(env!("CARGO_BIN_EXE_patchbay")).with_file_name("patchbayd");
     assert!(
         beside.is_file(),
-        "no {}: build it first with `cargo build -p pb-daemon --bin patchbayd` (`just test` does)",
+        "no {}: build it first with `cargo build -p pb-daemon --bin patchbayd` (`just test-touched` does)",
         beside.display()
     );
 }
