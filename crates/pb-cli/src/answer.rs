@@ -84,7 +84,9 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
             let lost = lost_text(&changed, commits, tip.as_deref(), locked.as_deref());
             if !io::stdin().is_terminal() {
                 return Err(Failure::Daemon(format!(
-                    "{lost}\nclosing would delete it; to delete anyway: patchbay answer --yes {word} {line}"
+                    "{lost}\nclosing would delete it; to delete anyway: patchbay answer --yes {} {}",
+                    shell_word(word),
+                    pasteable(line),
                 )));
             }
             if !confirmed(&lost) {
@@ -107,6 +109,33 @@ fn closed(ask: AskId) -> Failure {
 /// `word` as an ask id, when it is a whole one.
 fn whole_id(word: &str) -> Option<AskId> {
     serde_json::from_value(serde_json::Value::String(word.to_string())).ok()
+}
+
+/// `line` as shell words that give it back: the reason after `--` stays one word.
+fn pasteable(line: &str) -> String {
+    // `take_yes` joined the words with single spaces, so this splits them back.
+    let words: Vec<&str> = line.split(' ').collect();
+    let reason = words.iter().position(|word| *word == "--");
+    let head = &words[..reason.unwrap_or(words.len())];
+    let mut quoted: Vec<String> = head.iter().map(|word| shell_word(word)).collect();
+    if let Some(at) = reason {
+        quoted.push("--".to_string());
+        quoted.push(shell_word(&words[at + 1..].join(" ")));
+    }
+    quoted.join(" ")
+}
+
+/// `word` as one shell word: as it is when it is plain, else single-quoted.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,".contains(c));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// What closing with delete would lose, one line each.
