@@ -673,7 +673,6 @@ fn answer_help_never_answers_the_ask() {
 }
 
 #[test]
-#[ignore = "qa: --yes after the ask word is read as a close word, exit 2"]
 fn yes_before_the_reason_confirms_the_delete() {
     let fixture = Fixture::new();
     let patch = fixture.start("dirty", "echo hi > dirty.txt");
@@ -693,7 +692,6 @@ fn yes_before_the_reason_confirms_the_delete() {
 }
 
 #[test]
-#[ignore = "qa: a closed ask by id reads its followup workflow from cwd, exit 2 not closed"]
 fn follow_up_to_a_closed_ask_says_so_from_anywhere() {
     let fixture = Fixture::new();
     let patch = fixture.start("check", "true");
@@ -869,7 +867,9 @@ fn yes_inside_the_reason_stays_text() {
             .unwrap_or_default(),
     );
 
-    let output = fixture.run(&["answer", "dirty", "close", "dropped", "delete", "--", "--yes"]);
+    let output = fixture.run(&[
+        "answer", "dirty", "close", "dropped", "delete", "--", "--yes",
+    ]);
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(workdir.exists());
@@ -915,7 +915,10 @@ fn without_patchbayd_the_cli_says_it_couldnt_start_it() {
     let alone = fixture.root.join("alone");
     or_panic(fs::create_dir(&alone), "a folder without patchbayd");
     let patchbay = alone.join("patchbay");
-    or_panic(fs::copy(env!("CARGO_BIN_EXE_patchbay"), &patchbay), "copy patchbay");
+    or_panic(
+        fs::copy(env!("CARGO_BIN_EXE_patchbay"), &patchbay),
+        "copy patchbay",
+    );
 
     let output = or_panic(
         Command::new(&patchbay)
