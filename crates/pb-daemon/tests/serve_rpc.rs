@@ -435,10 +435,10 @@ impl Client {
     /// Reads events until a `patches` snapshot `wanted` accepts.
     fn patches_until(&mut self, wanted: impl Fn(&[PatchSummary]) -> bool) -> Vec<PatchSummary> {
         loop {
-            if let EventBody::Patches(patches) = self.event().body {
-                if wanted(&patches) {
-                    return patches;
-                }
+            if let EventBody::Patches(patches) = self.event().body
+                && wanted(&patches)
+            {
+                return patches;
             }
         }
     }
@@ -446,10 +446,10 @@ impl Client {
     /// Reads events until an `asks` snapshot `wanted` accepts.
     fn asks_until(&mut self, wanted: impl Fn(&[AskView]) -> bool) -> Vec<AskView> {
         loop {
-            if let EventBody::Asks(asks) = self.event().body {
-                if wanted(&asks) {
-                    return asks;
-                }
+            if let EventBody::Asks(asks) = self.event().body
+                && wanted(&asks)
+            {
+                return asks;
             }
         }
     }
@@ -2805,7 +2805,7 @@ fn subscriber_gets_a_snapshot_then_changes() {
             .iter()
             .map(|p| p.id.to_string())
             .collect::<Vec<_>>(),
-        [first.clone()]
+        std::slice::from_ref(&first)
     );
     let second = or_panic(
         client.start(fixture.start_params(&shell_flow("true"), "two")),
