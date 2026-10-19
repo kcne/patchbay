@@ -709,7 +709,7 @@ mod tests {
 
     /// A subscriber that hangs up is forgotten at the next change.
     #[test]
-    fn a_connection_that_hangs_up_is_forgotten() {
+    fn a_client_that_hangs_up_is_forgotten() {
         let data = tempfile::tempdir().expect("data");
         let (inbox, _received) = mpsc::unbounded_channel();
         let patch = PatchId::from_uuid(Uuid::new_v4());
@@ -731,6 +731,62 @@ mod tests {
             registry.publish();
 
             assert!(registry.subscribers.is_empty());
+        });
+    }
+
+    /// The case the `asks` topic exists for: one ask replaced by another
+    /// in one report, so the patches and the count of asks stay the same.
+    #[test]
+    fn an_ask_replaced_in_one_change_is_pushed() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let first = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, first);
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 1,
+                    status: PatchStatus::NeedsYou,
+                    stuck: None,
+                },
+            );
+            registry.publish();
+            let (asks, mut listening) = watch::channel(None);
+            registry.subscribe(
+                ConnectionId::next(),
+                Subscriber {
+                    patches: None,
+                    asks: Some(asks),
+                },
+            );
+            let snapshot = listening.borrow_and_update().clone().expect("a snapshot");
+            assert_eq!(
+                snapshot.iter().map(|a| a.id).collect::<Vec<_>>(),
+                vec![first]
+            );
+
+            let second = AskId::from_uuid(Uuid::new_v4());
+            let mut replaced = snapshot;
+            replaced[0].id = second;
+            registry.asks.insert(patch, replaced);
+            registry.publish();
+
+            assert!(listening.has_changed().expect("still subscribed"));
+            let pushed = listening.borrow_and_update().clone().expect("a snapshot");
+            assert_eq!(
+                pushed.iter().map(|a| a.id).collect::<Vec<_>>(),
+                vec![second]
+            );
         });
     }
 
