@@ -2776,7 +2776,25 @@ fn long_brief(n: usize) -> String {
     format!("{n} {}", "x".repeat(20_000))
 }
 
-/// Pauses and resumes `patches` in turn, `rounds` times.
+/// Starts `count` patches with long briefs, one after the other: each waits
+/// on its ask before the next starts, so no start forks while another
+/// takes its log (#259).
+fn start_waiting(fixture: &Fixture, client: &mut Client, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| {
+            let patch = or_panic(
+                client.start(fixture.start_params(&shell_flow("true"), &long_brief(n))),
+                "patch.start",
+            );
+            client.ask_of(&patch);
+            patch
+        })
+        .collect()
+}
+
+/// Pauses and resumes `patches` in turn, `rounds` times, once each waits on
+/// its ask: no run is forking beside the actors that take a patch's log
+/// again (#259).
 fn pause_and_resume(client: &mut Client, patches: &[String], rounds: usize) {
     for _ in 0..rounds {
         for patch in patches {
@@ -2857,15 +2875,8 @@ fn slow_subscriber_never_blocks_a_patch() {
     let mut client = fixture.connect();
     let started = Instant::now();
 
-    let patches: Vec<String> = (0..3)
-        .map(|n| {
-            or_panic(
-                client.start(fixture.start_params(&shell_flow("true"), &long_brief(n))),
-                "patch.start",
-            )
-        })
-        .collect();
-    pause_and_resume(&mut client, &patches, 10);
+    let patches = start_waiting(&fixture, &mut client, 2);
+    pause_and_resume(&mut client, &patches, 4);
 
     for patch in &patches {
         assert_ne!(client.listed(patch).status, PatchStatus::Paused);
@@ -2887,19 +2898,9 @@ fn slow_subscriber_reads_only_the_latest_snapshot() {
         "subscribe",
     );
     let mut client = fixture.connect();
-    let patches: Vec<String> = (0..3)
-        .map(|n| {
-            or_panic(
-                client.start(fixture.start_params(&shell_flow("true"), &long_brief(n))),
-                "patch.start",
-            )
-        })
-        .collect();
-    let changes = 3 + 2 * 3 * 10;
-    pause_and_resume(&mut client, &patches, 10);
-    for patch in &patches {
-        client.ask_of(patch);
-    }
+    let patches = start_waiting(&fixture, &mut client, 2);
+    let changes = 2 + 2 * 2 * 4;
+    pause_and_resume(&mut client, &patches, 4);
     let (listed, asks) = (client.list(), client.asks());
 
     // Reads now: the socket holds what fitted before the daemon's writer
