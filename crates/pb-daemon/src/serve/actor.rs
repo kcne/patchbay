@@ -63,7 +63,7 @@ pub(super) fn run(
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
-) {
+) -> bool {
     let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
     // A signal before the registration found nobody to end.
@@ -73,14 +73,18 @@ pub(super) fn run(
     // The span ends before `stuck`, which opens its own.
     let carried =
         info_span!("patch", id = %patch).in_scope(|| carry(patch, ending, &mut commands, tools));
-    if let Err(error) = carried {
-        let error = format!("{error:#}");
-        // Nobody else answers what was asked of an actor that couldn't start.
-        commands.close();
-        while let Ok(command) = commands.try_recv() {
-            fail(command, &error);
+    match carried {
+        Ok(carry_on) => carry_on,
+        Err(error) => {
+            let error = format!("{error:#}");
+            // Nobody else answers what was asked of an actor that couldn't start.
+            commands.close();
+            while let Ok(command) = commands.try_recv() {
+                fail(command, &error);
+            }
+            stuck(patch, error, &tools.inbox);
+            false
         }
-        stuck(patch, error, &tools.inbox);
     }
 }
 
@@ -129,18 +133,19 @@ impl Drop for Registered<'_> {
 /// patch stuck, never the daemon's exit code.
 pub(super) async fn outlive(
     patch: PatchId,
-    actor: JoinHandle<()>,
+    actor: JoinHandle<bool>,
     inbox: mpsc::UnboundedSender<Inbox>,
 ) {
-    if let Err(error) = actor.await {
+    let carry_on = actor.await.unwrap_or_else(|error| {
         stuck(
             patch,
             format!("the carry panicked: {}", panic_text(error)),
             &inbox,
         );
-    }
+        false
+    });
     // Its log is unlocked now: the registry may start another for the patch.
-    let _ = inbox.send(Inbox::Ended(patch));
+    let _ = inbox.send(Inbox::Ended(patch, carry_on));
 }
 
 fn panic_text(error: JoinError) -> String {
@@ -165,7 +170,7 @@ fn carry(
     ending: &Ending,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     tools: &Actors,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let mut log = PatchLog::open_locked(&tools.data, patch)?;
     let mut carried = CarriedPatch::fold(&log)?;
     let git = GitCli;
@@ -236,15 +241,31 @@ fn carry(
     while let Ok(command) = commands.try_recv() {
         late.push(command);
     }
-    answer(
+    answer_late(
         patch,
         &mut carried,
         &mut log,
         &mut world,
         &tools.inbox,
         late,
-    )?;
-    Ok(())
+    )
+}
+
+/// Answers what raced the end of the actor. True when that left the patch
+/// to carry, say a resume: the actor no longer takes commands, so the
+/// registry starts another.
+fn answer_late(
+    patch: PatchId,
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    late: Vec<Command>,
+) -> anyhow::Result<bool> {
+    if late.is_empty() {
+        return Ok(false);
+    }
+    Ok(answer(patch, carried, log, world, inbox, late)? == Next::Carry)
 }
 
 /// Whether the actor goes on after answering.
