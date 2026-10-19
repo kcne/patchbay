@@ -512,10 +512,10 @@ mod tests {
         }
     }
 
-    /// A later command in one batch that resumes the paused patch keeps its
-    /// actor: ended, nothing would carry the patch until the daemon restarts.
-    #[test]
-    fn a_resume_after_a_refused_answer_in_one_batch_keeps_the_actor() {
+    /// Runs `check` on a patch paused on its `next` ask, with that ask.
+    fn on_a_paused_patch(
+        check: impl FnOnce(PatchId, &mut CarriedPatch, &mut PatchLog, &mut World<'_>, AskId),
+    ) {
         let dir = tempfile::tempdir().expect("dir");
         let repo = dir.path().join("repo");
         fs::create_dir(&repo).expect("repo");
@@ -569,24 +569,75 @@ mod tests {
             now: clock.now(),
         };
         carried.record(&mut log, &mut world, pause).expect("pause");
-        let (inbox, _received) = mpsc::unbounded_channel();
-        let (refused, _) = oneshot::channel();
-        let (resumed, _) = oneshot::channel();
 
-        let next = answer(
-            patch,
-            &mut carried,
-            &mut log,
-            &mut world,
-            &inbox,
-            vec![
-                Command::Answer(bare(asks[0].ask), refused),
-                Command::Resume(resumed),
-            ],
-        )
-        .expect("answered");
+        check(patch, &mut carried, &mut log, &mut world, asks[0].ask);
+    }
 
-        assert_ne!(carried.state().status(), Some(PatchStatus::Paused));
-        assert!(next == Next::Carry, "the actor ended on a resumed patch");
+    /// A later command in one batch that resumes the paused patch keeps its
+    /// actor: ended, nothing would carry the patch until the daemon restarts.
+    #[test]
+    fn a_resume_after_a_refused_answer_in_one_batch_keeps_the_actor() {
+        on_a_paused_patch(|patch, carried, log, world, ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let (refused, _) = oneshot::channel();
+            let (resumed, _) = oneshot::channel();
+
+            let next = answer(
+                patch,
+                carried,
+                log,
+                world,
+                &inbox,
+                vec![
+                    Command::Answer(bare(ask), refused),
+                    Command::Resume(resumed),
+                ],
+            )
+            .expect("answered");
+
+            assert_ne!(carried.state().status(), Some(PatchStatus::Paused));
+            assert!(next == Next::Carry, "the actor ended on a resumed patch");
+        });
+    }
+
+    /// A resume that reaches an actor after it decided to end resumes the
+    /// patch: the actor says so, and the registry starts another to carry it.
+    #[test]
+    fn a_resume_that_races_the_end_of_an_actor_asks_for_another() {
+        on_a_paused_patch(|patch, carried, log, world, _ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let (resumed, _) = oneshot::channel();
+
+            let carry_on = answer_late(
+                patch,
+                carried,
+                log,
+                world,
+                &inbox,
+                vec![Command::Resume(resumed)],
+            )
+            .expect("answered");
+
+            assert!(carry_on, "a resumed patch was left with no actor");
+        });
+    }
+
+    /// Nothing raced the end, say of a stopped carry: the actor's end is
+    /// the patch's, though it isn't paused.
+    #[test]
+    fn an_actor_that_ends_with_nothing_late_asks_for_no_other() {
+        on_a_paused_patch(|patch, carried, log, world, _ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let resume = PatchCommand::Resume {
+                by: By::Person,
+                now: world.clock.now(),
+            };
+            carried.record(log, world, resume).expect("resume");
+
+            let carry_on =
+                answer_late(patch, carried, log, world, &inbox, Vec::new()).expect("answered");
+
+            assert!(!carry_on, "an actor was asked for with nothing to carry");
+        });
     }
 }

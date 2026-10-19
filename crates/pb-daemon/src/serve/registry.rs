@@ -692,7 +692,7 @@ mod tests {
             registry.answer(continue_on(ask), reply);
 
             // The pause's actor lets go; the answer's actor finds no log.
-            registry.ended(patch);
+            registry.ended(patch, false);
             let replied = replied.await.expect("the answer got its reply");
 
             assert!(replied.is_err(), "{replied:?}");
@@ -722,7 +722,7 @@ mod tests {
             registry.answer(continue_on(ask), first);
             registry.answer(continue_on(ask), second);
 
-            registry.ended(patch);
+            registry.ended(patch, false);
             let first_replied = first_replied.await.expect("the first got its reply");
             // What the registry's task would do with its inbox, until the
             // second answer has its reply.
@@ -732,7 +732,7 @@ mod tests {
                 }
                 match received.recv().await.expect("the inbox is open") {
                     Inbox::Answered(answered, recorded) => registry.answered(answered, recorded),
-                    Inbox::Ended(ended) => registry.ended(ended),
+                    Inbox::Ended(ended, carry_on) => registry.ended(ended, carry_on),
                     _ => {}
                 }
             };
@@ -823,7 +823,7 @@ mod tests {
             let (reply, _replied) = oneshot::channel();
             registry.answer(continue_on(ask), reply);
 
-            registry.ended(patch);
+            registry.ended(patch, false);
             let (reply, _resumed) = oneshot::channel();
             registry.resume(patch, reply);
             registry.answered(ask, false);
@@ -831,6 +831,27 @@ mod tests {
             assert!(
                 registry.live.get(&patch).is_some_and(|live| !live.pausing),
                 "the resume's actor was marked on its way out"
+            );
+            registry.stop().await;
+        });
+    }
+
+    /// An actor that resumed its patch on its way out asks for another, so
+    /// the patch never reads running with nothing carrying it.
+    #[test]
+    fn an_actor_that_resumed_its_patch_on_its_way_out_is_followed_by_another() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+
+            registry.ended(patch, true);
+
+            assert!(
+                registry.live.contains_key(&patch),
+                "no actor carries the resumed patch"
             );
             registry.stop().await;
         });
@@ -874,8 +895,8 @@ mod tests {
                     break resumed;
                 }
                 // An actor reports its end after its replies.
-                if let Some(Inbox::Ended(ended)) = received.recv().await {
-                    registry.ended(ended);
+                if let Some(Inbox::Ended(ended, carry_on)) = received.recv().await {
+                    registry.ended(ended, carry_on);
                 }
             };
 
@@ -899,7 +920,7 @@ mod tests {
             registry.answer(continue_on(ask), reply);
             registry.stopping = true;
 
-            registry.ended(patch);
+            registry.ended(patch, false);
             let replied = replied.await.expect("the answer got its reply");
 
             assert_eq!(replied, Err(shutting_down()));
