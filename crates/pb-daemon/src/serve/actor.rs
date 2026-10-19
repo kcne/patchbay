@@ -253,10 +253,10 @@ enum Next {
     Carry,
     End,
 }
-
-/// Records and answers what clients asked, in order; ends at a pause or a
-/// stop. A command that can't be recorded fails the actor, so its patch is
-/// listed stuck; it and those after it are answered with why.
+/// Records and answers what clients asked, in order; ends at a pause, a
+/// stop, or a patch left paused. A command that can't be recorded fails the
+/// actor, so its patch is listed stuck; it and those after it are answered
+/// with why.
 fn answer(
     patch: PatchId,
     carried: &mut CarriedPatch,
@@ -303,10 +303,6 @@ fn answer(
                         return Err(error);
                     }
                 }
-                // Refused on a paused patch: no actor holds it, so a resume starts one.
-                if carried.state().status() == Some(PatchStatus::Paused) {
-                    next = Next::End;
-                }
                 continue;
             }
             Command::Stop => {
@@ -332,6 +328,11 @@ fn answer(
             }
         };
         let _ = reply.send(Ok(summary));
+    }
+    // Still paused, say after a refused answer: no actor holds it, so a
+    // resume starts one. Decided once, as a later command may resume it.
+    if carried.state().status() == Some(PatchStatus::Paused) {
+        next = Next::End;
     }
     Ok(next)
 }
