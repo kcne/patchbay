@@ -2430,3 +2430,112 @@ fn qa_resume_after_a_refused_answer_to_a_paused_patch_resumes_it() {
         fixture.log_types(&patch)
     );
 }
+
+#[test]
+fn qa_a_valid_answer_after_a_refused_one_resumes_a_paused_patch() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    let error = client.answer_with(bare(ask)).expect_err("doesn't fit");
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+
+    assert_eq!(client.answer(ask, AnswerAction::Continue), Ok(()));
+
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    assert_ne!(client.listed(&patch).status, PatchStatus::Paused);
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "PatchResumed").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
+}
+
+#[test]
+fn qa_a_refused_and_a_valid_answer_at_once_to_a_paused_patch_record_one() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    let (mut bad, mut good) = (fixture.connect(), fixture.connect());
+
+    let refused = thread::spawn(move || bad.answer_with(bare(ask)));
+    let recorded = thread::spawn(move || good.answer(ask, AnswerAction::Continue));
+    let refused = refused.join().expect("the caller ran");
+    let recorded = recorded.join().expect("the caller ran");
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(recorded, Ok(()));
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+    assert_ne!(client.listed(&patch).status, PatchStatus::Paused);
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "PatchResumed").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
+}
+
+#[test]
+fn qa_a_pause_after_a_refused_answer_to_a_paused_patch_records_nothing() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    client.answer_with(bare(ask)).expect_err("doesn't fit");
+    let before = fixture.log(&patch).len();
+
+    let paused = or_panic(client.pause(&patch), "second pause");
+
+    assert_eq!(paused.status, PatchStatus::Paused);
+    assert_eq!(fixture.log(&patch).len(), before);
+    assert!(client.asks().iter().any(|listed| listed.id == ask));
+}
+
+#[test]
+fn qa_a_refused_answer_to_a_paused_patch_survives_a_restart_paused() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(client.pause(&patch), "patch.pause");
+    client.answer_with(bare(ask)).expect_err("doesn't fit");
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    assert_eq!(client.listed(&patch).status, PatchStatus::Paused);
+    assert!(client.asks().iter().any(|listed| listed.id == ask));
+    assert_eq!(client.answer(ask, AnswerAction::Continue), Ok(()));
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+}
