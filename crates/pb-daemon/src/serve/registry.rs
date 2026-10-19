@@ -124,11 +124,22 @@ fn carried_elsewhere(data: &Path, patch: PatchId, error: anyhow::Error) -> anyho
 
 /// A patch's actor, as the registry knows it.
 struct Live {
+    /// Which actor this is: a patch has had one after another.
+    actor: u64,
     commands: mpsc::UnboundedSender<Command>,
     ending: Ending,
     /// A pause was sent, or an answer to a paused patch was refused: the
     /// actor is on its way out.
     pausing: bool,
+}
+
+/// An answer in flight for an ask.
+#[derive(Default)]
+struct Answering {
+    /// The actor it was sent to; none while it waits for one.
+    to: Option<u64>,
+    /// The answers that arrived meanwhile.
+    waiting: Vec<(Answer, AnswerReply)>,
 }
 
 /// A client's ask that waits for the patch's actor to let go of its log.
@@ -147,7 +158,9 @@ struct Registry {
     asks: HashMap<PatchId, Vec<AskView>>,
     /// The asks one answer is in flight for, with the answers that arrived
     /// meanwhile: the first answer wins, and the rest wait only for its reply.
-    answering: HashMap<AskId, Vec<(Answer, AnswerReply)>>,
+    answering: HashMap<AskId, Answering>,
+    /// How many actors were started, to tell each from the next.
+    started: u64,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -170,6 +183,7 @@ pub(super) async fn keep(
         deferred: HashMap::new(),
         asks: HashMap::new(),
         answering: HashMap::new(),
+        started: 0,
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -224,8 +238,9 @@ pub(super) async fn keep(
 impl Registry {
     /// Starts one actor for `patch`, with `first` already asked of it. The
     /// registry is the only place that spawns one: two would fight over the log.
-    fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>) {
+    fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>) -> u64 {
         reap(&mut self.actors);
+        self.started += 1;
         let ending = Ending::new();
         let (commands, received) = mpsc::unbounded_channel();
         let pausing = matches!(first, Some(Command::Pause(_)));
@@ -241,11 +256,13 @@ impl Registry {
         self.live.insert(
             patch,
             Live {
+                actor: self.started,
                 commands,
                 ending,
                 pausing,
             },
         );
+        self.started
     }
 
     /// Checks a start off this task, which goes on answering meanwhile; a
@@ -400,11 +417,11 @@ impl Registry {
         let Some(patch) = self.patch_of(ask) else {
             return drop(reply.send(Err(ask_closed(ask))));
         };
-        if let Some(waiting) = self.answering.get_mut(&ask) {
-            waiting.push((answer, reply));
+        if let Some(answering) = self.answering.get_mut(&ask) {
+            answering.waiting.push((answer, reply));
             return;
         }
-        self.answering.insert(ask, Vec::new());
+        self.answering.insert(ask, Answering::default());
         // The actor's result passes through a task that tells the registry first.
         let (send, receive) = oneshot::channel();
         let inbox = self.tools.inbox.clone();
@@ -422,24 +439,30 @@ impl Registry {
         if self.stopping {
             return drop(send.send(Err(shutting_down())));
         }
-        match self.live.get(&patch) {
+        let ask = answer.params.ask;
+        let to = match self.live.get(&patch) {
             // Waits for the pause's actor to let go of its log.
-            Some(live) if live.pausing => self.defer(patch, Deferred::Answer(answer, send)),
-            Some(live) => {
-                if let Err(mpsc::error::SendError(Command::Answer(answer, send))) =
-                    live.commands.send(Command::Answer(answer, send))
-                {
-                    // The actor is already gone; its end is on its way here.
-                    self.defer(patch, Deferred::Answer(answer, send));
-                }
+            Some(live) if live.pausing => {
+                return self.defer(patch, Deferred::Answer(answer, send));
             }
+            Some(live) => match live.commands.send(Command::Answer(answer, send)) {
+                Ok(()) => live.actor,
+                // The actor is already gone; its end is on its way here.
+                Err(mpsc::error::SendError(Command::Answer(answer, send))) => {
+                    return self.defer(patch, Deferred::Answer(answer, send));
+                }
+                Err(_) => return,
+            },
             // Paused or stuck: no actor holds the log, so one is started to record it.
             None => {
                 if let Some(row) = self.patches.get_mut(&patch.to_string()) {
                     row.stuck = None;
                 }
-                self.spawn_actor(patch, Some(Command::Answer(answer, send)));
+                self.spawn_actor(patch, Some(Command::Answer(answer, send)))
             }
+        };
+        if let Some(answering) = self.answering.get_mut(&ask) {
+            answering.to = Some(to);
         }
     }
 
@@ -450,14 +473,16 @@ impl Registry {
             self.row(*patch)
                 .is_ok_and(|row| row.status == PatchStatus::Paused)
         });
-        // Refused on a paused patch, the actor ends: what comes next waits for it.
+        let answering = self.answering.remove(&ask).unwrap_or_default();
+        // Refused on a paused patch, the actor it was sent to ends: what comes
+        // next waits for it. One started after it ended carries on.
         if let Some(live) = paused.and_then(|patch| self.live.get_mut(&patch))
             && !recorded
+            && answering.to == Some(live.actor)
         {
             live.pausing = true;
         }
-        let waiting = self.answering.remove(&ask).unwrap_or_default();
-        for (answer, reply) in waiting {
+        for (answer, reply) in answering.waiting {
             if recorded {
                 let _ = reply.send(Err(ask_closed(ask)));
             } else {
@@ -580,6 +605,7 @@ mod tests {
             deferred: HashMap::new(),
             asks: HashMap::new(),
             answering: HashMap::new(),
+            started: 0,
             actors: JoinSet::new(),
             checks: JoinSet::new(),
             checks_ending: Ending::new(),
@@ -609,6 +635,7 @@ mod tests {
         registry.live.insert(
             patch,
             Live {
+                actor: 0,
                 commands,
                 ending: Ending::new(),
                 pausing: true,
@@ -733,7 +760,13 @@ mod tests {
                     stuck: None,
                 },
             );
-            registry.answering.insert(ask, Vec::new());
+            registry.answering.insert(
+                ask,
+                Answering {
+                    to: Some(0),
+                    waiting: Vec::new(),
+                },
+            );
 
             registry.answered(ask, false);
             let (reply, mut replied) = oneshot::channel();
