@@ -659,3 +659,186 @@ fn stuck_patch_shows_its_error_in_status() {
     assert!(shown.contains(&error), "{shown}");
     set(0o644);
 }
+
+// qa: attacks on #227's invariants.
+
+#[test]
+fn answer_help_never_answers_the_ask() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "check", "--help"]);
+
+    assert!(stdout(&output).contains("Usage"), "{}", stdout(&output));
+    assert!(fixture.events(&patch, "Answered").is_empty());
+    assert!(fixture.open_asks().iter().any(|open| open["id"] == ask));
+}
+
+#[test]
+#[ignore = "qa: --yes after the ask word is read as a close word, exit 2"]
+fn yes_before_the_reason_confirms_the_delete() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+
+    let output = fixture.run(&[
+        "answer", "dirty", "close", "dropped", "delete", "--yes", "--", "x",
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+#[test]
+#[ignore = "qa: a closed ask by id reads its followup workflow from cwd, exit 2 not closed"]
+fn follow_up_to_a_closed_ask_says_so_from_anywhere() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+    fixture.workflow("lint", "true");
+    fixture.ok(&["answer", &ask, "continue"]);
+
+    let output = or_panic(
+        fixture
+            .command(&["answer", &ask, "followup", "lint"])
+            .current_dir(&fixture.root)
+            .stdin(Stdio::null())
+            .output(),
+        "patchbay did not run",
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("closed"), "{}", stderr(&output));
+}
+
+#[test]
+fn clis_spawning_at_once_all_reach_one_daemon() {
+    let fixture = Fixture::new();
+    let children: Vec<Child> = (0..4)
+        .map(|_| {
+            or_panic(
+                fixture
+                    .command(&["status"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn(),
+                "spawn patchbay",
+            )
+        })
+        .collect();
+
+    for child in children {
+        let output = or_panic(child.wait_with_output(), "wait");
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let pid = fixture.daemon_pid().unwrap_or_default();
+    assert!(alive(&pid), "no daemon with pid {pid:?}");
+}
+
+#[test]
+fn unknown_patch_names_the_patches_and_exits_2() {
+    let fixture = Fixture::new();
+    fixture.start("check", "true");
+
+    let output = fixture.run(&["pause", "nope"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("check"), "{}", stderr(&output));
+}
+
+#[test]
+fn pause_takes_an_id_prefix() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    fixture.ask_of(&patch);
+
+    fixture.ok(&["pause", &patch[..8]]);
+
+    assert_eq!(fixture.listed(&patch)["status"], "paused");
+}
+
+#[test]
+fn start_names_the_workflows_it_has_when_one_is_missing() {
+    let fixture = Fixture::new();
+    fixture.workflow("lint", "true");
+
+    let output = fixture.run(&["start", "nope", "brief"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("lint"), "{}", stderr(&output));
+}
+
+#[test]
+fn start_by_workflow_name_and_autonomy() {
+    let fixture = Fixture::new();
+    fixture.workflow("lint", "true");
+
+    let id = fixture.ok(&["start", "lint", "brief", "--autonomy", "auto"]);
+
+    let listed = fixture.listed(id.trim());
+    assert!(listed.is_object());
+    let bad = fixture.run(&["start", "lint", "brief", "--autonomy", "yolo"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+}
+
+#[test]
+fn asks_prints_each_open_ask_with_its_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+
+    let shown = fixture.ok(&["asks"]);
+
+    assert!(shown.contains(&ask) && shown.contains("check"), "{shown}");
+    fixture.ok(&["answer", "check", "continue"]);
+    eventually("no open asks", || {
+        fixture.ok(&["asks"]).contains("no open asks").then_some(())
+    });
+}
+
+#[test]
+fn an_empty_answer_is_a_usage_error() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "check", " "]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(fixture.events(&patch, "Answered").is_empty());
+}
+
+#[test]
+fn a_bad_close_word_writes_nothing() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "check", "close", "dropd", "--", "x"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(fixture.events(&patch, "Answered").is_empty());
+}
+
+#[test]
+fn a_second_start_with_the_same_name_gets_its_own_name() {
+    let fixture = Fixture::new();
+    let first = fixture.start("check", "true");
+    fixture.ask_of(&first);
+    let second = fixture.start("check", "true");
+    fixture.ask_of(&second);
+
+    let output = fixture.run(&["answer", "check", "continue"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let answered =
+        fixture.events(&first, "Answered").len() + fixture.events(&second, "Answered").len();
+    assert_eq!(answered, 1);
+}
