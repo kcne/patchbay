@@ -518,6 +518,7 @@ dependencies = [
  "clap",
  "pb-harness",
  "pb-proto",
+ "serde",
  "serde_json",
  "tempfile",
 ]
