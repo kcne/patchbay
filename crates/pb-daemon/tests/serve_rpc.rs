@@ -2983,7 +2983,10 @@ fn unserved_topics_are_refused() {
 
     let patch_error = by_patch.expect_err("patch:<id> isn't served");
     assert!(patch_error.message.contains("#263"), "{patch_error:?}");
+    // The method is served; only the topic param isn't.
+    assert_eq!(patch_error.code, code::INVALID_PARAMS, "{patch_error:?}");
     let terminal_error = by_terminal.expect_err("terminal:<id> isn't served");
+    assert_eq!(terminal_error.code, code::INVALID_PARAMS, "{terminal_error:?}");
     assert!(
         terminal_error.message.contains("#251"),
         "{terminal_error:?}"
