@@ -547,4 +547,143 @@ mod tests {
             assert_eq!(tasks.len(), 1);
         });
     }
+
+    /// A registry whose `patch` has `ask` open and an actor that is pausing,
+    /// so an answer to it waits for that actor to end.
+    fn pausing(
+        data: &Path,
+        inbox: mpsc::UnboundedSender<Inbox>,
+        patch: PatchId,
+        ask: AskId,
+    ) -> Registry {
+        let (_signal, signalled) = tokio::sync::watch::channel(false);
+        let mut registry = Registry {
+            patches: BTreeMap::new(),
+            live: HashMap::new(),
+            deferred: HashMap::new(),
+            asks: HashMap::new(),
+            answering: HashMap::new(),
+            actors: JoinSet::new(),
+            checks: JoinSet::new(),
+            checks_ending: Ending::new(),
+            tools: Actors {
+                data: data.to_path_buf(),
+                inbox,
+                signalled,
+                endings: crate::stop::Endings::default(),
+                handle: tokio::runtime::Handle::current(),
+            },
+            stopping: false,
+        };
+        registry.asks.insert(
+            patch,
+            vec![AskView {
+                id: ask,
+                patch,
+                kind: pb_core::AskKind::Next,
+                why: None,
+                run: None,
+                text: None,
+                steps: Vec::new(),
+                choices: Vec::new(),
+            }],
+        );
+        let (commands, _gone) = mpsc::unbounded_channel();
+        registry.live.insert(
+            patch,
+            Live {
+                commands,
+                ending: Ending::new(),
+                pausing: true,
+            },
+        );
+        registry
+    }
+
+    fn continue_on(ask: AskId) -> Answer {
+        Answer {
+            params: pb_proto::AskAnswer {
+                ask,
+                choice: None,
+                text: None,
+                action: Some(pb_proto::AnswerAction::Continue),
+                review: None,
+                confirm: false,
+            },
+            via: pb_core::Via::Cli,
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// A second `Answered` for one answer would end the arbitration of the
+    /// answer forwarded after it.
+    #[test]
+    fn an_answer_deferred_behind_a_pause_reports_its_reply_once() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, mut received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            let (reply, replied) = oneshot::channel();
+            registry.answer(continue_on(ask), reply);
+
+            // The pause's actor lets go; the answer's actor finds no log.
+            registry.ended(patch);
+            let replied = replied.await.expect("the answer got its reply");
+
+            assert!(replied.is_err(), "{replied:?}");
+            let mut reports = 0;
+            while let Ok(message) = received.try_recv() {
+                if matches!(message, Inbox::Answered(answered, _) if answered == ask) {
+                    reports += 1;
+                }
+            }
+            assert_eq!(reports, 1);
+            registry.stop().await;
+        });
+    }
+
+    /// The first answer is refused (its actor finds no log), so the one
+    /// that waited on it is forwarded in turn, never told the ask is closed.
+    #[test]
+    fn an_answer_that_waited_on_a_refused_one_gets_its_turn() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, mut received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            let (first, first_replied) = oneshot::channel();
+            let (second, mut second_replied) = oneshot::channel();
+            registry.answer(continue_on(ask), first);
+            registry.answer(continue_on(ask), second);
+
+            registry.ended(patch);
+            let first_replied = first_replied.await.expect("the first got its reply");
+            // What the registry's task would do with its inbox, until the
+            // second answer has its reply.
+            let second_replied = loop {
+                if let Ok(replied) = second_replied.try_recv() {
+                    break replied;
+                }
+                match received.recv().await.expect("the inbox is open") {
+                    Inbox::Answered(answered, recorded) => registry.answered(answered, recorded),
+                    Inbox::Ended(ended) => registry.ended(ended),
+                    _ => {}
+                }
+            };
+
+            assert!(first_replied.is_err(), "{first_replied:?}");
+            let second = second_replied.expect_err("no log to record it in");
+            assert_ne!(second.code, code::ASK_CLOSED, "{second:?}");
+            registry.stop().await;
+        });
+    }
 }

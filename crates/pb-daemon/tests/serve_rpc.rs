@@ -1920,14 +1920,31 @@ fn racing_second_answer_doesnt_wait_for_the_run() {
         "patch.start",
     );
     let ask = client.ask_of(&patch).id;
-    let mut other = fixture.connect();
-    assert_eq!(client.answer(ask, continue_on()), Ok(()));
+    let (results, replies) = std::sync::mpsc::channel();
+    let together = std::sync::Arc::new(std::sync::Barrier::new(2));
+    for mut caller in [client, fixture.connect()] {
+        let (results, together) = (results.clone(), together.clone());
+        thread::spawn(move || {
+            together.wait();
+            let _ = results.send(caller.answer(ask, continue_on()));
+        });
+    }
 
-    let started = Instant::now();
-    let error = other.answer(ask, continue_on()).expect_err("answered");
+    // Both replies come while the run the winner started waits for `release`.
+    let mut answered: Vec<_> = (0..2)
+        .map(|_| {
+            replies
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an answer waited for the run")
+        })
+        .collect();
+    or_panic(fs::write(&release, ""), "release");
 
+    answered.sort_by_key(Result::is_err);
+    assert_eq!(answered[0], Ok(()));
+    let error = answered[1].clone().expect_err("one answer wins");
     assert_eq!(error.code, code::ASK_CLOSED, "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(answered_events(&fixture, &patch).len(), 1);
 }
 
 #[test]
