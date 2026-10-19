@@ -937,3 +937,82 @@ fn without_patchbayd_the_cli_says_it_couldnt_start_it() {
         stderr(&output)
     );
 }
+
+// qa (recheck): the resolve fixes.
+
+#[test]
+fn the_hint_run_as_printed_deletes() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let refused = fixture.run(&["answer", "dirty", "close", "dropped", "delete", "--", "x"]);
+    let hint = stderr(&refused);
+    let line = hint
+        .lines()
+        .find_map(|line| line.split("to delete anyway: patchbay ").nth(1))
+        .unwrap_or_else(|| panic!("no hint in {hint}"));
+
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let output = fixture.run(&words);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+#[test]
+fn yes_right_after_the_ask_confirms_the_delete() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+
+    let output = fixture.run(&[
+        "answer", "dirty", "--yes", "close", "dropped", "delete", "--", "x",
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+#[test]
+fn a_start_in_a_missing_repo_spawns_no_daemon() {
+    let fixture = Fixture::new();
+    fixture.workflow("lint", "true");
+    let missing = fixture.root.join("no-such-repo");
+    let missing = missing.display().to_string();
+
+    let output = fixture.run(&["start", "lint", "brief", "--repo", &missing]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(fixture.daemon_pid().is_none());
+    assert!(!fixture.socket().exists());
+}
+
+#[test]
+fn a_closed_ask_by_id_answered_again_changes_nothing() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+    fixture.ok(&["answer", &ask, "continue"]);
+    eventually("the ask is answered", || {
+        fixture.open_asks().is_empty().then_some(())
+    });
+    let answered = fixture.events(&patch, "Answered").len();
+
+    let output = fixture.run(&[
+        "answer", &ask, "close", "dropped", "delete", "--yes", "--", "x",
+    ]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("closed"), "{}", stderr(&output));
+    assert_eq!(fixture.events(&patch, "Answered").len(), answered);
+}
