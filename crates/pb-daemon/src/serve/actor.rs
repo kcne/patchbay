@@ -712,10 +712,10 @@ mod tests {
         });
     }
 
-    /// A resume that races the end of an actor on a patch an answer just
-    /// closed asks for no other: a closed patch has nothing to carry.
+    /// An answer that closes the patch as the actor ends asks for another:
+    /// only a carry makes the close's wants true, say removing the workdir.
     #[test]
-    fn a_late_resume_on_a_closed_patch_asks_for_no_other() {
+    fn a_late_close_asks_for_another_to_clean_up() {
         on_a_paused_patch(|patch, carried, log, world, ask| {
             let (inbox, _received) = mpsc::unbounded_channel();
             let (closed, mut replied) = oneshot::channel();
@@ -723,7 +723,7 @@ mod tests {
             let mut close = bare(ask);
             close.params.action = Some(pb_proto::AnswerAction::Close {
                 resolution: pb_proto::Resolution::Done,
-                cleanup: pb_proto::Cleanup::Keep,
+                cleanup: pb_proto::Cleanup::Delete,
             });
             close.params.confirm = true;
 
@@ -739,7 +739,7 @@ mod tests {
 
             assert!(matches!(replied.try_recv(), Ok(Ok(()))), "not closed");
             assert_eq!(carried.state().status(), Some(PatchStatus::Closed));
-            assert!(!carry_on, "an actor was asked for on a closed patch");
+            assert!(carry_on, "no actor was asked for to clean up the close");
         });
     }
 }
