@@ -253,6 +253,7 @@ enum Next {
     Carry,
     End,
 }
+
 /// Records and answers what clients asked, in order; ends at a pause, a
 /// stop, or a patch left paused. A command that can't be recorded fails the
 /// actor, so its patch is listed stuck; it and those after it are answered
