@@ -6,11 +6,11 @@ default:
     @just --list
 
 # Run every test in the workspace
-test: build-daemon
+test:
     {{nextest}} --workspace
 
 # Test crates changed vs origin/main, plus the crates that depend on them
-test-touched: build-daemon
+test-touched:
     #!/usr/bin/env bash
     set -euo pipefail
     packages=$(cargo xtask touched)
@@ -18,11 +18,13 @@ test-touched: build-daemon
         echo "test-touched: no crate changed"
         exit 0
     fi
+    # pb-cli's tests spawn `patchbayd` from beside `patchbay`. A test never
+    # builds it (that would replace the binary other tests run), and
+    # `--workspace` builds it on its own; a pb-cli-only run doesn't.
+    if [[ " $packages " == *" --package pb-cli "* ]]; then
+        cargo build --quiet -p pb-daemon --bin patchbayd
+    fi
     {{nextest}} $packages
-
-# pb-cli's tests spawn `patchbayd` from beside `patchbay`; built here, never by a test
-build-daemon:
-    cargo build --quiet -p pb-daemon --bin patchbayd
 
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
 lint:
