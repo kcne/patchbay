@@ -29,8 +29,9 @@ pub(super) enum Inbox {
     Asks(PatchId, Vec<AskView>),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
-    /// A patch's actor ended and let go of its log.
-    Ended(PatchId),
+    /// A patch's actor ended and let go of its log; true when a command
+    /// that raced its end left the patch to carry.
+    Ended(PatchId, bool),
     /// A client wants every patch.
     List(oneshot::Sender<Vec<PatchSummary>>),
     /// A client starts a patch.
@@ -211,7 +212,7 @@ pub(super) async fn keep(
                     summary.stuck = Some(Stuck { error });
                 }
             }
-            Inbox::Ended(patch) => registry.ended(patch),
+            Inbox::Ended(patch, carry_on) => registry.ended(patch, carry_on),
             Inbox::List(reply) => {
                 let _ = reply.send(registry.patches.values().cloned().collect());
             }
@@ -517,8 +518,13 @@ impl Registry {
     }
 
     /// `patch`'s actor let go of its log: what waited for that happens now.
-    fn ended(&mut self, patch: PatchId) {
+    /// One that ended on a patch left to carry is followed by another, which
+    /// gets what waited, so a pause that waited pauses it.
+    fn ended(&mut self, patch: PatchId, carry_on: bool) {
         self.live.remove(&patch);
+        if carry_on && !self.stopping {
+            self.spawn_actor(patch, None);
+        }
         for ask in self.deferred.remove(&patch).unwrap_or_default() {
             match ask {
                 Deferred::Pause(reply) => self.pause(patch, reply),
