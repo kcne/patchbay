@@ -380,6 +380,19 @@ impl Registry {
         };
         match self.live.get(&patch) {
             Some(live) if live.pausing => self.defer(patch, Deferred::Resume(reply)),
+            // Started for an answer still in flight: the actor records it, so
+            // the patch resumes even if that answer is refused.
+            Some(live)
+                if summary.status == PatchStatus::Paused
+                    && self.answering.values().any(|a| a.to == Some(live.actor)) =>
+            {
+                if let Err(mpsc::error::SendError(Command::Resume(reply))) =
+                    live.commands.send(Command::Resume(reply))
+                {
+                    // The actor is already gone; its end is on its way here.
+                    self.defer(patch, Deferred::Resume(reply));
+                }
+            }
             // Carried and not paused: nothing to resume, and never a second actor.
             Some(_) => {
                 let _ = reply.send(Ok(summary));
@@ -828,7 +841,7 @@ mod tests {
     #[test]
     fn a_resume_during_an_answer_to_a_paused_patch_goes_to_its_actor() {
         let data = tempfile::tempdir().expect("data");
-        let (inbox, _received) = mpsc::unbounded_channel();
+        let (inbox, mut received) = mpsc::unbounded_channel();
         let patch = PatchId::from_uuid(Uuid::new_v4());
         let ask = AskId::from_uuid(Uuid::new_v4());
         runtime().block_on(async {
@@ -853,9 +866,18 @@ mod tests {
             let (reply, _replied) = oneshot::channel();
             registry.answer(continue_on(ask), reply);
 
-            let (reply, resumed) = oneshot::channel();
+            let (reply, mut resumed) = oneshot::channel();
             registry.resume(patch, reply);
-            let resumed = resumed.await.expect("the resume got its reply");
+            // A resume that finds the actor gone waits for its end.
+            let resumed = loop {
+                if let Ok(resumed) = resumed.try_recv() {
+                    break resumed;
+                }
+                // An actor reports its end after its replies.
+                if let Some(Inbox::Ended(ended)) = received.recv().await {
+                    registry.ended(ended);
+                }
+            };
 
             // The actor finds no log, so it answers the resume with why.
             assert!(resumed.is_err(), "nothing to resume: {resumed:?}");
