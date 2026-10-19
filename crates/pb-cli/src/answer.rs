@@ -5,37 +5,52 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 use pb_proto::{
-    AnswerAction, AskAnswer, AskId, AskKind, AskList, Empty, ErrorData, LineAction, Method,
-    PatchList, code, read_answer,
+    AnswerAction, AskAnswer, AskId, AskList, Empty, ErrorData, LineAction, Method, PatchList, code,
+    read_answer,
 };
 
 use crate::client::{CallError, Client};
 use crate::{Failure, naming, workflow};
 
+/// `--yes` confirms wherever it stands before the `--` reason; `line` without
+/// it, and whether it was there.
+pub(crate) fn take_yes(words: Vec<String>) -> (String, bool) {
+    let reason = words
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(words.len());
+    let yes = words[..reason].iter().any(|word| word == "--yes");
+    let kept: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(at, word)| *at >= reason || *word != "--yes")
+        .map(|(_, word)| word.clone())
+        .collect();
+    (kept.join(" "), yes)
+}
+
 /// Answers the ask `word` names with `line`.
 pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Result<(), Failure> {
     let patches: PatchList = client.call(Method::PatchList)?;
     let asks: AskList = client.call(Method::AskList)?;
-    let (ask, kind, repo) = match naming::ask(&asks.asks, &patches.patches, word) {
-        Ok(open) => {
-            let repo = patches
-                .patches
-                .iter()
-                .find(|patch| patch.id == open.patch)
-                .map(|patch| PathBuf::from(&patch.repo));
-            (open.id, open.kind, repo)
-        }
-        // A whole id names an ask that may be closed by now: the daemon says so.
+    let open = match naming::ask(&asks.asks, &patches.patches, word) {
+        Ok(open) => open,
+        // A whole id that isn't open names an ask answered by now.
         Err(not_one) => match whole_id(word) {
-            Some(ask) => (ask, AskKind::Next, None),
+            Some(ask) => return Err(closed(ask)),
             None => return Err(Failure::Usage(not_one.0)),
         },
     };
+    let (ask, kind) = (open.id, open.kind);
+    let repo = patches
+        .patches
+        .iter()
+        .find(|patch| patch.id == open.patch)
+        .map_or_else(PathBuf::default, |patch| PathBuf::from(&patch.repo));
     let read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow: named }) => {
-            let repo = repo.unwrap_or_default();
             let source = workflow::source(&named, &repo).map_err(Failure::Usage)?;
             Some(AnswerAction::FollowUp { workflow: source })
         }
@@ -69,7 +84,7 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
             let lost = lost_text(&changed, commits, tip.as_deref(), locked.as_deref());
             if !io::stdin().is_terminal() {
                 return Err(Failure::Daemon(format!(
-                    "{lost}\nclosing would delete it; add --yes to delete anyway"
+                    "{lost}\nclosing would delete it; to delete anyway: patchbay answer --yes {word} {line}"
                 )));
             }
             if !confirmed(&lost) {
@@ -78,15 +93,15 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
             answer.confirm = true;
             client.call::<Empty>(Method::AskAnswer(answer))?;
         }
-        Err(CallError::Rpc(error)) if error.code == code::ASK_CLOSED => {
-            return Err(Failure::Daemon(format!(
-                "ask {ask} is closed: it was answered already"
-            )));
-        }
+        Err(CallError::Rpc(error)) if error.code == code::ASK_CLOSED => return Err(closed(ask)),
         Err(error) => return Err(error.into()),
     }
     println!("answered {ask}");
     Ok(())
+}
+
+fn closed(ask: AskId) -> Failure {
+    Failure::Daemon(format!("ask {ask} is closed: it was answered already"))
 }
 
 /// `word` as an ask id, when it is a whole one.
