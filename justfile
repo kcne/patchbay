@@ -6,11 +6,11 @@ default:
     @just --list
 
 # Run every test in the workspace
-test:
+test: build-daemon
     {{nextest}} --workspace
 
 # Test crates changed vs origin/main, plus the crates that depend on them
-test-touched:
+test-touched: build-daemon
     #!/usr/bin/env bash
     set -euo pipefail
     packages=$(cargo xtask touched)
@@ -19,6 +19,10 @@ test-touched:
         exit 0
     fi
     {{nextest}} $packages
+
+# pb-cli's tests spawn `patchbayd` from beside `patchbay`; built here, never by a test
+build-daemon:
+    cargo build --quiet -p pb-daemon --bin patchbayd
 
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
 lint:
