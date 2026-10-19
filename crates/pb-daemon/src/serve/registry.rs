@@ -446,9 +446,10 @@ impl Registry {
     /// The answer in flight for `ask` got its reply. Recorded, the answers that
     /// waited find the ask closed; refused, the next one gets its turn.
     fn answered(&mut self, ask: AskId, recorded: bool) {
-        let paused = self
-            .patch_of(ask)
-            .filter(|patch| self.row(*patch).is_ok_and(|row| row.status == PatchStatus::Paused));
+        let paused = self.patch_of(ask).filter(|patch| {
+            self.row(*patch)
+                .is_ok_and(|row| row.status == PatchStatus::Paused)
+        });
         // Refused on a paused patch, the actor ends: what comes next waits for it.
         if let Some(live) = paused.and_then(|patch| self.live.get_mut(&patch))
             && !recorded
