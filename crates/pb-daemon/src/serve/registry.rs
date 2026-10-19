@@ -686,4 +686,47 @@ mod tests {
             registry.stop().await;
         });
     }
+
+    /// The actor that refused an answer to a paused patch ends; a resume
+    /// that arrives first waits for it, as one sent with a pause does.
+    #[test]
+    fn a_resume_right_after_a_refused_answer_to_a_paused_patch_waits_for_the_actor() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            if let Some(live) = registry.live.get_mut(&patch) {
+                live.pausing = false;
+            }
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 1,
+                    status: PatchStatus::Paused,
+                    stuck: None,
+                },
+            );
+            registry.answering.insert(ask, Vec::new());
+
+            registry.answered(ask, false);
+            let (reply, mut replied) = oneshot::channel();
+            registry.resume(patch, reply);
+
+            assert!(
+                matches!(replied.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+                "the resume found the refusing actor and did nothing"
+            );
+            registry.stop().await;
+        });
+    }
 }
