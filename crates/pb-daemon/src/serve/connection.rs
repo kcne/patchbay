@@ -19,18 +19,18 @@ struct Session {
     id: ConnectionId,
     /// Who `initialize` said is calling; it decides the `via` of the answers.
     client: Option<String>,
-    feeds: Feeds,
+    subscriptions: Subscriptions,
 }
 
 /// The snapshots the registry pushes to this connection. Each holds only
 /// the latest: a reader that falls behind skips the ones in between.
 #[derive(Default)]
-struct Feeds {
+struct Subscriptions {
     patches: Option<watch::Receiver<Option<Vec<PatchSummary>>>>,
     asks: Option<watch::Receiver<Option<Vec<AskView>>>>,
 }
 
-impl Feeds {
+impl Subscriptions {
     /// The next topic to change; never ready while there is none.
     async fn next(&mut self) -> Event {
         tokio::select! {
@@ -46,14 +46,14 @@ impl Feeds {
     }
 }
 
-/// The next snapshot `feed` gets. A feed whose registry is gone is dropped.
-async fn changed<T: Clone>(feed: &mut Option<watch::Receiver<Option<T>>>) -> T {
+/// The next snapshot `subscription` gets. A subscription whose registry is gone is dropped.
+async fn changed<T: Clone>(subscription: &mut Option<watch::Receiver<Option<T>>>) -> T {
     loop {
-        let Some(receiver) = feed else {
+        let Some(receiver) = subscription else {
             return pending().await;
         };
         if receiver.changed().await.is_err() {
-            *feed = None;
+            *subscription = None;
             continue;
         }
         // Empty only before the registry's first push, which `changed` waits for.
@@ -76,7 +76,7 @@ pub(super) async fn serve(
     let mut session = Session {
         id: ConnectionId::next(),
         client: None,
-        feeds: Feeds::default(),
+        subscriptions: Subscriptions::default(),
     };
     loop {
         // Held until the answer is written, not just made.
@@ -91,7 +91,7 @@ pub(super) async fn serve(
                 };
                 answer
             }
-            event = session.feeds.next() => {
+            event = session.subscriptions.next() => {
                 match pb_proto::to_line(&Line::Notification(Notification::Event(event))) {
                     Ok(text) => text,
                     Err(_) => continue,
@@ -235,12 +235,12 @@ fn subscribe(
             Topic::Patches => {
                 let (send, receive) = watch::channel(None);
                 subscriber.patches = Some(send);
-                session.feeds.patches = Some(receive);
+                session.subscriptions.patches = Some(receive);
             }
             Topic::Asks => {
                 let (send, receive) = watch::channel(None);
                 subscriber.asks = Some(send);
-                session.feeds.asks = Some(receive);
+                session.subscriptions.asks = Some(receive);
             }
             _ => {}
         }
