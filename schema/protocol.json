@@ -477,6 +477,25 @@
         {
           "properties": {
             "data": {
+              "items": {
+                "$ref": "#/$defs/AskView"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "asks",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
               "$ref": "#/$defs/PatchView"
             },
             "kind": {
@@ -1262,8 +1281,8 @@
       "type": "string"
     },
     "Topic": {
-      "description": "What a client subscribes to: `patches`, `patch:<id>` or `terminal:<id>`.",
-      "pattern": "^(patches|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$",
+      "description": "What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.",
+      "pattern": "^(patches|asks|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$",
       "type": "string"
     },
     "WorkflowSource": {

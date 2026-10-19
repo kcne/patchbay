@@ -157,7 +157,7 @@ fn messages_round_trip_one_per_line() {
 
 #[test]
 fn initialize_rejects_another_major_version() {
-    for client in ["0.2.0", "1.0.0"] {
+    for client in ["0.1.0", "1.0.0"] {
         let error = check_version(&version(client)).unwrap_err();
 
         assert_eq!(error.code, code::VERSION_MISMATCH);
@@ -169,8 +169,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.1.0"));
-    assert!(check_version(&version("0.1.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.2.0"));
+    assert!(check_version(&version("0.2.7")).is_ok());
 }
 
 #[test]
@@ -256,6 +256,10 @@ fn events_round_trip_for_every_body() {
     };
     let events = vec![
         Event {
+            topic: Topic::Asks,
+            body: EventBody::Asks(Vec::new()),
+        },
+        Event {
             topic: Topic::Patch(patch_id()),
             body: EventBody::Patch(Box::new(view())),
         },
@@ -333,6 +337,7 @@ fn topics_parse_from_strings() {
     let terminal = TerminalId::from_uuid(uuid(4));
     let cases = [
         ("patches".to_string(), Topic::Patches),
+        ("asks".to_string(), Topic::Asks),
         (format!("patch:{patch}"), Topic::Patch(patch)),
         (format!("terminal:{terminal}"), Topic::Terminal(terminal)),
     ];
@@ -342,7 +347,7 @@ fn topics_parse_from_strings() {
         assert_eq!(topic.to_string(), text);
     }
     assert!("patch:nope".parse::<Topic>().is_err());
-    assert!("asks".parse::<Topic>().is_err());
+    assert!("ask".parse::<Topic>().is_err());
 }
 
 #[test]
@@ -451,4 +456,19 @@ fn a_request_without_an_id_is_invalid_not_an_unknown_method() {
 
     assert_eq!(error.code, code::INVALID_REQUEST);
     assert!(error.message.contains("`id`"), "{}", error.message);
+}
+
+#[test]
+fn an_asks_event_is_a_kind_and_a_list() {
+    let event = Event {
+        topic: Topic::Asks,
+        body: EventBody::Asks(Vec::new()),
+    };
+
+    let json = serde_json::to_value(&event).unwrap();
+
+    assert_eq!(
+        json,
+        serde_json::json!({"topic": "asks", "body": {"kind": "asks", "data": []}})
+    );
 }
