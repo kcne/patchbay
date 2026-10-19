@@ -2931,10 +2931,12 @@ fn subscribing_again_gives_a_fresh_snapshot_on_one_stream() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
-    or_panic(
+    let one = or_panic(
         client.start(fixture.start_params(&shell_flow("true"), "one")),
         "patch.start",
     );
+    // Settled on its ask, so no change arrives before the second answer.
+    client.ask_of(&one);
     let mut watcher = fixture.connect();
     or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
     watcher.patches_until(|_| true);
