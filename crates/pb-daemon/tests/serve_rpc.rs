@@ -2539,3 +2539,33 @@ fn qa_a_refused_answer_to_a_paused_patch_survives_a_restart_paused() {
         (fixture.ask_kinds(&patch).len() == 2).then_some(())
     });
 }
+
+/// A refused answer and a resume race on a paused patch: whichever lands
+/// first, the patch is left carried, and a valid answer moves it on.
+#[test]
+fn a_refused_answer_and_a_resume_at_once_leave_the_patch_carried() {
+    // The race lands differently from one try to the next.
+    for _ in 0..20 {
+        let fixture = Fixture::new();
+        let _daemon = fixture.serve();
+        let mut client = fixture.connect();
+        let patch = or_panic(
+            client.start(fixture.start_params(&shell_flow("true"), "check")),
+            "patch.start",
+        );
+        let ask = client.ask_of(&patch).id;
+        or_panic(client.pause(&patch), "patch.pause");
+        let (mut bad, mut other) = (fixture.connect(), fixture.connect());
+        let resuming = patch.clone();
+        let refused = thread::spawn(move || bad.answer_with(bare(ask)));
+        let resumed = thread::spawn(move || other.resume(&resuming));
+        assert!(refused.join().expect("ran").is_err());
+        let resumed = resumed.join().expect("ran");
+        assert!(resumed.is_ok(), "{resumed:?}");
+        assert_eq!(client.answer(ask, AnswerAction::Continue), Ok(()));
+        eventually("the patch carries on to a new ask", || {
+            (fixture.ask_kinds(&patch).len() == 2).then_some(())
+        });
+        assert_ne!(client.listed(&patch).status, PatchStatus::Paused);
+    }
+}
