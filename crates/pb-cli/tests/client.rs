@@ -216,8 +216,18 @@ struct Pty {
 impl Pty {
     fn spawn(fixture: &Fixture, args: &[&str]) -> Self {
         let mut script = Command::new("script");
-        script.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_patchbay")]);
-        script.args(args);
+        if cfg!(target_os = "linux") {
+            // util-linux `script` takes the command as one shell string.
+            let line = std::iter::once(env!("CARGO_BIN_EXE_patchbay"))
+                .chain(args.iter().copied())
+                .map(|arg| format!("'{}'", arg.replace('\'', r"'\''")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            script.args(["-q", "-e", "-c", &line, "/dev/null"]);
+        } else {
+            script.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_patchbay")]);
+            script.args(args);
+        }
         let command = fixture.command(args);
         script.current_dir(&fixture.repo);
         for (name, value) in command.get_envs() {
