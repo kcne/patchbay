@@ -79,11 +79,13 @@ pub(super) async fn serve(
         feeds: Feeds::default(),
     };
     loop {
+        // Held until the answer is written, not just made.
+        let mut _busy = None;
         // One writer for answers and events, so a line is never cut in two.
         let mut text = tokio::select! {
             line = lines.next_line() => {
                 let Ok(Some(text)) = line else { return };
-                let _busy = busy.upgrade();
+                _busy = busy.upgrade();
                 let Some(answer) = answer(&text, &inbox, &mut session).await else {
                     continue;
                 };
