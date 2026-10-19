@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use pb_core::{AskId, PatchId, PatchStatus};
 use pb_proto::{
-    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, InitializeParams, Line, Method,
-    PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted, PatchSummary, Request, RequestId,
-    Resolution, RpcError, WorkflowSource, code,
+    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody,
+    InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
+    PatchSummary, Request, RequestId, Resolution, RpcError, Subscribe, Topic, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -396,6 +396,79 @@ impl Client {
                 or_panic(response.result_as::<PatchList>(), "PatchList").patches
             }
             other => panic!("patch.list: {other:?}"),
+        }
+    }
+
+    /// `subscribe` to `topics`; the snapshots arrive as events.
+    fn subscribe(&mut self, topics: Vec<Topic>) -> Result<(), RpcError> {
+        match self.call(Method::Subscribe(Subscribe {
+            topics,
+            since: None,
+        })) {
+            Line::Response(response) => {
+                assert_eq!(response.result, serde_json::json!({}), "{response:?}");
+                Ok(())
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("subscribe: {other:?}"),
+        }
+    }
+
+    /// The next line, which must be an event.
+    fn event(&mut self) -> Event {
+        match self.line() {
+            Line::Notification(pb_proto::Notification::Event(event)) => event,
+            other => panic!("expected an event: {other:?}"),
+        }
+    }
+
+    fn line(&mut self) -> Line {
+        or_panic(
+            self.stream.set_read_timeout(Some(Duration::from_secs(30))),
+            "read timeout",
+        );
+        let mut text = String::new();
+        or_panic(self.reader.read_line(&mut text), "read line");
+        or_panic(pb_proto::from_line(text.trim_end()), "line")
+    }
+
+    /// Reads events until a `patches` snapshot `wanted` accepts.
+    fn patches_until(&mut self, wanted: impl Fn(&[PatchSummary]) -> bool) -> Vec<PatchSummary> {
+        loop {
+            if let EventBody::Patches(patches) = self.event().body {
+                if wanted(&patches) {
+                    return patches;
+                }
+            }
+        }
+    }
+
+    /// Reads events until an `asks` snapshot `wanted` accepts.
+    fn asks_until(&mut self, wanted: impl Fn(&[AskView]) -> bool) -> Vec<AskView> {
+        loop {
+            if let EventBody::Asks(asks) = self.event().body {
+                if wanted(&asks) {
+                    return asks;
+                }
+            }
+        }
+    }
+
+    /// `method`, and the events that arrived before its response.
+    fn call_with_events(&mut self, method: Method) -> (Line, Vec<Event>) {
+        let id = RequestId::Number(self.next);
+        self.next += 1;
+        let line = or_panic(
+            pb_proto::to_line(&Line::Request(Request { id, method })),
+            "request line",
+        );
+        or_panic(writeln!(self.stream, "{line}"), "write request");
+        let mut events = Vec::new();
+        loop {
+            match self.line() {
+                Line::Notification(pb_proto::Notification::Event(event)) => events.push(event),
+                other => return (other, events),
+            }
         }
     }
 
@@ -2694,4 +2767,228 @@ fn a_daemon_ends_with_a_test_that_panics_before_its_guard() {
     let pid = child.id().to_string();
     eventually("the daemon ends", || (!running(&pid)).then_some(()));
     let _ = child.wait();
+}
+
+// #226: `subscribe` to `patches` and `asks`.
+
+/// A brief long enough that a few dozen snapshots overflow a socket's buffers.
+fn long_brief(n: usize) -> String {
+    format!("{n} {}", "x".repeat(20_000))
+}
+
+/// Pauses and resumes `patches` in turn, `rounds` times.
+fn pause_and_resume(client: &mut Client, patches: &[String], rounds: usize) {
+    for _ in 0..rounds {
+        for patch in patches {
+            or_panic(client.pause(patch), "patch.pause");
+            or_panic(client.resume(patch), "patch.resume");
+        }
+    }
+}
+
+#[test]
+fn subscriber_gets_a_snapshot_then_changes() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    let mut watcher = fixture.connect();
+
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+
+    let snapshot = watcher.patches_until(|_| true);
+    assert_eq!(
+        snapshot
+            .iter()
+            .map(|p| p.id.to_string())
+            .collect::<Vec<_>>(),
+        [first.clone()]
+    );
+    let second = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "two")),
+        "patch.start",
+    );
+    let two = watcher.patches_until(|patches| patches.len() == 2);
+    assert!(two.iter().any(|p| p.id.to_string() == second));
+    or_panic(client.pause(&second), "patch.pause");
+    let paused = watcher.patches_until(|patches| {
+        patches
+            .iter()
+            .any(|p| p.id.to_string() == second && p.status == PatchStatus::Paused)
+    });
+    assert_eq!(paused.len(), 2);
+}
+
+#[test]
+fn asks_subscriber_sees_an_ask_replaced_in_one_change() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let first = client.ask_of(&patch);
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Asks]), "subscribe");
+    let snapshot = watcher.asks_until(|_| true);
+    assert_eq!(snapshot, vec![first.clone()]);
+
+    or_panic(client.answer(first.id, continue_on()), "ask.answer");
+
+    let replaced = watcher.asks_until(|asks| asks.iter().all(|ask| ask.id != first.id));
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0].patch.to_string(), patch);
+}
+
+#[test]
+fn slow_subscriber_never_blocks_a_patch() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut slow = fixture.connect();
+    or_panic(
+        slow.subscribe(vec![Topic::Patches, Topic::Asks]),
+        "subscribe",
+    );
+    // `slow` reads nothing from here on.
+    let mut client = fixture.connect();
+    let started = Instant::now();
+
+    let patches: Vec<String> = (0..3)
+        .map(|n| {
+            or_panic(
+                client.start(fixture.start_params(&shell_flow("true"), &long_brief(n))),
+                "patch.start",
+            )
+        })
+        .collect();
+    pause_and_resume(&mut client, &patches, 10);
+
+    for patch in &patches {
+        assert_ne!(client.listed(patch).status, PatchStatus::Paused);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn slow_subscriber_reads_only_the_latest_snapshot() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut slow = fixture.connect();
+    or_panic(
+        slow.subscribe(vec![Topic::Patches, Topic::Asks]),
+        "subscribe",
+    );
+    let mut client = fixture.connect();
+    let patches: Vec<String> = (0..3)
+        .map(|n| {
+            or_panic(
+                client.start(fixture.start_params(&shell_flow("true"), &long_brief(n))),
+                "patch.start",
+            )
+        })
+        .collect();
+    let changes = 3 + 2 * 3 * 10;
+    pause_and_resume(&mut client, &patches, 10);
+    for patch in &patches {
+        client.ask_of(patch);
+    }
+    let (listed, asks) = (client.list(), client.asks());
+
+    // Reads now: the socket holds what fitted before the daemon's writer
+    // blocked, then the one latest snapshot that replaced the rest.
+    let (mut seen, mut latest_patches, mut latest_asks) = (0, None, None);
+    while latest_patches.as_ref() != Some(&listed) || latest_asks.as_ref() != Some(&asks) {
+        match slow.event().body {
+            EventBody::Patches(patches) => {
+                seen += 1;
+                latest_patches = Some(patches);
+            }
+            EventBody::Asks(asks) => latest_asks = Some(asks),
+            _ => {}
+        }
+    }
+
+    assert!(
+        seen < changes,
+        "{seen} patches snapshots for {changes} changes"
+    );
+}
+
+#[test]
+fn subscribing_again_gives_a_fresh_snapshot_on_one_stream() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+    watcher.patches_until(|_| true);
+
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe again");
+
+    let fresh = watcher.patches_until(|_| true);
+    assert_eq!(fresh.len(), 1);
+    or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "two")),
+        "patch.start",
+    );
+    let mut previous = fresh;
+    let mut stream = Vec::new();
+    // Everything the daemon pushed before it answers the barrier.
+    let mut changed = false;
+    while !changed {
+        let next = watcher.patches_until(|_| true);
+        changed = next.len() == 2;
+        stream.push(next);
+    }
+    let (_, rest) = watcher.call_with_events(Method::AskList);
+    stream.extend(rest.into_iter().filter_map(|event| match event.body {
+        EventBody::Patches(patches) => Some(patches),
+        _ => None,
+    }));
+    for next in stream {
+        assert_ne!(next, previous, "the same snapshot twice in a row");
+        previous = next;
+    }
+}
+
+#[test]
+fn unserved_topics_are_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = PatchId::from_uuid(Uuid::new_v4());
+    let terminal = pb_core::TerminalId::from_uuid(Uuid::new_v4());
+
+    let by_patch = watcher.subscribe(vec![Topic::Patches, Topic::Patch(patch)]);
+    let by_terminal = watcher.subscribe(vec![Topic::Terminal(terminal), Topic::Asks]);
+
+    let patch_error = by_patch.expect_err("patch:<id> isn't served");
+    assert!(patch_error.message.contains("#263"), "{patch_error:?}");
+    let terminal_error = by_terminal.expect_err("terminal:<id> isn't served");
+    assert!(
+        terminal_error.message.contains("#251"),
+        "{terminal_error:?}"
+    );
+    // All or nothing: the served topics beside them were not subscribed.
+    or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    let listed = client.list()[0].id.to_string();
+    client.ask_of(&listed);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
 }
