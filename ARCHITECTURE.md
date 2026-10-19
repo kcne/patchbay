@@ -662,6 +662,19 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 
 *Both workstreams:* 22. M0 demo script + manual checklist, on the real daemon.
 
+**v0.1 — stable for daily use (due 2026-11-09)**
+
+Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every day to build Patchbay. `patchbay` CLI and `patchbay tui` over the background daemon, Claude Code headless in worktrees, one ask queue (permission, `next`, review). Installed with `just install`; no packaging, no promise yet that later versions read v0.1's logs. Four epics, worked as three lanes so agents run in parallel, one open PR per lane; lane 1 alone owns `pb-daemon`. Feature freeze 2026-11-05.
+
+| Epic | Lane | Issues |
+| --- | --- | --- |
+| #254 Daemon clients | 1, 2 | #246 → #227 → #248 → #249 → #232 → #250 (cut first) |
+| #255 Manual mode | 3, then 1 | #215 → #216 → #217 → #218 → #219 |
+| #256 `patchbay tui` | 1, 2, 3 | #226 → #228 → #251 → #229 → #235 → #234 → #252 |
+| #257 Dogfood and harden | 3 | #194, #233, #253, five issues end to end |
+
+Out of v0.1: the GPUI app (next, over the protocol the TUI shapes), Codex and ACP, SQLite (JSON lines stay, D34), PTY terminals, `patchbay mcp`, fan-out. M0's crate epics are closed as superseded; what they held is in the four epics above or in M1.
+
 | Milestone | Scope |
 | --- | --- |
 | M1 — daily driver | The GPUI app (the UI workstream above, D52) · `patchbay mcp` (operator and worker tools) and a Claude Code plugin, first (D47) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · Plan inbox (GitHub via `gh`, routing, batch start) · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
@@ -692,6 +705,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-19 | v0.1 milestone, due 2026-11-09: CLI + TUI over the daemon for the owner's daily use, in four epics (#254–#257) and three parallel lanes; M0's crate epics closed as superseded. |
 | 2026-10-17 | M0's surface is a TUI over the daemon's RPC; the GPUI app moves to M1 (D52, epic #222). |
 | 2026-10-15 | A Rerun from start whose restore fails opens a `next` ask, why `failed(restore)`, about the pending run, instead of ending `start` (#192). A retried restore keeps the run's first `replaced` point (D38, D40). |
 | 2026-10-14 | No workdir environment (#182): setup, teardown, `$PORT` and the repo config's `[workdir]` are gone; a repo's environment is an ordinary step (D42, now "Services and outputs"). A patch's first run starts on `WorkdirReady`. Go to step and Follow up on a `failed(workdir)` ask retry it and count toward the 3 automatic retries, like Continue and Rerun (D38); Continue or Rerun text on one is the first run's note, after a Follow up's text. |
