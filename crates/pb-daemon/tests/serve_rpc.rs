@@ -2813,6 +2813,8 @@ fn subscriber_gets_a_snapshot_then_changes() {
         client.start(fixture.start_params(&shell_flow("true"), "one")),
         "patch.start",
     );
+    // Waiting on its ask, so no start forks beside the next one (#259).
+    client.ask_of(&first);
     let mut watcher = fixture.connect();
 
     or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
@@ -2829,6 +2831,7 @@ fn subscriber_gets_a_snapshot_then_changes() {
         client.start(fixture.start_params(&shell_flow("true"), "two")),
         "patch.start",
     );
+    client.ask_of(&second);
     let two = watcher.patches_until(|patches| patches.len() == 2);
     assert!(two.iter().any(|p| p.id.to_string() == second));
     or_panic(client.pause(&second), "patch.pause");
