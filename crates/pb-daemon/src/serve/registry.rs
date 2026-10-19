@@ -823,6 +823,46 @@ mod tests {
         });
     }
 
+    /// A resume that lands while an answer to the paused patch is in flight
+    /// goes to the answer's actor, so a refusal still leaves the patch resumed.
+    #[test]
+    fn a_resume_during_an_answer_to_a_paused_patch_goes_to_its_actor() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.live.clear();
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 1,
+                    status: PatchStatus::Paused,
+                    stuck: None,
+                },
+            );
+            let (reply, _replied) = oneshot::channel();
+            registry.answer(continue_on(ask), reply);
+
+            let (reply, resumed) = oneshot::channel();
+            registry.resume(patch, reply);
+            let resumed = resumed.await.expect("the resume got its reply");
+
+            // The actor finds no log, so it answers the resume with why.
+            assert!(resumed.is_err(), "nothing to resume: {resumed:?}");
+            registry.stop().await;
+        });
+    }
+
     /// A stop ended the pause's actor the answer waited for: the answer is
     /// refused, and no actor is started for it.
     #[test]
