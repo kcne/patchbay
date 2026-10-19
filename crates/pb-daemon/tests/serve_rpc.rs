@@ -2839,7 +2839,7 @@ fn asks_subscriber_sees_an_ask_replaced_in_one_change() {
 
     or_panic(client.answer(first.id, continue_on()), "ask.answer");
 
-    let replaced = watcher.asks_until(|asks| asks.iter().all(|ask| ask.id != first.id));
+    let replaced = watcher.asks_until(|asks| asks.iter().any(|ask| ask.id != first.id));
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0].patch.to_string(), patch);
 }

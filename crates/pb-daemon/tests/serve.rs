@@ -608,14 +608,14 @@ fn unknown_method_is_method_not_found() {
     let mut client = fixture.connect();
     client.initialize();
 
-    let answer = client.call(Method::Subscribe(pb_proto::Subscribe {
-        topics: vec![],
-        since: None,
-    }));
+    // `patch.get` is #263's, so it stays unserved until then.
+    let answer = client.call(Method::PatchGet {
+        patch: pb_core::PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+    });
 
     match answer {
         Line::Error(error) => assert_eq!(error.error.code, code::METHOD_NOT_FOUND),
-        other => panic!("subscribe: {other:?}"),
+        other => panic!("patch.get: {other:?}"),
     }
     assert!(client.list().is_empty());
 }
