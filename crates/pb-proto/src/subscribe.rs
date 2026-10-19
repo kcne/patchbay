@@ -9,15 +9,17 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::view::{PatchSummary, PatchView};
+use crate::view::{AskView, PatchSummary, PatchView};
 
-/// What a client subscribes to, written `patches`, `patch:<id>` or `terminal:<id>`.
+/// What a client subscribes to, written `patches`, `asks`, `patch:<id>` or `terminal:<id>`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Topic {
     /// Every patch's summary.
     Patches,
+    /// Every open ask, as `ask.list` answers.
+    Asks,
     /// One patch's view.
     Patch(PatchId),
     /// One terminal's frames.
@@ -26,7 +28,7 @@ pub enum Topic {
 
 /// Text that isn't a topic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{text}` is not a topic: patches, patch:<id> or terminal:<id>")]
+#[error("`{text}` is not a topic: patches, asks, patch:<id> or terminal:<id>")]
 pub struct TopicError {
     text: String,
 }
@@ -35,6 +37,7 @@ impl fmt::Display for Topic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Patches => f.write_str("patches"),
+            Self::Asks => f.write_str("asks"),
             Self::Patch(id) => write!(f, "patch:{id}"),
             Self::Terminal(id) => write!(f, "terminal:{id}"),
         }
@@ -48,8 +51,10 @@ impl FromStr for Topic {
         let invalid = || TopicError {
             text: text.to_string(),
         };
-        if text == "patches" {
-            return Ok(Self::Patches);
+        match text {
+            "patches" => return Ok(Self::Patches),
+            "asks" => return Ok(Self::Asks),
+            _ => {}
         }
         let (kind, id) = text.split_once(':').ok_or_else(invalid)?;
         let id = Uuid::parse_str(id).map_err(|_| invalid())?;
@@ -86,9 +91,9 @@ impl JsonSchema for Topic {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a client subscribes to: `patches`, `patch:<id>` or `terminal:<id>`.",
+            "description": "What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.",
             "type": "string",
-            "pattern": "^(patches|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
+            "pattern": "^(patches|asks|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
         })
     }
 }
@@ -115,6 +120,7 @@ pub struct Event {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum EventBody {
     Patches(Vec<PatchSummary>),
+    Asks(Vec<AskView>),
     Patch(Box<PatchView>),
     Terminal(Frame),
 }
