@@ -135,11 +135,13 @@ impl Fixture {
                 .spawn(),
             "serve did not run",
         );
+        // Guarded before the wait: a socket that never answers fails the test.
+        let daemon = Daemon { child };
         let socket = self.home.join("patchbayd.sock");
         eventually("the socket answers", || {
             UnixStream::connect(&socket).ok().map(drop)
         });
-        Daemon { child }
+        daemon
     }
 
     fn connect(&self) -> Client {
@@ -251,6 +253,24 @@ impl Fixture {
     fn unlock_log(&self, patch: &str) {
         let log = fs::Permissions::from_mode(0o644);
         or_panic(fs::set_permissions(self.log_path(patch), log), "chmod");
+    }
+}
+
+/// Ends the daemon holding the fixture's lock, however the test ends: one a
+/// panic left before its guard, or a detached one, which no test reaps.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let lock = fs::read_to_string(self.home.join("patchbayd.lock")).unwrap_or_default();
+        let pid = lock.trim();
+        // The pid may be stale and reused: kill only a patchbayd.
+        let command = Command::new("ps")
+            .args(["-o", "command=", "-p", pid])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        if !pid.is_empty() && command.contains("patchbayd") {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
     }
 }
 

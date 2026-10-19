@@ -227,6 +227,24 @@ impl Fixture {
     }
 }
 
+/// Ends the daemon holding the fixture's lock, however the test ends: one a
+/// panic left before its guard, or a detached one, which no test reaps.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let lock = fs::read_to_string(self.home.join("patchbayd.lock")).unwrap_or_default();
+        let pid = lock.trim();
+        // The pid may be stale and reused: kill only a patchbayd.
+        let command = Command::new("ps")
+            .args(["-o", "command=", "-p", pid])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        if !pid.is_empty() && command.contains("patchbayd") {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+    }
+}
+
 fn unique() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -776,18 +794,17 @@ fn the_daemon_prints_no_step_output() {
     let fixture = Fixture::new();
     fixture.patch_before_its_step("loud", "echo shouting-into-the-void; echo to-err >&2");
     let out = fixture.root.join("serve.out");
-    let mut child = or_panic(
+    let errors = fixture.root.join("serve.err");
+    let child = or_panic(
         fixture
             .command(&["serve"])
             .stdin(Stdio::null())
             .stdout(or_panic(File::create(&out), "stdout file"))
-            .stderr(or_panic(
-                File::create(fixture.root.join("serve.err")),
-                "stderr file",
-            ))
+            .stderr(or_panic(File::create(&errors), "stderr file"))
             .spawn(),
         "serve did not run",
     );
+    let daemon = Daemon { child, errors };
     let patch = fixture.patch_named("loud");
     eventually("the step is done", || {
         fixture
@@ -795,8 +812,7 @@ fn the_daemon_prints_no_step_output() {
             .contains(&"RunDone".to_string())
             .then_some(())
     });
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(daemon);
 
     let printed = fs::read_to_string(&out).unwrap_or_default();
     let errors = fs::read_to_string(fixture.root.join("serve.err")).unwrap_or_default();
