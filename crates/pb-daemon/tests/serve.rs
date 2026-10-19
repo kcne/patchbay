@@ -1595,3 +1595,46 @@ fn a_lock_left_by_a_dead_daemon_is_taken_and_rewritten() {
     assert_ne!(fixture.locked_pid(), "999999");
     assert!(alive(&fixture.locked_pid()));
 }
+
+// resolve (#246): no test leaves a daemon behind, however it ends.
+
+/// Whether `pid` still runs: a zombie, killed but not yet reaped, doesn't.
+fn running(pid: &str) -> bool {
+    let output = or_panic(
+        Command::new("ps").args(["-o", "stat=", "-p", pid]).output(),
+        "ps",
+    );
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+#[test]
+fn a_detached_daemon_ends_with_a_test_that_never_guards_it() {
+    let pid = {
+        let fixture = Fixture::new();
+        let output = fixture.detach();
+        assert!(output.status.success(), "{output:?}");
+        fixture.locked_pid()
+    };
+
+    eventually("the detached daemon ends", || {
+        (!running(&pid)).then_some(())
+    });
+}
+
+#[test]
+fn a_detached_daemon_ends_with_a_test_that_panics_before_its_guard() {
+    let mut pid = String::new();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = Fixture::new();
+        let output = fixture.detach();
+        assert!(output.status.success(), "{output:?}");
+        pid = fixture.locked_pid();
+        panic!("the test fails before it guards its daemon");
+    }));
+
+    assert!(ended.is_err());
+    eventually("the detached daemon ends", || {
+        (!running(&pid)).then_some(())
+    });
+}
