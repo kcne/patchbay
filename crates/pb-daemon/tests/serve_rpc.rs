@@ -2635,3 +2635,41 @@ fn a_stop_during_a_refused_answer_and_a_resume_leaves_the_patch_paused_or_carrie
         });
     }
 }
+
+// resolve (#246): no test leaves a daemon behind, however it ends.
+
+/// Whether `pid` still runs: a zombie, killed but not yet reaped, doesn't.
+fn running(pid: &str) -> bool {
+    let output = or_panic(
+        Command::new("ps").args(["-o", "stat=", "-p", pid]).output(),
+        "ps",
+    );
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+#[test]
+fn a_daemon_ends_with_a_test_that_panics_before_its_guard() {
+    let mut pid = String::new();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = Fixture::new();
+        let child = or_panic(
+            fixture
+                .command(&["serve"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn(),
+            "serve did not run",
+        );
+        pid = child.id().to_string();
+        let socket = fixture.home.join("patchbayd.sock");
+        eventually("the socket answers", || {
+            UnixStream::connect(&socket).ok().map(drop)
+        });
+        panic!("the test fails before it guards its daemon");
+    }));
+
+    assert!(ended.is_err());
+    eventually("the daemon ends", || (!running(&pid)).then_some(()));
+}
