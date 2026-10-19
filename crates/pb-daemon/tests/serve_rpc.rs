@@ -2670,10 +2670,10 @@ fn running(pid: &str) -> bool {
 
 #[test]
 fn a_daemon_ends_with_a_test_that_panics_before_its_guard() {
-    let mut pid = String::new();
+    let mut spawned: Option<Child> = None;
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let fixture = Fixture::new();
-        let child = or_panic(
+        let child = spawned.insert(or_panic(
             fixture
                 .command(&["serve"])
                 .stdin(Stdio::null())
@@ -2681,15 +2681,17 @@ fn a_daemon_ends_with_a_test_that_panics_before_its_guard() {
                 .stderr(Stdio::null())
                 .spawn(),
             "serve did not run",
-        );
-        pid = child.id().to_string();
+        ));
         let socket = fixture.home.join("patchbayd.sock");
         eventually("the socket answers", || {
             UnixStream::connect(&socket).ok().map(drop)
         });
-        panic!("the test fails before it guards its daemon");
+        panic!("the test fails before it guards daemon {}", child.id());
     }));
 
     assert!(ended.is_err());
+    let mut child = or_panic(spawned.ok_or("no daemon"), "spawned");
+    let pid = child.id().to_string();
     eventually("the daemon ends", || (!running(&pid)).then_some(()));
+    let _ = child.wait();
 }
