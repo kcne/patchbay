@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use pb_core::{Action, PatchCommand, ValidWorkflow, Via};
+use pb_core::{Action, Cleanup, PatchCommand, Resolution, ReviewAnswer, ValidWorkflow, Via};
 use pb_git::UnfinishedWork;
+use pb_proto::{AnswerAction, LineAction, read_answer};
 
-use crate::answer::{Answers, LineAction, read_answer};
+use crate::answer::Answers;
 use crate::answer_command::{Answer, command, deletes};
 use crate::carry::{AskView, Carried, CarriedPatch, World};
 use crate::foreground::{ask_text, say};
@@ -191,12 +192,14 @@ fn answer_command(
 ) -> Result<PatchCommand, String> {
     let read = read_answer(ask.kind, line).map_err(|error| error.to_string())?;
     let action = match read.action {
-        Some(LineAction::Action(action)) => Some(action),
+        Some(LineAction::Action(action)) => Some(core_action(action)?),
         Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
             workflow: Box::new(follow_up_workflow(repo, workdir, world.home, &workflow)?),
         }),
+        Some(_) => return Err("an action this daemon doesn't know".to_string()),
         None => None,
     };
+    let review = read.review.map(core_review).transpose()?;
     Ok(command(
         world,
         Answer {
@@ -204,10 +207,43 @@ fn answer_command(
             choice: None,
             text: read.text,
             action,
-            review: read.review,
+            review,
             via: Via::Cli,
         },
     ))
+}
+
+/// The core action of one the reader gave; a Follow up has its own path.
+fn core_action(action: AnswerAction) -> Result<Action, String> {
+    Ok(match action {
+        AnswerAction::Continue => Action::Continue,
+        AnswerAction::Rerun { from_start } => Action::Rerun { from_start },
+        AnswerAction::GoToStep { step } => Action::GoToStep { step },
+        AnswerAction::Close {
+            resolution,
+            cleanup,
+        } => Action::Close {
+            resolution: match resolution {
+                pb_proto::Resolution::Done => Resolution::Done,
+                pb_proto::Resolution::Dropped => Resolution::Dropped,
+                _ => return Err("a resolution this daemon doesn't know".to_string()),
+            },
+            cleanup: match cleanup {
+                pb_proto::Cleanup::Keep => Cleanup::Keep,
+                pb_proto::Cleanup::Delete => Cleanup::Delete,
+                _ => return Err("a cleanup this daemon doesn't know".to_string()),
+            },
+        },
+        _ => return Err("an action this daemon doesn't know".to_string()),
+    })
+}
+
+fn core_review(review: pb_proto::ReviewAnswer) -> Result<ReviewAnswer, String> {
+    match review {
+        pb_proto::ReviewAnswer::Approve => Ok(ReviewAnswer::Approve),
+        pb_proto::ReviewAnswer::Changes { fresh } => Ok(ReviewAnswer::Changes { fresh }),
+        _ => Err("a review answer this daemon doesn't know".to_string()),
+    }
 }
 
 /// The workflow a Follow up names: a path when it has a `/` or ends in
