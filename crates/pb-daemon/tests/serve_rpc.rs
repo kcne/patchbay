@@ -2405,7 +2405,6 @@ fn qa_closing_one_patch_drops_only_its_ask() {
 }
 
 #[test]
-#[ignore = "qa: a refused answer leaves a live actor on a paused patch, so patch.resume records nothing"]
 fn qa_resume_after_a_refused_answer_to_a_paused_patch_resumes_it() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();

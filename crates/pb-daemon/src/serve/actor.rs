@@ -303,6 +303,10 @@ fn answer(
                         return Err(error);
                     }
                 }
+                // Refused on a paused patch: no actor holds it, so a resume starts one.
+                if carried.state().status() == Some(PatchStatus::Paused) {
+                    next = Next::End;
+                }
                 continue;
             }
             Command::Stop => {
