@@ -1,4 +1,5 @@
-//! patchbay: hook and statusline shims, recording export, init, status, attach, report.
+//! patchbay: start, status, asks, answer, pause and resume drive the daemon
+//! (spawning it when none runs); report records a run's outcome.
 
 mod answer;
 mod client;
@@ -44,7 +45,7 @@ enum Command {
     Asks,
     /// Answers an ask: `answer <ask or patch> continue`, `close dropped delete -- why`, `approve`…
     Answer {
-        /// Delete a workdir with unfinished work without asking.
+        /// Delete a workdir with unfinished work without asking; also read anywhere before `--`.
         #[arg(long)]
         yes: bool,
         /// A patch's name when it has one open ask, else an ask id or a unique prefix of one.
@@ -109,11 +110,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Report { outcome } => report(&outcome),
-        Command::Start(args) => talk("start", |client| start(client, args)),
+        // Wrong arguments shouldn't spawn a daemon.
+        Command::Start(args) => match start_request(args) {
+            Ok(request) => talk("start", |client| start(client, request)),
+            Err(message) => failed(USAGE, "start", &message),
+        },
         Command::Status { all } => talk("status", |client| status(client, all)),
         Command::Asks => talk("asks", asks),
         Command::Answer { yes, ask, line } => talk("answer", |client| {
-            answer::run(client, &ask, &line.join(" "), yes)
+            let (line, yes_in_line) = answer::take_yes(line);
+            answer::run(client, &ask, &line, yes || yes_in_line)
         }),
         Command::Pause { patch } => talk("pause", |client| {
             patch_call(client, &patch, |patch| Method::PatchPause { patch })
@@ -142,37 +148,36 @@ fn failed(code: u8, command: &str, message: &str) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn start(client: &mut Client, args: StartArgs) -> Result<(), Failure> {
-    let usage = |message: String| Failure::Usage(message);
+/// `start`'s arguments as the daemon wants them, read before connecting.
+fn start_request(args: StartArgs) -> Result<PatchStart, String> {
     let repo = match args.repo {
         Some(repo) => repo,
-        None => {
-            env::current_dir().map_err(|error| usage(format!("no current directory: {error}")))?
-        }
+        None => env::current_dir().map_err(|error| format!("no current directory: {error}"))?,
     };
     let repo = repo
         .canonicalize()
-        .map_err(|error| usage(format!("{}: {error}", repo.display())))?;
-    let workflow = workflow::source(&args.workflow, &repo).map_err(usage)?;
+        .map_err(|error| format!("{}: {error}", repo.display()))?;
+    let workflow = workflow::source(&args.workflow, &repo)?;
     // The daemon's own type reads the name, so it stays one place.
     let autonomy = match args.autonomy {
         Some(name) => Some(
-            serde_json::from_value(serde_json::Value::String(name.clone())).map_err(|_| {
-                usage(format!(
-                    "--autonomy: `{name}` is not one of manual, auto, bypass"
-                ))
-            })?,
+            serde_json::from_value(serde_json::Value::String(name.clone()))
+                .map_err(|_| format!("--autonomy: `{name}` is not one of manual, auto, bypass"))?,
         ),
         None => None,
     };
-    let started: PatchStarted = client.call(Method::PatchStart(PatchStart {
+    Ok(PatchStart {
         repo: repo.display().to_string(),
         workflow,
         brief: args.brief,
         name: args.name,
         branch: args.branch,
         autonomy,
-    }))?;
+    })
+}
+
+fn start(client: &mut Client, request: PatchStart) -> Result<(), Failure> {
+    let started: PatchStarted = client.call(Method::PatchStart(request))?;
     println!("{}", started.patch);
     Ok(())
 }
