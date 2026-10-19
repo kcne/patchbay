@@ -746,4 +746,27 @@ mod tests {
             registry.stop().await;
         });
     }
+
+    /// A stop ended the pause's actor the answer waited for: the answer is
+    /// refused, and no actor is started for it.
+    #[test]
+    fn an_answer_deferred_when_the_daemon_stops_is_refused() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            let (reply, replied) = oneshot::channel();
+            registry.answer(continue_on(ask), reply);
+            registry.stopping = true;
+
+            registry.ended(patch);
+            let replied = replied.await.expect("the answer got its reply");
+
+            assert_eq!(replied, Err(shutting_down()));
+            assert!(registry.live.is_empty());
+            registry.stop().await;
+        });
+    }
 }
