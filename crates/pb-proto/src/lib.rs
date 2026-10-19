@@ -3,6 +3,7 @@
 //! Types only: the daemon serves them (#224), the clients call them. One
 //! [`Line`] is one JSON object on its own line of a byte stream.
 
+mod answer_line;
 mod error;
 mod line;
 mod method;
@@ -11,6 +12,7 @@ mod subscribe;
 mod version;
 mod view;
 
+pub use answer_line::{AnswerLine, LineAction, LineError, read_answer};
 pub use error::{ErrorData, ProtoError, RpcError, code, error_codes};
 pub use line::{
     ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line,
