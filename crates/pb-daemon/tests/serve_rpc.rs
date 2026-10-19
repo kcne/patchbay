@@ -2996,3 +2996,159 @@ fn unserved_topics_are_refused() {
     let (_, events) = watcher.call_with_events(Method::AskList);
     assert_eq!(events, Vec::new());
 }
+
+// qa #226.
+
+#[test]
+#[ignore = "qa: busy is dropped before the answer is written, so a stopping daemon cuts a reply it is still sending"]
+fn qa_a_stopping_daemon_finishes_a_reply_it_is_writing() {
+    let fixture = Fixture::new();
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+    start_waiting(&fixture, &mut client, 3);
+    let mut lister = fixture.connect();
+    let line = or_panic(
+        pb_proto::to_line(&Line::Request(Request {
+            id: RequestId::Number(1),
+            method: Method::PatchList,
+        })),
+        "request line",
+    );
+    // A list of 60 KB: the daemon's writer waits for this client to read.
+    or_panic(writeln!(lister.stream, "{line}"), "write request");
+    thread::sleep(Duration::from_millis(500));
+
+    let pid = daemon.child.id().to_string();
+    or_panic(
+        Command::new("kill").args(["-TERM", &pid]).status(),
+        "kill -TERM",
+    );
+    // Reads well within the daemon's 2 s for unsent replies.
+    thread::sleep(Duration::from_millis(300));
+    let mut text = String::new();
+    or_panic(lister.reader.read_line(&mut text), "read reply");
+
+    let reply = pb_proto::from_line(text.trim_end());
+    assert!(
+        matches!(reply, Ok(Line::Response(_))),
+        "a cut reply of {} bytes",
+        text.len()
+    );
+    eventually("the daemon exits", || {
+        daemon.child.try_wait().ok().flatten()
+    });
+}
+
+#[test]
+fn qa_subscribing_to_asks_after_patches_keeps_both() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe patches");
+    watcher.patches_until(|_| true);
+    or_panic(watcher.subscribe(vec![Topic::Asks]), "subscribe asks");
+    watcher.asks_until(|_| true);
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let (mut in_patches, mut in_asks) = (false, false);
+    while !(in_patches && in_asks) {
+        match watcher.event().body {
+            EventBody::Patches(patches) => {
+                in_patches |= patches.iter().any(|p| p.id.to_string() == patch);
+            }
+            EventBody::Asks(asks) => in_asks |= asks.iter().any(|a| a.patch.to_string() == patch),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn qa_subscribing_to_nothing_answers_and_pushes_nothing() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+
+    or_panic(watcher.subscribe(Vec::new()), "subscribe to nothing");
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_a_topic_named_twice_gives_one_snapshot() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut watcher = fixture.connect();
+
+    or_panic(
+        watcher.subscribe(vec![Topic::Patches, Topic::Patches]),
+        "subscribe",
+    );
+
+    assert_eq!(watcher.event().body, EventBody::Patches(Vec::new()));
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_after_a_restart_a_subscriber_gets_the_patches_the_daemon_found() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patches = start_waiting(&fixture, &mut client, 2);
+    or_panic(client.pause(&patches[0]), "patch.pause");
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patches, Topic::Asks]),
+        "subscribe",
+    );
+    let mut client = fixture.connect();
+    client.ask_of(&patches[1]);
+    let (listed, asks) = (client.list(), client.asks());
+
+    let (mut latest_patches, mut latest_asks) = (None, None);
+    while latest_patches.as_ref() != Some(&listed) || latest_asks.as_ref() != Some(&asks) {
+        match watcher.event().body {
+            EventBody::Patches(patches) => latest_patches = Some(patches),
+            EventBody::Asks(seen) => latest_asks = Some(seen),
+            _ => {}
+        }
+    }
+    assert_eq!(listed.len(), 2);
+}
+
+#[test]
+fn qa_a_subscriber_that_hangs_up_leaves_the_others_served() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut gone = fixture.connect();
+    or_panic(gone.subscribe(vec![Topic::Patches]), "subscribe");
+    drop(gone);
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+    watcher.patches_until(|_| true);
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+
+    watcher.patches_until(|patches| patches.iter().any(|p| p.id.to_string() == patch));
+}
