@@ -439,7 +439,17 @@ impl EventSink for Reporting {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use pb_core::{AskId, Autonomy, Brief, PatchName, WorkdirSpec};
+    use pb_git::default_worktree_path;
+
     use super::*;
+    use crate::carry::{Clock, Ids, ShellDone, ShellEnd, ShellRun, ShellRuns};
+    use crate::foreground::TerminalLines;
+    use crate::start::branch;
+    use crate::workflow_file::load;
 
     #[test]
     fn an_actor_that_panics_leaves_its_patch_stuck() {
@@ -461,5 +471,120 @@ mod tests {
             }
             _ => panic!("the patch wasn't listed stuck"),
         }
+    }
+
+    /// Every step exits 0.
+    struct Passes;
+
+    impl ShellRuns for Passes {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::Exit(0),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@patchbay.invalid"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}");
+    }
+
+    fn bare(ask: AskId) -> Answer {
+        Answer {
+            params: pb_proto::AskAnswer {
+                ask,
+                choice: None,
+                text: None,
+                action: None,
+                review: None,
+                confirm: false,
+            },
+            via: pb_core::Via::Cli,
+        }
+    }
+
+    /// A later command in one batch that resumes the paused patch keeps its
+    /// actor: ended, nothing would carry the patch until the daemon restarts.
+    #[test]
+    fn a_resume_after_a_refused_answer_in_one_batch_keeps_the_actor() {
+        let dir = tempfile::tempdir().expect("dir");
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let file = dir.path().join("check.toml");
+        let workflow = "name = \"Check\"\nstart = \"check\"\n\n[[step]]\nid = \"check\"\nkind = \"shell\"\ncommand = \"true\"\n";
+        fs::write(&file, workflow).expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let data = dir.path().join("data");
+        let ending = Ending::new();
+        let (git_cli, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let patch = ids.patch();
+        let mut log = PatchLog::create(&data, patch).expect("log");
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let environment = StepEnvironment::fixed(Vec::new());
+        let name = PatchName::new("check").expect("name");
+        let open = PatchCommand::Open {
+            patch,
+            name: name.clone(),
+            workflow,
+            brief: Brief::new("qa".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: repo.clone(),
+                path: default_worktree_path(&data, &repo, &name),
+            },
+            branch: branch(&name),
+            autonomy: Autonomy::Manual,
+            now: clock.now(),
+        };
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &git_cli,
+            restore_points: &restore_points,
+            ending: &ending,
+            shells: &mut Passes,
+            agents: &mut ForegroundClaude::new(&environment, &ending),
+            claude: Path::new("claude"),
+            events: &mut TerminalLines,
+            data: &data,
+            home: None,
+        };
+        let mut carried = CarriedPatch::fold(&log).expect("fold");
+        carried.record(&mut log, &mut world, open).expect("open");
+        let Carried::Waits(asks) = carried.carry(&mut log, &mut world).expect("carry") else {
+            panic!("the patch didn't wait on an ask");
+        };
+        let pause = PatchCommand::Pause {
+            by: By::Person,
+            now: clock.now(),
+        };
+        carried.record(&mut log, &mut world, pause).expect("pause");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let (refused, _) = oneshot::channel();
+        let (resumed, _) = oneshot::channel();
+
+        let next = answer(
+            patch,
+            &mut carried,
+            &mut log,
+            &mut world,
+            &inbox,
+            vec![
+                Command::Answer(bare(asks[0].ask), refused),
+                Command::Resume(resumed),
+            ],
+        )
+        .expect("answered");
+
+        assert_ne!(carried.state().status(), Some(PatchStatus::Paused));
+        assert!(next == Next::Carry, "the actor ended on a resumed patch");
     }
 }
