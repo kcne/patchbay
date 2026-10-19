@@ -1,0 +1,654 @@
+//! `patchbay start / status / asks / answer / pause / resume` (#227): the
+//! real `patchbay` driving a real `patchbayd` it spawns on a temp
+//! `PATCHBAY_HOME`. Each fixture ends the daemon it started.
+
+use std::fs::{self, Permissions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Once;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// One shell step `work` with no edges: its run ends and a `next` ask opens.
+fn shell_flow(command: &str) -> String {
+    format!(
+        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+    )
+}
+
+/// A temp dir holding `repo/` (a git repo with one commit and its workflows),
+/// `home/` (the `PATCHBAY_HOME`) and `login/` (the `HOME` the daemon sees).
+/// Short paths: a socket's path is at most 104 bytes on macOS.
+struct Fixture {
+    _tmp: TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    home: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        build_the_daemon();
+        let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+        let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
+        let (repo, home) = (root.join("repo"), root.join("home"));
+        or_panic(fs::create_dir(&repo), "repo dir");
+        or_panic(fs::create_dir(root.join("login")), "login dir");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        or_panic(
+            fs::create_dir_all(repo.join(".patchbay/workflows")),
+            "workflows dir",
+        );
+        Self {
+            _tmp: tmp,
+            root,
+            repo,
+            home,
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.home.join("patchbayd.sock")
+    }
+
+    /// Writes `<repo>/.patchbay/workflows/<name>.toml` and returns its path.
+    fn workflow(&self, name: &str, command: &str) -> PathBuf {
+        let path = self
+            .repo
+            .join(".patchbay/workflows")
+            .join(format!("{name}.toml"));
+        or_panic(fs::write(&path, shell_flow(command)), "workflow file");
+        path
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
+        command
+            .args(args)
+            .current_dir(&self.repo)
+            .env("PATCHBAY_HOME", &self.home)
+            .env("HOME", self.root.join("login"))
+            .env("SHELL", "/bin/sh")
+            .env_remove("PATCHBAY_SOCKET")
+            .env("PATCHBAY_TERM_AFTER_MS", "300")
+            .env("PATCHBAY_KILL_AFTER_MS", "300");
+        command
+    }
+
+    /// `patchbay args` with no stdin.
+    fn run(&self, args: &[&str]) -> Output {
+        or_panic(
+            self.command(args).stdin(Stdio::null()).output(),
+            "patchbay did not run",
+        )
+    }
+
+    /// `patchbay args`, which must exit 0; its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output)
+    }
+
+    /// Starts `command` as a shell flow named `name`; the patch's id.
+    fn start(&self, name: &str, command: &str) -> String {
+        let flow = self.workflow(name, command);
+        let flow = flow.to_str().unwrap_or_default();
+        self.ok(&["start", flow, name, "--name", name])
+            .trim()
+            .to_string()
+    }
+
+    /// One JSON-RPC call straight to the daemon; its `result`.
+    fn rpc(&self, method: &str) -> Value {
+        let mut stream = or_panic(UnixStream::connect(self.socket()), "connect");
+        or_panic(
+            stream.set_read_timeout(Some(Duration::from_secs(30))),
+            "read timeout",
+        );
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method});
+        or_panic(writeln!(stream, "{request}"), "write request");
+        let mut text = String::new();
+        or_panic(BufReader::new(stream).read_line(&mut text), "read response");
+        let response: Value = or_panic(serde_json::from_str(&text), "a JSON response");
+        response["result"].clone()
+    }
+
+    /// The patches `patch.list` gives.
+    fn patches(&self) -> Vec<Value> {
+        self.rpc("patch.list")["patches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The patch's summary in `patch.list`.
+    fn listed(&self, id: &str) -> Value {
+        self.patches()
+            .into_iter()
+            .find(|patch| patch["id"] == id)
+            .unwrap_or_else(|| panic!("patch {id} not listed"))
+    }
+
+    /// The patch's open ask, once it has one.
+    fn ask_of(&self, patch: &str) -> String {
+        eventually("the patch has an open ask", || {
+            self.open_asks()
+                .into_iter()
+                .find(|ask| ask["patch"] == patch)
+                .map(|ask| ask["id"].as_str().unwrap_or_default().to_string())
+        })
+    }
+
+    fn open_asks(&self) -> Vec<Value> {
+        self.rpc("ask.list")["asks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn log(&self, patch: &str) -> Vec<Value> {
+        let path = self.home.join("patches").join(patch).join("log.jsonl");
+        let text = or_panic(fs::read_to_string(path), "log.jsonl");
+        text.lines()
+            .map(|line| or_panic(serde_json::from_str(line), "a JSON line"))
+            .collect()
+    }
+
+    fn events(&self, patch: &str, kind: &str) -> Vec<Value> {
+        self.log(patch)
+            .into_iter()
+            .filter(|event| event["type"] == kind)
+            .collect()
+    }
+
+    /// The pid in the daemon's lock, if one is held.
+    fn daemon_pid(&self) -> Option<String> {
+        let lock = fs::read_to_string(self.home.join("patchbayd.lock")).ok()?;
+        let pid = lock.trim();
+        (!pid.is_empty()).then(|| pid.to_string())
+    }
+}
+
+/// Ends the daemon the fixture's `patchbay` spawned; detached, so no test reaps it.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let Some(pid) = self.daemon_pid() else { return };
+        // The pid may be stale and reused: kill only a patchbayd.
+        let command = Command::new("ps")
+            .args(["-o", "command=", "-p", &pid])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        if command.contains("patchbayd") {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        }
+    }
+}
+
+/// `patchbayd` is another package's binary: cargo builds it for this test
+/// only if asked, and `patchbay` looks for it beside itself.
+fn build_the_daemon() {
+    static BUILT: Once = Once::new();
+    BUILT.call_once(|| {
+        let cargo = option_env!("CARGO").unwrap_or("cargo");
+        let status = Command::new(cargo)
+            .args(["build", "--quiet", "-p", "pb-daemon", "--bin", "patchbayd"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status();
+        assert!(or_panic(status, "cargo build").success(), "patchbayd build");
+    });
+}
+
+/// A `patchbay` on a pseudo-terminal (through `script`), for what only asks a
+/// person; its output arrives as it is written.
+struct Pty {
+    child: Child,
+    output: Receiver<Vec<u8>>,
+    seen: String,
+}
+
+impl Pty {
+    fn spawn(fixture: &Fixture, args: &[&str]) -> Self {
+        let mut script = Command::new("script");
+        script.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_patchbay")]);
+        script.args(args);
+        let command = fixture.command(args);
+        script.current_dir(&fixture.repo);
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => script.env(name, value),
+                None => script.env_remove(name),
+            };
+        }
+        let mut child = or_panic(
+            script
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn(),
+            "script did not run",
+        );
+        let mut out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
+        let (send, output) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read) = out.read(&mut buffer) {
+                if read == 0 || send.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            output,
+            seen: String::new(),
+        }
+    }
+
+    /// Reads until `text` has been printed; everything printed so far.
+    fn wait_for(&mut self, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.seen.contains(text) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let chunk = self
+                .output
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("never printed {text:?}; got {:?}", self.seen));
+            self.seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        self.seen.clone()
+    }
+
+    fn type_line(&mut self, line: &str) {
+        let stdin = or_panic(self.child.stdin.as_mut().ok_or("no stdin"), "stdin");
+        or_panic(writeln!(stdin, "{line}"), "type a line");
+    }
+
+    /// Everything printed until the command ends.
+    fn finish(mut self) -> String {
+        drop(self.child.stdin.take());
+        while let Ok(chunk) = self.output.recv_timeout(Duration::from_secs(30)) {
+            self.seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        let _ = self.child.wait();
+        self.seen
+    }
+}
+
+/// Polls `check` until it gives a value; a hang fails the test.
+fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "never: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn or_panic<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error:?}"),
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Patchbay Test",
+            "-c",
+            "user.email=test@patchbay.invisible",
+        ])
+        .args(args)
+        .output();
+    let output = or_panic(output, "git did not run");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Whether process `pid` still exists.
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn start_spawns_the_daemon_when_missing() {
+    let fixture = Fixture::new();
+    assert!(!fixture.socket().exists());
+    let flow = fixture.workflow("check", "true");
+
+    let output = fixture.run(&["start", flow.to_str().unwrap_or_default(), "check"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(fixture.socket().exists());
+    let pid = fixture.daemon_pid().unwrap_or_default();
+    assert!(alive(&pid), "no daemon with pid {pid:?}");
+    let command = or_panic(
+        Command::new("ps")
+            .args(["-o", "command=", "-p", &pid])
+            .output(),
+        "ps",
+    );
+    assert!(
+        stdout(&command).contains("patchbayd"),
+        "{}",
+        stdout(&command)
+    );
+}
+
+#[test]
+fn start_prints_the_patch_id() {
+    let fixture = Fixture::new();
+    let flow = fixture.workflow("check", "true");
+
+    let printed = fixture.ok(&["start", flow.to_str().unwrap_or_default(), "check"]);
+
+    let id = printed.trim();
+    assert_eq!(id.len(), 36, "{printed:?}");
+    assert!(fixture.patches().iter().any(|patch| patch["id"] == id));
+}
+
+#[test]
+fn answer_line_reaches_the_daemon() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "check", "continue"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let answered = fixture.events(&patch, "Answered");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["by"]["kind"], "person");
+    assert_eq!(answered[0]["via"], "cli");
+}
+
+#[test]
+fn answer_to_a_closed_ask_says_so() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+    fixture.ok(&["answer", &ask, "continue"]);
+
+    let output = fixture.run(&["answer", &ask, "continue"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("closed"), "{}", stderr(&output));
+    assert_eq!(fixture.events(&patch, "Answered").len(), 1);
+}
+
+#[test]
+fn close_with_unfinished_work_asks_before_deleting() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    let ask = fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+
+    let mut pty = Pty::spawn(
+        &fixture,
+        &["answer", "dirty", "close", "dropped", "delete", "--", "x"],
+    );
+    let shown = pty.wait_for("delete anyway? [y/N]");
+    assert!(shown.contains("dirty.txt"), "{shown:?}");
+    pty.type_line("n");
+    pty.finish();
+
+    assert!(workdir.exists());
+    assert!(fixture.events(&patch, "Answered").is_empty());
+    assert!(fixture.open_asks().iter().any(|open| open["id"] == ask));
+
+    let mut pty = Pty::spawn(
+        &fixture,
+        &["answer", "dirty", "close", "dropped", "delete", "--", "x"],
+    );
+    pty.wait_for("delete anyway? [y/N]");
+    pty.type_line("y");
+    pty.finish();
+
+    eventually("the patch closes", || {
+        (fixture.listed(&patch)["status"] == "closed").then_some(())
+    });
+    assert!(!workdir.exists());
+}
+
+#[test]
+fn close_with_delete_off_a_terminal_needs_yes() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("dirty", "echo hi > dirty.txt");
+    fixture.ask_of(&patch);
+    let workdir = PathBuf::from(
+        fixture.listed(&patch)["workdir"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+
+    let output = fixture.run(&["answer", "dirty", "close", "dropped", "delete", "--", "x"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--yes"), "{}", stderr(&output));
+    assert!(workdir.exists());
+
+    let output = fixture.run(&[
+        "answer", "--yes", "dirty", "close", "dropped", "delete", "--", "x",
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+/// Answers `initialize` with another daemon version and every other call with
+/// an empty list.
+fn fake_daemon(socket: &Path) -> thread::JoinHandle<()> {
+    let listener = or_panic(UnixListener::bind(socket), "bind the fake daemon");
+    thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let mut writer = or_panic(stream.try_clone(), "clone");
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let request: Value = or_panic(serde_json::from_str(&line), "a request");
+                let result = if request["method"] == "initialize" {
+                    json!({"daemon_version": "0.0.0-other",
+                           "protocol_version": request["params"]["protocol_version"]})
+                } else {
+                    json!({"patches": [], "asks": []})
+                };
+                let response = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+                if writeln!(writer, "{response}").is_err() {
+                    break;
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn cli_warns_when_the_daemon_is_another_version() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir_all(&fixture.home), "home dir");
+    let _fake = fake_daemon(&fixture.socket());
+
+    let output = fixture.run(&["status"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(warning.contains("0.0.0-other"), "{warning}");
+    assert!(warning.contains("patchbay daemon restart"), "{warning}");
+}
+
+#[test]
+fn tests_never_reach_the_socket_in_their_environment() {
+    let fixture = Fixture::new();
+    let decoy_path = fixture.root.join("decoy.sock");
+    let decoy = or_panic(UnixListener::bind(&decoy_path), "bind the decoy");
+    or_panic(decoy.set_nonblocking(true), "nonblocking");
+
+    let output = or_panic(
+        fixture
+            .command(&["status"])
+            .env("PATCHBAY_SOCKET", &decoy_path)
+            .stdin(Stdio::null())
+            .output(),
+        "patchbay did not run",
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(decoy.accept().is_err(), "the decoy got a connection");
+    assert!(fixture.socket().exists());
+}
+
+#[test]
+fn answer_names_an_ask_by_its_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("lint-fix", "true");
+    fixture.start("other", "true");
+    fixture.ask_of(&patch);
+
+    let output = fixture.run(&["answer", "lint-fix", "continue"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fixture.events(&patch, "Answered").len(), 1);
+}
+
+#[test]
+fn ambiguous_ask_prefix_lists_the_matches() {
+    let fixture = Fixture::new();
+    // Ask ids start with one of 16 digits: 17 patches share one for sure.
+    let patches: Vec<String> = (0..17)
+        .map(|n| fixture.start(&format!("p{n}"), "true"))
+        .collect();
+    let asks: Vec<String> = patches.iter().map(|patch| fixture.ask_of(patch)).collect();
+    let first = asks
+        .iter()
+        .map(|ask| &ask[..1])
+        .find(|first| asks.iter().filter(|ask| ask.starts_with(*first)).count() > 1)
+        .unwrap_or_default()
+        .to_string();
+    let matching: Vec<&String> = asks.iter().filter(|ask| ask.starts_with(&first)).collect();
+
+    let output = fixture.run(&["answer", &first, "continue"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    for ask in matching {
+        assert!(
+            stderr(&output).contains(ask.as_str()),
+            "{}",
+            stderr(&output)
+        );
+    }
+    assert!(
+        patches
+            .iter()
+            .all(|p| fixture.events(p, "Answered").is_empty())
+    );
+}
+
+#[test]
+fn follow_up_sends_the_named_workflows_text() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    let ask = fixture.ask_of(&patch);
+    fixture.workflow("lint", "echo from-lint");
+
+    let output = fixture.run(&["answer", &ask, "followup", "lint"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("a second sweep starts", || {
+        (fixture.events(&patch, "SweepStarted").len() == 2).then_some(())
+    });
+    let sweeps = fixture.events(&patch, "SweepStarted");
+    assert!(sweeps[1].to_string().contains("from-lint"), "{}", sweeps[1]);
+}
+
+#[test]
+fn pause_and_resume_reach_the_daemon() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("check", "true");
+    fixture.ask_of(&patch);
+
+    fixture.ok(&["pause", "check"]);
+
+    assert_eq!(fixture.listed(&patch)["status"], "paused");
+    assert!(fixture.ok(&["status"]).contains("paused"));
+    fixture.ok(&["resume", "check"]);
+    assert_ne!(fixture.listed(&patch)["status"], "paused");
+}
+
+#[test]
+fn status_hides_closed_patches_unless_all() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("gone", "true");
+    fixture.start("kept", "true");
+    fixture.ask_of(&patch);
+    fixture.ok(&["answer", "gone", "close", "done"]);
+    eventually("the patch closes", || {
+        (fixture.listed(&patch)["status"] == "closed").then_some(())
+    });
+
+    let open = fixture.ok(&["status"]);
+    let all = fixture.ok(&["status", "--all"]);
+
+    assert!(open.contains("kept") && !open.contains("gone"), "{open}");
+    assert!(all.contains("kept") && all.contains("gone"), "{all}");
+}
+
+#[test]
+fn stuck_patch_shows_its_error_in_status() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("stuck", "sleep 3");
+    // A daemon that dies mid-run leaves a log the next one can read, not append to.
+    let pid = fixture.daemon_pid().unwrap_or_default();
+    or_panic(Command::new("kill").args(["-KILL", &pid]).status(), "kill");
+    let log = fixture.home.join("patches").join(&patch).join("log.jsonl");
+    let set = |mode| {
+        or_panic(
+            fs::set_permissions(&log, Permissions::from_mode(mode)),
+            "chmod",
+        )
+    };
+    set(0o444);
+
+    let shown = eventually("status shows the patch stuck", || {
+        let shown = stdout(&fixture.run(&["status"]));
+        shown.contains("stuck").then_some(shown)
+    });
+
+    let error = fixture.listed(&patch)["stuck"]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!error.is_empty());
+    assert!(shown.contains(&error), "{shown}");
+    set(0o644);
+}
