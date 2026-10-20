@@ -2366,3 +2366,88 @@ fn a_warning_keeps_its_stderr_text() {
         "{errors}"
     );
 }
+
+// qa (#248): attacks on the socket harness.
+
+#[test]
+fn each_line_answers_the_ask_that_opened_after_the_last_one() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "continue\nclose\n");
+
+    assert!(started.refusals.is_empty(), "{started:?}");
+    assert!(started.open.is_empty(), "{started:?}");
+    let log = fixture.log();
+    assert_eq!(done_keys(&log), ["s1/test#1", "s1/test#2"]);
+    let asks = of_type(&log, "AskOpened");
+    let answered = of_type(&log, "Answered");
+    assert_eq!(asks.len(), 2, "{log:?}");
+    assert_eq!(answered.len(), 2, "{log:?}");
+    assert_eq!(answered[0]["ask"], asks[0]["ask"], "{log:?}");
+    assert_eq!(answered[1]["ask"], asks[1]["ask"], "{log:?}");
+    assert_eq!(fold(&fixture.events()).status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+fn a_line_the_daemon_refuses_leaves_the_same_ask_open() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "goto nowhere\nclose\n");
+
+    assert_eq!(started.refusals.len(), 1, "{started:?}");
+    assert!(
+        started.refusals[0].message.contains("nowhere"),
+        "{started:?}"
+    );
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "AskOpened").len(), 1, "{log:?}");
+    assert_eq!(of_type(&log, "Answered").len(), 1, "{log:?}");
+    assert_eq!(fold(&fixture.events()).status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+#[ignore = "qa: answer() drops its input silently when patch.start is refused"]
+#[should_panic(expected = "unsent lines")]
+fn lines_after_a_refused_start_fail_the_test() {
+    let fixture = Fixture::new();
+
+    // A typo'd workflow: the test expected an ask that never opened.
+    fixture.answer("name = \"Check\"\nstart = ", "x", "close\n");
+}
+
+#[test]
+fn the_daemon_ends_when_a_test_panics() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let connected: Mutex<Option<UnixStream>> = Mutex::new(None);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = Fixture::new();
+        assert_waits_on_ask(&fixture.start(&one_step("test", "true"), "x", &[]));
+        let stream = or_panic(
+            UnixStream::connect(fixture.home.join("patchbayd.sock")),
+            "connect",
+        );
+        or_panic(
+            stream.set_read_timeout(Some(Duration::from_secs(5))),
+            "read timeout",
+        );
+        if let Ok(mut slot) = connected.lock() {
+            *slot = Some(stream);
+        }
+        panic!("the test fails");
+    }));
+
+    assert!(panicked.is_err());
+    let Some(mut stream) = connected.lock().ok().and_then(|mut slot| slot.take()) else {
+        panic!("never connected");
+    };
+    let mut rest = Vec::new();
+    // EOF, not a timeout: nobody serves the socket any more.
+    or_panic(
+        stream.read_to_end(&mut rest),
+        "the daemon still holds the socket",
+    );
+}
