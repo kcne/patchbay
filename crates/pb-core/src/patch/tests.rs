@@ -7066,3 +7066,35 @@ fn a_follow_up_starts_the_view_over() {
     let keys: Vec<RunKey> = state.runs().into_iter().map(|r| r.key).collect();
     assert_eq!(keys, vec![key_in(2, "impl", 1)]);
 }
+
+#[test]
+#[ignore = "qa: a reviewed run continued with changes loses the terminal it is still open in"]
+fn qa_a_run_continued_in_its_open_terminal_keeps_naming_it() {
+    let mut history = impl_reviewing(REVIEWED);
+    act(&mut history, ask_changes(false, "rename X"));
+
+    let state = fold(&history);
+
+    let runs = state.runs();
+    assert_eq!(runs[0].phase, RunPhase::Pending);
+    assert_eq!(runs[0].terminal, Some(terminal_id()));
+}
+
+#[test]
+fn qa_an_exited_run_keeps_the_terminal_it_ended_in() {
+    let state = fold(&tc_exited());
+
+    let runs = state.runs();
+
+    assert_eq!(runs[0].phase, RunPhase::Exited);
+    assert_eq!(runs[0].terminal, Some(terminal_id()));
+    assert_eq!(runs[0].outcome, None);
+}
+
+#[test]
+fn qa_a_patch_before_its_sweep_has_no_runs_or_edges() {
+    let state = fold(&with_workdir(AGENT)[..1].to_vec());
+
+    assert_eq!(state.runs(), Vec::new());
+    assert_eq!(state.edges_taken(), &[] as &[EdgeId]);
+}

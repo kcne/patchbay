@@ -3297,3 +3297,194 @@ fn a_closed_patch_still_has_a_view() {
     assert_eq!(view.steps[0].runs[0].state, RunState::Done);
     assert!(view.asks.is_empty());
 }
+
+#[test]
+#[ignore = "qa: a subscribe refused for an unknown patch:<id> drops the connection's patches topic"]
+fn qa_a_refused_subscribe_keeps_the_topics_the_connection_had() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+    watcher.patches_until(|_| true);
+
+    watcher
+        .subscribe(vec![
+            Topic::Patches,
+            Topic::Patch(patch_id(&Uuid::new_v4().to_string())),
+        ])
+        .expect_err("no such patch");
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+
+    watcher.patches_until(|patches| patches.iter().any(|p| p.id.to_string() == patch));
+}
+
+#[test]
+fn qa_a_closed_patch_has_the_same_view_after_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Dropped,
+        cleanup: Cleanup::Keep,
+    };
+    or_panic(client.answer(ask, close), "ask.answer");
+    let live = eventually("the patch closes", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        (view.summary.status == PatchStatus::Closed && view.asks.is_empty()).then_some(view)
+    });
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let folded = or_panic(client.get(&patch), "patch.get");
+
+    assert_eq!(folded, live);
+}
+
+#[test]
+fn qa_a_patch_view_has_the_row_patch_list_shows() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    assert_eq!(view.summary, client.listed(&patch));
+    assert_eq!(view.steps[1].runs.len(), 1, "{view:?}");
+    assert_eq!(view.steps[1].runs[0].state, RunState::Done);
+}
+
+#[test]
+fn qa_a_paused_patch_has_a_view_across_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    or_panic(client.pause(&patch), "patch.pause");
+    let live = or_panic(client.get(&patch), "patch.get");
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let folded = or_panic(client.get(&patch), "patch.get");
+
+    assert_eq!(folded.summary.status, PatchStatus::Paused);
+    assert_eq!(folded.asks, vec![ask]);
+    assert_eq!(folded, live);
+}
+
+#[test]
+fn qa_a_stuck_patch_has_its_stuck_row_for_a_view() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+
+    let view = or_panic(client.get(&patch), "patch.get");
+    let listed = client.listed(&patch);
+    or_panic(
+        client.subscribe(vec![Topic::Patch(patch_id(&patch))]),
+        "subscribe",
+    );
+
+    assert!(view.summary.stuck.is_some(), "{view:?}");
+    assert_eq!(view.summary, listed);
+    fixture.unlock_log(&patch);
+}
+
+#[test]
+fn qa_subscribing_to_a_patch_again_sends_a_fresh_view() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let mut watcher = fixture.connect();
+    let topic = Topic::Patch(patch_id(&patch));
+    or_panic(watcher.subscribe(vec![topic.clone()]), "subscribe");
+    let first = watcher.view_until(|view| !view.asks.is_empty());
+
+    or_panic(watcher.subscribe(vec![topic]), "subscribe again");
+
+    assert_eq!(watcher.view_until(|_| true), first);
+}
+
+#[test]
+fn qa_two_patch_topics_on_one_connection_each_get_their_views() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patches = start_waiting(&fixture, &mut client, 2);
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patches[0]))]),
+        "subscribe",
+    );
+    watcher.view_until(|view| view.summary.id.to_string() == patches[0]);
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patches[1]))]),
+        "subscribe",
+    );
+    watcher.view_until(|view| view.summary.id.to_string() == patches[1]);
+
+    let ask = client.ask_of(&patches[0]);
+    or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+
+    let later = watcher.view_until(|view| {
+        view.summary.id.to_string() == patches[0] && view.steps[0].runs.len() == 2
+    });
+    assert_eq!(later.summary.id.to_string(), patches[0]);
+}
+
+#[test]
+fn qa_a_patch_topic_gets_no_views_of_other_patches() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patches = start_waiting(&fixture, &mut client, 2);
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patches[0]))]),
+        "subscribe",
+    );
+    watcher.view_until(|_| true);
+
+    let ask = client.ask_of(&patches[1]);
+    or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+    client.ask_of(&patches[1]);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+
+    assert!(
+        events
+            .iter()
+            .all(|event| event.topic == Topic::Patch(patch_id(&patches[0]))),
+        "{events:?}"
+    );
+}
