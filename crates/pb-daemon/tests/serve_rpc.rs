@@ -3503,3 +3503,75 @@ fn qa_a_patch_topic_gets_no_views_of_other_patches() {
         "{events:?}"
     );
 }
+
+#[test]
+fn qa_a_refused_subscribe_keeps_the_asks_topic() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Asks]), "subscribe");
+    watcher.asks_until(|_| true);
+
+    watcher
+        .subscribe(vec![
+            Topic::Asks,
+            Topic::Patch(patch_id(&Uuid::new_v4().to_string())),
+        ])
+        .expect_err("no such patch");
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+
+    watcher.asks_until(|asks| asks.iter().any(|ask| ask.patch.to_string() == patch));
+}
+
+#[test]
+fn qa_a_refused_subscribe_keeps_the_patch_topic() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patch))]),
+        "subscribe",
+    );
+    watcher.view_until(|view| view.asks == vec![ask.clone()]);
+
+    watcher
+        .subscribe(vec![
+            Topic::Patch(patch_id(&patch)),
+            Topic::Patch(patch_id(&Uuid::new_v4().to_string())),
+        ])
+        .expect_err("no such patch");
+    or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+
+    watcher.view_until(|view| view.steps[0].runs.len() == 2);
+}
+
+#[test]
+fn qa_a_patch_subscribed_as_it_starts_gets_its_steps_first() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patch))]),
+        "subscribe",
+    );
+
+    let first = watcher.view_until(|_| true);
+
+    let steps: Vec<&str> = first.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
+}
