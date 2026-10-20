@@ -382,8 +382,10 @@ impl Registry {
         })
         .await
         .map_err(|error| internal(format!("the start broke: {error}")))??;
+        let (opened, shape) = opened;
         let patch = opened.id;
         self.patches.insert(patch.to_string(), opened);
+        self.shapes.insert(patch, shape);
         self.spawn_actor(patch, None);
         Ok(patch)
     }
