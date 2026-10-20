@@ -159,14 +159,22 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
     let lines: Vec<Line<'static>> = if view.asks.is_empty() {
         vec![Line::from("  no open asks")]
     } else {
+        let names: Vec<String> = view.asks.iter().map(|ask| patch_name(view, ask)).collect();
+        let name_width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0);
+        let kind_width = view
+            .asks
+            .iter()
+            .map(|ask| ask.kind.to_string().len())
+            .max()
+            .unwrap_or(0);
         view.asks
             .iter()
-            .map(|ask| {
+            .zip(names)
+            .map(|(ask, name)| {
+                let kind = ask.kind.to_string();
                 let mut text = format!(
-                    "{}{}  {}",
+                    "{}{name:name_width$}  {kind:kind_width$}",
                     marker(picked == Some(ask.id)),
-                    patch_name(view, ask),
-                    ask.kind
                 );
                 let what = ask.why.clone().or_else(|| ask.text.clone());
                 if let Some(what) = what {
