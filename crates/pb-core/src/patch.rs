@@ -173,6 +173,8 @@ struct Run {
     rounds: u32,
     /// The ones of those not by a person (D43).
     automatic_changes: u32,
+    /// The outcome `RunDone` recorded; None until done.
+    ended_with: Option<Outcome>,
 }
 
 impl RunState {
@@ -1045,7 +1047,18 @@ impl Decider for Patch {
 impl PatchState {
     /// The current sweep's runs, in spawn order (seq).
     pub fn runs(&self) -> Vec<RunSummary> {
-        todo!()
+        let Some(sweep) = &self.sweep else {
+            return Vec::new();
+        };
+        let mut runs: Vec<(&RunKey, &Run)> = self
+            .runs
+            .iter()
+            .filter(|(key, _)| key.sweep == sweep.number)
+            .collect();
+        runs.sort_by_key(|(_, run)| run.seq);
+        runs.into_iter()
+            .map(|(key, run)| run.summary(key))
+            .collect()
     }
 
     /// The edges the current sweep took, in order, repeats kept.
@@ -1727,6 +1740,7 @@ impl PatchState {
                 ..
             } => {
                 self.pending_step = None;
+                self.edges.clear();
                 self.sweeps.push(workflow.workflow().id.clone());
                 self.sweep = Some(OpenSweep {
                     number: *sweep,
@@ -1783,11 +1797,17 @@ impl PatchState {
             }
             // A run the gate finished keeps its terminal open (an interactive
             // one); its later reports and exit change nothing.
-            PatchEvent::RunDone { key, handoff, .. } => {
+            PatchEvent::RunDone {
+                key,
+                outcome,
+                handoff,
+                ..
+            } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
                     run.state = RunState::Done;
                     run.handed_off = handoff.is_some();
+                    run.ended_with = outcome.clone();
                     run.review = None;
                 }
             }
@@ -1817,7 +1837,7 @@ impl PatchState {
                 by,
                 ..
             } => self.answered(*ask, text, action, *by),
-            PatchEvent::EdgeTaken { .. } => {}
+            PatchEvent::EdgeTaken { edge, .. } => self.edges.push(*edge),
             PatchEvent::ReviewRequested {
                 key,
                 outcome,
@@ -1907,6 +1927,7 @@ impl PatchState {
                 review: None,
                 rounds: 0,
                 automatic_changes: 0,
+                ended_with: None,
             },
         );
         if let Some(sweep) = self.sweep.as_mut() {
@@ -1977,6 +1998,23 @@ impl OpenAsk {
 }
 
 impl Run {
+    /// The run as readers see it.
+    fn summary(&self, key: &RunKey) -> RunSummary {
+        let phase = self.state.phase();
+        let terminal = match self.state {
+            RunState::Live { terminal } => Some(terminal),
+            _ => self.left.last().copied(),
+        };
+        RunSummary {
+            key: key.clone(),
+            step: self.step.clone(),
+            phase,
+            outcome: self.ended_with.clone(),
+            terminal,
+            handed_off: self.handed_off,
+        }
+    }
+
     /// Remembers its live or still open terminal as one it had, whose exit
     /// changes nothing.
     fn leave_terminal(&mut self) {
