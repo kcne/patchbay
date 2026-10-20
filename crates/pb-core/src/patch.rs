@@ -88,6 +88,8 @@ pub struct PatchState {
     /// `WorkdirReady` spawns: a Go to step's, or the start step's for a
     /// Continue or Rerun with text.
     pending_step: Option<PendingStep>,
+    /// The edges the current sweep took, in order, repeats kept.
+    edges: Vec<EdgeId>,
 }
 
 /// What `PatchOpened` fixes about a patch, for its summary.
@@ -236,6 +238,21 @@ pub enum RunPhase {
     Exited,
     /// Finished for good.
     Done,
+}
+
+/// A run of the current sweep, for readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    pub key: RunKey,
+    /// The step the run carries out.
+    pub step: StepId,
+    pub phase: RunPhase,
+    /// What its agent reported, once it is done.
+    pub outcome: Option<Outcome>,
+    /// Its live terminal, else the last one it had, so its recording replays.
+    pub terminal: Option<TerminalId>,
+    /// It was done with a valid handoff.
+    pub handed_off: bool,
 }
 
 /// What the daemon tells the Patch decider.
@@ -1026,6 +1043,16 @@ impl Decider for Patch {
 }
 
 impl PatchState {
+    /// The current sweep's runs, in spawn order (seq).
+    pub fn runs(&self) -> Vec<RunSummary> {
+        todo!()
+    }
+
+    /// The edges the current sweep took, in order, repeats kept.
+    pub fn edges_taken(&self) -> &[EdgeId] {
+        &self.edges
+    }
+
     /// The patch's Patches-list row; None before `PatchOpened`.
     pub fn summary(&self) -> Option<PatchSummary> {
         let identity = self.identity.as_ref()?;

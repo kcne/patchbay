@@ -15,7 +15,8 @@ use pb_core::{AskId, PatchId, PatchStatus};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody,
     InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
-    PatchSummary, Request, RequestId, Resolution, RpcError, Subscribe, Topic, WorkflowSource, code,
+    PatchSummary, PatchView, Request, RequestId, Resolution, RpcError, RunState, Subscribe, Topic,
+    WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -468,6 +469,29 @@ impl Client {
             match self.line() {
                 Line::Notification(pb_proto::Notification::Event(event)) => events.push(event),
                 other => return (other, events),
+            }
+        }
+    }
+
+    fn get(&mut self, patch: &str) -> Result<PatchView, RpcError> {
+        match self.call(Method::PatchGet {
+            patch: patch_id(patch),
+        }) {
+            Line::Response(response) => {
+                Ok(or_panic(response.result_as::<PatchView>(), "PatchView"))
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.get: {other:?}"),
+        }
+    }
+
+    /// Reads events until a `patch:<id>` snapshot `wanted` accepts.
+    fn view_until(&mut self, wanted: impl Fn(&PatchView) -> bool) -> PatchView {
+        loop {
+            if let EventBody::Patch(view) = self.event().body
+                && wanted(&view)
+            {
+                return *view;
             }
         }
     }
@@ -3159,4 +3183,122 @@ fn qa_a_subscriber_that_hangs_up_leaves_the_others_served() {
     );
 
     watcher.patches_until(|patches| patches.iter().any(|p| p.id.to_string() == patch));
+}
+
+/// Two shell steps joined by an edge: `first` ends, `second` runs, then an ask.
+fn two_steps() -> String {
+    "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"second\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n".to_string()
+}
+
+#[test]
+fn patch_get_shows_steps_runs_and_asks() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    let steps: Vec<&str> = view.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
+    let run = &view.steps[0].runs[0];
+    assert_eq!(run.key.to_string(), "s1/first#1");
+    assert_eq!(run.state, RunState::Done);
+    assert!(run.outcome.is_some(), "{run:?}");
+    assert_eq!(run.runs_used, 1);
+    assert!(run.terminal.is_some(), "{run:?}");
+    assert!(run.handoff, "{run:?}");
+    assert_eq!(view.edges_taken.len(), 1);
+    assert_eq!(view.asks, vec![ask]);
+    assert_eq!(view.summary.id.to_string(), patch);
+}
+
+#[test]
+fn patch_get_of_an_unknown_patch_is_invalid_params() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let error = client
+        .get(&Uuid::new_v4().to_string())
+        .expect_err("no such patch");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+}
+
+#[test]
+fn patch_subscriber_gets_the_view_then_changes() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(patch_id(&patch))]),
+        "subscribe",
+    );
+    let first = watcher.view_until(|_| true);
+    assert_eq!(first.asks, vec![ask.clone()]);
+    assert_eq!(first.steps[0].runs.len(), 1);
+
+    or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+
+    let later = watcher.view_until(|view| view.steps[0].runs.len() == 2);
+    assert_eq!(later.summary.id.to_string(), patch);
+}
+
+#[test]
+fn subscribing_to_an_unknown_patch_is_invalid_params() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let error = client
+        .subscribe(vec![
+            Topic::Patches,
+            Topic::Patch(patch_id(&Uuid::new_v4().to_string())),
+        ])
+        .expect_err("no such patch");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+}
+
+#[test]
+fn a_closed_patch_still_has_a_view() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Dropped,
+        cleanup: Cleanup::Keep,
+    };
+    or_panic(client.answer(ask, close), "ask.answer");
+    eventually("the patch closes", || {
+        (client.listed(&patch).status == PatchStatus::Closed).then_some(())
+    });
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    assert_eq!(view.summary.status, PatchStatus::Closed);
+    assert_eq!(view.steps.len(), 1);
+    assert_eq!(view.steps[0].runs.len(), 1);
+    assert_eq!(view.steps[0].runs[0].state, RunState::Done);
+    assert!(view.asks.is_empty());
 }
