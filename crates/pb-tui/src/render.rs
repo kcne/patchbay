@@ -122,7 +122,7 @@ fn patch_line(patch: &PatchSummary, name_width: usize, picked: bool) -> Line<'st
         "stuck".to_string()
     } else {
         match &patch.run_state {
-            Some(run) => format!("{} ({})", patch.status, format!("{run:?}").to_lowercase()),
+            Some(run) => format!("{} ({})", patch.status, run_word(*run)),
             None => patch.status.to_string(),
         }
     };
@@ -229,6 +229,18 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
     Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .block(pane("Ask".to_string(), true))
+}
+
+/// A run's state in the protocol's words.
+fn run_word(run: pb_proto::RunState) -> &'static str {
+    use pb_proto::RunState;
+    match run {
+        RunState::Pending => "pending",
+        RunState::Live => "live",
+        RunState::Exited => "exited",
+        RunState::Done => "done",
+        _ => "?",
+    }
 }
 
 /// What a person can answer, as `patchbay answer` reads it: `next` and
@@ -364,6 +376,26 @@ mod tests {
 
         insta::assert_snapshot!("next_ask", first);
         insta::assert_snapshot!("review_ask", second);
+    }
+
+    #[test]
+    fn each_run_state_shows_its_word() {
+        let rows: Vec<_> = ["pending", "live", "exited", "done"]
+            .iter()
+            .enumerate()
+            .map(|(n, state)| {
+                let mut row = patch(n as u32 + 1, &format!("p{n}"), "running");
+                row["run_state"] = json!(state);
+                row
+            })
+            .collect();
+        let view = view_with(json!(rows), json!([]));
+
+        let screen = screen(&view);
+
+        for state in ["pending", "live", "exited", "done"] {
+            assert!(screen.contains(&format!("running ({state})")), "{screen}");
+        }
     }
 
     #[test]
