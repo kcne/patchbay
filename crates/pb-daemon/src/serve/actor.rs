@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use pb_core::{
     By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus,
+    ValidWorkflow,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -190,6 +191,7 @@ fn carry(
     let mut events = Reporting {
         patch,
         state: carried.state().clone(),
+        workflow: carried.workflow().cloned(),
         inbox: tools.inbox.clone(),
     };
     let mut world = World {
@@ -427,6 +429,9 @@ fn record_answer(
 /// Tells the registry the patch's open asks.
 fn report_asks(patch: PatchId, carried: &CarriedPatch, inbox: &mpsc::UnboundedSender<Inbox>) {
     let _ = inbox.send(Inbox::Asks(patch, carried.open_asks()));
+    if let Some(workflow) = carried.workflow() {
+        let _ = inbox.send(Inbox::Shape(patch, rows::shape(workflow, carried.state())));
+    }
 }
 
 fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
@@ -442,12 +447,22 @@ fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
 struct Reporting {
     patch: PatchId,
     state: PatchState,
+    /// The current sweep's workflow, which orders the view's steps.
+    workflow: Option<ValidWorkflow>,
     inbox: mpsc::UnboundedSender<Inbox>,
 }
 
 impl EventSink for Reporting {
     fn event(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(mem::take(&mut self.state), event);
+        if let PatchEvent::SweepStarted { workflow, .. } = event {
+            self.workflow = Some(workflow.as_ref().clone());
+        }
+        if let Some(workflow) = &self.workflow {
+            let _ = self
+                .inbox
+                .send(Inbox::Shape(self.patch, rows::shape(workflow, &self.state)));
+        }
         if let Some(folded) = self.state.summary() {
             let _ = self
                 .inbox

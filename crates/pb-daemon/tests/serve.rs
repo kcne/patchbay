@@ -608,15 +608,9 @@ fn unknown_method_is_method_not_found() {
     let mut client = fixture.connect();
     client.initialize();
 
-    // `patch.get` is #263's, so it stays unserved until then.
-    let answer = client.call(Method::PatchGet {
-        patch: pb_core::PatchId::from_uuid(uuid::Uuid::from_u128(1)),
-    });
+    let answer = client.raw(r#"{"jsonrpc":"2.0","id":9,"method":"patch.nonsense","params":{}}"#);
 
-    match answer {
-        Line::Error(error) => assert_eq!(error.error.code, code::METHOD_NOT_FOUND),
-        other => panic!("patch.get: {other:?}"),
-    }
+    assert_eq!(answer["error"]["code"], code::METHOD_NOT_FOUND, "{answer}");
     assert!(client.list().is_empty());
 }
 

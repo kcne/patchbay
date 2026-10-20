@@ -1,7 +1,7 @@
 //! What `pb-core` knows about a patch, as the RPC lists it.
 
-use pb_core::{PatchId, PatchStatus, RunPhase};
-use pb_proto::{PatchSummary, RunState, Stuck};
+use pb_core::{EdgeId, PatchId, PatchState, PatchStatus, RunPhase, RunSummary, ValidWorkflow};
+use pb_proto::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};
 
 /// The Patches-list row for what the decider folded.
 pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSummary {
@@ -18,6 +18,59 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
         open_asks: u32::try_from(folded.open_asks).unwrap_or(u32::MAX),
         status: folded.status,
         stuck: None,
+    }
+}
+
+/// What a patch's view shows besides its row and its asks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Shape {
+    steps: Vec<StepView>,
+    edges_taken: Vec<EdgeId>,
+}
+
+/// The steps of the current sweep's workflow in order, each with the runs
+/// it had, and the edges the sweep took.
+pub(super) fn shape(workflow: &ValidWorkflow, state: &PatchState) -> Shape {
+    let runs = state.runs();
+    let steps = workflow
+        .workflow()
+        .steps
+        .iter()
+        .map(|step| StepView {
+            id: step.id().clone(),
+            kind: step.kind(),
+            runs: runs
+                .iter()
+                .filter(|run| run.step == *step.id())
+                .map(run_view)
+                .collect(),
+        })
+        .collect();
+    Shape {
+        steps,
+        edges_taken: state.edges_taken().to_vec(),
+    }
+}
+
+fn run_view(run: &RunSummary) -> RunView {
+    RunView {
+        key: run.key.clone(),
+        state: run_state(run.phase).unwrap_or(RunState::Pending),
+        outcome: run.outcome.clone(),
+        // What the run cap counts: the run's number for its step.
+        runs_used: run.key.path.last().map_or(1, |segment| segment.n.into()),
+        terminal: run.terminal,
+        handoff: run.handed_off,
+    }
+}
+
+/// One patch with its steps, runs and asks.
+pub(super) fn view(summary: PatchSummary, shape: &Shape, asks: Vec<AskView>) -> PatchView {
+    PatchView {
+        summary,
+        steps: shape.steps.clone(),
+        edges_taken: shape.edges_taken.clone(),
+        asks,
     }
 }
 

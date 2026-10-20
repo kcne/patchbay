@@ -1,14 +1,14 @@
 //! The server's list of patches: one task owns it, and everything else
 //! talks to it through [`Inbox`] (actors over locks).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use pb_core::{AskId, PatchId, PatchStatus};
-use pb_proto::{AskView, PatchStart, PatchSummary, RpcError, Stuck, code};
+use pb_proto::{AskView, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info_span};
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, ask_closed};
+use super::rows::Shape;
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
 use crate::log::{LogError, PatchLog};
@@ -26,6 +27,8 @@ use crate::stop::Ending;
 pub(super) enum Inbox {
     /// A patch's actor recorded an event.
     Summary(PatchSummary),
+    /// A patch's actor says what its steps and runs look like now.
+    Shape(PatchId, Shape),
     /// A patch's actor says which asks are open now.
     Asks(PatchId, Vec<AskView>),
     /// A patch's actor couldn't carry it on.
@@ -42,14 +45,21 @@ pub(super) enum Inbox {
         Box<opening::Checked>,
         oneshot::Sender<Result<PatchId, RpcError>>,
     ),
+    /// A client wants one patch in full.
+    Get(PatchId, oneshot::Sender<Result<PatchView, RpcError>>),
     /// A client wants every open ask.
     AskList(oneshot::Sender<Vec<AskView>>),
     /// A client answers an ask.
     Answer(Answer, AnswerReply),
     /// The actor answered a client's answer to `ask`: whether it was recorded.
     Answered(AskId, bool),
-    /// A client subscribes to snapshot topics.
-    Subscribe(ConnectionId, Subscriber),
+    /// A client subscribes to snapshot topics; refused whole when a
+    /// `patch:<id>` names no patch.
+    Subscribe(
+        ConnectionId,
+        Subscriber,
+        oneshot::Sender<Result<(), RpcError>>,
+    ),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
@@ -76,6 +86,10 @@ impl ConnectionId {
 pub(super) struct Subscriber {
     pub(super) patches: Option<watch::Sender<Option<Vec<PatchSummary>>>>,
     pub(super) asks: Option<watch::Sender<Option<Vec<AskView>>>>,
+    /// The `patch:<id>` topics this request names.
+    pub(super) patch_ids: HashSet<PatchId>,
+    /// Where a connection's views go; sent with its first `patch:<id>` topic only.
+    pub(super) patch_views: Option<watch::Sender<HashMap<PatchId, PatchView>>>,
 }
 
 /// A patch found under `patches/` at startup.
@@ -83,6 +97,8 @@ pub(super) struct Found {
     pub(super) summary: PatchSummary,
     /// The asks it has open.
     pub(super) asks: Vec<AskView>,
+    /// Its steps and runs.
+    pub(super) shape: Shape,
     /// Whether it is open and unpaused: its actor carries it.
     pub(super) carry: bool,
 }
@@ -101,10 +117,11 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
     ids.into_iter()
         .map(|patch| {
             match fold(data, patch).map_err(|error| carried_elsewhere(data, patch, error)) {
-                Ok((summary, asks)) => Found {
+                Ok((summary, asks, shape)) => Found {
                     carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
                     summary,
                     asks,
+                    shape,
                 },
                 Err(error) => {
                     info_span!("patch", id = %patch)
@@ -112,6 +129,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     Found {
                         summary: rows::unreadable(patch, format!("{error:#}")),
                         asks: Vec::new(),
+                        shape: Shape::default(),
                         carry: false,
                     }
                 }
@@ -127,14 +145,18 @@ fn patch_id(dir: &str) -> Option<PatchId> {
     (patch.to_string() == dir).then_some(patch)
 }
 
-fn fold(data: &Path, patch: PatchId) -> anyhow::Result<(PatchSummary, Vec<AskView>)> {
+fn fold(data: &Path, patch: PatchId) -> anyhow::Result<(PatchSummary, Vec<AskView>, Shape)> {
     let log = PatchLog::open_unlocked(data, patch)?;
     let carried = CarriedPatch::fold(&log)?;
     let folded = carried
         .state()
         .summary()
         .context("the log has no PatchOpened")?;
-    Ok((rows::summary(patch, &folded), carried.open_asks()))
+    let shape = carried
+        .workflow()
+        .map(|workflow| rows::shape(workflow, carried.state()))
+        .unwrap_or_default();
+    Ok((rows::summary(patch, &folded), carried.open_asks(), shape))
 }
 
 /// A log that can't be folded may be one another patchbayd is still
@@ -175,6 +197,8 @@ struct Registry {
     deferred: HashMap<PatchId, Vec<Deferred>>,
     /// The open asks of each patch, from its actor's reports and the startup fold.
     asks: HashMap<PatchId, Vec<AskView>>,
+    /// The steps and runs of each patch, from its actor's reports and the startup fold.
+    shapes: HashMap<PatchId, Shape>,
     /// The asks one answer is in flight for, with the answers that arrived
     /// meanwhile: the first answer wins, and the rest wait only for its reply.
     answering: HashMap<AskId, Answering>,
@@ -203,6 +227,7 @@ pub(super) async fn keep(
         live: HashMap::new(),
         deferred: HashMap::new(),
         asks: HashMap::new(),
+        shapes: HashMap::new(),
         answering: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
@@ -217,6 +242,7 @@ pub(super) async fn keep(
         let id = patch.summary.id;
         registry.patches.insert(id.to_string(), patch.summary);
         registry.asks.insert(id, patch.asks);
+        registry.shapes.insert(id, patch.shape);
         if patch.carry {
             registry.spawn_actor(id, None);
         }
@@ -229,6 +255,9 @@ pub(super) async fn keep(
             }
             Inbox::Asks(patch, asks) => {
                 registry.asks.insert(patch, asks);
+            }
+            Inbox::Shape(patch, shape) => {
+                registry.shapes.insert(patch, shape);
             }
             Inbox::Stuck(patch, error) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
@@ -243,12 +272,21 @@ pub(super) async fn keep(
             Inbox::Checked(checked, reply) => {
                 let _ = reply.send(registry.open(*checked).await);
             }
+            Inbox::Get(patch, reply) => {
+                let _ = reply.send(registry.view(patch));
+            }
             Inbox::AskList(reply) => {
                 let _ = reply.send(registry.ask_list());
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
-            Inbox::Subscribe(connection, subscriber) => registry.subscribe(connection, subscriber),
+            Inbox::Subscribe(connection, subscriber, reply) => {
+                let known = registry.known(&subscriber);
+                if known.is_ok() {
+                    registry.subscribe(connection, subscriber);
+                }
+                let _ = reply.send(known);
+            }
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Shutdown(done) => {
@@ -429,6 +467,22 @@ impl Registry {
         }
     }
 
+    /// One patch in full: its row, steps, runs and open asks.
+    fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
+        let summary = self.row(patch)?;
+        let asks = self.asks.get(&patch).cloned().unwrap_or_default();
+        let shape = self.shapes.get(&patch).cloned().unwrap_or_default();
+        Ok(rows::view(summary, &shape, asks))
+    }
+
+    /// Whether every `patch:<id>` topic `subscriber` names is a patch.
+    fn known(&self, subscriber: &Subscriber) -> Result<(), RpcError> {
+        subscriber
+            .patch_ids
+            .iter()
+            .try_for_each(|patch| self.row(*patch).map(drop))
+    }
+
     /// Every open ask, patch by patch.
     fn ask_list(&self) -> Vec<AskView> {
         self.patches
@@ -452,6 +506,27 @@ impl Registry {
             asks.send_replace(Some(current_asks));
             slot.asks = Some(asks);
         }
+        if subscriber.patch_views.is_some() {
+            slot.patch_views = subscriber.patch_views;
+        }
+        slot.patch_ids.extend(subscriber.patch_ids);
+        let ids = slot.patch_ids.clone();
+        let current = self.views_of(&ids);
+        if let Some(views) = self
+            .subscribers
+            .get(&connection)
+            .and_then(|slot| slot.patch_views.as_ref())
+        {
+            // A fresh snapshot of every patch topic, also of one it already had.
+            views.send_replace(current);
+        }
+    }
+
+    /// The views of the patches in `ids` that are listed.
+    fn views_of(&self, ids: &HashSet<PatchId>) -> HashMap<PatchId, PatchView> {
+        ids.iter()
+            .filter_map(|patch| Some((*patch, self.view(*patch).ok()?)))
+            .collect()
     }
 
     /// Pushes a snapshot to every subscriber of a topic that changed since the last push.
@@ -460,15 +535,38 @@ impl Registry {
         for subscriber in self.subscribers.values_mut() {
             subscriber.patches.take_if(|sender| sender.is_closed());
             subscriber.asks.take_if(|sender| sender.is_closed());
+            if subscriber
+                .patch_views
+                .take_if(|sender| sender.is_closed())
+                .is_some()
+            {
+                subscriber.patch_ids.clear();
+            }
         }
-        self.subscribers
-            .retain(|_, subscriber| subscriber.patches.is_some() || subscriber.asks.is_some());
+        self.subscribers.retain(|_, subscriber| {
+            subscriber.patches.is_some()
+                || subscriber.asks.is_some()
+                || subscriber.patch_views.is_some()
+        });
         let patches: Vec<PatchSummary> = self.patches.values().cloned().collect();
         if patches != self.pushed_patches {
             for sender in self.subscribers.values().filter_map(|s| s.patches.as_ref()) {
                 sender.send_replace(Some(patches.clone()));
             }
             self.pushed_patches = patches;
+        }
+        for subscriber in self.subscribers.values() {
+            if let Some(views) = &subscriber.patch_views {
+                // Latest wins: a patch's view goes out only when it differs from the last one.
+                let current = self.views_of(&subscriber.patch_ids);
+                views.send_if_modified(|pushed| {
+                    let changed = *pushed != current;
+                    if changed {
+                        *pushed = current;
+                    }
+                    changed
+                });
+            }
         }
         let asks = self.ask_list();
         if asks != self.pushed_asks {
@@ -666,6 +764,7 @@ mod tests {
             live: HashMap::new(),
             deferred: HashMap::new(),
             asks: HashMap::new(),
+            shapes: HashMap::new(),
             answering: HashMap::new(),
             actors: JoinSet::new(),
             checks: JoinSet::new(),
@@ -723,6 +822,7 @@ mod tests {
                 Subscriber {
                     patches: Some(patches),
                     asks: None,
+                    ..Subscriber::default()
                 },
             );
             assert_eq!(registry.subscribers.len(), 1);
@@ -767,6 +867,7 @@ mod tests {
                 Subscriber {
                     patches: None,
                     asks: Some(asks),
+                    ..Subscriber::default()
                 },
             );
             let snapshot = listening.borrow_and_update().clone().expect("a snapshot");
@@ -787,6 +888,43 @@ mod tests {
                 pushed.iter().map(|a| a.id).collect::<Vec<_>>(),
                 vec![second]
             );
+        });
+    }
+
+    /// A patch's view goes out when its steps, runs or asks change, not on
+    /// every report.
+    #[test]
+    fn a_patch_view_is_pushed_only_when_it_changes() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry
+                .patches
+                .insert(patch.to_string(), rows::unreadable(patch, String::new()));
+            let (views, mut listening) = watch::channel(HashMap::new());
+            registry.subscribe(
+                ConnectionId::next(),
+                Subscriber {
+                    patch_ids: HashSet::from([patch]),
+                    patch_views: Some(views),
+                    ..Subscriber::default()
+                },
+            );
+            let snapshot = listening.borrow_and_update().clone();
+            assert_eq!(snapshot.len(), 1);
+
+            registry.publish();
+            assert!(!listening.has_changed().expect("still subscribed"));
+
+            registry.asks.insert(patch, Vec::new());
+            registry.publish();
+
+            assert!(listening.has_changed().expect("still subscribed"));
+            let pushed = listening.borrow_and_update().clone();
+            assert!(pushed[&patch].asks.is_empty());
         });
     }
 

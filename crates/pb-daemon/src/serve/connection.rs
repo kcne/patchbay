@@ -1,11 +1,13 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
+use std::collections::HashMap;
 use std::future::pending;
 
+use pb_core::PatchId;
 use pb_proto::{
     AskList, AskView, Empty, ErrorResponse, Event, EventBody, InitializeResult, Line, Method,
-    Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, Request, RequestId,
-    Response, RpcError, Subscribe, Topic, check_version, code,
+    Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, PatchView, Request,
+    RequestId, Response, RpcError, Subscribe, Topic, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -28,22 +30,57 @@ struct Session {
 struct Subscriptions {
     patches: Option<watch::Receiver<Option<Vec<PatchSummary>>>>,
     asks: Option<watch::Receiver<Option<Vec<AskView>>>>,
+    /// The views of every `patch:<id>` topic, with the ones already sent.
+    patch: Option<watch::Receiver<HashMap<PatchId, PatchView>>>,
+    sent: HashMap<PatchId, PatchView>,
 }
 
 impl Subscriptions {
     /// The next topic to change; never ready while there is none.
     async fn next(&mut self) -> Event {
-        tokio::select! {
-            patches = changed(&mut self.patches) => Event {
-                topic: Topic::Patches,
-                body: EventBody::Patches(patches),
-            },
-            asks = changed(&mut self.asks) => Event {
-                topic: Topic::Asks,
-                body: EventBody::Asks(asks),
-            },
+        loop {
+            if let Some(event) = self.unsent_view() {
+                return event;
+            }
+            tokio::select! {
+                patches = changed(&mut self.patches) => return Event {
+                    topic: Topic::Patches,
+                    body: EventBody::Patches(patches),
+                },
+                asks = changed(&mut self.asks) => return Event {
+                    topic: Topic::Asks,
+                    body: EventBody::Asks(asks),
+                },
+                () = views_changed(&mut self.patch) => {}
+            }
         }
     }
+
+    /// A `patch:<id>` view the registry pushed that this connection has not been sent.
+    fn unsent_view(&mut self) -> Option<Event> {
+        let views = self.patch.as_mut()?.borrow_and_update().clone();
+        self.sent.retain(|patch, _| views.contains_key(patch));
+        let (patch, view) = views
+            .into_iter()
+            .find(|(patch, view)| self.sent.get(patch) != Some(view))?;
+        self.sent.insert(patch, view.clone());
+        Some(Event {
+            topic: Topic::Patch(patch),
+            body: EventBody::Patch(Box::new(view)),
+        })
+    }
+}
+
+/// Returns when the registry pushed a view; never ready while there is no
+/// subscription. A subscription whose registry is gone is dropped.
+async fn views_changed(subscription: &mut Option<watch::Receiver<HashMap<PatchId, PatchView>>>) {
+    if let Some(receiver) = subscription
+        && receiver.changed().await.is_ok()
+    {
+        return;
+    }
+    *subscription = None;
+    pending().await
 }
 
 /// The next snapshot `subscription` gets. A subscription whose registry is gone is dropped.
@@ -162,6 +199,14 @@ async fn call(
             let patch = receive.await.map_err(|_| internal())??;
             Response::new(id, &PatchStarted { patch }).map_err(|_| internal())
         }
+        Method::PatchGet { patch } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Get(patch, send))
+                .map_err(|_| internal())?;
+            let view = receive.await.map_err(|_| internal())??;
+            Response::new(id, &view).map_err(|_| internal())
+        }
         Method::AskList => {
             let (send, receive) = oneshot::channel();
             inbox.send(Inbox::AskList(send)).map_err(|_| internal())?;
@@ -197,7 +242,7 @@ async fn call(
             Response::new(id, &summary).map_err(|_| internal())
         }
         Method::Subscribe(params) => {
-            subscribe(params, inbox, session)?;
+            subscribe(params, inbox, session).await?;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         other => Err(RpcError {
@@ -209,7 +254,7 @@ async fn call(
 }
 
 /// Subscribes to every topic or none: a topic that isn't served refuses the request.
-fn subscribe(
+async fn subscribe(
     params: Subscribe,
     inbox: &mpsc::UnboundedSender<Inbox>,
     session: &mut Session,
@@ -217,15 +262,11 @@ fn subscribe(
     if let Some(topic) = params
         .topics
         .iter()
-        .find(|topic| !matches!(topic, Topic::Patches | Topic::Asks))
+        .find(|topic| matches!(topic, Topic::Terminal(_)))
     {
-        let issue = match topic {
-            Topic::Patch(_) => "#263",
-            _ => "#251",
-        };
         return Err(RpcError {
             code: code::INVALID_PARAMS,
-            message: format!("`{topic}` isn't served yet ({issue})"),
+            message: format!("`{topic}` isn't served yet (#251)"),
             data: None,
         });
     }
@@ -242,12 +283,34 @@ fn subscribe(
                 subscriber.asks = Some(send);
                 session.subscriptions.asks = Some(receive);
             }
+            Topic::Patch(patch) => {
+                subscriber.patch_ids.insert(*patch);
+            }
             _ => {}
         }
     }
+    let views = if !subscriber.patch_ids.is_empty() && session.subscriptions.patch.is_none() {
+        let (send, receive) = watch::channel(HashMap::new());
+        subscriber.patch_views = Some(send);
+        Some(receive)
+    } else {
+        None
+    };
+    let (send, receive) = oneshot::channel();
     inbox
-        .send(Inbox::Subscribe(session.id, subscriber))
-        .map_err(|_| internal())
+        .send(Inbox::Subscribe(session.id, subscriber, send))
+        .map_err(|_| internal())?;
+    receive.await.map_err(|_| internal())??;
+    if views.is_some() {
+        session.subscriptions.patch = views;
+    }
+    // A topic subscribed again sends a fresh snapshot.
+    for topic in &params.topics {
+        if let Topic::Patch(patch) = topic {
+            session.subscriptions.sent.remove(patch);
+        }
+    }
+    Ok(())
 }
 
 fn internal() -> RpcError {

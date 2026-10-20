@@ -195,6 +195,11 @@ impl CarriedPatch {
         self.workflow.as_ref().is_some_and(runs_claude)
     }
 
+    /// The workflow of the current sweep.
+    pub(crate) fn workflow(&self) -> Option<&ValidWorkflow> {
+        self.workflow.as_ref()
+    }
+
     /// Folds the log.
     pub(crate) fn fold(log: &PatchLog) -> anyhow::Result<Self> {
         let mut patch = Self::default();
