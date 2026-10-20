@@ -1,5 +1,6 @@
 //! patchbay: start, status, asks, answer, pause and resume drive the daemon
-//! (spawning it when none runs); report records a run's outcome.
+//! (spawning it when none runs); tui shows its patches and asks live; report
+//! records a run's outcome.
 
 mod answer;
 mod naming;
@@ -144,7 +145,9 @@ fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) ->
     let mine = env!("CARGO_PKG_VERSION");
     let theirs = &client.hello().daemon_version;
     if theirs != mine {
-        eprintln!("patchbay: the daemon is {theirs}, this is {mine}; run `patchbay daemon restart`");
+        eprintln!(
+            "patchbay: the daemon is {theirs}, this is {mine}; run `patchbay daemon restart`"
+        );
     }
     match command(&mut client) {
         Ok(()) => ExitCode::SUCCESS,

@@ -105,7 +105,7 @@ One daemon per user owns every agent on its machine, so agents keep running when
 
 ## Crates
 
-A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 crates. The **May depend on** column is the dependency rule, enforced in CI by `cargo xtask check-deps`. Each port trait lives in the crate that implements it, with an in-memory fake behind a `fake` feature (D21).
+A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 14 crates. The **May depend on** column is the dependency rule, enforced in CI by `cargo xtask check-deps`. Each port trait lives in the crate that implements it, with an in-memory fake behind a `fake` feature (D21).
 
 | Crate | Job | May depend on | Ports it owns |
 | --- | --- | --- | --- |
@@ -117,7 +117,9 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 12 cra
 | `pb-harness` | `claude/` (M0), `codex/` (M1), `acp/` (M2); the per-run settings and plugin (hooks, MCP server, skills) | `pb-core`, `pb-proto` | `Harness`, `LimitSource` |
 | `pb-devices` | Device manifests, parameter model, device package script runner | `pb-core` | `DeviceRunner` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
-| `pb-cli` | `patchbay`: hook and statusline shims, recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `attach`, `report`; `mcp` from M1 | `pb-proto`, `pb-harness` | — |
+| `pb-client` | The connection to `patchbayd` that the CLI, the TUI and later the app share: socket, spawn, calls, pushed events, resubscribe after a break. Blocking (std socket, one reader thread) | `pb-proto` | — |
+| `pb-tui` | `patchbay tui`: the patches list and the ask queue, live, in a terminal (ratatui) | `pb-proto`, `pb-client` | — |
+| `pb-cli` | `patchbay`: hook and statusline shims, recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `tui`, `attach`, `report`; `mcp` from M1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
 | `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
 | `pb-ui` | Patchbay.app views and components. Talks only RPC. | `pb-proto`, `pb-theme`, `pb-term` | — |
@@ -534,7 +536,7 @@ Tests come first in every PR, and CUPID is the review checklist.
 
 ## Agent development framework
 
-Agents build Patchbay through the same gates Patchbay puts on its own agents. One issue = one crate (two at most), one behaviour, about 200–500 lines including tests, acceptance criteria written as test names.
+Agents build Patchbay through the same gates Patchbay puts on its own agents. One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests, acceptance criteria written as test names.
 
 | Piece | Content |
 | --- | --- |

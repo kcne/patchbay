@@ -109,7 +109,9 @@ impl Connection {
                         .result_as()
                         .map_err(|error| broken("the daemon's answer didn't fit", &error));
                 }
-                Ok(Heard::Line(Line::Error(error))) if error.id.as_ref().is_none_or(|got| *got == id) => {
+                Ok(Heard::Line(Line::Error(error)))
+                    if error.id.as_ref().is_none_or(|got| *got == id) =>
+                {
                     return Err(CallError::Rpc(error.error));
                 }
                 Ok(Heard::Line(Line::Notification(Notification::Event(event)))) => {

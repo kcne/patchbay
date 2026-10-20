@@ -1,0 +1,134 @@
+//! The loop around a [`View`]: keys in, daemon events in, the screen out,
+//! and a reconnect when the daemon goes away.
+
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use pb_client::Client;
+use pb_proto::Topic;
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use crate::TuiError;
+use crate::render::render;
+use crate::view::{Effect, Flow, Key, View};
+
+/// How long the loop waits for a key or an event before it looks again.
+const TICK: Duration = Duration::from_millis(25);
+/// Reconnect tries start this far apart and double up to [`LONGEST`].
+const SHORTEST: Duration = Duration::from_millis(100);
+const LONGEST: Duration = Duration::from_secs(1);
+
+pub(crate) fn run() -> Result<(), TuiError> {
+    let mut client = Client::connect("patchbay-tui")?;
+    client.subscribe(vec![Topic::Patches, Topic::Asks])?;
+    let mut view = View::new();
+    view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
+    // `init` also installs the panic hook that restores the terminal.
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal, &mut client, &mut view);
+    ratatui::restore();
+    result
+}
+
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    client: &mut Client,
+    view: &mut View,
+) -> Result<(), TuiError> {
+    let mut wait = SHORTEST;
+    let mut next_try = Instant::now();
+    loop {
+        terminal.draw(|frame| render(view, frame))?;
+        // Keys never wait here: the wait below is what paces an idle loop.
+        while event::poll(Duration::ZERO)? {
+            if let event::Event::Key(key) = event::read()?
+                && let Some(key) = key_from(key)
+                && view.key(key) == Flow::Quit
+            {
+                return Ok(());
+            }
+        }
+        if view.connected {
+            match client.next_event(TICK) {
+                Ok(Some(event)) => {
+                    if view.apply(&event) == Effect::Bell {
+                        ring()?;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    view.lost();
+                    wait = SHORTEST;
+                    next_try = Instant::now();
+                }
+            }
+        } else if Instant::now() >= next_try {
+            if client.reconnect().is_ok() {
+                view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
+            } else {
+                next_try = Instant::now() + wait;
+                wait = longer(wait);
+            }
+        } else {
+            std::thread::sleep(TICK);
+        }
+    }
+}
+
+/// The terminal's bell.
+fn ring() -> io::Result<()> {
+    let mut out = io::stdout();
+    out.write_all(b"\x07")?;
+    out.flush()
+}
+
+fn longer(wait: Duration) -> Duration {
+    (wait * 2).min(LONGEST)
+}
+
+fn key_from(key: KeyEvent) -> Option<Key> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    match key.code {
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Tab => Some(Key::Tab),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Esc => Some(Key::Esc),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Char('q')),
+        KeyCode::Char(c) => Some(Key::Char(c)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_slow_down_to_a_second() {
+        let mut wait = SHORTEST;
+        for _ in 0..10 {
+            wait = longer(wait);
+        }
+
+        assert_eq!(wait, LONGEST);
+        assert_eq!(longer(SHORTEST), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn ctrl_c_quits_and_releases_are_ignored() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut release = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+
+        assert_eq!(key_from(ctrl_c), Some(Key::Char('q')));
+        assert_eq!(key_from(release), None);
+        assert_eq!(
+            key_from(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            Some(Key::Down)
+        );
+    }
+}

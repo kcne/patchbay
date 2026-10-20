@@ -18,7 +18,9 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-harness` | Claude Code / Codex / ACP adapters | `pb-core`, `pb-proto` |
 | `pb-devices` | Device manifests, device package script runner | `pb-core` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` |
-| `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, report, attach, export; `mcp` from M1 | `pb-proto`, `pb-harness` |
+| `pb-client` | The daemon connection the CLI, TUI and app share: calls, events, reconnect | `pb-proto` |
+| `pb-tui` | `patchbay tui`: patches and ask queue, live, in a terminal | `pb-proto`, `pb-client` |
+| `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, tui, report, attach, export; `mcp` from M1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
 | `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
 | `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC. | `pb-proto`, `pb-theme`, `pb-term` |
@@ -43,7 +45,7 @@ Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`
 
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 200–500 lines including tests. One PR per issue, and one open PR per lane at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and one open PR per lane at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 

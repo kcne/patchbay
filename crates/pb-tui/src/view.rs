@@ -149,7 +149,10 @@ impl View {
     }
 
     fn visible_patch_ids(&self) -> Vec<PatchId> {
-        self.visible_patches().iter().map(|patch| patch.id).collect()
+        self.visible_patches()
+            .iter()
+            .map(|patch| patch.id)
+            .collect()
     }
 
     fn ask_ids(&self) -> Vec<AskId> {
@@ -163,10 +166,6 @@ impl View {
     pub(crate) fn picked_ask(&self) -> Option<&AskView> {
         let id = self.ask_pick.id?;
         self.asks.iter().find(|ask| ask.id == id)
-    }
-
-    pub(crate) fn pane(&self) -> Pane {
-        self.pane
     }
 
     pub(crate) fn key(&mut self, key: Key) -> Flow {
@@ -245,7 +244,7 @@ mod tests {
         let mut view = View::new();
         view.found("1.0.0", "1.0.0");
 
-        let first = view.apply(&asks_event(&[a.clone()]));
+        let first = view.apply(&asks_event(std::slice::from_ref(&a)));
         let second = view.apply(&asks_event(&[a.clone(), b.clone()]));
         let same = view.apply(&asks_event(&[a.clone(), b.clone()]));
         view.lost();
@@ -262,10 +261,10 @@ mod tests {
     fn an_ask_seen_before_never_rings_again() {
         let (a, b) = (ask(1, 1, "next"), ask(2, 1, "next"));
         let mut view = View::new();
-        view.apply(&asks_event(&[a.clone()]));
+        view.apply(&asks_event(std::slice::from_ref(&a)));
         view.apply(&asks_event(&[a.clone(), b.clone()]));
 
-        let back = view.apply(&asks_event(&[b.clone()]));
+        let back = view.apply(&asks_event(std::slice::from_ref(&b)));
         let again = view.apply(&asks_event(&[a, b]));
 
         assert_eq!(back, Effect::Nothing);
@@ -289,10 +288,7 @@ mod tests {
         view.apply(&event(
             "patches",
             "patches",
-            serde_json::json!([
-                patch(1, "alpha", "running"),
-                patch(2, "done-one", "closed")
-            ]),
+            serde_json::json!([patch(1, "alpha", "running"), patch(2, "done-one", "closed")]),
         ));
         let before = view.visible_patches().len();
 
@@ -324,7 +320,7 @@ mod tests {
         let mut view = View::new();
 
         assert_eq!(view.key(Key::Tab), Flow::Go);
-        assert_eq!(view.pane(), Pane::Asks);
+        assert_eq!(view.pane, Pane::Asks);
         assert_eq!(view.key(Key::Char('q')), Flow::Quit);
     }
 }
