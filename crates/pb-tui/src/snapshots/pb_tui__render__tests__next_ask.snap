@@ -1,5 +1,6 @@
 ---
 source: crates/pb-tui/src/render.rs
+assertion_line: 366
 expression: first
 ---
 "patchbay                                                                        "
@@ -21,8 +22,8 @@ expression: first
 "│                                                                              │"
 "│steps: fix, lint                                                              │"
 "│                                                                              │"
-"│answers: continue · rerun · goto <step> · followup · close (answering comes   │"
-"│with the next release)                                                        │"
+"│answers: continue · rerun · goto <step> · followup · close (read-only for now)│"
+"│                                                                              │"
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
 "Esc back · q quit                                                               "
