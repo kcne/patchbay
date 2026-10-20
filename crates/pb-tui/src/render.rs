@@ -231,16 +231,15 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
         .block(pane("Ask".to_string(), true))
 }
 
-/// What a person can answer, as `patchbay answer` reads it.
+/// What a person can answer, as `patchbay answer` reads it: `next` and
+/// `review` take action words, every other kind takes the line as its text.
 fn actions(ask: &AskView) -> &'static str {
     use pb_proto::AskKind;
     match ask.kind {
         AskKind::Next => "continue · rerun · goto <step> · followup · close",
         AskKind::Review => "approve · changes <comments>",
-        AskKind::Question => "a choice, or text",
-        AskKind::Permission => "allow · deny",
-        AskKind::Pick => "pick a take",
-        _ => "continue",
+        _ if ask.choices.is_empty() => "text",
+        _ => "a choice, or text",
     }
 }
 
