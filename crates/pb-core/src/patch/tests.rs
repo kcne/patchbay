@@ -7004,3 +7004,65 @@ fn summary_takes_the_ready_workdirs_branch() {
     assert_eq!(summary.branch, Branch::new("pb/rate-limit-2"));
     assert_eq!(summary.workdir, path());
 }
+
+// The readers a patch view is built from (#263).
+
+#[test]
+fn the_view_lists_the_sweeps_runs_by_step() {
+    let state = fold(&tc_2_live());
+
+    let runs = state.runs();
+
+    let keys: Vec<RunKey> = runs.iter().map(|r| r.key.clone()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            key("plan", 1),
+            key("impl", 1),
+            key("tc", 1),
+            key("impl", 2),
+            key("tc", 2)
+        ]
+    );
+    assert_eq!(runs[3].step, step("impl"));
+    assert_eq!(runs[0].phase, RunPhase::Done);
+    assert_eq!(runs[0].outcome, Some(Outcome::Success));
+    assert_eq!(runs[2].outcome, Some(Outcome::Fail));
+    assert_eq!(runs[4].phase, RunPhase::Live);
+    assert_eq!(runs[4].outcome, None);
+    assert_eq!(runs[4].terminal, Some(terminal_id()));
+    assert!(!runs[0].handed_off);
+}
+
+#[test]
+fn a_done_run_keeps_the_terminal_it_ended_in() {
+    let state = fold(&plan_done_and_impl_spawned());
+
+    let runs = state.runs();
+
+    assert_eq!(runs[0].phase, RunPhase::Done);
+    assert_eq!(runs[0].terminal, Some(terminal_id()));
+    assert_eq!(runs[1].phase, RunPhase::Pending);
+    assert_eq!(runs[1].terminal, None);
+}
+
+#[test]
+fn edges_taken_are_the_current_sweeps_in_order() {
+    let state = fold(&tc_2_live());
+
+    assert_eq!(
+        state.edges_taken(),
+        [0, 1, 3, 1].map(EdgeId::new).as_slice()
+    );
+}
+
+#[test]
+fn a_follow_up_starts_the_view_over() {
+    let history = followed_up_into(capped_with_handoffs(), &["second"]);
+
+    let state = fold(&history);
+
+    assert_eq!(state.edges_taken(), &[] as &[EdgeId]);
+    let keys: Vec<RunKey> = state.runs().into_iter().map(|r| r.key).collect();
+    assert_eq!(keys, vec![key_in(2, "impl", 1)]);
+}

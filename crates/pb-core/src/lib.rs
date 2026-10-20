@@ -22,8 +22,8 @@ pub use ids::{
 pub use patch::{
     Action, ActionTaken, Branch, Brief, By, Cleanup, Continuation, CurrentRun, Driver,
     EventReadError, HandoffCheck, HandoffRef, Origin, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchName, PatchState, PatchSummary, PatchWant, Resolution, ReviewAnswer, RunPhase, SpawnedBy,
-    Via, WantKind, Why, WorkdirSpec, handoff_path,
+    PatchName, PatchState, PatchSummary, PatchWant, Resolution, ReviewAnswer, RunPhase, RunSummary,
+    SpawnedBy, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort, FanoutMode,
