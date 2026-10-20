@@ -1,10 +1,21 @@
 //! The connection to `patchbayd`: its socket, spawning it when nothing
 //! listens, `initialize`, calls, pushed events, and resubscribing after a break.
 
-use std::path::Path;
+mod socket;
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
-use pb_proto::{Event, InitializeResult, Method, RpcError, Topic};
+use pb_proto::{
+    Event, EventBody, InitializeParams, InitializeResult, Line, Method, Notification,
+    PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic,
+};
 use serde::de::DeserializeOwned;
 
 /// Why a call didn't give its result.
@@ -43,43 +54,220 @@ pub enum ConnectError {
     Hello(#[from] CallError),
 }
 
+/// Where a client reaches its daemon, again after a break.
+enum Place {
+    /// The default socket, spawning the daemon when nothing listens.
+    Default,
+    /// This socket, never spawning.
+    Socket(PathBuf),
+}
+
+/// What the reader thread heard.
+enum Heard {
+    Line(Line),
+    Broke(String),
+}
+
+/// One socket: a writer, and the lines a reader thread reads off it.
+struct Connection {
+    writer: UnixStream,
+    heard: Receiver<Heard>,
+    next: i64,
+    /// Events that arrived while a call waited for its answer.
+    queued: VecDeque<Event>,
+}
+
+impl Connection {
+    fn open(stream: UnixStream) -> Result<Self, ConnectError> {
+        let reader = stream.try_clone().map_err(ConnectError::Socket)?;
+        let (tx, heard) = mpsc::channel();
+        thread::spawn(move || listen(reader, &tx));
+        Ok(Self {
+            writer: stream,
+            heard,
+            next: 1,
+            queued: VecDeque::new(),
+        })
+    }
+
+    fn call<T: DeserializeOwned>(&mut self, method: Method) -> Result<T, CallError> {
+        let broken = |what: &str, error: &dyn std::fmt::Display| {
+            CallError::Broken(format!("{what}: {error}"))
+        };
+        let id = RequestId::Number(self.next);
+        self.next += 1;
+        let line = pb_proto::to_line(&Line::Request(Request {
+            id: id.clone(),
+            method,
+        }))
+        .map_err(|error| broken("couldn't write the request", &error))?;
+        writeln!(self.writer, "{line}").map_err(|error| broken("couldn't send", &error))?;
+        loop {
+            match self.heard.recv() {
+                Ok(Heard::Line(Line::Response(response))) if response.id == id => {
+                    return response
+                        .result_as()
+                        .map_err(|error| broken("the daemon's answer didn't fit", &error));
+                }
+                Ok(Heard::Line(Line::Error(error))) if error.id.as_ref().is_none_or(|got| *got == id) => {
+                    return Err(CallError::Rpc(error.error));
+                }
+                Ok(Heard::Line(Line::Notification(Notification::Event(event)))) => {
+                    self.queued.push_back(event);
+                }
+                Ok(Heard::Line(_)) => {}
+                Ok(Heard::Broke(message)) => return Err(CallError::Broken(message)),
+                Err(_) => return Err(CallError::Broken("the daemon hung up".to_string())),
+            }
+        }
+    }
+}
+
+impl Drop for Connection {
+    /// Ends the reader thread, which is blocked reading the socket.
+    fn drop(&mut self) {
+        let _ = self.writer.shutdown(Shutdown::Both);
+    }
+}
+
+fn listen(stream: UnixStream, tx: &mpsc::Sender<Heard>) {
+    for text in BufReader::new(stream).lines() {
+        let heard = match text {
+            Ok(text) => match pb_proto::from_line(&text) {
+                Ok(line) => Heard::Line(line),
+                Err(error) => Heard::Broke(format!("couldn't read the daemon's line: {error}")),
+            },
+            Err(error) => Heard::Broke(format!("couldn't read from the daemon: {error}")),
+        };
+        let broke = matches!(heard, Heard::Broke(_));
+        if tx.send(heard).is_err() || broke {
+            return;
+        }
+    }
+    let _ = tx.send(Heard::Broke("the daemon hung up".to_string()));
+}
+
 /// A connection to patchbayd: calls, notifications, resubscribe after a break.
-pub struct Client {}
+pub struct Client {
+    connection: Connection,
+    place: Place,
+    name: String,
+    hello: InitializeResult,
+    /// What `subscribe` asked for, in order, to ask again after a break.
+    topics: Vec<Topic>,
+    /// The last frame each terminal topic delivered, by topic text.
+    last_seq: HashMap<String, u64>,
+}
 
 impl Client {
     /// Reaches the daemon's socket, spawning `patchbayd serve --detach` when nothing listens; says hello as `name`.
     pub fn connect(name: &str) -> Result<Self, ConnectError> {
-        todo!("{name}")
+        Self::open(Place::Default, name)
     }
 
     /// Same at `socket`, never spawning (tests; later proxies, D48).
     pub fn connect_to(socket: &Path, name: &str) -> Result<Self, ConnectError> {
-        todo!("{socket:?} {name}")
+        Self::open(Place::Socket(socket.to_path_buf()), name)
+    }
+
+    fn open(place: Place, name: &str) -> Result<Self, ConnectError> {
+        let (connection, hello) = reach(&place, name)?;
+        Ok(Self {
+            connection,
+            place,
+            name: name.to_string(),
+            hello,
+            topics: Vec::new(),
+            last_seq: HashMap::new(),
+        })
     }
 
     /// What `initialize` answered (daemon_version…).
     pub fn hello(&self) -> &InitializeResult {
-        todo!()
+        &self.hello
     }
 
     /// Sends `method` and reads its result; events that arrive first are kept for `next_event`.
     pub fn call<T: DeserializeOwned>(&mut self, method: Method) -> Result<T, CallError> {
-        todo!("{method:?}")
+        self.connection.call(method)
     }
 
     /// Subscribes and remembers the topics for `reconnect`.
     pub fn subscribe(&mut self, topics: Vec<Topic>) -> Result<(), CallError> {
-        todo!("{topics:?}")
+        self.connection
+            .call::<serde_json::Value>(Method::Subscribe(Subscribe {
+                topics: topics.clone(),
+                since: None,
+            }))?;
+        for topic in topics {
+            if !self.topics.contains(&topic) {
+                self.topics.push(topic);
+            }
+        }
+        Ok(())
     }
 
     /// The next `event` notification within `wait`; Ok(None) when none came.
     pub fn next_event(&mut self, wait: Duration) -> Result<Option<Event>, CallError> {
-        todo!("{wait:?}")
+        let event = match self.connection.queued.pop_front() {
+            Some(event) => event,
+            None => match self.connection.heard.recv_timeout(wait) {
+                Ok(Heard::Line(Line::Notification(Notification::Event(event)))) => event,
+                Ok(Heard::Line(_)) | Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Ok(Heard::Broke(message)) => return Err(CallError::Broken(message)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(CallError::Broken("the daemon hung up".to_string()));
+                }
+            },
+        };
+        if let EventBody::Terminal(frame) = &event.body {
+            self.last_seq.insert(event.topic.to_string(), frame.seq);
+        }
+        Ok(Some(event))
     }
 
     /// Reaches the daemon again the same way, re-initializes, resubscribes:
     /// terminal topics one call each from their last seq.
     pub fn reconnect(&mut self) -> Result<(), ConnectError> {
-        todo!()
+        let (mut connection, hello) = reach(&self.place, &self.name)?;
+        let (terminals, others): (Vec<&Topic>, Vec<&Topic>) = self
+            .topics
+            .iter()
+            .partition(|topic| matches!(topic, Topic::Terminal(_)));
+        if !others.is_empty() {
+            connection.call::<serde_json::Value>(Method::Subscribe(Subscribe {
+                topics: others.into_iter().cloned().collect(),
+                since: None,
+            }))?;
+        }
+        for topic in terminals {
+            connection.call::<serde_json::Value>(Method::Subscribe(Subscribe {
+                topics: vec![topic.clone()],
+                since: self.last_seq.get(&topic.to_string()).copied(),
+            }))?;
+        }
+        self.connection = connection;
+        self.hello = hello;
+        Ok(())
     }
+}
+
+/// A connection at `place` that has said hello.
+fn reach(place: &Place, name: &str) -> Result<(Connection, InitializeResult), ConnectError> {
+    let stream = match place {
+        Place::Default => socket::reach()?,
+        Place::Socket(path) => {
+            UnixStream::connect(path).map_err(|source| ConnectError::Unreachable {
+                socket: path.display().to_string(),
+                source,
+            })?
+        }
+    };
+    let mut connection = Connection::open(stream)?;
+    let hello = connection.call(Method::Initialize(InitializeParams {
+        client: name.to_string(),
+        protocol_version: PROTOCOL_VERSION,
+        token: None,
+    }))?;
+    Ok((connection, hello))
 }

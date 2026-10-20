@@ -40,7 +40,7 @@ fn serve(
         let request: Value = or_panic(serde_json::from_str(&line), "request json");
         let method = request["method"].as_str().unwrap_or_default().to_string();
         let result = if method == "initialize" {
-            json!({"daemon_version": "9.9.9", "protocol_version": 1})
+            json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
         } else {
             json!({})
         };
@@ -156,7 +156,7 @@ fn calls_skip_notifications_that_arrive_first() {
                 or_panic(writeln!(writer, "{}", frame_event(terminal, 1)), "push");
             }
             let result = if request["method"] == "initialize" {
-                json!({"daemon_version": "9.9.9", "protocol_version": 1})
+                json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
             } else {
                 json!({"patches": []})
             };
