@@ -379,6 +379,27 @@ mod tests {
     }
 
     #[test]
+    fn ask_rows_line_up_their_columns() {
+        let view = view_with(
+            json!([patch(1, "two", "needs-you"), patch(2, "three", "needs-you")]),
+            json!([ask(1, 1, "next"), ask(2, 2, "review")]),
+        );
+
+        let screen = screen(&view);
+
+        let column = |kind: &str| {
+            screen
+                .lines()
+                .find_map(|line| line.find(kind).map(|at| line[..at].chars().count()))
+        };
+        assert_eq!(
+            column("  next"),
+            column("  review"),
+            "{screen}"
+        );
+    }
+
+    #[test]
     fn each_run_state_shows_its_word() {
         let rows: Vec<_> = ["pending", "live", "exited", "done"]
             .iter()
