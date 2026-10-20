@@ -12,7 +12,7 @@ use pb_proto::{PatchStart, PatchSummary, RpcError, code};
 use tracing::warn;
 
 use super::registry::internal;
-use super::rows;
+use super::rows::{self, Shape};
 use crate::carry::{Clock, Ids};
 use crate::foreground::{RandomIds, SystemClock};
 use crate::log::PatchLog;
@@ -73,13 +73,13 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
     })
 }
 
-/// Names a checked start and opens it; the row of the opened patch. Run in
+/// Names a checked start and opens it; the row and shape of the opened patch. Run in
 /// the registry's order, so two starts see each other's names and branches.
 pub(super) fn open(
     data: &Path,
     checked: Checked,
     taken: Taken<'_>,
-) -> Result<PatchSummary, RpcError> {
+) -> Result<(PatchSummary, Shape), RpcError> {
     let Checked {
         params,
         wanted,
@@ -105,7 +105,7 @@ fn write(
     params: PatchStart,
     checked: start::Checked,
     (name, branch): (PatchName, Branch),
-) -> anyhow::Result<PatchSummary> {
+) -> anyhow::Result<(PatchSummary, Shape)> {
     let mut ids = RandomIds;
     let patch = ids.patch();
     let open = PatchCommand::Open {
@@ -116,7 +116,7 @@ fn write(
         },
         branch,
         name,
-        workflow: checked.workflow,
+        workflow: checked.workflow.clone(),
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
         now: SystemClock.now(),
@@ -128,7 +128,9 @@ fn write(
         Patch::evolve(state, event)
     });
     let folded = state.summary().context("the log has no PatchOpened")?;
-    Ok(rows::summary(patch, &folded))
+    // The steps are known now, before the actor's first report.
+    let shape = rows::shape(&checked.workflow, &state);
+    Ok((rows::summary(patch, &folded), shape))
 }
 
 fn invalid(message: String) -> RpcError {
