@@ -668,7 +668,7 @@ Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every da
 
 | Epic | Lane | Issues |
 | --- | --- | --- |
-| #254 Daemon clients | 1, 2 | #246 → #227 → #248 → #249 → #232 → #250 (cut first) |
+| #254 Daemon clients | 1, 2 | #246 → #227 → #248 → #261 → #249 → #232 → #250 (cut first) |
 | #255 Manual mode | 3, then 1 | #215 → #216 → #217 → #218 → #219 |
 | #256 `patchbay tui` | 1, 2, 3 | #226 → #263 → #228 → #251 → #229 → #235 → #234 → #252 |
 | #257 Dogfood and harden | 3 | #194, #233, #253, five issues end to end |
