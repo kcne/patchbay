@@ -17,7 +17,6 @@ pb-harness.workspace = true
 pb-client.workspace = true
 pb-tui.workspace = true
 clap.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

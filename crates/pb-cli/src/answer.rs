@@ -9,8 +9,8 @@ use pb_proto::{
     read_answer,
 };
 
-use pb_client::{CallError, Client};
 use crate::{Failure, naming, workflow};
+use pb_client::{CallError, Client};
 
 /// `--yes` confirms wherever it stands before the `--` reason; `line` without
 /// it, and whether it was there.

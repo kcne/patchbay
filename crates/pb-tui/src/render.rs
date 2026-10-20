@@ -1,11 +1,261 @@
 //! Draws a [`View`]. Pure: the same view gives the same screen.
 
+use pb_proto::{AskView, PatchSummary};
 use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::view::View;
+use crate::view::{Pane, View};
+
+const MAIN_KEYS: &str = "↑↓/jk move · Tab pane · Enter open · a closed · b bell · ? keys · q quit";
 
 pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
-    todo!("{:?} {:?}", view.patches.len(), frame.area())
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(Paragraph::new(header_line(view)), header);
+    frame.render_widget(Paragraph::new(footer_text(view)), footer);
+    if view.help {
+        frame.render_widget(help(), body);
+        return;
+    }
+    let [top, bottom] =
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
+    frame.render_widget(patches_pane(view, top), top);
+    if view.detail {
+        frame.render_widget(detail_pane(view), bottom);
+    } else {
+        frame.render_widget(asks_pane(view, bottom), bottom);
+    }
+}
+
+fn header_line(view: &View) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        "patchbay",
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+    if !view.connected {
+        spans.push(Span::styled(
+            "  reconnecting…",
+            Style::new().fg(Color::Yellow),
+        ));
+    } else if let Some(warning) = &view.version_warning {
+        spans.push(Span::styled(
+            format!("  {warning}"),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn footer_text(view: &View) -> String {
+    if view.help {
+        "any key closes · q quit".to_string()
+    } else if view.detail {
+        "Esc back · q quit".to_string()
+    } else if view.bell_on {
+        MAIN_KEYS.to_string()
+    } else {
+        MAIN_KEYS.replace("b bell", "b bell (off)")
+    }
+}
+
+fn pane(title: String, focused: bool) -> Block<'static> {
+    let block = Block::default().borders(Borders::ALL).title(title);
+    if focused {
+        block.border_style(Style::new().fg(Color::Cyan))
+    } else {
+        block
+    }
+}
+
+fn marker(picked: bool) -> &'static str {
+    if picked { "▶ " } else { "  " }
+}
+
+fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
+    let patches = view.visible_patches();
+    let name_width = patches
+        .iter()
+        .map(|patch| patch.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for patch in &patches {
+        let picked = view.picked_patch() == Some(patch.id);
+        lines.push(patch_line(patch, name_width, picked));
+        if let Some(stuck) = &patch.stuck {
+            lines.push(Line::styled(
+                format!("    stuck: {}", stuck.error),
+                Style::new().fg(Color::Red),
+            ));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from("  no patches"));
+    }
+    // Keep the pick on screen: drop rows above it when the pane is short.
+    let inner = usize::from(area.height.saturating_sub(2));
+    let picked_row = lines
+        .iter()
+        .position(|line| line.to_string().starts_with('▶'))
+        .unwrap_or(0);
+    let skip = (picked_row + 1).saturating_sub(inner);
+    let shown: Vec<Line<'static>> = lines.into_iter().skip(skip).collect();
+    Paragraph::new(shown).block(pane(
+        format!("Patches ({})", patches.len()),
+        view.pane == Pane::Patches,
+    ))
+}
+
+fn patch_line(patch: &PatchSummary, name_width: usize, picked: bool) -> Line<'static> {
+    let step = patch
+        .step
+        .as_ref()
+        .map_or_else(|| "-".to_string(), ToString::to_string);
+    let state = if patch.stuck.is_some() {
+        "stuck".to_string()
+    } else {
+        match &patch.run_state {
+            Some(run) => format!("{} ({})", patch.status, format!("{run:?}").to_lowercase()),
+            None => patch.status.to_string(),
+        }
+    };
+    let asks = match patch.open_asks {
+        0 => String::new(),
+        1 => "1 ask".to_string(),
+        many => format!("{many} asks"),
+    };
+    let text = format!(
+        "{}{:name_width$}  {step:<10}  {state:<18}  {asks}",
+        marker(picked),
+        patch.name
+    );
+    if picked {
+        Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+    } else {
+        Line::from(text)
+    }
+}
+
+/// The name of the ask's patch, else the start of its id.
+fn patch_name(view: &View, ask: &AskView) -> String {
+    view.patches
+        .iter()
+        .find(|patch| patch.id == ask.patch)
+        .map_or_else(
+            || ask.patch.to_string().chars().take(8).collect(),
+            |patch| patch.name.clone(),
+        )
+}
+
+fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
+    let picked = view.picked_ask().map(|ask| ask.id);
+    let lines: Vec<Line<'static>> = if view.asks.is_empty() {
+        vec![Line::from("  no open asks")]
+    } else {
+        view.asks
+            .iter()
+            .map(|ask| {
+                let mut text = format!(
+                    "{}{}  {}",
+                    marker(picked == Some(ask.id)),
+                    patch_name(view, ask),
+                    ask.kind
+                );
+                let what = ask.why.clone().or_else(|| ask.text.clone());
+                if let Some(what) = what {
+                    text.push_str("  ");
+                    text.push_str(what.lines().next().unwrap_or_default());
+                }
+                if picked == Some(ask.id) {
+                    Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+                } else {
+                    Line::from(text)
+                }
+            })
+            .collect()
+    };
+    let inner = usize::from(area.height.saturating_sub(2));
+    let at = view
+        .asks
+        .iter()
+        .position(|ask| Some(ask.id) == picked)
+        .unwrap_or(0);
+    let skip = (at + 1).saturating_sub(inner);
+    Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()).block(pane(
+        format!("Asks ({})", view.asks.len()),
+        view.pane == Pane::Asks,
+    ))
+}
+
+fn detail_pane(view: &View) -> Paragraph<'static> {
+    let mut lines = Vec::new();
+    if let Some(ask) = view.picked_ask() {
+        let mut head = format!("{} · {}", patch_name(view, ask), ask.kind);
+        if let Some(why) = &ask.why {
+            head.push_str(&format!(" · {why}"));
+        }
+        if let Some(run) = &ask.run {
+            head.push_str(&format!(" · {run}"));
+        }
+        lines.push(Line::styled(
+            head,
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+        if let Some(text) = &ask.text {
+            lines.push(Line::from(""));
+            lines.extend(text.lines().map(|line| Line::from(line.to_string())));
+        }
+        for (n, choice) in ask.choices.iter().enumerate() {
+            lines.push(Line::from(format!("  {}. {choice}", n + 1)));
+        }
+        if !ask.steps.is_empty() {
+            let steps: Vec<String> = ask.steps.iter().map(ToString::to_string).collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("steps: {}", steps.join(", "))));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::styled(
+            format!("answers: {} (read-only for now)", actions(ask)),
+            Style::new().fg(Color::DarkGray),
+        ));
+    }
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(pane("Ask".to_string(), true))
+}
+
+/// What a person can answer, as `patchbay answer` reads it.
+fn actions(ask: &AskView) -> &'static str {
+    use pb_proto::AskKind;
+    match ask.kind {
+        AskKind::Next => "continue · rerun · goto <step> · followup · close",
+        AskKind::Review => "approve · changes <comments>",
+        AskKind::Question => "a choice, or text",
+        AskKind::Permission => "allow · deny",
+        AskKind::Pick => "pick a take",
+        _ => "continue",
+    }
+}
+
+fn help() -> Paragraph<'static> {
+    let keys = [
+        "↑ ↓ / j k   move in the pane",
+        "Tab         switch pane",
+        "Enter       show the picked ask",
+        "Esc         back",
+        "a           show or hide closed patches",
+        "b           bell on or off",
+        "?           this list",
+        "q           quit",
+    ];
+    Paragraph::new(keys.map(Line::from).to_vec()).block(pane("Keys".to_string(), true))
 }
 
 #[cfg(test)]
@@ -60,7 +310,7 @@ mod tests {
         let mut second = ask(2, 2, "question");
         second.text = Some("Which database?".to_string());
         let view = view_with(
-            json!([patch(1, "alpha", "needs_you")]),
+            json!([patch(1, "alpha", "needs-you")]),
             json!([first, second]),
         );
 
@@ -68,7 +318,10 @@ mod tests {
 
         assert!(screen.contains("alpha"), "{screen}");
         assert!(screen.contains("failed(workdir)"), "{screen}");
-        assert!(screen.contains("00000000"), "falls back to an id prefix: {screen}");
+        assert!(
+            screen.contains("00000000"),
+            "falls back to an id prefix: {screen}"
+        );
         assert!(screen.contains("Which database?"), "{screen}");
     }
 
@@ -98,7 +351,10 @@ mod tests {
         next.steps = vec![from(json!("fix")), from(json!("lint"))];
         let mut review = ask(2, 1, "review");
         review.text = Some("Please look at the diff.".to_string());
-        let mut view = view_with(json!([patch(1, "alpha", "needs_you")]), json!([next, review]));
+        let mut view = view_with(
+            json!([patch(1, "alpha", "needs-you")]),
+            json!([next, review]),
+        );
         view.key(Key::Tab);
         view.key(Key::Enter);
         let first = screen(&view);

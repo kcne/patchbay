@@ -13,7 +13,7 @@ Plan issue #$issue with the owner. Write no code and no tests.
 ## Steps
 
 1. Read `gh issue view $issue --comments`, the `ARCHITECTURE.md` sections and decisions it references, `CLAUDE.md`, and the code in the crates it touches. Look facts up yourself; never ask the owner something the repo answers.
-2. Check the fit: one crate (two at most), one behaviour, about 200–500 lines. If it doesn't fit, propose a split and stop.
+2. Check the fit: one crate (two at most), one behaviour, about 400–1000 lines. If it doesn't fit, propose a split and stop.
 3. Check the dependency rule: list every internal crate the change will use and confirm `tools/xtask/src/deps.rs` allows it.
 4. Interview the owner, domain first. Before any question, explain in plain words how the behaviour works for a person using Patchbay: what happens, in what order, and what they see. Then:
    - **Domain edge cases.** Ask at least one "what happens when…" question about the behaviour itself (a run that ends twice, an answer that arrives late, a loop that recovers), not about the code.

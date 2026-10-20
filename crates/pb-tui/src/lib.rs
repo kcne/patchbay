@@ -2,6 +2,7 @@
 //! Read-only for now; answering comes with #267.
 
 mod render;
+mod shell;
 mod view;
 
 #[cfg(test)]
@@ -21,5 +22,5 @@ pub enum TuiError {
 
 /// Runs the TUI until the person quits; restores the terminal on exit and panic.
 pub fn run() -> Result<(), TuiError> {
-    todo!()
+    shell::run()
 }

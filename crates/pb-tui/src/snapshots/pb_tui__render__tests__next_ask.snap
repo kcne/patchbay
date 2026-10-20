@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: first
+---
+"patchbay                                                                        "
+"┌Patches (1)───────────────────────────────────────────────────────────────────┐"
+"│▶ alpha  work        needs-you (live)                                         │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"┌Ask───────────────────────────────────────────────────────────────────────────┐"
+"│alpha · next                                                                  │"
+"│                                                                              │"
+"│The build failed twice.                                                       │"
+"│                                                                              │"
+"│steps: fix, lint                                                              │"
+"│                                                                              │"
+"│answers: continue · rerun · goto <step> · followup · close (answering comes   │"
+"│with the next release)                                                        │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"Esc back · q quit                                                               "
