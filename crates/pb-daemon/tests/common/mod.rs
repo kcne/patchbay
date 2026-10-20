@@ -73,10 +73,16 @@ impl Fixture {
     /// `start`, then answers each open ask with the next line of `input`, as
     /// `patchbay answer` would: a line `read_answer` or the daemon refuses
     /// leaves the same ask open for the next line. A line left once the patch
-    /// has closed fails the test.
+    /// has closed, or after a refused start, fails the test.
     pub fn answer(&self, workflow: &str, brief: &str, input: &str) -> Started {
         let (mut started, patch) = self.begin(workflow, brief, &[]);
         let Some(patch) = patch else {
+            // The test expected an ask, and the start was refused.
+            let unsent: Vec<&str> = input.lines().collect();
+            assert!(
+                unsent.is_empty(),
+                "unsent lines after a refused start: {unsent:?}, {started:?}"
+            );
             return started;
         };
         let mut client = self.connect();
