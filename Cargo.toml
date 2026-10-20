@@ -21,6 +21,8 @@ pb-harness = { path = "crates/pb-harness" }
 pb-devices = { path = "crates/pb-devices" }
 pb-theme = { path = "crates/pb-theme" }
 pb-term = { path = "crates/pb-term" }
+pb-client = { path = "crates/pb-client" }
+pb-tui = { path = "crates/pb-tui" }
 
 # External pins. Upgrade deliberately (D1, D3).
 gpui-component = "=0.7.1"
@@ -54,6 +56,8 @@ nix = { version = "0.31", default-features = false, features = ["fs", "process",
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 # The `patchbay` CLI's subcommands (pb-cli).
 clap = { version = "4", features = ["derive"] }
+# `patchbay tui` (pb-tui): the full-screen terminal UI, tested on a TestBackend. crossterm comes through ratatui.
+ratatui = "=0.30.2"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
