@@ -323,4 +323,107 @@ mod tests {
         assert_eq!(view.pane, Pane::Asks);
         assert_eq!(view.key(Key::Char('q')), Flow::Quit);
     }
+
+    #[test]
+    #[ignore = "qa: the detail jumps to another ask when its own ask is answered elsewhere"]
+    fn the_detail_closes_when_its_ask_goes() {
+        let (a, b) = (ask(1, 1, "next"), ask(2, 2, "review"));
+        let mut view = View::new();
+        view.apply(&asks_event(&[a.clone(), b.clone()]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        assert!(view.detail);
+
+        view.apply(&asks_event(std::slice::from_ref(&b)));
+
+        assert!(
+            !view.detail,
+            "the detail now shows {:?}, not the ask the person opened",
+            view.picked_ask().map(|ask| ask.id)
+        );
+    }
+
+    #[test]
+    fn the_last_ask_going_closes_the_detail() {
+        let a = ask(1, 1, "next");
+        let mut view = View::new();
+        view.apply(&asks_event(std::slice::from_ref(&a)));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+
+        view.apply(&asks_event(&[]));
+        view.key(Key::Enter);
+
+        assert!(!view.detail);
+        assert!(view.picked_ask().is_none());
+    }
+
+    #[test]
+    fn a_patch_closing_moves_the_pick_off_it() {
+        let mut view = View::new();
+        let patches = |second: &str| {
+            event(
+                "patches",
+                "patches",
+                serde_json::json!([patch(1, "alpha", "running"), patch(2, "beta", second)]),
+            )
+        };
+        view.apply(&patches("running"));
+        view.key(Key::Down);
+        assert_eq!(view.picked_patch(), view.patches.get(1).map(|p| p.id));
+
+        view.apply(&patches("closed"));
+
+        assert_eq!(view.picked_patch(), view.patches.first().map(|p| p.id));
+        view.key(Key::Char('a'));
+        assert_eq!(view.picked_patch(), view.patches.first().map(|p| p.id));
+    }
+
+    #[test]
+    fn an_empty_first_snapshot_still_seeds() {
+        let mut view = View::new();
+        let first = view.apply(&asks_event(&[]));
+        let second = view.apply(&asks_event(&[ask(1, 1, "next")]));
+
+        assert_eq!((first, second), (Effect::Nothing, Effect::Bell));
+    }
+
+    #[test]
+    fn a_patches_snapshot_does_not_seed_the_bell() {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+
+        let first_asks = view.apply(&asks_event(&[ask(1, 1, "next")]));
+
+        assert_eq!(first_asks, Effect::Nothing);
+    }
+
+    #[test]
+    fn help_swallows_one_key_but_not_quit() {
+        let mut view = View::new();
+        view.key(Key::Char('?'));
+        assert_eq!(view.key(Key::Tab), Flow::Go);
+        assert_eq!(view.pane, Pane::Patches, "the key only closed the help");
+        assert!(!view.help);
+        view.key(Key::Char('?'));
+        assert_eq!(view.key(Key::Char('q')), Flow::Quit);
+    }
+
+    #[test]
+    fn moving_in_an_empty_pane_picks_nothing() {
+        let mut view = View::new();
+        view.key(Key::Down);
+        view.key(Key::Up);
+        view.key(Key::Tab);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+
+        assert!(view.picked_patch().is_none());
+        assert!(view.picked_ask().is_none());
+        assert!(!view.detail);
+    }
 }
