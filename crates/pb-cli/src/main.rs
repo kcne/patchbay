@@ -2,7 +2,6 @@
 //! (spawning it when none runs); report records a run's outcome.
 
 mod answer;
-mod client;
 mod naming;
 mod show;
 mod workflow;
@@ -15,7 +14,7 @@ use clap::{Args, Parser, Subcommand};
 use pb_harness::report_file::{self, Report, ReportError};
 use pb_proto::{AskList, Method, PatchList, PatchStart, PatchStarted, PatchStatus, PatchSummary};
 
-use client::{CallError, Client};
+use pb_client::{CallError, Client};
 
 /// Patchbay from the terminal.
 #[derive(Parser)]
@@ -54,6 +53,8 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
     },
+    /// The patches and the ask queue, live, full-screen.
+    Tui,
     /// Pauses a patch.
     Pause {
         /// A patch's name or a unique prefix of its id.
@@ -96,7 +97,7 @@ enum Failure {
 
 impl From<CallError> for Failure {
     fn from(error: CallError) -> Self {
-        Self::Daemon(error.message())
+        Self::Daemon(error.to_string())
     }
 }
 
@@ -121,6 +122,10 @@ fn main() -> ExitCode {
             let (line, yes_in_line) = answer::take_yes(line);
             answer::run(client, &ask, &line, yes || yes_in_line)
         }),
+        Command::Tui => match pb_tui::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failed(1, "tui", &error.to_string()),
+        },
         Command::Pause { patch } => talk("pause", |client| {
             patch_call(client, &patch, |patch| Method::PatchPause { patch })
         }),
@@ -132,10 +137,15 @@ fn main() -> ExitCode {
 
 /// Connects to the daemon and runs `command`, printing why it failed.
 fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) -> ExitCode {
-    let mut client = match Client::connect() {
+    let mut client = match Client::connect("patchbay-cli") {
         Ok(client) => client,
-        Err(message) => return failed(1, name, &message),
+        Err(error) => return failed(1, name, &error.to_string()),
     };
+    let mine = env!("CARGO_PKG_VERSION");
+    let theirs = &client.hello().daemon_version;
+    if theirs != mine {
+        eprintln!("patchbay: the daemon is {theirs}, this is {mine}; run `patchbay daemon restart`");
+    }
     match command(&mut client) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(message)) => failed(USAGE, name, &message),

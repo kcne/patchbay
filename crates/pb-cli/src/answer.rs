@@ -9,7 +9,7 @@ use pb_proto::{
     read_answer,
 };
 
-use crate::client::{CallError, Client};
+use pb_client::{CallError, Client};
 use crate::{Failure, naming, workflow};
 
 /// `--yes` confirms wherever it stands before the `--` reason; `line` without
