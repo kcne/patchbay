@@ -167,7 +167,8 @@ impl Fixture {
     }
 
     /// `patchbayd serve`, once its socket answers. The guard exists before the
-    /// wait: a socket that never answers fails the test and still ends the daemon.
+    /// wait: a socket that never answers fails the test and still ends the
+    /// daemon. A daemon that exits first fails the test with its stderr.
     fn serve(&self) {
         if self.daemon.get().is_some() {
             return;
@@ -194,11 +195,16 @@ impl Fixture {
                 .spawn(),
             "serve did not run",
         );
-        let _ = self.daemon.set(Daemon { child });
+        let mut daemon = Daemon { child };
         let socket = self.home.join("patchbayd.sock");
         eventually("the socket answers", || {
+            if let Ok(Some(status)) = daemon.child.try_wait() {
+                let err = fs::read_to_string(self.root.join("serve.err")).unwrap_or_default();
+                panic!("serve exited ({status}) before its socket answered: {err}");
+            }
             UnixStream::connect(&socket).ok().map(drop)
         });
+        let _ = self.daemon.set(daemon);
     }
 
     fn connect(&self) -> Client {
