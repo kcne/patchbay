@@ -3213,6 +3213,22 @@ fn patch_get_shows_steps_runs_and_asks() {
 }
 
 #[test]
+fn a_just_started_patch_has_its_workflows_steps() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&two_steps(), "check")),
+        "patch.start",
+    );
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    let steps: Vec<&str> = view.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
+}
+
+#[test]
 fn patch_get_of_an_unknown_patch_is_invalid_params() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
