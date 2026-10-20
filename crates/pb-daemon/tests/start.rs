@@ -2406,7 +2406,6 @@ fn a_line_the_daemon_refuses_leaves_the_same_ask_open() {
 }
 
 #[test]
-#[ignore = "qa: answer() drops its input silently when patch.start is refused"]
 #[should_panic(expected = "unsent lines")]
 fn lines_after_a_refused_start_fail_the_test() {
     let fixture = Fixture::new();
