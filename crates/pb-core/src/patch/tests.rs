@@ -7068,7 +7068,6 @@ fn a_follow_up_starts_the_view_over() {
 }
 
 #[test]
-#[ignore = "qa: a reviewed run continued with changes loses the terminal it is still open in"]
 fn qa_a_run_continued_in_its_open_terminal_keeps_naming_it() {
     let mut history = impl_reviewing(REVIEWED);
     act(&mut history, ask_changes(false, "rename X"));
@@ -7093,7 +7092,7 @@ fn qa_an_exited_run_keeps_the_terminal_it_ended_in() {
 
 #[test]
 fn qa_a_patch_before_its_sweep_has_no_runs_or_edges() {
-    let state = fold(&with_workdir(AGENT)[..1].to_vec());
+    let state = fold(&with_workdir(AGENT)[..1]);
 
     assert_eq!(state.runs(), Vec::new());
     assert_eq!(state.edges_taken(), &[] as &[EdgeId]);

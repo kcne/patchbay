@@ -2002,7 +2002,12 @@ impl Run {
     fn summary(&self, key: &RunKey) -> RunSummary {
         let phase = self.state.phase();
         let terminal = match self.state {
-            RunState::Live { terminal } => Some(terminal),
+            // A run continued with changes is still in its open terminal.
+            RunState::Live { terminal }
+            | RunState::Pending {
+                open: Some(terminal),
+                ..
+            } => Some(terminal),
             _ => self.left.last().copied(),
         };
         RunSummary {
