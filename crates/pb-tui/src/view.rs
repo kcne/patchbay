@@ -114,11 +114,14 @@ impl View {
                 Effect::Nothing
             }
             EventBody::Asks(asks) => {
-                self.asks = asks.clone();
-                self.ask_pick.refresh(&self.ask_ids());
-                if self.detail && self.picked_ask().is_none() {
+                // The detail shows the ask the person opened; once that ask
+                // goes, close it before the pick clamps onto a neighbour.
+                let opened = self.ask_pick.id;
+                if self.detail && !asks.iter().any(|ask| Some(ask.id) == opened) {
                     self.detail = false;
                 }
+                self.asks = asks.clone();
+                self.ask_pick.refresh(&self.ask_ids());
                 self.hear_of(asks)
             }
             _ => Effect::Nothing,
@@ -325,7 +328,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: the detail jumps to another ask when its own ask is answered elsewhere"]
     fn the_detail_closes_when_its_ask_goes() {
         let (a, b) = (ask(1, 1, "next"), ask(2, 2, "review"));
         let mut view = View::new();
