@@ -807,7 +807,7 @@ fn unparseable_workflow_exits_2_and_writes_nothing() {
 
     let started = fixture.start("name = \"Check\"\nstart = ", "x", &[]);
 
-    assert_refused(&started, "");
+    assert_refused(&started, "not valid TOML");
     assert!(nothing_written(&fixture));
 }
 
@@ -819,7 +819,7 @@ fn bad_name_exits_2_and_writes_nothing() {
         let arg = format!("--name={name}");
         let started = fixture.start(&one_step("test", "true"), "x", &[&arg]);
 
-        assert_refused(&started, "name");
+        assert_refused(&started, "name: ");
         assert!(nothing_written(&fixture), "{name}");
     }
 }
