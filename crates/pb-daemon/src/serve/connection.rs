@@ -270,18 +270,22 @@ async fn subscribe(
             data: None,
         });
     }
+    // The receivers join the session only once the registry accepts every
+    // topic: a refused subscribe leaves the topics the connection had.
     let mut subscriber = Subscriber::default();
+    let mut patches = None;
+    let mut asks = None;
     for topic in &params.topics {
         match topic {
             Topic::Patches => {
                 let (send, receive) = watch::channel(None);
                 subscriber.patches = Some(send);
-                session.subscriptions.patches = Some(receive);
+                patches = Some(receive);
             }
             Topic::Asks => {
                 let (send, receive) = watch::channel(None);
                 subscriber.asks = Some(send);
-                session.subscriptions.asks = Some(receive);
+                asks = Some(receive);
             }
             Topic::Patch(patch) => {
                 subscriber.patch_ids.insert(*patch);
@@ -301,6 +305,12 @@ async fn subscribe(
         .send(Inbox::Subscribe(session.id, subscriber, send))
         .map_err(|_| internal())?;
     receive.await.map_err(|_| internal())??;
+    if patches.is_some() {
+        session.subscriptions.patches = patches;
+    }
+    if asks.is_some() {
+        session.subscriptions.asks = asks;
+    }
     if views.is_some() {
         session.subscriptions.patch = views;
     }

@@ -3299,7 +3299,6 @@ fn a_closed_patch_still_has_a_view() {
 }
 
 #[test]
-#[ignore = "qa: a subscribe refused for an unknown patch:<id> drops the connection's patches topic"]
 fn qa_a_refused_subscribe_keeps_the_topics_the_connection_had() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
