@@ -160,7 +160,11 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
         vec![Line::from("  no open asks")]
     } else {
         let names: Vec<String> = view.asks.iter().map(|ask| patch_name(view, ask)).collect();
-        let name_width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0);
+        let name_width = names
+            .iter()
+            .map(|name| name.chars().count())
+            .max()
+            .unwrap_or(0);
         let kind_width = view
             .asks
             .iter()
@@ -400,11 +404,7 @@ mod tests {
                 .lines()
                 .find_map(|line| line.find(kind).map(|at| line[..at].chars().count()))
         };
-        assert_eq!(
-            column("  next"),
-            column("  review"),
-            "{screen}"
-        );
+        assert_eq!(column("  next"), column("  review"), "{screen}");
     }
 
     #[test]
