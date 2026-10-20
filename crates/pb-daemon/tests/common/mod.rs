@@ -292,8 +292,18 @@ struct Daemon {
     child: Child,
 }
 
+/// SIGTERM first, so the daemon ends its running steps; SIGKILL if it hangs.
 impl Drop for Daemon {
     fn drop(&mut self) {
+        let pid = self.child.id().to_string();
+        let _ = Command::new("kill").args(["-TERM", &pid]).status();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
