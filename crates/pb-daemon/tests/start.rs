@@ -2476,3 +2476,31 @@ fn a_daemon_that_exits_at_once_fails_the_test_with_its_stderr() {
         begun.elapsed()
     );
 }
+
+#[test]
+fn a_running_step_ends_with_the_daemon_when_a_test_panics() {
+    // Outside the fixture, which is gone once it drops.
+    let out = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let pid_file = out.path().join("step.pid");
+    let command = format!("echo $$ > {}; exec sleep 300", pid_file.display());
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = Fixture::new();
+        // The step never ends, so the patch never settles and the test panics.
+        fixture.start(&one_step("test", &command), "x", &[]);
+    }));
+
+    assert!(panicked.is_err(), "the patch settled");
+    let pid = or_panic(fs::read_to_string(&pid_file), "step.pid");
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if alive() {
+        let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        panic!("the step {} outlived its daemon", pid.trim());
+    }
+}
