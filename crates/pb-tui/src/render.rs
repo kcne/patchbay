@@ -368,6 +368,29 @@ mod tests {
     }
 
     #[test]
+    fn a_harness_ask_offers_what_patchbay_answer_reads() {
+        let mut permission = ask(1, 1, "permission");
+        permission.text = Some("Run rm -rf target?".to_string());
+        let mut question = ask(2, 1, "question");
+        question.choices = vec!["sqlite".to_string(), "postgres".to_string()];
+        let mut view = view_with(
+            json!([patch(1, "alpha", "needs-you")]),
+            json!([permission, question]),
+        );
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        let first = screen(&view);
+        view.key(Key::Esc);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        let second = screen(&view);
+
+        assert!(first.contains("answers: text"), "{first}");
+        assert!(!first.contains("allow"), "{first}");
+        assert!(second.contains("answers: a choice, or text"), "{second}");
+    }
+
+    #[test]
     fn the_help_lists_the_keys() {
         let mut view = view_with(json!([]), json!([]));
         view.key(Key::Char('?'));
