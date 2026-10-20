@@ -377,4 +377,84 @@ mod tests {
         assert!(screen.contains("Tab"), "{screen}");
         assert!(screen.contains("quit"), "{screen}");
     }
+
+    #[test]
+    fn tiny_and_long_screens_draw_without_panicking() {
+        let mut stuck = patch(
+            2,
+            "a-very-long-patch-name-that-goes-past-the-edge",
+            "waiting",
+        );
+        stuck["stuck"] = json!({"error": "x".repeat(300)});
+        let mut long = ask(1, 2, "question");
+        long.text = Some("line\n".repeat(100));
+        long.choices = (0..50).map(|n| format!("choice {n}")).collect();
+        let mut view = view_with(json!([patch(1, "alpha", "running"), stuck]), json!([long]));
+        view.found("0.0.0-a-very-long-version-string", "1.0.0");
+        for (width, height) in [(1, 1), (10, 3), (20, 5), (200, 60)] {
+            for keys in [&[][..], &[Key::Tab, Key::Enter][..], &[Key::Char('?')][..]] {
+                let mut view = View::new();
+                view.apply(&event(
+                    "patches",
+                    "patches",
+                    json!([patch(1, "alpha", "running")]),
+                ));
+                view.apply(&event("asks", "asks", json!([ask(1, 1, "next")])));
+                for key in keys {
+                    view.key(*key);
+                }
+                let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
+                    Ok(terminal) => terminal,
+                    Err(error) => panic!("terminal: {error}"),
+                };
+                if let Err(error) = terminal.draw(|frame| render(&view, frame)) {
+                    panic!("draw: {error}");
+                }
+            }
+            let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
+                Ok(terminal) => terminal,
+                Err(error) => panic!("terminal: {error}"),
+            };
+            view.key(Key::Tab);
+            view.key(Key::Enter);
+            if let Err(error) = terminal.draw(|frame| render(&view, frame)) {
+                panic!("draw: {error}");
+            }
+            view.key(Key::Esc);
+            view.key(Key::Tab);
+        }
+    }
+
+    #[test]
+    fn the_pick_stays_on_screen_in_a_long_list() {
+        let patches: Vec<_> = (1..=30)
+            .map(|n| {
+                let mut one = patch(n, &format!("p{n:02}"), "running");
+                one["stuck"] = json!({"error": format!("broke {n}")});
+                one
+            })
+            .collect();
+        let asks: Vec<_> = (1..=30).map(|n| ask(n, 1, "next")).collect();
+        let mut view = view_with(json!(patches), json!(asks));
+        for _ in 0..29 {
+            view.key(Key::Down);
+        }
+        view.key(Key::Tab);
+        for _ in 0..29 {
+            view.key(Key::Down);
+        }
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("▶ p30"), "{screen}");
+        assert_eq!(screen.matches('▶').count(), 2, "{screen}");
+    }
+
+    #[test]
+    fn the_bell_line_says_when_it_is_off() {
+        let mut view = view_with(json!([]), json!([]));
+        view.key(Key::Char('b'));
+
+        assert!(screen(&view).contains("bell (off)"));
+    }
 }

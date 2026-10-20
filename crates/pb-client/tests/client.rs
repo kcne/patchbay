@@ -175,3 +175,112 @@ fn calls_skip_notifications_that_arrive_first() {
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
 }
+
+#[test]
+fn reconnect_fails_while_nothing_listens_then_succeeds() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let first_server = thread::spawn({
+        let seen_tx = seen_tx.clone();
+        move || {
+            let (first, _) = or_panic(listener.accept(), "accept 1");
+            serve(first, seen_tx, "subscribe", vec![], true);
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(
+        client.subscribe(vec![topic("patches"), topic("asks")]),
+        "subscribe",
+    );
+    or_panic(first_server.join().map_err(|_| "server panicked"), "server");
+    assert!(client.next_event(WAIT).is_err(), "the break is reported");
+
+    assert!(client.reconnect().is_err(), "nobody listens");
+    assert!(client.reconnect().is_err(), "still nobody");
+
+    or_panic(std::fs::remove_file(&socket), "remove the stale socket");
+    let listener = or_panic(UnixListener::bind(&socket), "bind again");
+    while seen_rx.try_recv().is_ok() {}
+    let second_server = thread::spawn(move || {
+        let (second, _) = or_panic(listener.accept(), "accept 2");
+        serve(second, seen_tx, "never", vec![], false);
+    });
+    or_panic(client.reconnect(), "reconnect once the daemon is back");
+
+    let again = subscribes(&seen_rx, 1);
+    assert_eq!(again[0]["params"], json!({"topics": ["patches", "asks"]}));
+    drop(client);
+    or_panic(
+        second_server.join().map_err(|_| "server panicked"),
+        "server",
+    );
+}
+
+#[test]
+fn a_terminal_without_frames_resubscribes_from_the_start() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "33333333-3333-3333-3333-333333333333";
+    let server = thread::spawn({
+        let seen_tx = seen_tx.clone();
+        move || {
+            let (first, _) = or_panic(listener.accept(), "accept 1");
+            serve(first, seen_tx.clone(), "subscribe", vec![], true);
+            let (second, _) = or_panic(listener.accept(), "accept 2");
+            serve(second, seen_tx, "never", vec![], false);
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(
+        client.subscribe(vec![topic(&format!("terminal:{terminal}"))]),
+        "subscribe",
+    );
+    assert!(client.next_event(WAIT).is_err(), "the break is reported");
+    while seen_rx.try_recv().is_ok() {}
+
+    or_panic(client.reconnect(), "reconnect");
+
+    let again = subscribes(&seen_rx, 1);
+    assert_eq!(
+        again[0]["params"],
+        json!({"topics": [format!("terminal:{terminal}")]})
+    );
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+#[test]
+fn an_error_answer_fails_only_its_call() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let server = thread::spawn(move || {
+        let (stream, _) = or_panic(listener.accept(), "accept");
+        let mut writer = or_panic(stream.try_clone(), "clone");
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let request: Value = or_panic(serde_json::from_str(&line), "request json");
+            let answer = match request["method"].as_str() {
+                Some("initialize") => json!({"jsonrpc": "2.0", "id": request["id"],
+                    "result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}}),
+                Some("patch.list") => json!({"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32000, "message": "no such thing"}}),
+                _ => json!({"jsonrpc": "2.0", "id": request["id"], "result": {}}),
+            };
+            or_panic(writeln!(writer, "{answer}"), "answer");
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+
+    let failed = client.call::<Value>(Method::PatchList);
+    let next = client.subscribe(vec![topic("asks")]);
+
+    assert!(
+        matches!(&failed, Err(pb_client::CallError::Rpc(error)) if error.message == "no such thing"),
+        "{failed:?}"
+    );
+    assert!(next.is_ok(), "the connection still works: {next:?}");
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
