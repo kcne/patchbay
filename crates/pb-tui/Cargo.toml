@@ -1,0 +1,22 @@
+[package]
+name = "pb-tui"
+description = "patchbay tui: the patches list and the ask queue, live, in a terminal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pb-proto.workspace = true
+pb-client.workspace = true
+ratatui.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
