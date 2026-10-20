@@ -2450,3 +2450,29 @@ fn the_daemon_ends_when_a_test_panics() {
         "the daemon still holds the socket",
     );
 }
+
+#[test]
+fn a_daemon_that_exits_at_once_fails_the_test_with_its_stderr() {
+    let fixture = Fixture::new();
+    // A file where `PATCHBAY_HOME` goes: `serve` can't make its socket.
+    or_panic(std::fs::write(&fixture.home, ""), "home as a file");
+
+    let begun = std::time::Instant::now();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.start(&one_step("test", "true"), "x", &[]);
+    }));
+
+    let Err(payload) = panicked else {
+        panic!("started with a file for PATCHBAY_HOME");
+    };
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(message.contains("serve exited"), "{message}");
+    assert!(
+        begun.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        begun.elapsed()
+    );
+}
