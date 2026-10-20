@@ -55,6 +55,8 @@ One issue = one crate (two at most), one behaviour, about 200–500 lines includ
 | `/inspect` | Fresh context. Reviews the diff and its design against the issue, the next issues, this file, `ARCHITECTURE.md` and `VOCABULARY.md`. Read-only | `.work/inspect.md` |
 | `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test` green, opens the PR. Big fixes go back through qa and inspect first | commits, PR |
 
+`/autoship <n>` does the same without the interview: it takes the recommended answer to each open decision, asks you only for the ones that are yours (stored formats, decision rows, new edges, lost work, splits, unclear calls), and comments its choices on the PR.
+
 Stages hand over only through `.work/` in the worktree (git-ignored), never through a shared conversation. You can run any stage by hand from a session in the worktree. Worktrees live in `.worktrees/<n>-<slug>`: `just wt-new <n>` makes one from `origin/main`, `just wt-done <n>` removes it after the merge.
 
 ## PR checklist
