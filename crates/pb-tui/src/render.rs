@@ -429,6 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn ask_rows_line_up_with_double_width_patch_names() {
+        let view = view_with(
+            json!([patch(1, "日本語", "needs-you"), patch(2, "abc", "needs-you")]),
+            json!([ask(1, 1, "next"), ask(2, 2, "review")]),
+        );
+
+        let screen = screen(&view);
+
+        let column = |kind: &str| {
+            screen
+                .lines()
+                .find_map(|line| line.find(kind).map(|at| Line::from(&line[..at]).width()))
+        };
+        assert!(column("  next").is_some(), "{screen}");
+        assert_eq!(column("  next"), column("  review"), "{screen}");
+    }
+
+    #[test]
     fn each_run_state_shows_its_word() {
         let rows: Vec<_> = ["pending", "live", "exited", "done"]
             .iter()
