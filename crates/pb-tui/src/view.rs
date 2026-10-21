@@ -346,6 +346,40 @@ mod tests {
     }
 
     #[test]
+    fn the_detail_stays_on_its_ask_while_others_come_and_go() {
+        let (a, b, c) = (ask(1, 1, "next"), ask(2, 2, "review"), ask(3, 3, "next"));
+        let mut view = View::new();
+        view.apply(&asks_event(&[a.clone(), b.clone()]));
+        view.key(Key::Tab);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(b.id));
+
+        view.apply(&asks_event(&[c.clone(), b.clone()]));
+        assert!(view.detail);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(b.id));
+
+        view.apply(&asks_event(&[b.clone(), a, c]));
+        assert!(view.detail);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(b.id));
+    }
+
+    #[test]
+    fn a_closed_detail_reopens_on_the_neighbour_not_the_gone_ask() {
+        let (a, b) = (ask(1, 1, "next"), ask(2, 2, "review"));
+        let mut view = View::new();
+        view.apply(&asks_event(&[a.clone(), b.clone()]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+
+        view.apply(&asks_event(std::slice::from_ref(&b)));
+        view.key(Key::Enter);
+
+        assert!(view.detail);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(b.id));
+    }
+
+    #[test]
     fn the_last_ask_going_closes_the_detail() {
         let a = ask(1, 1, "next");
         let mut view = View::new();

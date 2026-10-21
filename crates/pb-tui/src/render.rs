@@ -408,6 +408,27 @@ mod tests {
     }
 
     #[test]
+    fn ask_whys_line_up_with_the_pick_and_an_unknown_patch() {
+        let mut first = ask(1, 1, "next");
+        first.why = Some("first-why".to_string());
+        let mut second = ask(2, 9, "review");
+        second.why = Some("second-why".to_string());
+        let mut view = view_with(json!([patch(1, "a", "needs-you")]), json!([first, second]));
+        view.key(Key::Tab);
+        view.key(Key::Down);
+
+        let screen = screen(&view);
+
+        let column = |why: &str| {
+            screen
+                .lines()
+                .find_map(|line| line.find(why).map(|at| line[..at].chars().count()))
+        };
+        assert!(column("first-why").is_some(), "{screen}");
+        assert_eq!(column("first-why"), column("second-why"), "{screen}");
+    }
+
+    #[test]
     fn each_run_state_shows_its_word() {
         let rows: Vec<_> = ["pending", "live", "exited", "done"]
             .iter()
