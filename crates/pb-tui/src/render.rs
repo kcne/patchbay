@@ -433,7 +433,10 @@ mod tests {
     #[test]
     fn ask_rows_line_up_with_double_width_patch_names() {
         let view = view_with(
-            json!([patch(1, "日本語", "needs-you"), patch(2, "abc", "needs-you")]),
+            json!([
+                patch(1, "日本語", "needs-you"),
+                patch(2, "abc", "needs-you")
+            ]),
             json!([ask(1, 1, "next"), ask(2, 2, "review")]),
         );
 
