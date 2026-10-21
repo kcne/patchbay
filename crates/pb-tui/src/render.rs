@@ -160,9 +160,10 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
         vec![Line::from("  no open asks")]
     } else {
         let names: Vec<String> = view.asks.iter().map(|ask| patch_name(view, ask)).collect();
+        // Pad by terminal cells, not chars: a double-width name takes two cells a char.
         let name_width = names
             .iter()
-            .map(|name| name.chars().count())
+            .map(|name| Line::from(name.as_str()).width())
             .max()
             .unwrap_or(0);
         let kind_width = view
@@ -176,8 +177,9 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
             .zip(names)
             .map(|(ask, name)| {
                 let kind = ask.kind.to_string();
+                let pad = " ".repeat(name_width - Line::from(name.as_str()).width());
                 let mut text = format!(
-                    "{}{name:name_width$}  {kind:kind_width$}",
+                    "{}{name}{pad}  {kind:kind_width$}",
                     marker(picked == Some(ask.id)),
                 );
                 let what = ask.why.clone().or_else(|| ask.text.clone());
