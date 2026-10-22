@@ -356,6 +356,55 @@ mod tests {
         assert!(text.starts_with("a.pbrec: line 2: "), "{text}");
     }
 
+    /// A file that takes `room` more bytes, then fails, as a full disk does.
+    struct Full {
+        bytes: Vec<u8>,
+        room: usize,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                return Err(std::io::Error::other("no space left"));
+            }
+            let taken = buf.len().min(self.room);
+            self.bytes.extend_from_slice(&buf[..taken]);
+            self.room -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LineFile for Full {
+        fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+            self.bytes.truncate(usize::try_from(len).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_that_fails_partway_is_cut_back_so_later_lines_read() {
+        let (one, two, three) = (line(1), line(2), line(3));
+        let mut file = Full {
+            bytes: Vec::new(),
+            room: one.len() + 5,
+        };
+        let mut len = 0;
+
+        append_line(&mut file, &mut len, one.as_bytes()).unwrap();
+        let failed = append_line(&mut file, &mut len, two.as_bytes());
+        file.room = usize::MAX;
+        append_line(&mut file, &mut len, three.as_bytes()).unwrap();
+
+        assert!(failed.is_err());
+        let frames = read_frames(Path::new("a.pbrec"), &file.bytes).unwrap();
+        let seqs: Vec<u64> = frames.iter().map(|frame| frame.seq).collect();
+        assert_eq!(seqs, [1, 3]);
+    }
+
     #[test]
     fn done_text_tells_what_claude_or_the_process_said() {
         let result = RunDoneSummary {
