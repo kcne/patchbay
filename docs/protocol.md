@@ -14,6 +14,8 @@ Protocol version 0.2.0. JSON-RPC 2.0, one JSON object per line. Every connection
 | `patch.get` | `{patch}` | One patch with its steps, runs and asks. Result: `PatchView`. |
 | `patch.pause` | `{patch}` | Anyone may pause a patch. Result: `PatchSummary`. |
 | `patch.resume` | `{patch}` | Restores a paused patch's wants. Result: `PatchSummary`. |
+| `patch.close` | `PatchClose` | Closes a patch: the answer to its open `next` ask, else a close with no ask (D39). Result: `PatchSummary`. |
+| `patch.reopen` | `{patch}` | Reopens a closed patch that kept its workdir. Result: `PatchSummary`. |
 | `ask.list` | none | The open asks. Result: `AskList`. |
 | `ask.answer` | `AskAnswer` | Answers an ask. Result: `Empty`. |
 | `subscribe` | `Subscribe` | Starts pushing `event` notifications. Result: `Empty`. |
@@ -61,6 +63,7 @@ The full definitions are in `schema/protocol.json`.
 - `InitializeResult`: `initialize` result.
 - `Notification`: A push from the daemon; no answer is expected.
 - `Outcome`: `success`, `fail`, `changes` (from a review), or a route step's custom outcome.
+- `PatchClose`: `patch.close` params.
 - `PatchId`: A string (uuid).
 - `PatchList`: `patch.list` result.
 - `PatchStart`: `patch.start` params.
