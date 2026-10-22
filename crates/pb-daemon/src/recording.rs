@@ -588,6 +588,24 @@ mod tests {
     }
 
     #[test]
+    fn done_text_says_how_an_unfinished_run_ended() {
+        let texts = [
+            pb_proto::RunEnded::Paused,
+            pb_proto::RunEnded::NotStarted,
+            pb_proto::RunEnded::Error,
+        ]
+        .map(|ended| {
+            done_text(&RunDoneSummary {
+                duration_ms: 12_000,
+                ended: Some(ended),
+                ..RunDoneSummary::default()
+            })
+        });
+
+        assert_eq!(texts, ["paused · 12s", "didn't start", "error · 12s"]);
+    }
+
+    #[test]
     fn qa_done_text_at_unit_boundaries() {
         let texts = [59_999, 60_000, 3_599_999, 3_600_000].map(|duration_ms| {
             done_text(&RunDoneSummary {

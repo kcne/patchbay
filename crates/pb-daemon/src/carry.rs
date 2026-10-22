@@ -132,6 +132,8 @@ pub(crate) enum ShellEnd {
     Signal(i32),
     /// It never ran, or its end couldn't be read; the text says why.
     NotStarted(String),
+    /// It ran, and how it ended couldn't be read; the text says why.
+    Unread(String),
     /// The daemon was asked to stop and stopped it; how it ended isn't recorded.
     Stopped,
 }
@@ -230,8 +232,14 @@ impl World<'_> {
                 Some(ShellEnd::Signal(signal)) => Some(signal),
                 _ => None,
             },
+            ended: None,
         };
         run.recording.done(now, summary);
+    }
+
+    /// Ends the run's recording as one that ended in an error.
+    pub(crate) fn end_recording_in_error(&mut self) {
+        self.end_recording();
     }
 }
 
@@ -741,7 +749,7 @@ impl CarriedPatch {
             return Ok(RunEnd::Stopped);
         }
         let finished = world.clock.now();
-        if let ShellEnd::NotStarted(reason) = &done.end {
+        if let ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) = &done.end {
             world.warn(&format!("{key}: {reason}"));
         }
         let restore_point = take_restore_point(world, &points, &point(RunBoundary::End));
@@ -1146,11 +1154,14 @@ mod tests {
         world.begin_recording(terminal, clock.now());
 
         // As `run` does after a run that ended in an error, before its process did.
-        world.end_recording();
+        world.end_recording_in_error();
 
         let followed = recordings.follow(terminal, 0).expect("recorded");
         assert!(followed.live.is_none(), "still open");
         let last = followed.missed.last().expect("a frame");
-        assert!(matches!(last.kind, Some(pb_proto::FrameKind::Done(_))));
+        let Some(pb_proto::FrameKind::Done(summary)) = &last.kind else {
+            panic!("not a done frame: {last:?}");
+        };
+        assert_eq!(summary.ended, Some(pb_proto::RunEnded::Error));
     }
 }

@@ -4095,7 +4095,12 @@ fn qa_a_paused_run_ends_its_recording_and_the_resumed_one_has_a_new_one() {
 
     let paused = recording(&fixture, first);
     assert_eq!(paused[0].1, "working\n", "{paused:?}");
-    assert!(is_done(&paused.last().expect("a frame").0), "{paused:?}");
+    let (last, text) = paused.last().expect("a frame");
+    let Some(pb_proto::FrameKind::Done(summary)) = &last.kind else {
+        panic!("not a done frame: {paused:?}");
+    };
+    assert_eq!(summary.ended, Some(pb_proto::RunEnded::Paused));
+    assert!(text.starts_with("── paused · "), "{text}");
 
     or_panic(client.resume(&patch), "patch.resume");
     client.ask_of(&patch);

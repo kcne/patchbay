@@ -24,7 +24,9 @@ pub(crate) fn shell_handoff(handoff: &ShellHandoff<'_>) -> String {
         ShellEnd::Exit(code) => format!("exit: {code}"),
         ShellEnd::Signal(signal) => format!("signal: {signal}"),
         // Quoted: the reason may hold a `: `.
-        ShellEnd::NotStarted(reason) => format!("error: {}", quoted(reason)),
+        ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) => {
+            format!("error: {}", quoted(reason))
+        }
         // A stopped step is never recorded, so it has no handoff.
         ShellEnd::Stopped => "error: stopped by the daemon".to_string(),
     };

@@ -169,6 +169,23 @@ pub struct RunDoneSummary {
     /// The signal that ended the process, if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<i32>,
+    /// Why the run didn't finish; absent when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<RunEnded>,
+}
+
+/// How a run that didn't finish ended.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEnded {
+    /// Its patch was paused, or the daemon stopped, while it ran.
+    Paused,
+    /// Its process never ran.
+    NotStarted,
+    /// The daemon lost track of it: its end couldn't be read, or carrying
+    /// it failed.
+    Error,
 }
 
 /// One line of a `<terminal>.pbrec` file: a [`Frame`] and the line's version (D25).
