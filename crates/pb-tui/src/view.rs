@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use pb_client::CallError;
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Method,
-    PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, WorkflowSource, code,
+    PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, WorkflowSource, code,
 };
 
 /// A key the TUI understands.
@@ -48,6 +48,13 @@ pub(crate) struct Notice {
     pub(crate) error: bool,
 }
 
+/// What a Close being built closes: a `next` ask's answer, or the picked patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Ask(AskId),
+    Patch(PatchId),
+}
+
 /// What an answer being built is waiting for. Each picker and the note
 /// belong to one ask; when that ask goes, the prompt closes.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,17 +68,17 @@ pub(crate) enum Prompt {
         at: usize,
     },
     /// Close: done or dropped.
-    Resolution { ask: AskId, at: usize },
+    Resolution { target: Target, at: usize },
     /// Close: keep or delete the workdir.
     Cleanup {
-        ask: AskId,
+        target: Target,
         resolution: Resolution,
         at: usize,
     },
     /// The answer's optional one-line note, being typed.
     Note { answer: AskAnswer, text: String },
-    /// Closing would lose work: `y` sends the answer again, confirmed.
-    Confirm { answer: AskAnswer, lost: String },
+    /// Closing would lose work: `y` sends the refused call again, confirmed.
+    Confirm { resend: Method, lost: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +150,8 @@ pub(crate) struct View {
 /// What a [`Flow::Call`] was for.
 enum Sent {
     Answer(AskAnswer),
+    Close(PatchClose),
+    Reopen,
     Pause,
     Resume,
 }
@@ -288,8 +297,8 @@ impl View {
         Flow::Go
     }
 
-    /// Keys that answer the open ask or pause the picked patch; `None` for
-    /// any other key.
+    /// Keys that answer the open ask, or pause, resume, close or reopen the
+    /// picked patch; `None` for any other key.
     fn action_key(&mut self, key: Key) -> Option<Flow> {
         let Key::Char(c) = key else { return None };
         if self.detail {
@@ -307,6 +316,12 @@ impl View {
         let (method, sent) = match c {
             'p' => (Method::PatchPause { patch: patch? }, Sent::Pause),
             'u' => (Method::PatchResume { patch: patch? }, Sent::Resume),
+            'o' => (Method::PatchReopen { patch: patch? }, Sent::Reopen),
+            'x' => {
+                let target = Target::Patch(patch?);
+                self.prompt = Some(Prompt::Resolution { target, at: 0 });
+                return Some(Flow::Go);
+            }
             _ => return None,
         };
         self.sent = Some(sent);
@@ -328,7 +343,8 @@ impl View {
             }
             'f' => return Some(self.read_workflows(ask)),
             'x' => {
-                self.prompt = Some(Prompt::Resolution { ask: ask.id, at: 0 });
+                let target = Target::Ask(ask.id);
+                self.prompt = Some(Prompt::Resolution { target, at: 0 });
                 return Some(Flow::Go);
             }
             _ => return None,
@@ -395,18 +411,12 @@ impl View {
         };
         match prompt {
             Prompt::Note { answer, text } => self.note_key(key, answer, text),
-            Prompt::Confirm { mut answer, .. } => match key {
-                Key::Char('y') => {
-                    answer.confirm = true;
-                    self.send(answer)
-                }
+            Prompt::Confirm { resend, .. } => match key {
+                Key::Char('y') => self.confirmed(resend),
                 // Any other key cancels, as the footer says.
                 _ => Flow::Go,
             },
-            picker => {
-                self.picker_key(key, picker);
-                Flow::Go
-            }
+            picker => self.picker_key(key, picker),
         }
     }
 
@@ -427,29 +437,49 @@ impl View {
         Flow::Go
     }
 
+    /// Sends the call a refusal stopped, now confirmed.
+    fn confirmed(&mut self, mut resend: Method) -> Flow {
+        match &mut resend {
+            Method::AskAnswer(answer) => answer.confirm = true,
+            Method::PatchClose(close) => close.confirm = true,
+            _ => return Flow::Go,
+        }
+        match resend {
+            Method::AskAnswer(answer) => self.send(answer),
+            Method::PatchClose(close) => self.send_close(close),
+            _ => Flow::Go,
+        }
+    }
+
+    fn send_close(&mut self, close: PatchClose) -> Flow {
+        self.sent = Some(Sent::Close(close.clone()));
+        Flow::Call(Method::PatchClose(close))
+    }
+
     fn send(&mut self, answer: AskAnswer) -> Flow {
         self.sent = Some(Sent::Answer(answer.clone()));
         Flow::Call(Method::AskAnswer(answer))
     }
 
     /// Moves in a picker, picks, or backs out of it.
-    fn picker_key(&mut self, key: Key, mut prompt: Prompt) {
+    fn picker_key(&mut self, key: Key, mut prompt: Prompt) -> Flow {
         let len = self.picker_len(&prompt);
         let at = match &mut prompt {
             Prompt::Steps { at, .. }
             | Prompt::Workflows { at, .. }
             | Prompt::Resolution { at, .. }
             | Prompt::Cleanup { at, .. } => at,
-            _ => return,
+            _ => return Flow::Go,
         };
         match key {
             Key::Up | Key::Char('k') => *at = at.saturating_sub(1),
             Key::Down | Key::Char('j') => *at = (*at + 1).min(len.saturating_sub(1)),
             Key::Enter => return self.pick(prompt),
-            Key::Esc => return,
+            Key::Esc => return Flow::Go,
             _ => {}
         }
         self.prompt = Some(prompt);
+        Flow::Go
     }
 
     fn picker_len(&self, prompt: &Prompt) -> usize {
@@ -464,8 +494,9 @@ impl View {
         }
     }
 
-    /// The row a picker is on becomes the answer's action, then its note.
-    fn pick(&mut self, prompt: Prompt) {
+    /// The row a picker is on becomes the answer's action, then its note; a
+    /// patch's Close has no note and is sent at once.
+    fn pick(&mut self, prompt: Prompt) -> Flow {
         match prompt {
             Prompt::Steps { ask, at } => {
                 let step = self
@@ -476,36 +507,47 @@ impl View {
                 if let Some(step) = step {
                     self.ask_note(ask, Some(AnswerAction::GoToStep { step }), None);
                 }
+                Flow::Go
             }
             Prompt::Workflows { ask, found, at } => {
                 if let Some(workflow) = found.get(at).cloned() {
                     self.ask_note(ask, Some(AnswerAction::FollowUp { workflow }), None);
                 }
+                Flow::Go
             }
-            Prompt::Resolution { ask, at } => {
+            Prompt::Resolution { target, at } => {
                 let resolution = [Resolution::Done, Resolution::Dropped][at.min(1)];
                 self.prompt = Some(Prompt::Cleanup {
-                    ask,
+                    target,
                     resolution,
                     at: 0,
                 });
+                Flow::Go
             }
             Prompt::Cleanup {
-                ask,
+                target,
                 resolution,
                 at,
             } => {
                 let cleanup = [Cleanup::Keep, Cleanup::Delete][at.min(1)];
-                self.ask_note(
-                    ask,
-                    Some(AnswerAction::Close {
+                match target {
+                    Target::Ask(ask) => {
+                        let action = AnswerAction::Close {
+                            resolution,
+                            cleanup,
+                        };
+                        self.ask_note(ask, Some(action), None);
+                        Flow::Go
+                    }
+                    Target::Patch(patch) => self.send_close(PatchClose {
+                        patch,
                         resolution,
                         cleanup,
+                        confirm: false,
                     }),
-                    None,
-                );
+                }
             }
-            Prompt::Note { .. } | Prompt::Confirm { .. } => {}
+            Prompt::Note { .. } | Prompt::Confirm { .. } => Flow::Go,
         }
     }
 
@@ -537,6 +579,8 @@ impl View {
                 self.drop_ask(answer.ask);
                 self.tell("answered");
             }
+            (Sent::Close(_), Ok(())) => self.tell("closed"),
+            (Sent::Reopen, Ok(())) => self.tell("reopened"),
             (Sent::Pause, Ok(())) => self.tell("paused"),
             (Sent::Resume, Ok(())) => self.tell("resumed"),
             (Sent::Answer(answer), Err(CallError::Rpc(error)))
@@ -546,7 +590,7 @@ impl View {
                 self.drop_ask(answer.ask);
                 self.fail("that ask was already answered");
             }
-            (Sent::Answer(answer), Err(CallError::Rpc(error)))
+            (sent @ (Sent::Answer(_) | Sent::Close(_)), Err(CallError::Rpc(error)))
                 if error.code == code::UNFINISHED_WORK =>
             {
                 match error.data {
@@ -557,7 +601,12 @@ impl View {
                         locked,
                     }) => {
                         let lost = lost_text(&changed, commits, tip.as_deref(), locked.as_deref());
-                        self.prompt = Some(Prompt::Confirm { answer, lost });
+                        let resend = match sent {
+                            Sent::Answer(answer) => Method::AskAnswer(answer),
+                            Sent::Close(close) => Method::PatchClose(close),
+                            _ => return,
+                        };
+                        self.prompt = Some(Prompt::Confirm { resend, lost });
                     }
                     _ => self.fail(&error.message),
                 }
@@ -593,11 +642,22 @@ impl View {
             Some(
                 Prompt::Steps { ask, .. }
                 | Prompt::Workflows { ask, .. }
-                | Prompt::Resolution { ask, .. }
-                | Prompt::Cleanup { ask, .. },
+                | Prompt::Resolution {
+                    target: Target::Ask(ask),
+                    ..
+                }
+                | Prompt::Cleanup {
+                    target: Target::Ask(ask),
+                    ..
+                },
             ) => *ask,
-            Some(Prompt::Note { answer, .. } | Prompt::Confirm { answer, .. }) => answer.ask,
-            None => return,
+            Some(Prompt::Note { answer, .. }) => answer.ask,
+            Some(Prompt::Confirm {
+                resend: Method::AskAnswer(answer),
+                ..
+            }) => answer.ask,
+            // A patch's Close, or no prompt: no ask to go.
+            _ => return,
         };
         if !self.asks.iter().any(|other| other.id == ask) {
             self.prompt = None;

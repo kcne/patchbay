@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use crate::view::{Pane, Prompt, View};
 
 const MAIN_KEYS: &str =
-    "jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q quit";
+    "jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell · ? keys · q quit";
 const NEXT_KEYS: &str = "c continue · r rerun · R rerun from restore point · g go to step · f follow up · x close · Esc back";
 const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
 const CLI_HINT: &str =
@@ -456,6 +456,7 @@ fn help() -> Paragraph<'static> {
         "Enter       show the picked ask",
         "Esc         back, or cancel an answer",
         "p / u       pause / resume the picked patch",
+        "x / o       close / reopen the picked patch (x also answers a next ask)",
         "c r R g f x answer a next ask: continue, rerun, rerun from the restore point,",
         "            go to step, follow up, close",
         "a C F       answer a review ask: approve, changes, changes in a fresh session",
