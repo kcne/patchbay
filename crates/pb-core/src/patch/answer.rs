@@ -340,7 +340,7 @@ impl PatchState {
         }
         events.push(PatchEvent::SweepEnded {
             sweep: self.sweep()?.number,
-            answer: open.ask,
+            answer: Some(open.ask),
             at: now,
         });
         Ok(events)

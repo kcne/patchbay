@@ -2851,7 +2851,7 @@ fn close(resolution: Resolution, cleanup: Cleanup) -> Option<Action> {
 fn sweep_ended(n: u32) -> PatchEvent {
     PatchEvent::SweepEnded {
         sweep: sweep(n),
-        answer: ask_id(),
+        answer: Some(ask_id()),
         at: at(6),
     }
 }
@@ -3219,7 +3219,7 @@ fn automatic_follow_up_refused_past_ten_sweeps() {
     assert!(
         events.contains(&PatchEvent::SweepEnded {
             sweep: sweep(10),
-            answer: ask_id(),
+            answer: Some(ask_id()),
             at: at(6),
         }),
         "{events:?}"
@@ -7096,4 +7096,174 @@ fn qa_a_patch_before_its_sweep_has_no_runs_or_edges() {
 
     assert_eq!(state.runs(), Vec::new());
     assert_eq!(state.edges_taken(), &[] as &[EdgeId]);
+}
+
+// Close without an ask (#235).
+
+/// A person closes the open patch with no ask, at second 6.
+fn close_now(resolution: Resolution, cleanup: Cleanup) -> PatchCommand {
+    PatchCommand::Close {
+        resolution,
+        cleanup,
+        by: By::Person,
+        now: at(6),
+    }
+}
+
+/// The sweep ended by a Close with no ask.
+fn sweep_ended_bare(n: u32) -> PatchEvent {
+    PatchEvent::SweepEnded {
+        sweep: sweep(n),
+        answer: None,
+        at: at(6),
+    }
+}
+
+/// impl#1 exited with no ask open: the daemon's ask is not in the log yet.
+fn impl_exited_no_ask() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    history.push(run_exited("impl", 1));
+    history
+}
+
+/// A question about impl#1 and a review about it, both open.
+fn open_asks_on_live_run() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    for (n, kind) in [(10, AskKind::Question), (11, AskKind::Review)] {
+        history.push(PatchEvent::AskOpened {
+            ask: AskId::from_uuid(Uuid::from_u128(n)),
+            kind,
+            run: Some(key("impl", 1)),
+            why: None,
+            text: "open".to_string(),
+            choices: vec![],
+            at: at(2),
+        });
+    }
+    history
+}
+
+#[test]
+fn close_without_an_ask_ends_the_sweep_and_the_patch() {
+    let history = impl_exited_no_ask();
+
+    let when = given::<Patch>(history.clone())
+        .when(close_now(Resolution::Dropped, Cleanup::Keep));
+
+    when.then([
+        left_done("impl", 1),
+        sweep_ended_bare(1),
+        closed(Resolution::Dropped, Cleanup::Keep),
+    ]);
+    let mut closed_log = history;
+    closed_log.extend([
+        left_done("impl", 1),
+        sweep_ended_bare(1),
+        closed(Resolution::Dropped, Cleanup::Keep),
+    ]);
+    assert_eq!(fold(&closed_log).status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+fn close_with_a_next_ask_open_is_refused() {
+    given::<Patch>(impl_ended())
+        .when(close_now(Resolution::Done, Cleanup::Keep))
+        .then_err(PatchError::NextAskOpen(ask_id()));
+}
+
+#[test]
+fn close_ends_live_runs_with_no_outcome() {
+    let mut history = start_live(AGENT, "impl");
+
+    let events = act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    assert_eq!(
+        events,
+        [
+            left_done("impl", 1),
+            sweep_ended_bare(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ]
+    );
+    // The terminal's exit arrives after the close: stale, it decides nothing.
+    given::<Patch>(history)
+        .when(exited_without_outcome("impl", 1, terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn close_ends_a_run_that_never_started() {
+    given::<Patch>(impl_pending())
+        .when(close_now(Resolution::Dropped, Cleanup::Keep))
+        .then([
+            left_done("impl", 1),
+            sweep_ended_bare(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ]);
+}
+
+#[test]
+fn close_clears_every_open_ask() {
+    let mut history = open_asks_on_live_run();
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    let state = fold(&history);
+    assert_eq!(state.status(), Some(PatchStatus::Closed));
+    assert!(state.asks.is_empty(), "{:?}", state.asks);
+    assert_eq!(Patch::wants(&state), []);
+}
+
+#[test]
+fn close_on_a_closed_patch_is_refused() {
+    given::<Patch>(closed_with(impl_ended(), Cleanup::Keep))
+        .when(close_now(Resolution::Done, Cleanup::Keep))
+        .then_err(PatchError::PatchClosed);
+}
+
+#[test]
+fn close_without_an_ask_on_an_unopened_patch_is_refused() {
+    given::<Patch>([])
+        .when(close_now(Resolution::Done, Cleanup::Keep))
+        .then_err(PatchError::NotOpened);
+}
+
+#[test]
+fn close_without_an_ask_ends_the_pause() {
+    let mut history = paused_after(impl_exited_no_ask());
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Closed));
+    act(&mut history, reopen());
+
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn a_patch_closed_without_an_ask_reopens_into_the_same_sweep() {
+    let mut history = impl_exited_no_ask();
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    let events = act(&mut history, reopen());
+
+    assert_eq!(events, [reopened(), reopen_ask(Some(key("impl", 1)))]);
+    given::<Patch>(history)
+        .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
+        .then([
+            answered(None, close(Resolution::Done, Cleanup::Keep)),
+            sweep_ended(1),
+            closed(Resolution::Done, Cleanup::Keep),
+        ]);
+}
+
+#[test]
+fn a_patch_closed_without_an_ask_and_deleted_does_not_reopen() {
+    given::<Patch>({
+        let mut history = impl_exited_no_ask();
+        act(&mut history, close_now(Resolution::Dropped, Cleanup::Delete));
+        history
+    })
+    .when(reopen())
+    .then_err(PatchError::Deleted);
 }

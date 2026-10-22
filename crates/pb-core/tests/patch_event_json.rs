@@ -341,7 +341,7 @@ fn close_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::SweepEnded {
             sweep: SweepNumber::FIRST,
-            answer: ask_id(5),
+            answer: Some(ask_id(5)),
             at: at(16),
         },
         PatchEvent::SweepStarted {
@@ -888,4 +888,40 @@ fn stored_event_with_non_slug_outcome_fails_to_read() {
     let result = PatchEvent::from_json(json);
 
     assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn sweep_ended_without_an_answer_round_trips() {
+    let event = PatchEvent::SweepEnded {
+        sweep: SweepNumber::FIRST,
+        answer: None,
+        at: at(16),
+    };
+
+    let json = event.to_json();
+
+    assert!(object(&mut json.clone()).get("answer").is_none(), "{json}");
+    assert_eq!(read(json), event);
+}
+
+#[test]
+fn old_sweep_ended_reads_with_its_answer() {
+    let json = json!({
+        "type": "SweepEnded",
+        "v": 1,
+        "sweep": 1,
+        "answer": ask_id(5).to_string(),
+        "at": at(16).to_string(),
+    });
+
+    let event = read(json);
+
+    assert_eq!(
+        event,
+        PatchEvent::SweepEnded {
+            sweep: SweepNumber::FIRST,
+            answer: Some(ask_id(5)),
+            at: at(16),
+        }
+    );
 }
