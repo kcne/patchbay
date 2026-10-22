@@ -365,11 +365,13 @@ impl View {
         Some(Flow::Go)
     }
 
-    /// A question or permission ask: `1`-`9` pick that choice, `n` answers
-    /// with a note alone. Choices past the ninth are answered by note.
+    /// A question or permission ask: `1`-`9` pick that choice; on a question,
+    /// `n` answers with a note alone. Choices past the ninth are answered by
+    /// note. A permission answer is always `allow` or `deny`, so `n` is not
+    /// bound there.
     fn harness_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
         let answer = match c {
-            'n' => self.answer_of(ask.id, None, None, None),
+            'n' if ask.kind == AskKind::Question => self.answer_of(ask.id, None, None, None),
             '1'..='9' => {
                 let at = c as usize - '1' as usize;
                 let Some(choice) = ask.choices.get(at) else {
