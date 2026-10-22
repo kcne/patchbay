@@ -135,6 +135,9 @@ pub(crate) struct View {
     pub(crate) notice: Option<Notice>,
     /// The call the shell is making; `called` says what its result means.
     sent: Option<Sent>,
+    /// Asks answered here that a push may still list: one sent before the
+    /// answer must not bring them back.
+    answered: HashSet<AskId>,
 }
 
 /// What a [`Flow::Call`] was for.
@@ -163,6 +166,7 @@ impl View {
             prompt: None,
             notice: None,
             sent: None,
+            answered: HashSet::new(),
         }
     }
 
@@ -175,16 +179,26 @@ impl View {
                 Effect::Nothing
             }
             EventBody::Asks(asks) => {
+                // A push without an answered ask is past the answer; until
+                // then the push is older than what the daemon took.
+                self.answered
+                    .retain(|answered| asks.iter().any(|ask| ask.id == *answered));
+                let asks: Vec<AskView> = asks
+                    .iter()
+                    .filter(|ask| !self.answered.contains(&ask.id))
+                    .cloned()
+                    .collect();
                 // The detail shows the ask the person opened; once that ask
                 // goes, close it before the pick clamps onto a neighbour.
                 let opened = self.ask_pick.id;
                 if self.detail && !asks.iter().any(|ask| Some(ask.id) == opened) {
                     self.detail = false;
                 }
-                self.asks = asks.clone();
+                let effect = self.hear_of(&asks);
+                self.asks = asks;
                 self.ask_pick.refresh(&self.ask_ids());
                 self.close_prompt_of_gone_ask();
-                self.hear_of(asks)
+                effect
             }
             _ => Effect::Nothing,
         }
@@ -349,11 +363,14 @@ impl View {
         });
     }
 
-    fn read_workflows(&self, ask: &AskView) -> Flow {
+    fn read_workflows(&mut self, ask: &AskView) -> Flow {
         let repo = self.patches.iter().find(|patch| patch.id == ask.patch);
         match repo {
             Some(patch) => Flow::ReadWorkflows(PathBuf::from(&patch.repo)),
-            None => Flow::Go,
+            None => {
+                self.fail("this ask's patch isn't listed yet; try again in a moment");
+                Flow::Go
+            }
         }
     }
 
@@ -383,11 +400,8 @@ impl View {
                     answer.confirm = true;
                     self.send(answer)
                 }
-                Key::Char(_) | Key::Esc | Key::Enter | Key::Up | Key::Down | Key::Tab => Flow::Go,
-                Key::Backspace | Key::Interrupt => {
-                    self.prompt = Some(Prompt::Confirm { answer, lost });
-                    Flow::Go
-                }
+                // Any other key cancels, as the footer says.
+                _ => Flow::Go,
             },
             picker => {
                 self.picker_key(key, picker);
@@ -495,14 +509,21 @@ impl View {
         }
     }
 
-    /// Pasted text.
-    pub(crate) fn paste(&mut self, _text: &str) {}
+    /// Pasted text: typed into an open note on one line, so a newline in it
+    /// never sends the answer; ignored anywhere else.
+    pub(crate) fn paste(&mut self, pasted: &str) {
+        if let Some(Prompt::Note { text, .. }) = &mut self.prompt {
+            let lines: Vec<&str> = pasted.lines().filter(|line| !line.is_empty()).collect();
+            text.push_str(&lines.join(" "));
+        }
+    }
 
     /// The daemon's reply to the last [`Flow::Call`].
     pub(crate) fn called(&mut self, result: Result<(), CallError>) {
         let Some(sent) = self.sent.take() else { return };
         match (sent, result) {
             (Sent::Answer(answer), Ok(())) => {
+                self.answered.insert(answer.ask);
                 self.drop_ask(answer.ask);
                 self.tell("answered");
             }
@@ -511,6 +532,7 @@ impl View {
             (Sent::Answer(answer), Err(CallError::Rpc(error)))
                 if error.code == code::ASK_CLOSED =>
             {
+                self.answered.insert(answer.ask);
                 self.drop_ask(answer.ask);
                 self.fail("that ask was already answered");
             }
