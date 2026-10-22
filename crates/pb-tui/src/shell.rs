@@ -125,7 +125,9 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             Flow::Go
         }
         Flow::Copy(text) => {
-            copy(view, &mut io::stdout(), &text);
+            copy(view, &mut io::stdout(), &text, |name| {
+                std::env::var(name).ok()
+            });
             Flow::Go
         }
         other => other,
@@ -133,8 +135,10 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
 }
 
 /// Puts `text` on the terminal's clipboard; a failed write takes back the
-/// view's "copied".
-fn copy(view: &mut View, out: &mut impl Write, text: &str) {
+/// view's "copied". `env` reads the environment, to name the terminals that
+/// drop OSC 52.
+fn copy(view: &mut View, out: &mut impl Write, text: &str, env: impl Fn(&str) -> Option<String>) {
+    let _ = &env;
     let written = out.write_all(&osc52(text)).and_then(|()| out.flush());
     if let Err(error) = written {
         view.fail(&format!("couldn't copy the workdir path: {error}"));
@@ -277,7 +281,7 @@ mod tests {
     fn a_failed_copy_says_so() {
         let mut view = View::new();
 
-        copy(&mut view, &mut Broken, "/w");
+        copy(&mut view, &mut Broken, "/w", |_| None);
 
         let notice = view.notice.expect("a notice");
         assert!(notice.error);
@@ -293,9 +297,34 @@ mod tests {
         let mut view = View::new();
         let mut out = Vec::new();
 
-        copy(&mut view, &mut out, "/w");
+        copy(&mut view, &mut out, "/w", |_| None);
 
         assert_eq!(out, osc52("/w"));
         assert!(view.notice.is_none());
+    }
+
+    #[test]
+    fn terminal_app_is_told_to_select_the_path() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Vec::new(), "/w", |name| {
+            (name == "TERM_PROGRAM").then(|| "Apple_Terminal".to_string())
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.error);
+        assert!(notice.text.contains("select the path"), "{}", notice.text);
+    }
+
+    #[test]
+    fn tmux_is_told_it_needs_set_clipboard() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Vec::new(), "/w", |name| {
+            (name == "TMUX").then(|| "/tmp/tmux-501/default,1,0".to_string())
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.text.contains("set-clipboard on"), "{}", notice.text);
     }
 }
