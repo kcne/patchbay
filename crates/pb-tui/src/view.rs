@@ -1496,6 +1496,33 @@ mod tests {
     }
 
     #[test]
+    fn typing_after_a_pasted_line_starts_a_new_word() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.paste("line\n");
+        type_in(&mut view, "more");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(a.id, Some("line more"), Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn a_pasted_tab_is_a_space_and_other_control_characters_are_dropped() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.paste("col\tvalue\u{1b}[31m red\u{7}");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(
+            a.id,
+            Some("col value[31m red"),
+            Some(AnswerAction::Continue),
+        );
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
     fn qa_typing_after_a_paste_appends_and_backspace_reaches_into_it() {
         let (mut view, a) = next_detail(&[]);
         view.key(Key::Char('c'));
