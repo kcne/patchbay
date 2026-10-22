@@ -377,7 +377,8 @@ One JSON-RPC 2.0 object on its own line of a connection: a request, a response, 
 What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`. The daemon sends a topic's snapshot first, then its changes. The snapshot topics (`patches`, `asks`, `patch:<id>`) are latest-wins: a slow client finds only the newest snapshot pending. Code: `Topic`. _Avoid:_ channel, feed.
 
 **Frame**
-One timestamped chunk of output in a recording: `{seq, t, bytes}`. A recording is a list of frames.
+One timestamped chunk of output in a recording: `{seq, t, bytes}`. A recording is a list of frames. A frame may also say what it is beyond output, its **kind**: a **warning** about the run, or the **done frame**, the last of a run's recording, which tells how the run ended (cost, time, turns, tokens, exit or signal). Its bytes always hold the text shown, so a client that only prints still reads it.
+Code: `Frame`, `FrameKind`, `RecordingLine` (a frame as a `.pbrec` line, with its `v`), `RunDoneSummary`. _Avoid:_ chunk, summary frame, result frame (`result` is Claude's line the done frame is made from).
 
 **Keyframe**
 A full copy of the terminal screen saved inside a recording every 60 s or 1 MB of output, so History can seek without replaying from the start, the way a video player does.
