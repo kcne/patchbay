@@ -25,4 +25,4 @@ expression: screen(&view)
 "│                                                                              │"
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q        "
+"jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q quit   "
