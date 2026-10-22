@@ -79,6 +79,7 @@ The full definitions are in `schema/protocol.json`.
 - `ReviewAnswer`: A person's answer to a `review` ask (D46).
 - `RpcError`: A JSON-RPC error object.
 - `RunDoneSummary`: How a run ended, as its recording's last frame tells it. Fields are absent when unknown.
+- `RunEnded`: How a run that didn't finish ended.
 - `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
 - `RunState`: Where a run is in its life.
 - `RunView`: One run of a step.

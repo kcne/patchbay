@@ -135,9 +135,9 @@ impl AgentRuns for ForegroundClaude<'_> {
             Ok(status) => match (status.code(), status.signal()) {
                 (Some(code), _) => ShellEnd::Exit(code),
                 (None, Some(signal)) => ShellEnd::Signal(signal),
-                (None, None) => ShellEnd::NotStarted("ended with no exit code".to_string()),
+                (None, None) => ShellEnd::Unread("ended with no exit code".to_string()),
             },
-            Err(error) => ShellEnd::NotStarted(format!("couldn't wait for it: {error}")),
+            Err(error) => ShellEnd::Unread(format!("couldn't wait for it: {error}")),
         };
         AgentDone { end }
     }

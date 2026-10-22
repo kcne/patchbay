@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine;
 use jiff::Timestamp;
 use pb_core::TerminalId;
-use pb_proto::{Frame, FrameKind, RecordingLine, RunDoneSummary};
+use pb_proto::{Frame, FrameKind, RecordingLine, RunDoneSummary, RunEnded};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -322,9 +322,14 @@ fn read_frames(path: &Path, bytes: &[u8]) -> Result<Vec<Frame>, RecordingError> 
 /// What a done frame shows: `done · $0.84 · 6m12s · 41 turns`, or how the
 /// process ended when Claude didn't say.
 pub(crate) fn done_text(summary: &RunDoneSummary) -> String {
-    let mut parts = vec![match (summary.exit, summary.signal) {
-        (Some(code), _) if code != 0 => format!("exit {code}"),
-        (_, Some(signal)) => format!("signal {signal}"),
+    if summary.ended == Some(RunEnded::NotStarted) {
+        return "didn't start".to_string();
+    }
+    let mut parts = vec![match (summary.ended, summary.exit, summary.signal) {
+        (Some(RunEnded::Paused), ..) => "paused".to_string(),
+        (Some(RunEnded::Error), ..) => "error".to_string(),
+        (_, Some(code), _) if code != 0 => format!("exit {code}"),
+        (_, _, Some(signal)) => format!("signal {signal}"),
         _ => "done".to_string(),
     }];
     if let Some(cost) = summary.cost_usd {

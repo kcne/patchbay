@@ -38,6 +38,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunEnded"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the run didn't finish; absent when it did."
+        },
         "exit": {
           "description": "The exit code, when the process exited.",
           "format": "int32",
@@ -83,6 +94,26 @@
         "duration_ms"
       ],
       "type": "object"
+    },
+    "RunEnded": {
+      "description": "How a run that didn't finish ended.",
+      "oneOf": [
+        {
+          "const": "paused",
+          "description": "Its patch was paused, or the daemon stopped, while it ran.",
+          "type": "string"
+        },
+        {
+          "const": "not_started",
+          "description": "Its process never ran.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The daemon lost track of it: its end couldn't be read, or carrying\nit failed.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
