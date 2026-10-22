@@ -11,12 +11,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pb_core::{AskId, PatchId, PatchStatus};
+use base64::Engine;
+use pb_core::{AskId, PatchId, PatchStatus, TerminalId};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody,
     InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
-    PatchSummary, PatchView, Request, RequestId, Resolution, RpcError, RunState, Subscribe, Topic,
-    WorkflowSource, code,
+    PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError, RunState,
+    Subscribe, Topic, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -175,6 +176,11 @@ impl Fixture {
             branch: None,
             autonomy: None,
         }
+    }
+
+    /// What the daemon wrote to `patchbayd.log`: its warnings and errors.
+    fn daemon_log(&self) -> String {
+        fs::read_to_string(self.home.join("patchbayd.log")).unwrap_or_default()
     }
 
     fn log_path(&self, patch: &str) -> PathBuf {
@@ -402,10 +408,11 @@ impl Client {
 
     /// `subscribe` to `topics`; the snapshots arrive as events.
     fn subscribe(&mut self, topics: Vec<Topic>) -> Result<(), RpcError> {
-        match self.call(Method::Subscribe(Subscribe {
-            topics,
-            since: None,
-        })) {
+        self.subscribe_since(topics, None)
+    }
+
+    fn subscribe_since(&mut self, topics: Vec<Topic>, since: Option<u64>) -> Result<(), RpcError> {
+        match self.call(Method::Subscribe(Subscribe { topics, since })) {
             Line::Response(response) => {
                 assert_eq!(response.result, serde_json::json!({}), "{response:?}");
                 Ok(())
@@ -2993,38 +3000,6 @@ fn subscribing_again_gives_a_fresh_snapshot_on_one_stream() {
     }
 }
 
-#[test]
-fn unserved_topics_are_refused() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.serve();
-    let mut client = fixture.connect();
-    let mut watcher = fixture.connect();
-    let terminal = pb_core::TerminalId::from_uuid(Uuid::new_v4());
-
-    let by_terminal = watcher.subscribe(vec![Topic::Terminal(terminal), Topic::Asks]);
-
-    // The method is served; only the topic param isn't.
-    let terminal_error = by_terminal.expect_err("terminal:<id> isn't served");
-    assert_eq!(
-        terminal_error.code,
-        code::INVALID_PARAMS,
-        "{terminal_error:?}"
-    );
-    assert!(
-        terminal_error.message.contains("#251"),
-        "{terminal_error:?}"
-    );
-    // All or nothing: the served topics beside them were not subscribed.
-    or_panic(
-        client.start(fixture.start_params(&shell_flow("true"), "one")),
-        "patch.start",
-    );
-    let listed = client.list()[0].id.to_string();
-    client.ask_of(&listed);
-    let (_, events) = watcher.call_with_events(Method::AskList);
-    assert_eq!(events, Vec::new());
-}
-
 // qa #226.
 
 #[test]
@@ -3574,4 +3549,362 @@ fn qa_a_patch_subscribed_as_it_starts_gets_its_steps_first() {
 
     let steps: Vec<&str> = first.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(steps, ["first", "second"]);
+}
+
+// #251: run output as recordings.
+
+/// The assistant message `claude -p` streams for one line of text.
+fn assistant_line(text: &str) -> String {
+    format!(
+        "printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}'"
+    )
+}
+
+/// The assistant message of one `Edit` tool call.
+fn tool_line() -> &'static str {
+    "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"src/a.rs\"}}]}}'"
+}
+
+/// The final `result` line, as `claude -p` prints it.
+const RESULT_LINE: &str = "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0.84,\"duration_ms\":372000,\"num_turns\":41,\"usage\":{\"input_tokens\":1000,\"output_tokens\":200}}'";
+
+/// The terminal of the patch's first run, once it has one.
+fn terminal_of(client: &mut Client, patch: &str) -> TerminalId {
+    eventually("the first run has a terminal", || {
+        let view = or_panic(client.get(patch), "patch.get");
+        view.steps.first()?.runs.first()?.terminal
+    })
+}
+
+/// The frames of terminal `terminal`'s recording and the text each shows.
+fn recording(fixture: &Fixture, terminal: TerminalId) -> Vec<(pb_proto::Frame, String)> {
+    let path = fixture
+        .home
+        .join("recordings")
+        .join(format!("{terminal}.pbrec"));
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            let line: RecordingLine = or_panic(serde_json::from_str(line), "a recording line");
+            assert_eq!(line.v, 1);
+            let shown = shown(&line.frame);
+            (line.frame, shown)
+        })
+        .collect()
+}
+
+fn shown(frame: &pb_proto::Frame) -> String {
+    let bytes = or_panic(
+        base64::engine::general_purpose::STANDARD.decode(&frame.bytes_b64),
+        "base64",
+    );
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Waits until the patch waits on an ask, then returns its recording.
+fn finished_recording(
+    fixture: &Fixture,
+    client: &mut Client,
+    patch: &str,
+) -> Vec<(pb_proto::Frame, String)> {
+    let terminal = terminal_of(client, patch);
+    client.ask_of(patch);
+    recording(fixture, terminal)
+}
+
+#[test]
+fn run_output_is_recorded_as_frames() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{}\n{}\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        assistant_line("On it"),
+        tool_line()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let shell = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one; echo two"), "one")),
+        "patch.start",
+    );
+    let agent = or_panic(
+        client.start(fixture.start_params(AGENT, "two")),
+        "patch.start",
+    );
+
+    let shell_frames = finished_recording(&fixture, &mut client, &shell);
+    let agent_frames = finished_recording(&fixture, &mut client, &agent);
+
+    let texts = |frames: &[(pb_proto::Frame, String)]| -> Vec<String> {
+        frames.iter().map(|(_, text)| text.clone()).collect()
+    };
+    let seqs = |frames: &[(pb_proto::Frame, String)]| -> Vec<u64> {
+        frames.iter().map(|(frame, _)| frame.seq).collect()
+    };
+    assert_eq!(texts(&shell_frames)[..2], ["one\n", "two\n"]);
+    assert_eq!(texts(&agent_frames)[..2], ["On it", "▸ Edit src/a.rs"]);
+    assert_eq!(seqs(&shell_frames), [1, 2, 3]);
+    assert_eq!(seqs(&agent_frames), [1, 2, 3]);
+}
+
+#[test]
+fn headless_result_becomes_a_summary_frame() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{}\n{RESULT_LINE}\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        assistant_line("Done")
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+
+    let frames = finished_recording(&fixture, &mut client, &patch);
+
+    let (last, text) = frames.last().expect("a frame");
+    assert_eq!(text, "── done · $0.84 · 6m12s · 41 turns");
+    let Some(pb_proto::FrameKind::Done(summary)) = &last.kind else {
+        panic!("not a done frame: {last:?}");
+    };
+    assert_eq!(summary.cost_usd, Some(0.84));
+    assert_eq!(summary.duration_ms, 372_000);
+    assert_eq!(summary.turns, Some(41));
+    assert_eq!(summary.input_tokens, Some(1000));
+    assert_eq!(summary.output_tokens, Some(200));
+    // The log is the decider's: the cost isn't an event.
+    let log = fixture.log(&patch);
+    assert!(
+        !log.iter().any(|event| event.to_string().contains("0.84")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn run_warnings_are_recorded() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    // A link where the daemon writes the handoff: it won't write through it.
+    let command = "mkdir -p .patchbay && ln -s /tmp .patchbay/handoffs";
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow(command), "link")),
+        "patch.start",
+    );
+
+    let frames = finished_recording(&fixture, &mut client, &patch);
+
+    let warning = frames
+        .iter()
+        .find(|(frame, _)| frame.kind == Some(pb_proto::FrameKind::Warning))
+        .unwrap_or_else(|| panic!("no warning frame: {frames:?}"));
+    assert!(warning.1.contains("symlink"), "{}", warning.1);
+    assert!(
+        fixture.daemon_log().contains("symlink"),
+        "{}",
+        fixture.daemon_log()
+    );
+}
+
+/// A fake `claude` that prints `a` and `b`, waits for `release`, then prints `c`.
+fn fake_printing_around(fixture: &Fixture, release: &Path) {
+    fixture.fake(&format!(
+        "{}\n{}\n{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{}\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        assistant_line("a"),
+        assistant_line("b"),
+        release.display(),
+        assistant_line("c"),
+    ));
+}
+
+#[test]
+fn terminal_subscription_replays_then_follows() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_printing_around(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "go")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    eventually("frames 1 and 2 are recorded", || {
+        (recording(&fixture, terminal).len() == 2).then_some(())
+    });
+
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(1)),
+        "subscribe",
+    );
+    or_panic(fs::write(&release, ""), "release");
+
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        let EventBody::Terminal(frame) = watcher.event().body else {
+            panic!("not a terminal frame");
+        };
+        seen.push((frame.seq, shown(&frame)));
+    }
+    // b was replayed, c followed live, then the run's end; nothing twice or missing.
+    assert_eq!(seen[0], (2, "b".to_string()));
+    assert_eq!(seen[1], (3, "c".to_string()));
+    assert_eq!(seen[2].0, 4);
+}
+
+#[test]
+fn a_run_without_a_result_line_ends_with_a_done_frame() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let failing = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo bad; exit 3"), "fail")),
+        "patch.start",
+    );
+    fixture.fake(&format!("{}\nkill -9 $$", Fixture::init_line()));
+    let killed = or_panic(
+        client.start(fixture.start_params(AGENT, "kill")),
+        "patch.start",
+    );
+
+    let shell_frames = finished_recording(&fixture, &mut client, &failing);
+    let agent_frames = finished_recording(&fixture, &mut client, &killed);
+
+    let done = |frames: &[(pb_proto::Frame, String)]| match &frames.last().expect("a frame").0.kind
+    {
+        Some(pb_proto::FrameKind::Done(summary)) => summary.clone(),
+        other => panic!("not a done frame: {other:?}"),
+    };
+    let shell = done(&shell_frames);
+    assert_eq!((shell.exit, shell.signal), (Some(3), None));
+    assert!(
+        shell_frames
+            .last()
+            .expect("a frame")
+            .1
+            .starts_with("── exit 3 · ")
+    );
+    let agent = done(&agent_frames);
+    assert_eq!((agent.exit, agent.signal), (None, Some(9)));
+    assert_eq!((agent.cost_usd, agent.turns), (None, None));
+    assert!(
+        agent_frames
+            .last()
+            .expect("a frame")
+            .1
+            .starts_with("── signal 9 · ")
+    );
+}
+
+#[test]
+fn an_unknown_terminal_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let terminal = TerminalId::from_uuid(Uuid::new_v4());
+
+    let by_terminal = watcher.subscribe(vec![Topic::Terminal(terminal), Topic::Asks]);
+
+    let error = by_terminal.expect_err("no such terminal");
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert_eq!(error.message, format!("unknown terminal {terminal}"));
+    // All or nothing: the topic beside it was not subscribed.
+    or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    let listed = client.list()[0].id.to_string();
+    client.ask_of(&listed);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn an_ended_terminal_replays_then_stays_quiet() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one"), "one")),
+        "patch.start",
+    );
+    let frames = finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(0)),
+        "subscribe",
+    );
+
+    let mut seqs = Vec::new();
+    for _ in 0..frames.len() {
+        let EventBody::Terminal(frame) = watcher.event().body else {
+            panic!("not a terminal frame");
+        };
+        seqs.push(frame.seq);
+    }
+    assert_eq!(seqs, [1, 2]);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn a_terminal_subscriber_that_falls_behind_gets_resubscribe() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.fake(&format!(
+        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\ni=0\nwhile [ $i -lt 4000 ]; do {}; i=$((i+1)); done\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        go.display(),
+        assistant_line("a line that fills the buffer of a client that doesn't read")
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "flood")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    or_panic(
+        watcher.subscribe(vec![Topic::Terminal(terminal)]),
+        "subscribe",
+    );
+    or_panic(fs::write(&go, ""), "go");
+    // The watcher reads nothing until the run is over.
+    client.ask_of(&patch);
+
+    let mut seqs = Vec::new();
+    let error = loop {
+        match watcher.line() {
+            Line::Notification(pb_proto::Notification::Event(event)) => {
+                let EventBody::Terminal(frame) = event.body else {
+                    panic!("not a terminal frame");
+                };
+                seqs.push(frame.seq);
+            }
+            Line::Error(error) => break error.error,
+            other => panic!("unexpected: {other:?}"),
+        }
+    };
+
+    assert_eq!(error.code, code::RESUBSCRIBE, "{error:?}");
+    assert_eq!(
+        error.data,
+        Some(ErrorData::Resubscribe {
+            topic: Topic::Terminal(terminal)
+        })
+    );
+    // What came before is whole and in order, and not all of it.
+    assert!(!seqs.is_empty() && seqs.len() < 4000, "{}", seqs.len());
+    assert!(
+        seqs.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{seqs:?}"
+    );
 }

@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "FrameKind": {
+      "description": "A frame that isn't plain output.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "A warning about the run, also in the daemon's log.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The run ended; the recording's last frame.",
+          "properties": {
+            "done": {
+              "$ref": "#/$defs/RunDoneSummary"
+            }
+          },
+          "required": [
+            "done"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunDoneSummary": {
+      "description": "How a run ended, as its recording's last frame tells it. Fields are\nabsent when unknown.",
+      "properties": {
+        "cost_usd": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit": {
+          "description": "The exit code, when the process exited.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "The signal that ended the process, if one did.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turns": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "duration_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One line of a `<terminal>.pbrec` file: a [`Frame`] and the line's version (D25).",
+  "properties": {
+    "bytes_b64": {
+      "description": "The text shown, so a client that knows nothing of `kind` can print it.",
+      "type": "string"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the frame is beyond output: none for plain output."
+    },
+    "seq": {
+      "description": "Counts per terminal, from 1.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "t": {
+      "description": "Milliseconds since the recording began.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "v": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "t",
+    "bytes_b64"
+  ],
+  "title": "RecordingLine",
+  "type": "object"
+}
