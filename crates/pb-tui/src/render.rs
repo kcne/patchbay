@@ -916,6 +916,19 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_and_the_key_list_name_close_and_reopen() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+
+        let footer = screen(&view);
+        view.key(Key::Char('?'));
+        let help = screen(&view);
+
+        assert!(footer.contains("x close"), "{footer}");
+        assert!(footer.contains("o reopen"), "{footer}");
+        assert!(help.contains("x / o"), "{help}");
+    }
+
+    #[test]
     fn rerun_from_the_restore_point_is_named_so() {
         let mut view = next_detail();
         assert!(screen(&view).contains("R rerun from restore point"));

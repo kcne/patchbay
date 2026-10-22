@@ -1016,6 +1016,92 @@ mod tests {
         assert!(view.prompt.is_none());
     }
 
+    fn patches_with_a_closed_one() -> View {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running"), patch(2, "done-one", "closed")]),
+        ));
+        view
+    }
+
+    #[test]
+    fn closed_patches_list_and_reopen_from_the_tui() {
+        let mut view = patches_with_a_closed_one();
+        view.key(Key::Char('a'));
+        view.key(Key::Down);
+        let closed = view.picked_patch().expect("the closed row is picked");
+
+        let flow = view.key(Key::Char('o'));
+        view.called(Err(CallError::Rpc(RpcError {
+            code: code::INVALID_PARAMS,
+            message: "the patch was closed with delete".to_string(),
+            data: None,
+        })));
+
+        assert_eq!(flow, Flow::Call(Method::PatchReopen { patch: closed }));
+        let notice = view.notice.clone().expect("the daemon's reason");
+        assert!(notice.error);
+        assert_eq!(notice.text, "the patch was closed with delete");
+    }
+
+    #[test]
+    fn x_on_an_open_patch_runs_the_close_pickers_then_closes_it() {
+        let mut view = patches_with_a_closed_one();
+        let open = view.picked_patch().expect("the open row is picked");
+
+        view.key(Key::Char('x'));
+        assert!(matches!(view.prompt, Some(Prompt::Resolution { .. })));
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        assert!(matches!(view.prompt, Some(Prompt::Cleanup { .. })));
+        view.key(Key::Down);
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(
+            flow,
+            Flow::Call(Method::PatchClose(pb_proto::PatchClose {
+                patch: open,
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+                confirm: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn closing_a_patch_over_unfinished_work_confirms_then_resends_confirmed() {
+        let mut view = patches_with_a_closed_one();
+        let open = view.picked_patch().expect("the open row is picked");
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+
+        view.called(Err(refused(
+            code::UNFINISHED_WORK,
+            Some(ErrorData::UnfinishedWork {
+                changed: vec!["src/a.rs".to_string()],
+                commits: 0,
+                tip: None,
+                locked: None,
+            }),
+        )));
+        assert!(matches!(view.prompt, Some(Prompt::Confirm { .. })));
+        let flow = view.key(Key::Char('y'));
+
+        assert_eq!(
+            flow,
+            Flow::Call(Method::PatchClose(pb_proto::PatchClose {
+                patch: open,
+                resolution: Resolution::Done,
+                cleanup: Cleanup::Delete,
+                confirm: true,
+            }))
+        );
+    }
+
     fn lost_again() -> CallError {
         refused(
             code::UNFINISHED_WORK,
