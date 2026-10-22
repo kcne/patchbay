@@ -31,6 +31,7 @@ pub(crate) fn run() -> Result<(), TuiError> {
     view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
     // `init` also installs the panic hook that restores the terminal.
     let mut terminal = ratatui::init();
+    hook_paste_off(io::stdout);
     // A paste comes as one event, so its newlines don't send a half-typed note.
     let result = execute!(io::stdout(), EnableBracketedPaste)
         .map_err(TuiError::from)
@@ -43,7 +44,11 @@ pub(crate) fn run() -> Result<(), TuiError> {
 /// Wraps the panic hook so a crash turns bracketed paste off before the
 /// hook `ratatui::init` installed restores the rest of the terminal.
 fn hook_paste_off<W: Write>(out: impl Fn() -> W + Send + Sync + 'static) {
-    let _ = out;
+    let restore = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(out(), DisableBracketedPaste);
+        restore(info);
+    }));
 }
 
 fn event_loop(
