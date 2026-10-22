@@ -29,6 +29,8 @@ use tempfile::TempDir;
 pub struct Fixture {
     // Before `_tmp`: the daemon ends while its directory still exists.
     daemon: OnceCell<Daemon>,
+    /// The patch `begin` started, for `reply`.
+    patch: OnceCell<PatchId>,
     _tmp: TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
@@ -55,6 +57,7 @@ impl Fixture {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
         Self {
             daemon: OnceCell::new(),
+            patch: OnceCell::new(),
             _tmp: tmp,
             root,
             repo,
@@ -108,6 +111,17 @@ impl Fixture {
         }
         started.open = client.asks_of(patch);
         started
+    }
+
+    /// Answers the patch's open ask with one line, as `patchbay answer` would; waits until
+    /// the patch settles. Refusals go to the returned `Err`, the ask stays open.
+    pub fn reply(&self, line: &str) -> Result<(), RpcError> {
+        todo!("reply {line}")
+    }
+
+    /// A fixture whose daemon runs with `SHELL` set to `shell` (login-shell warning test).
+    pub fn with_shell(shell: &Path) -> Self {
+        todo!("with_shell {shell:?}")
     }
 
     /// The one patch's `log.jsonl`, one JSON value per line.
