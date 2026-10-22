@@ -398,7 +398,7 @@ impl Registry {
             }
             match checked {
                 Ok(checked) => {
-                    // A stop waits for this, then drops the inbox and `reply` in it: the client hears so.
+                    // A stop waits for this, then answers `reply` in the inbox.
                     let _ = inbox.send(Inbox::Checked(Box::new(checked), reply));
                 }
                 Err(error) => {
@@ -863,7 +863,13 @@ fn reap(tasks: &mut JoinSet<()>) {
 
 /// Answers what a check left in the inbox before the stop ended it.
 fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
-    while inbox.try_recv().is_ok() {}
+    while let Ok(message) = inbox.try_recv() {
+        match message {
+            Inbox::CloseChecked(_, _, reply) => refuse(reply, shutting_down()),
+            Inbox::Checked(_, reply) => drop(reply.send(Err(shutting_down()))),
+            _ => {}
+        }
+    }
 }
 
 fn refuse(reply: Reply, error: RpcError) {
