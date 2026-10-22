@@ -1409,4 +1409,20 @@ mod tests {
         );
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
     }
+
+    #[test]
+    fn a_paste_with_carriage_returns_keeps_its_lines_apart() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+
+        view.paste("\rpasted one\rpasted two\r");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(
+            a.id,
+            Some("pasted one pasted two"),
+            Some(AnswerAction::Continue),
+        );
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
 }
