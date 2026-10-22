@@ -144,7 +144,9 @@ fn copy(view: &mut View, out: &mut impl Write, text: &str, env: impl Fn(&str) ->
     } else if env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
         view.fail("Terminal.app can't take OSC 52 copies; select the path in the header");
     } else if env("TMUX").is_some() {
-        view.tell("sent the workdir path; tmux passes it on with set-clipboard on");
+        view.tell(
+            "sent the workdir path; tmux passes it on with set-clipboard on, or select the path in the header",
+        );
     }
 }
 
