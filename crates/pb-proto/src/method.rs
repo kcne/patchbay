@@ -47,6 +47,12 @@ pub enum Method {
     /// Restores a paused patch's wants. Result: `PatchSummary`.
     #[serde(rename = "patch.resume")]
     PatchResume { patch: PatchId },
+    /// Closes a patch. Result: `PatchSummary`.
+    #[serde(rename = "patch.close")]
+    PatchClose(PatchClose),
+    /// Reopens a closed patch. Result: `PatchSummary`.
+    #[serde(rename = "patch.reopen")]
+    PatchReopen { patch: PatchId },
     /// The open asks. Result: `AskList`.
     #[serde(rename = "ask.list")]
     AskList,
@@ -124,6 +130,17 @@ pub struct AskList {
 /// The result of a method that returns nothing: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
+
+/// `patch.close` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchClose {
+    pub patch: PatchId,
+    pub resolution: Resolution,
+    pub cleanup: Cleanup,
+    /// Resent `true` after an `unfinished_work` refusal.
+    #[serde(default)]
+    pub confirm: bool,
+}
 
 /// `ask.answer` params. Which fields an ask takes depends on its kind (D38).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
