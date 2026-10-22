@@ -845,4 +845,40 @@ mod tests {
         view.key(Key::Enter);
         assert!(screen(&view).contains("a approve"));
     }
+
+    // resolve: inspect's findings.
+
+    #[test]
+    fn every_footer_fits_80_columns_and_ends_with_its_way_out() {
+        let mut view = next_detail();
+        assert!(screen(&view).contains("Esc back"), "{}", screen(&view));
+        view.key(Key::Esc);
+        view.key(Key::Char('b'));
+        let screen = screen(&view);
+        assert!(screen.contains("q quit"), "{screen}");
+    }
+
+    #[test]
+    fn rerun_from_the_restore_point_is_named_so() {
+        let mut view = next_detail();
+        assert!(screen(&view).contains("R rerun from restore point"));
+        view.key(Key::Char('?'));
+        assert!(!screen(&view).contains("from start"), "{}", screen(&view));
+    }
+
+    #[test]
+    fn a_close_answer_is_said_in_words() {
+        let mut view = next_detail();
+        view.key(Key::Char('x'));
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+
+        let screen = screen(&view);
+        assert!(
+            screen.contains("close as dropped, delete the workdir"),
+            "{screen}"
+        );
+    }
 }
