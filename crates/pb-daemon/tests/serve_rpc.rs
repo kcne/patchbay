@@ -4489,7 +4489,6 @@ fn qa_reopening_an_open_patch_with_a_live_run_answers_at_once() {
 }
 
 #[test]
-#[ignore = "qa: a close refused with unfinished_work has already stopped the live run"]
 fn qa_a_refused_close_leaves_the_live_run_going() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
