@@ -1096,6 +1096,30 @@ fn a_followup_sweep_closed_with_delete_settles_after_the_cleanup() {
     assert!(!workdir(&log).exists());
 }
 
+#[test]
+fn a_close_with_delete_whose_cleanup_fails_settles_on_the_logged_failure() {
+    let fixture = Fixture::new();
+    let started = fixture.start(&one_step("test", "echo hi"), "x", &[]);
+    assert_eq!(started.open.len(), 1, "{started:?}");
+    let log = fixture.log();
+    let patch = or_panic(
+        log[0]["patch"].as_str().ok_or("patch id"),
+        "PatchOpened patch",
+    );
+    // A file where the kept handoffs' folder goes: the cleanup can't copy them out.
+    let kept = fixture.home.join("patches").join(patch).join("handoffs");
+    or_panic(fs::write(&kept, "in the way"), "handoffs file");
+
+    let replied = fixture.reply("close delete");
+
+    assert_eq!(replied, Ok(()));
+    let daemon = fixture.daemon_log();
+    assert!(daemon.contains("couldn't delete the workdir"), "{daemon}");
+    let log = fixture.log();
+    assert!(of_type(&log, "WorkdirRemoved").is_empty(), "{log:?}");
+    assert!(workdir(&log).exists());
+}
+
 // #186: answering asks on stdin.
 
 /// The answers in the log, in order.
