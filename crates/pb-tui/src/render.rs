@@ -1312,4 +1312,74 @@ mod tests {
         );
         assert!(head.contains("pb/alpha"), "{screen}");
     }
+
+    // qa: the page at its edges.
+
+    #[test]
+    fn a_closed_patchs_page_says_closed() {
+        let mut view = page_view("running");
+        view.apply(&crate::fixtures::event("patches", "patches", json!([])));
+
+        let screen = page_screen(&view);
+
+        let head = screen
+            .lines()
+            .find(|line| line.contains("alpha"))
+            .expect("a header line");
+        assert!(head.contains("closed"), "{screen}");
+        assert!(screen.contains("s1/build#2"), "the steps stay: {screen}");
+    }
+
+    #[test]
+    fn the_picked_run_shows_when_runs_overflow() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.key(Key::Enter);
+        let runs: Vec<_> = (1..=40)
+            .map(|n| crate::fixtures::run(&format!("s1/build#{n}"), "done", Some("fail"), n))
+            .collect();
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["steps"] = json!([crate::fixtures::step("build", "agent", &runs)]);
+        view.apply(&patch_event(1, seen));
+        for _ in 0..39 {
+            view.key(Key::Char('j'));
+        }
+
+        let screen = page_screen(&view);
+
+        let picked = screen
+            .lines()
+            .find(|line| line.contains('▶'))
+            .unwrap_or_else(|| panic!("the pick shows: {screen}"));
+        assert!(picked.contains("s1/build#40 "), "{screen}");
+        assert!(
+            screen.contains("alpha · running"),
+            "the header stays: {screen}"
+        );
+    }
+
+    #[test]
+    fn a_long_workdir_shows_whole_at_80_columns() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.key(Key::Enter);
+        let path =
+            "/Users/someone/.patchbay/workdirs/a-rather-long-repo-name/alpha-with-a-long-name";
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["summary"]["workdir"] = json!(path);
+        view.apply(&patch_event(1, seen));
+        let mut terminal = match Terminal::new(TestBackend::new(80, 24)) {
+            Ok(terminal) => terminal,
+            Err(error) => panic!("terminal: {error}"),
+        };
+        if let Err(error) = terminal.draw(|frame| render(&view, frame)) {
+            panic!("draw: {error}");
+        }
+        let screen = terminal.backend().to_string();
+
+        let joined: String = screen
+            .lines()
+            .map(|line| line.trim_matches('"').trim_matches('│').trim_end())
+            .collect();
+        assert!(joined.contains(path), "{screen}");
+        assert!(screen.contains("s1/plan#1"), "{screen}");
+    }
 }
