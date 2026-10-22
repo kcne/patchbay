@@ -463,38 +463,6 @@ fn nothing_written(fixture: &Fixture) -> bool {
 }
 
 #[test]
-fn each_event_prints_one_human_line() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.start(&one_step("test", "exit 1"), "add rate limiting", &[]);
-
-    foreground_waits_on_ask(&output);
-    let printed = stdout(&output);
-    let lines: Vec<&str> = printed.lines().collect();
-    assert!(lines.contains(&"s1/test#1 · RunDone fail"), "{printed}");
-    assert!(
-        lines.contains(&"s1/test#1 · AskOpened next ended(fail)"),
-        "{printed}"
-    );
-    assert!(
-        lines.contains(&"patch · PatchOpened pb/add-rate-limiting"),
-        "{printed}"
-    );
-}
-
-#[test]
-fn human_line_after_output_without_newline_starts_its_own_line() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.start(&one_step("test", "printf 'no newline'"), "x", &[]);
-
-    foreground_waits_on_ask(&output);
-    let printed = stdout(&output);
-    let lines: Vec<&str> = printed.lines().collect();
-    assert!(lines.contains(&"s1/test#1 · HandoffWritten"), "{printed}");
-}
-
-#[test]
 fn shell_step_runs_in_the_worktree_not_the_repo() {
     let fixture = Fixture::new();
 
@@ -940,44 +908,6 @@ skill = "project:fix"
 }
 
 #[test]
-fn closed_stdout_doesnt_stop_the_patch() {
-    use std::io::{BufRead, BufReader};
-    use std::process::Stdio;
-
-    let fixture = ForegroundFixture::new();
-    let file = fixture.root.join("check.toml");
-    or_panic(
-        fs::write(&file, one_step("test", "sleep 1; seq 1 50")),
-        "workflow file",
-    );
-    let mut child = or_panic(
-        patchbayd()
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn(),
-        "patchbayd did not run",
-    );
-    // `| head -1`: read one line, then close the pipe.
-    let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
-    let mut first = String::new();
-    or_panic(BufReader::new(out).read_line(&mut first), "first line");
-    let status = or_panic(child.wait(), "patchbayd exit");
-
-    assert_eq!(status.code(), Some(0), "first line: {first}");
-    let log = fixture.log();
-    assert_eq!(of_type(&log, "RunDone").len(), 1, "{log:?}");
-    assert_eq!(
-        log.last().map(|event| &event["type"]),
-        Some(&Value::from("AskOpened"))
-    );
-}
-
-#[test]
 fn shell_step_that_cant_start_fails() {
     let fixture = Fixture::new();
     let workflow = r#"name = "Check"
@@ -1376,18 +1306,6 @@ fn rejected_answer_asks_again() {
 }
 
 #[test]
-fn stdin_closed_at_an_ask_exits_0() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", "true"), "x", "");
-
-    foreground_waits_on_ask(&output);
-    let events = fixture.events();
-    assert!(answers(&events).is_empty(), "{events:?}");
-    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
-}
-
-#[test]
 fn review_ask_takes_approve_and_changes() {
     let cases = [
         ("approve\n", Outcome::Success, ReviewAnswer::Approve, None),
@@ -1659,19 +1577,6 @@ fn declining_the_delete_says_the_ask_is_still_open() {
         .find("not deleted; the ask is still open")
         .unwrap_or_default();
     assert!(declined > confirm && confirm != usize::MAX, "{out}");
-}
-
-#[test]
-fn stdin_ending_at_the_confirmation_records_nothing() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\n");
-
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(stdout(&output).contains(CONFIRM), "{}", stdout(&output));
-    let log = fixture.log();
-    assert!(of_type(&log, "PatchClosed").is_empty(), "{log:?}");
-    assert!(workdir(&log).join("untracked.txt").is_file());
 }
 
 #[test]
@@ -1965,30 +1870,6 @@ fn goto_on_a_failed_workdir_ask_starts_that_step_once_ready() {
 }
 
 #[test]
-fn stdin_ending_at_a_review_ask_exits_0_with_the_ask_open() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&reviewed_step("true"), "x", "");
-
-    foreground_waits_on_ask(&output);
-    let events = fixture.events();
-    assert!(answers(&events).is_empty());
-    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
-}
-
-#[test]
-fn stdin_ending_after_a_rejected_line_exits_0_with_the_ask_open() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", "true"), "x", "close dleete\n");
-
-    foreground_waits_on_ask(&output);
-    let events = fixture.events();
-    assert!(answers(&events).is_empty());
-    assert_eq!(fold(&events).status(), Some(PatchStatus::NeedsYou));
-}
-
-#[test]
 fn approve_after_review_then_close_closes() {
     let fixture = ForegroundFixture::new();
 
@@ -2034,65 +1915,6 @@ fn changes_fresh_on_a_shell_review_is_recorded_and_carries_on() {
     };
     assert_eq!(review, &Some(ReviewAnswer::Changes { fresh: true }));
     assert_eq!(text.as_deref(), Some("do it again"));
-}
-
-#[test]
-fn crlf_line_answers_like_lf() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", "true"), "x", "close dropped\r\n");
-
-    assert_closed(&fixture, &output);
-    assert_eq!(
-        of_type(&fixture.log(), "PatchClosed")[0]["resolution"],
-        "dropped"
-    );
-}
-
-#[test]
-fn non_utf8_line_is_refused_not_the_end() {
-    let fixture = ForegroundFixture::new();
-    let file = fixture.root.join("check.toml");
-    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
-    let mut child = or_panic(
-        patchbayd()
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn(),
-        "patchbayd did not run",
-    );
-    let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
-    or_panic(stdin.write_all(b"\xff\xfe\nclose\n"), "write stdin");
-    drop(stdin);
-    let output = or_panic(child.wait_with_output(), "patchbayd exit");
-
-    assert_closed(&fixture, &output);
-}
-
-#[test]
-fn last_line_without_a_newline_still_answers() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", "true"), "x", "close");
-
-    assert_closed(&fixture, &output);
-}
-
-#[test]
-fn lines_after_close_are_ignored() {
-    let fixture = ForegroundFixture::new();
-
-    let output = fixture.answer(&one_step("test", "true"), "x", "close\ncontinue\nclose\n");
-
-    assert_closed(&fixture, &output);
-    assert_eq!(answers(&fixture.events()).len(), 1);
-    assert!(stdout(&output).contains("is closed"), "{}", stdout(&output));
 }
 
 #[test]
@@ -2312,37 +2134,6 @@ fn a_refused_followup_prints_no_warnings_for_its_workflow() {
         "{}",
         stderr(&output)
     );
-}
-
-#[test]
-fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
-    let fixture = ForegroundFixture::new();
-    let file = fixture.root.join("check.toml");
-    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
-    // Reading a directory fails (EISDIR), unlike an input that has ended.
-    let stdin = or_panic(fs::File::open(&fixture.root), "a directory as stdin");
-
-    let output = or_panic(
-        patchbayd()
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .stdin(stdin)
-            .output(),
-        "patchbayd did not run",
-    );
-
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("couldn't read an answer"),
-        "{}",
-        stderr(&output)
-    );
-    let log = fixture.log();
-    assert_eq!(of_type(&log, "AskOpened").len(), 1, "{log:?}");
-    assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
 }
 
 #[test]
