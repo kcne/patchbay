@@ -54,6 +54,11 @@ pub(crate) struct Recordings {
 /// One recording being written.
 struct Open {
     file: File,
+    /// The file's length after its last whole line.
+    len: u64,
+    /// A line failed partway and couldn't be cut back: nothing more is
+    /// written after it, so it stays the torn last line a read drops.
+    torn: bool,
     began: Timestamp,
     last_seq: u64,
     followers: Vec<Follower>,
@@ -111,6 +116,8 @@ impl Recordings {
             Ok(file) => {
                 let open = Open {
                     file,
+                    len: 0,
+                    torn: false,
                     began: now,
                     last_seq: 0,
                     followers: Vec::new(),
@@ -226,15 +233,23 @@ impl Recording {
             v: LINE_VERSION,
             frame: frame.clone(),
         };
-        // One write of a whole line: a crash leaves at most a torn last one.
-        let written = serde_json::to_string(&line)
-            .map_err(std::io::Error::other)
-            .and_then(|json| recording.file.write_all(format!("{json}\n").as_bytes()));
-        if let Err(error) = written {
-            warn!(
-                "couldn't write {}: {error}",
-                self.recordings.path(self.terminal).display()
-            );
+        if !recording.torn {
+            let written = serde_json::to_string(&line).map_err(std::io::Error::other);
+            let written = written.and_then(|json| {
+                let line = format!("{json}\n");
+                append_line(&mut recording.file, &mut recording.len, line.as_bytes()).map_err(
+                    |(error, torn)| {
+                        recording.torn = torn;
+                        error
+                    },
+                )
+            });
+            if let Err(error) = written {
+                warn!(
+                    "couldn't write {}: {error}",
+                    self.recordings.path(self.terminal).display()
+                );
+            }
         }
         recording
             .followers
@@ -246,6 +261,38 @@ impl Recording {
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => false,
             });
+    }
+}
+
+/// Where a recording's lines are written.
+trait LineFile: Write {
+    fn set_len(&mut self, len: u64) -> std::io::Result<()>;
+}
+
+impl LineFile for File {
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        File::set_len(self, len)
+    }
+}
+
+/// Appends `line` to `file`, which is `len` long, whole or not at all: a
+/// crash leaves at most a torn last line, and a write that fails partway (a
+/// full disk) is cut back so later lines still read. The error says whether
+/// the cut failed too, leaving a torn line at the end.
+fn append_line(
+    file: &mut impl LineFile,
+    len: &mut u64,
+    line: &[u8],
+) -> Result<(), (std::io::Error, bool)> {
+    match file.write_all(line) {
+        Ok(()) => {
+            *len += line.len() as u64;
+            Ok(())
+        }
+        Err(error) => match file.set_len(*len) {
+            Ok(()) => Err((error, false)),
+            Err(_) => Err((error, true)),
+        },
     }
 }
 
