@@ -4577,6 +4577,92 @@ fn a_refused_close_of_a_stuck_patch_leaves_it_stuck() {
 }
 
 #[test]
+fn a_close_of_a_patch_still_stuck_says_why_and_leaves_it_stuck() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+
+    let error = client
+        .close(&patch, Resolution::Dropped, Cleanup::Keep, false)
+        .expect_err("the log is still read-only");
+
+    assert_eq!(error.code, code::INTERNAL_ERROR, "{error:?}");
+    eventually("the patch is stuck again", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    assert_ne!(client.listed(&patch).status, PatchStatus::Closed);
+}
+
+#[test]
+fn a_continue_after_the_close_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    let before = fixture.log_types(&patch);
+
+    let error = client
+        .answer(ask, AnswerAction::Continue)
+        .expect_err("the ask closed with the patch");
+
+    assert_eq!(error.code, code::ASK_CLOSED, "{error:?}");
+    assert_eq!(fixture.log_types(&patch), before);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
+}
+
+#[test]
+fn two_deletes_at_once_close_the_patch_once() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+
+    let closes = thread::scope(|scope| {
+        let closes = [(), ()].map(|()| {
+            scope.spawn(|| {
+                fixture
+                    .connect()
+                    .close(&patch, Resolution::Dropped, Cleanup::Delete, true)
+            })
+        });
+        closes.map(|close| or_panic(close.join().map_err(|_| "panicked"), "close"))
+    });
+
+    let refused: Vec<_> = closes
+        .iter()
+        .filter_map(|close| close.as_ref().err())
+        .collect();
+    assert_eq!(refused.len(), 1, "{closes:?}");
+    assert_eq!(refused[0].code, code::INVALID_PARAMS, "{closes:?}");
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|kind| *kind == "PatchClosed").count(),
+        1
+    );
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+}
+
+#[test]
 fn qa_closing_a_closed_patch_is_refused_and_records_nothing() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
