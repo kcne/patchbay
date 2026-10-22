@@ -7269,3 +7269,292 @@ fn a_patch_closed_without_an_ask_and_deleted_does_not_reopen() {
     .when(reopen())
     .then_err(PatchError::Deleted);
 }
+
+// qa (#235): close without an ask.
+
+#[test]
+fn qa_close_under_review_ends_the_run_and_its_review() {
+    let mut history = impl_reviewing(AGENT);
+
+    let events = act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    assert_eq!(
+        events,
+        [
+            left_done("impl", 1),
+            sweep_ended_bare(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ]
+    );
+    let state = fold(&history);
+    assert!(state.asks.is_empty(), "{:?}", state.asks);
+    assert_eq!(Patch::wants(&state), []);
+    // The review's terminal exits once the daemon ends it: stale.
+    given::<Patch>(history)
+        .when(exited_without_outcome("impl", 1, terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn qa_limit_reached_after_close_changes_nothing() {
+    let mut history = start_live(AGENT, "impl");
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    given::<Patch>(history)
+        .when(limit_reached(terminal_id()))
+        .then([]);
+}
+
+#[test]
+#[ignore = "qa: a live run's last turn ending after a bare close is refused PatchClosed, not stale"]
+fn qa_turn_ended_in_the_closed_runs_terminal_changes_nothing() {
+    // The person closes while the agent is mid-turn: its Stop hook reports
+    // from the terminal the close left before the daemon ends it.
+    let mut history = start_live(AGENT, "impl");
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    given::<Patch>(history)
+        .when(turn_ended("impl", 1, None, true))
+        .then([]);
+}
+
+#[test]
+fn qa_close_without_an_ask_with_delete_wants_only_cleanup() {
+    let mut history = start_live(AGENT, "impl");
+    act(
+        &mut history,
+        close_now(Resolution::Dropped, Cleanup::Delete),
+    );
+
+    assert_eq!(Patch::wants(&fold(&history)), [PatchWant::Cleanup]);
+    given::<Patch>(history)
+        .when(PatchCommand::WorkdirRemoved { now: at(7) })
+        .then([PatchEvent::WorkdirRemoved { at: at(7) }]);
+}
+
+#[test]
+fn qa_close_with_a_failed_workdir_ask_open_is_refused() {
+    let history = workdir_failed(AGENT);
+    let ask = fold(&history).asks[0].ask;
+
+    given::<Patch>(history)
+        .when(close_now(Resolution::Dropped, Cleanup::Keep))
+        .then_err(PatchError::NextAskOpen(ask));
+}
+
+#[test]
+fn qa_close_before_the_workdir_is_ready_closes_with_no_runs() {
+    given::<Patch>(opened(AGENT))
+        .when(close_now(Resolution::Dropped, Cleanup::Keep))
+        .then([
+            sweep_ended_bare(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ])
+        .then_wants([]);
+}
+
+#[test]
+fn qa_close_ends_every_unfinished_run_in_spawn_order_and_leaves_done_ones() {
+    // tc#2 is live; plan#1, impl#1, tc#1, impl#2 are done.
+    let mut history = tc_2_live();
+
+    let events = act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+
+    assert_eq!(
+        events,
+        [
+            left_done("tc", 2),
+            sweep_ended_bare(1),
+            closed(Resolution::Dropped, Cleanup::Keep),
+        ]
+    );
+}
+
+#[test]
+fn qa_a_closed_running_patch_reopens_and_continues_its_run() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+    act(&mut history, reopen());
+
+    act(&mut history, answer(None, continue_()));
+
+    let wants = Patch::wants(&fold(&history));
+    assert!(
+        wants
+            .iter()
+            .any(|want| matches!(want, PatchWant::Run { .. })),
+        "{wants:?}"
+    );
+}
+
+#[test]
+fn qa_patchbay_reopens_a_bare_closed_patch_at_most_three_times() {
+    let mut history = impl_exited_no_ask();
+    act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
+    for round in 0..3 {
+        act(
+            &mut history,
+            PatchCommand::Reopen {
+                by: By::Patchbay,
+                ask: ask_id(),
+                now: at(7),
+            },
+        );
+        act(
+            &mut history,
+            answer(None, close(Resolution::Done, Cleanup::Keep)),
+        );
+        assert_eq!(fold(&history).automatic_reopens, round + 1);
+    }
+    given::<Patch>(history)
+        .when(PatchCommand::Reopen {
+            by: By::Patchbay,
+            ask: ask_id(),
+            now: at(7),
+        })
+        .then_err(PatchError::ReopenCapNeedsPerson);
+}
+
+proptest! {
+    /// Any walk of terminal starts and exits, reports, answers, pauses,
+    /// closes with no ask and reopens over FEATURE: the log folded again or
+    /// read back from JSON gives the live state; at most one `next` ask is
+    /// open; and right after a close with no ask the patch is closed, has
+    /// no open ask, every run of its sweep is done, and it wants at most
+    /// its Cleanup.
+    #[test]
+    fn qa_close_without_an_ask_walk_keeps_the_patch_whole(
+        picks in prop::collection::vec(any::<(u8, u8)>(), 1..80),
+    ) {
+        let mut history = opened(FEATURE);
+        history.push(workdir_was_ready());
+        let mut live = fold(&history);
+        for (i, (pick, how)) in picks.iter().enumerate() {
+            let n = u128::try_from(i).unwrap() + 100;
+            let fresh = AskId::from_uuid(Uuid::from_u128(n));
+            let terminal = TerminalId::from_uuid(Uuid::from_u128(n));
+            let now = at(i64::try_from(i).unwrap() + 10);
+            let by = if how % 2 == 0 { By::Person } else { By::Patchbay };
+            let pending = live
+                .runs
+                .iter()
+                .find(|(_, run)| matches!(run.state, RunState::Pending { .. }))
+                .map(|(key, _)| key.clone());
+            let running = live.runs.iter().find_map(|(key, run)| match run.state {
+                RunState::Live { terminal } => Some((key.clone(), terminal)),
+                _ => None,
+            });
+            let left = live
+                .runs
+                .iter()
+                .find_map(|(key, run)| run.left.last().map(|t| (key.clone(), *t)));
+            let next = live
+                .asks
+                .iter()
+                .find(|open| open.kind == AskKind::Next)
+                .map(|open| open.ask);
+            let outcome = match how % 3 {
+                0 => Some(Outcome::Success),
+                1 => Some(Outcome::Fail),
+                _ => None,
+            };
+            let action = match how / 2 % 4 {
+                0 => continue_(),
+                1 => rerun(),
+                2 => follow_up("feature", FEATURE),
+                _ => close(Resolution::Dropped, Cleanup::Keep),
+            };
+            let cleanup = if how / 8 % 4 == 0 { Cleanup::Delete } else { Cleanup::Keep };
+            let command = match pick % 8 {
+                0 => match pending {
+                    Some(key) => PatchCommand::TerminalStarted {
+                        key,
+                        terminal,
+                        restore_point: Some(restore_point()),
+                        now,
+                    },
+                    None => continue,
+                },
+                1 | 2 => match running {
+                    Some((key, terminal)) => PatchCommand::TerminalExited {
+                        key,
+                        terminal,
+                        outcome,
+                        handoff: None,
+                        restore_point: Some(restore_point()),
+                        ask: fresh,
+                        now,
+                    },
+                    None => continue,
+                },
+                3 => match next {
+                    Some(ask) => PatchCommand::Answer {
+                        ask,
+                        choice: None,
+                        text: None,
+                        action,
+                        review: None,
+                        next: fresh,
+                        by,
+                        via: Via::App,
+                        now,
+                    },
+                    None => continue,
+                },
+                4 => PatchCommand::Close {
+                    resolution: Resolution::Dropped,
+                    cleanup,
+                    by,
+                    now,
+                },
+                5 => PatchCommand::Reopen { by, ask: fresh, now },
+                6 => if how % 2 == 0 {
+                    PatchCommand::Pause { by, now }
+                } else {
+                    PatchCommand::Resume { by, now }
+                },
+                _ => match left {
+                    Some((key, terminal)) => PatchCommand::TerminalExited {
+                        key,
+                        terminal,
+                        outcome,
+                        handoff: None,
+                        restore_point: Some(restore_point()),
+                        ask: fresh,
+                        now,
+                    },
+                    None => continue,
+                },
+            };
+            let was_closed = live.closed.is_some();
+            let Ok(events) = Patch::decide(&live, &command) else { continue };
+            if was_closed && matches!(command, PatchCommand::TerminalExited { .. }) {
+                prop_assert_eq!(&events, &Vec::<PatchEvent>::new());
+            }
+            history.extend(events.clone());
+            live = events.iter().fold(live, Patch::evolve);
+            prop_assert_eq!(&fold(&history), &live);
+            let read: Vec<PatchEvent> = history
+                .iter()
+                .map(|event| PatchEvent::from_json(event.to_json()).unwrap())
+                .collect();
+            prop_assert_eq!(&fold(&read), &live);
+            let next_asks = live.asks.iter().filter(|open| open.kind == AskKind::Next).count();
+            prop_assert!(next_asks <= 1, "{:?}", live.asks);
+            if matches!(command, PatchCommand::Close { .. }) {
+                prop_assert_eq!(live.status(), Some(PatchStatus::Closed));
+                prop_assert!(live.asks.is_empty(), "{:?}", live.asks);
+                let sweep = live.sweep.as_ref().unwrap().number;
+                for (key, run) in &live.runs {
+                    if key.sweep == sweep {
+                        prop_assert_eq!(&run.state, &RunState::Done, "{}", key);
+                    }
+                }
+                let wants = Patch::wants(&live);
+                let expected = if cleanup == Cleanup::Delete { vec![PatchWant::Cleanup] } else { vec![] };
+                prop_assert_eq!(wants, expected);
+            }
+        }
+    }
+}
