@@ -1114,7 +1114,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: at 80x24 the detail clips after choice 8; 9 is keyed but unseen"]
+    #[ignore = "#252: at 80x24 the detail clips after choice 8 until it scrolls (UX pass)"]
     fn the_tenth_choice_is_listed_in_the_detail() {
         let mut question = ask(1, 1, "question");
         question.choices = (1..=10).map(|n| format!("c{n}")).collect();
