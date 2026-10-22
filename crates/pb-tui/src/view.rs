@@ -1545,4 +1545,47 @@ mod tests {
         );
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
     }
+
+    // qa round 3: pastes made of newlines and control characters.
+
+    #[test]
+    fn qa_a_paste_of_only_newlines_sends_no_note() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.paste("\r\n\n\t\u{1b}");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(a.id, None, Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn qa_a_crlf_paragraph_paste_keeps_one_space_between_lines() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        type_in(&mut view, "see ");
+        view.paste("\r\nfirst\r\n\r\nsecond\r\n");
+        type_in(&mut view, "third");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(
+            a.id,
+            Some("see first second third"),
+            Some(AnswerAction::Continue),
+        );
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn qa_backspace_after_a_pasted_newline_removes_the_space() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.paste("line\n");
+        view.key(Key::Backspace);
+        type_in(&mut view, "s");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(a.id, Some("lines"), Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
 }

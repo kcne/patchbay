@@ -1009,4 +1009,39 @@ mod tests {
         let screen = screen(&view);
         assert!(screen.contains("follow up with ship"), "{screen}");
     }
+
+    // qa round 3: the scrolled note at other sizes and with wide characters.
+
+    #[test]
+    fn qa_a_long_wide_character_note_shows_its_end() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        view.paste(&format!("{}END", "迁移测试在新的存储上失败 ".repeat(30)));
+
+        let screen = screen(&view);
+        assert!(screen.contains("END█"), "{screen}");
+    }
+
+    #[test]
+    fn qa_a_long_note_in_a_small_terminal_shows_its_end() {
+        for (width, height) in [(50, 14), (30, 10), (120, 40)] {
+            let mut view = next_detail();
+            view.key(Key::Char('c'));
+            view.paste(&format!("{}END", "word ".repeat(200)));
+
+            let screen = screen_of(&view, width, height);
+            assert!(screen.contains("END█"), "{width}x{height}\n{screen}");
+        }
+    }
+
+    #[test]
+    fn qa_a_short_note_is_not_scrolled() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        view.paste("short");
+
+        let screen = screen(&view);
+        assert!(screen.contains("note: short█"), "{screen}");
+        assert!(screen.contains("continue"), "{screen}");
+    }
 }
