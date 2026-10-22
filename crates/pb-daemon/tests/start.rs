@@ -1043,6 +1043,104 @@ fn a_refused_line_leaves_the_same_ask_open() {
     assert_eq!(fold(&fixture.events()).status(), Some(PatchStatus::Closed));
 }
 
+#[test]
+fn a_y_after_an_unfinished_work_refusal_confirms() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\ny\n");
+
+    let codes: Vec<i64> = started.refusals.iter().map(|r| r.code).collect();
+    assert_eq!(codes, [code::UNFINISHED_WORK], "{started:?}");
+    assert!(started.open.is_empty(), "{started:?}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "delete");
+}
+
+#[test]
+fn another_line_after_an_unfinished_work_refusal_declines_and_is_used_up() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(
+        &one_step("test", LEAVES_WORK),
+        "x",
+        "close delete\nclose keep\n",
+    );
+
+    let codes: Vec<i64> = started.refusals.iter().map(|r| r.code).collect();
+    assert_eq!(codes, [code::UNFINISHED_WORK], "{started:?}");
+    assert_eq!(started.open.len(), 1, "{started:?}");
+    let log = fixture.log();
+    assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
+}
+
+#[test]
+fn followup_by_name_reads_the_repos_workflows_folder() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    or_panic(
+        fs::write(workflows.join("lint.toml"), one_step("lint", "true")),
+        "lint.toml",
+    );
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup lint\nclose\n");
+
+    assert!(started.refusals.is_empty(), "{started:?}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "SweepStarted").len(), 2, "{log:?}");
+}
+
+#[test]
+fn followup_to_a_missing_name_is_a_refusal_listing_the_names() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    or_panic(
+        fs::write(workflows.join("lint.toml"), one_step("lint", "true")),
+        "lint.toml",
+    );
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup nope\nclose\n");
+
+    let [refusal] = started.refusals.as_slice() else {
+        panic!("one refusal: {started:?}");
+    };
+    assert!(
+        refusal.message.contains("no workflow `nope`"),
+        "{refusal:?}"
+    );
+    assert!(refusal.message.contains("it has: lint"), "{refusal:?}");
+}
+
+#[test]
+fn reply_answers_the_open_ask_and_settles() {
+    let fixture = Fixture::new();
+    let started = fixture.start(&one_step("test", "true"), "x", &[]);
+    assert_waits_on_ask(&started);
+
+    let result = fixture.reply("close");
+
+    assert!(result.is_ok(), "{result:?}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "PatchClosed").len(), 1, "{log:?}");
+}
+
+#[test]
+fn reply_with_a_line_that_isnt_an_answer_is_an_error_and_the_ask_stays_open() {
+    let fixture = Fixture::new();
+    let started = fixture.start(&one_step("test", "true"), "x", &[]);
+    assert_waits_on_ask(&started);
+
+    let result = fixture.reply("goto");
+
+    let Err(refusal) = result else {
+        panic!("not refused");
+    };
+    assert_eq!(refusal.code, code::INVALID_PARAMS, "{refusal:?}");
+    let log = fixture.log();
+    assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
+}
+
 // #186: answering asks on stdin.
 
 /// The answers in the log, in order.
