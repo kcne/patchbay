@@ -37,6 +37,8 @@ struct Subscriptions {
     sent: HashMap<PatchId, PatchView>,
     /// The `terminal:<id>` topics: unlike the snapshots, every frame is sent.
     terminals: HashMap<TerminalId, Terminal>,
+    /// The terminal whose live frame was sent last: the others go first next.
+    last_live: Option<TerminalId>,
 }
 
 /// One followed terminal: the frames it missed, then its live ones while its run goes on.
@@ -69,7 +71,7 @@ impl Subscriptions {
                     body: EventBody::Asks(asks),
                 }),
                 () = views_changed(&mut self.patch) => {}
-                pushed = live_frame(&mut self.terminals) => return pushed,
+                pushed = live_frame(&mut self.terminals, &mut self.last_live) => return pushed,
             }
         }
     }
@@ -104,23 +106,36 @@ fn frame_event(terminal: TerminalId, frame: Frame) -> Event {
     }
 }
 
-/// The next live frame of any followed terminal; never ready while none has
-/// one coming. A terminal whose run ended is left quiet; one whose buffer
-/// filled is dropped and told to subscribe again.
-async fn live_frame(terminals: &mut HashMap<TerminalId, Terminal>) -> Pushed {
+/// The next live frame of any followed terminal, starting after `last`, so
+/// a busy one can't keep the others waiting; never ready while none has one
+/// coming. A terminal whose run ended is left quiet; one whose buffer filled
+/// is dropped and told to subscribe again.
+async fn live_frame(
+    terminals: &mut HashMap<TerminalId, Terminal>,
+    last: &mut Option<TerminalId>,
+) -> Pushed {
     poll_fn(|cx| {
+        let mut order: Vec<TerminalId> = terminals.keys().copied().collect();
+        let after = last
+            .and_then(|last| order.iter().position(|terminal| *terminal == last))
+            .map_or(0, |at| at + 1);
+        order.rotate_left(after);
         let mut dropped = None;
-        for (terminal, followed) in terminals.iter_mut() {
+        for terminal in order {
+            let Some(followed) = terminals.get_mut(&terminal) else {
+                continue;
+            };
             let Some(live) = &mut followed.live else {
                 continue;
             };
             match live.frames.poll_recv(cx) {
                 Poll::Ready(Some(frame)) => {
-                    return Poll::Ready(Pushed::Event(frame_event(*terminal, frame)));
+                    *last = Some(terminal);
+                    return Poll::Ready(Pushed::Event(frame_event(terminal, frame)));
                 }
                 Poll::Ready(None) => {
                     if live.overflowed() {
-                        dropped = Some(*terminal);
+                        dropped = Some(terminal);
                         break;
                     }
                     followed.live = None;
@@ -501,9 +516,9 @@ mod tests {
         });
 
         assert!(
-            served.windows(3).all(|three| three[0] != three[1]
-                && three[1] != three[2]
-                && three[0] != three[2]),
+            served
+                .windows(3)
+                .all(|three| three[0] != three[1] && three[1] != three[2] && three[0] != three[2]),
             "{served:?}"
         );
     }
