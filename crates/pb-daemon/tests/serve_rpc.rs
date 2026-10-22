@@ -4933,3 +4933,32 @@ fn qa_a_delete_of_a_dirty_paused_patch_needs_confirm_and_leaves_it_paused() {
         (!Path::new(&workdir).exists()).then_some(())
     });
 }
+
+/// A patch whose log never recorded its workdir has none to lose, as its
+/// actor says, whatever a folder at the planned path holds.
+#[test]
+fn a_delete_of_a_patch_whose_workdir_was_never_recorded_needs_no_confirm() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("unrecorded");
+    // Cut to `PatchOpened`: the folder `start` made is no workdir of the log's.
+    let text = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
+    let opened: String = text.lines().take(1).map(|l| format!("{l}\n")).collect();
+    or_panic(fs::write(fixture.log_path(&patch), opened), "cut log");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    fixture.unlock_log(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        fs::write(Path::new(&workdir).join("dirty.txt"), "hi"),
+        "dirty file",
+    );
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Delete, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert!(Path::new(&workdir).join("dirty.txt").exists());
+}
