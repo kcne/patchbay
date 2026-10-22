@@ -9,13 +9,15 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 9] = [
+pub(crate) const METHOD_NAMES: [&str; 11] = [
     "initialize",
     "patch.start",
     "patch.list",
     "patch.get",
     "patch.pause",
     "patch.resume",
+    "patch.close",
+    "patch.reopen",
     "ask.list",
     "ask.answer",
     "subscribe",
@@ -47,10 +49,11 @@ pub enum Method {
     /// Restores a paused patch's wants. Result: `PatchSummary`.
     #[serde(rename = "patch.resume")]
     PatchResume { patch: PatchId },
-    /// Closes a patch. Result: `PatchSummary`.
+    /// Closes a patch: the answer to its open `next` ask, else a close with no
+    /// ask (D39). Result: `PatchSummary`.
     #[serde(rename = "patch.close")]
     PatchClose(PatchClose),
-    /// Reopens a closed patch. Result: `PatchSummary`.
+    /// Reopens a closed patch that kept its workdir. Result: `PatchSummary`.
     #[serde(rename = "patch.reopen")]
     PatchReopen { patch: PatchId },
     /// The open asks. Result: `AskList`.

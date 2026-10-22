@@ -622,6 +622,31 @@
       "pattern": "^[a-z0-9][a-z0-9_-]*$",
       "type": "string"
     },
+    "PatchClose": {
+      "description": "`patch.close` params.",
+      "properties": {
+        "cleanup": {
+          "$ref": "#/$defs/Cleanup"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Resent `true` after an `unfinished_work` refusal.",
+          "type": "boolean"
+        },
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        }
+      },
+      "required": [
+        "patch",
+        "resolution",
+        "cleanup"
+      ],
+      "type": "object"
+    },
     "PatchId": {
       "format": "uuid",
       "type": "string"
@@ -948,6 +973,48 @@
           "properties": {
             "method": {
               "const": "patch.resume",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closes a patch: the answer to its open `next` ask, else a close with no\nask (D39). Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchClose"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopens a closed patch that kept its workdir. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.reopen",
               "type": "string"
             },
             "params": {
