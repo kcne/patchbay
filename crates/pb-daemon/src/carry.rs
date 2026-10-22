@@ -229,6 +229,11 @@ impl World<'_> {
         let elapsed = now.as_millisecond() - run.began.as_millisecond();
         let elapsed = u64::try_from(elapsed).unwrap_or_default();
         let result = run.result.unwrap_or_default();
+        let stopped = if self.ending.closing() {
+            RunEnded::Closed
+        } else {
+            RunEnded::Paused
+        };
         let summary = RunDoneSummary {
             duration_ms: result.duration_ms.unwrap_or(elapsed),
             cost_usd: result.cost_usd,
@@ -244,7 +249,7 @@ impl World<'_> {
                 _ => None,
             },
             ended: ended.or(match run.end {
-                Some(ShellEnd::Stopped) => Some(RunEnded::Paused),
+                Some(ShellEnd::Stopped) => Some(stopped),
                 Some(ShellEnd::NotStarted(_)) => Some(RunEnded::NotStarted),
                 Some(ShellEnd::Unread(_)) => Some(RunEnded::Error),
                 _ => None,

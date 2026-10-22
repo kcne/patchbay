@@ -336,6 +336,22 @@ async fn call(
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
         }
+        Method::PatchClose(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Close(params, via(session.client.as_deref()), send))
+                .map_err(|_| internal())?;
+            let summary = receive.await.map_err(|_| internal())??;
+            Response::new(id, &summary).map_err(|_| internal())
+        }
+        Method::PatchReopen { patch } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Reopen(patch, send))
+                .map_err(|_| internal())?;
+            let summary = receive.await.map_err(|_| internal())??;
+            Response::new(id, &summary).map_err(|_| internal())
+        }
         Method::PatchResume { patch } => {
             let (send, receive) = oneshot::channel();
             inbox

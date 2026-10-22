@@ -92,6 +92,8 @@ struct Inner {
     login_shell: AtomicI32,
     /// Whether a signal asked this patch to end.
     asked: AtomicBool,
+    /// Whether the end was a Close's, which a stopped run's recording says.
+    closing: AtomicBool,
     /// The patch being carried, for the line that says how to resume it.
     patch: OnceLock<PatchId>,
     /// Whether the patch's last line (closed, still needs you, or how to
@@ -141,6 +143,18 @@ impl Ending {
     /// Whether a signal asked this patch to end.
     pub(crate) fn asked(&self) -> bool {
         self.inner.asked.load(Ordering::SeqCst)
+    }
+
+    /// Ends the live run because the patch is being closed: the run's
+    /// recording says so, where a pause's says `paused`.
+    pub(crate) fn end_for_close(&self) -> OnSignal {
+        self.inner.closing.store(true, Ordering::SeqCst);
+        self.end()
+    }
+
+    /// Whether the end asked for was a Close's.
+    pub(crate) fn closing(&self) -> bool {
+        self.inner.closing.load(Ordering::SeqCst)
     }
 
     /// Marks the patch as asked to end and says what to do about it.

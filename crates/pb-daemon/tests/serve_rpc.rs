@@ -4252,7 +4252,7 @@ fn patch_close_with_a_next_ask_answers_it() {
     assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
     let answered = answered_events(&fixture, &patch);
     assert_eq!(answered.len(), 1, "{answered:?}");
-    assert_eq!(answered[0]["action"]["action"], "close", "{answered:?}");
+    assert_eq!(answered[0]["action"]["kind"], "close", "{answered:?}");
 }
 
 #[test]

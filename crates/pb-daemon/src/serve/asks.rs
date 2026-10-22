@@ -95,20 +95,33 @@ pub(super) fn action(
         AnswerAction::Close {
             resolution,
             cleanup,
-        } => Action::Close {
-            resolution: match resolution {
-                pb_proto::Resolution::Done => Resolution::Done,
-                pb_proto::Resolution::Dropped => Resolution::Dropped,
-                _ => return Err(refused("a resolution this daemon doesn't know".to_string())),
-            },
-            cleanup: match cleanup {
-                pb_proto::Cleanup::Keep => Cleanup::Keep,
-                pb_proto::Cleanup::Delete => Cleanup::Delete,
-                _ => return Err(refused("a cleanup this daemon doesn't know".to_string())),
-            },
-        },
+        } => {
+            let (resolution, cleanup) = closing(resolution, cleanup)?;
+            Action::Close {
+                resolution,
+                cleanup,
+            }
+        }
         _ => return Err(refused("an action this daemon doesn't know".to_string())),
     })
+}
+
+/// How a client chose to close a patch.
+pub(super) fn closing(
+    resolution: pb_proto::Resolution,
+    cleanup: pb_proto::Cleanup,
+) -> Result<(Resolution, Cleanup), RpcError> {
+    let resolution = match resolution {
+        pb_proto::Resolution::Done => Resolution::Done,
+        pb_proto::Resolution::Dropped => Resolution::Dropped,
+        _ => return Err(refused("a resolution this daemon doesn't know".to_string())),
+    };
+    let cleanup = match cleanup {
+        pb_proto::Cleanup::Keep => Cleanup::Keep,
+        pb_proto::Cleanup::Delete => Cleanup::Delete,
+        _ => return Err(refused("a cleanup this daemon doesn't know".to_string())),
+    };
+    Ok((resolution, cleanup))
 }
 
 /// The review answer a client gave.
