@@ -495,6 +495,9 @@ impl View {
         }
     }
 
+    /// Pasted text.
+    pub(crate) fn paste(&mut self, _text: &str) {}
+
     /// The daemon's reply to the last [`Flow::Call`].
     pub(crate) fn called(&mut self, result: Result<(), CallError>) {
         let Some(sent) = self.sent.take() else { return };
@@ -907,7 +910,7 @@ mod tests {
 
         let sent = answer(a.id, Some("looks good"), Some(AnswerAction::Continue));
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
-        assert!(view.asks.is_empty(), "the ask stays until the push");
+        assert!(view.asks.is_empty(), "the ask leaves the queue before the push");
         assert!(view.prompt.is_none());
     }
 
@@ -1319,5 +1322,66 @@ mod tests {
             assert_eq!(view.key(Key::Char(c)), Flow::Go, "key {c}");
             assert!(view.prompt.is_none(), "key {c}");
         }
+    }
+
+    // resolve: qa's known gaps and inspect's findings.
+
+    #[test]
+    fn follow_up_on_an_unlisted_patch_says_so() {
+        let a = ask(1, 9, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+
+        assert_eq!(view.key(Key::Char('f')), Flow::Go);
+
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+    }
+
+    #[test]
+    fn a_stale_push_does_not_bring_an_answered_ask_back() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Ok(()));
+
+        view.apply(&asks_event(std::slice::from_ref(&a)));
+        assert!(view.asks.is_empty(), "a push sent before the answer");
+
+        view.apply(&asks_event(&[]));
+        let again = crate::fixtures::next_ask(2, 1, &[]);
+        view.apply(&asks_event(std::slice::from_ref(&again)));
+        assert_eq!(view.asks.len(), 1);
+    }
+
+    #[test]
+    fn backspace_cancels_the_confirm_box() {
+        let (mut view, _) = next_detail(&[]);
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(lost_again()));
+
+        view.key(Key::Backspace);
+
+        assert!(view.prompt.is_none());
+    }
+
+    #[test]
+    fn a_paste_lands_in_the_note_on_one_line() {
+        let (mut view, a) = next_detail(&[]);
+        view.paste("ignored outside a note");
+        assert!(view.prompt.is_none());
+        view.key(Key::Char('c'));
+
+        view.paste("first line\nsecond line\r\n");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(
+            a.id,
+            Some("first line second line"),
+            Some(AnswerAction::Continue),
+        );
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
     }
 }
