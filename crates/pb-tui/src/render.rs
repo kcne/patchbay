@@ -9,8 +9,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::view::{Pane, Prompt, View};
 
-const MAIN_KEYS: &str =
-    "jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell · ? keys · q quit";
+const MAIN_KEYS: &str = "jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell · ? keys · q quit";
 const NEXT_KEYS: &str = "c continue · r rerun · R rerun from restore point · g go to step · f follow up · x close · Esc back";
 const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
 const CLI_HINT: &str =
