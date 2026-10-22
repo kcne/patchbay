@@ -4548,6 +4548,34 @@ fn qa_closing_a_stuck_patch_closes_it() {
 }
 
 #[test]
+fn a_refused_close_of_a_stuck_patch_leaves_it_stuck() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    fixture.unlock_log(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        fs::write(Path::new(&workdir).join("dirty.txt"), "hi"),
+        "dirty file",
+    );
+    let before = fixture.log_types(&patch);
+
+    let error = client
+        .close(&patch, Resolution::Dropped, Cleanup::Delete, false)
+        .expect_err("unfinished");
+
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    thread::sleep(Duration::from_millis(500));
+    assert!(client.listed(&patch).stuck.is_some(), "carried again");
+    assert_eq!(fixture.log_types(&patch), before);
+}
+
+#[test]
 fn qa_closing_a_closed_patch_is_refused_and_records_nothing() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
