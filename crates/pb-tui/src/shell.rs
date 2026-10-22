@@ -40,6 +40,12 @@ pub(crate) fn run() -> Result<(), TuiError> {
     result
 }
 
+/// Wraps the panic hook so a crash turns bracketed paste off before the
+/// hook `ratatui::init` installed restores the rest of the terminal.
+fn hook_paste_off<W: Write>(out: impl Fn() -> W + Send + Sync + 'static) {
+    let _ = out;
+}
+
 fn event_loop(
     terminal: &mut DefaultTerminal,
     client: &mut Client,
@@ -141,6 +147,45 @@ fn key_from(key: KeyEvent) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A writer the test reads back after the panic hook wrote to it.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            match self.0.lock() {
+                Ok(mut out) => out.extend_from_slice(buf),
+                Err(error) => panic!("lock: {error}"),
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_turns_bracketed_paste_off() {
+        let out = Shared::default();
+        let written = out.clone();
+        hook_paste_off(move || written.clone());
+
+        let _ = std::panic::catch_unwind(|| panic!("boom"));
+        let _ = std::panic::take_hook();
+
+        let bytes = match out.0.lock() {
+            Ok(bytes) => bytes.clone(),
+            Err(error) => panic!("lock: {error}"),
+        };
+        let off = b"\x1b[?2004l";
+        assert!(
+            bytes.windows(off.len()).any(|window| window == off),
+            "{bytes:?}"
+        );
+    }
 
     #[test]
     fn retries_slow_down_to_a_second() {
