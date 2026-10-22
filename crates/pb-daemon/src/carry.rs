@@ -24,10 +24,12 @@ use pb_git::{
     common_dir, remove_restore_points,
 };
 use pb_harness::claude_code::{LaunchSpec, Signal};
+use pb_proto::RunDoneSummary;
 use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::log::PatchLog;
+use crate::recording::{Recording, Recordings};
 use crate::stop::Ending;
 use crate::workflow_file::runs_claude;
 
@@ -76,6 +78,8 @@ pub(crate) trait EventSink {
 pub(crate) struct ShellRun<'a> {
     pub(crate) command: &'a str,
     pub(crate) workdir: &'a Path,
+    /// Called with each line the command prints, newline included, as it prints it.
+    pub(crate) shown: &'a mut dyn FnMut(&[u8]),
 }
 
 /// One agent or route run's `claude` to start.
@@ -90,6 +94,21 @@ pub(crate) enum AgentSignal {
     Spawned,
     /// A `stream-json` line Patchbay uses.
     Stream(Signal),
+    /// What the terminal showed, newline included: Claude's text, a tool
+    /// call's line, a line of stderr.
+    Shown(Vec<u8>),
+    /// Claude's `result` line, which says what the run cost.
+    Result(ResultLine),
+}
+
+/// What Claude's `result` line says about the run. Absent where it didn't say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ResultLine {
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) turns: Option<u32>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
 }
 
 /// How an agent's `claude` ended; `NotStarted` before `Spawned` means it never ran.
@@ -147,11 +166,79 @@ pub(crate) struct World<'a> {
     /// The `claude` program agent and route steps start.
     pub(crate) claude: &'a Path,
     pub(crate) events: &'a mut dyn EventSink,
+    /// Where terminals' recordings go.
+    pub(crate) recordings: &'a Recordings,
+    /// The run in progress and its recording; none between runs.
+    pub(crate) run: Option<RunRecording>,
     /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
     pub(crate) data: &'a Path,
     /// The person's home folder: their skill library is in it. None when
     /// `HOME` isn't set.
     pub(crate) home: Option<&'a Path>,
+}
+
+/// The run being recorded: its recording, and what its done frame needs.
+pub(crate) struct RunRecording {
+    pub(crate) recording: Recording,
+    pub(crate) began: Timestamp,
+    pub(crate) result: Option<ResultLine>,
+    /// How the process ended, once it has.
+    pub(crate) end: Option<ShellEnd>,
+}
+
+impl World<'_> {
+    /// Something went wrong that doesn't stop the patch: in the log, and in
+    /// the recording of the run it happened in.
+    pub(crate) fn warn(&mut self, text: &str) {
+        self.events.warning(text);
+        if let Some(run) = &self.run {
+            run.recording.warning(self.clock.now(), text);
+        }
+    }
+
+    /// Starts recording terminal `terminal`, which began now.
+    pub(crate) fn begin_recording(&mut self, terminal: TerminalId, began: Timestamp) {
+        self.run = Some(RunRecording {
+            recording: self.recordings.begin(terminal, began),
+            began,
+            result: None,
+            end: None,
+        });
+    }
+
+    /// Ends the run's recording with how the run ended: Claude's `result`
+    /// when it said, else the process's end and the time it took. A run that
+    /// has no recording, or whose end isn't known, ends none.
+    fn end_recording(&mut self) {
+        let Some(run) = self.run.take() else { return };
+        let Some(end) = run.end else { return };
+        let now = self.clock.now();
+        let elapsed = now.as_millisecond() - run.began.as_millisecond();
+        let elapsed = u64::try_from(elapsed).unwrap_or_default();
+        let summary = match run.result {
+            Some(result) => RunDoneSummary {
+                duration_ms: result.duration_ms.unwrap_or(elapsed),
+                cost_usd: result.cost_usd,
+                turns: result.turns,
+                input_tokens: result.input_tokens,
+                output_tokens: result.output_tokens,
+                ..RunDoneSummary::default()
+            },
+            None => RunDoneSummary {
+                duration_ms: elapsed,
+                exit: match end {
+                    ShellEnd::Exit(code) => Some(code),
+                    _ => None,
+                },
+                signal: match end {
+                    ShellEnd::Signal(signal) => Some(signal),
+                    _ => None,
+                },
+                ..RunDoneSummary::default()
+            },
+        };
+        run.recording.done(now, summary);
+    }
 }
 
 /// An open ask, as `AskOpened` put it.
@@ -594,13 +681,17 @@ impl CarriedPatch {
         message: Option<String>,
     ) -> anyhow::Result<RunEnd> {
         let _in_run = info_span!("run", key = %key).entered();
-        match self.step(key)? {
+        world.run = None;
+        let ended = match self.step(key)? {
             Step::Shell(step) => self.run_shell(log, world, key, &step),
             step @ (Step::Agent(_) | Step::Route(_)) => {
                 self.run_agent(log, world, key, &step, continuation, message)
             }
             step => bail!("{key}: {} steps don't run yet", step.kind()),
-        }
+        };
+        // After the run's last warning: a recording ends with its done frame.
+        world.end_recording();
+        ended
     }
 
     /// Runs shell step `step` of run `key` in a new terminal, between its
@@ -626,6 +717,7 @@ impl CarriedPatch {
         let terminal = world.ids.terminal();
         let started = world.clock.now();
         let restore_point = take_restore_point(world, &points, &point(RunBoundary::Start));
+        world.begin_recording(terminal, started);
         self.record(
             log,
             world,
@@ -636,16 +728,26 @@ impl CarriedPatch {
                 now: started,
             },
         )?;
+        let recording = world.run.as_ref().map(|run| run.recording.clone());
+        let clock = world.clock;
         let done = world.shells.run(ShellRun {
             command: &step.command,
             workdir: &workdir,
+            shown: &mut |bytes| {
+                if let Some(recording) = &recording {
+                    recording.output(clock.now(), bytes);
+                }
+            },
         });
+        if let Some(run) = &mut world.run {
+            run.end = Some(done.end.clone());
+        }
         if done.end == ShellEnd::Stopped {
             return Ok(RunEnd::Stopped);
         }
         let finished = world.clock.now();
         if let ShellEnd::NotStarted(reason) = &done.end {
-            world.events.warning(&format!("{key}: {reason}"));
+            world.warn(&format!("{key}: {reason}"));
         }
         let restore_point = take_restore_point(world, &points, &point(RunBoundary::End));
         let outcome = match done.end {
@@ -663,7 +765,7 @@ impl CarriedPatch {
         };
         let path = handoff_path(&workdir, seq, key);
         let handoff = write_handoff(&workdir, &path, &shell_handoff(&handoff))
-            .map_err(|error| world.events.warning(&format!("handoff: {error:#}")))
+            .map_err(|error| world.warn(&format!("handoff: {error:#}")))
             .ok();
         let ask = world.ids.ask();
         let now = world.clock.now();
@@ -807,11 +909,7 @@ fn take_restore_point(
         Err(error) => Err(error.to_string()),
     };
     taken
-        .map_err(|error| {
-            world
-                .events
-                .warning(&format!("restore point {name}: {error}"))
-        })
+        .map_err(|error| world.warn(&format!("restore point {name}: {error}")))
         .ok()
 }
 

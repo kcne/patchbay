@@ -19,6 +19,7 @@ use crate::headless::ForegroundClaude;
 use crate::log::{PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
 use crate::name;
+use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::{skills_present, user_home};
 use crate::stop::Ending;
@@ -270,6 +271,8 @@ fn open_and_carry(
         agents: &mut ForegroundClaude::new(environment, ending),
         claude: program,
         events: &mut TerminalLines,
+        recordings: &Recordings::new(data),
+        run: None,
         data,
         home,
     };
@@ -521,6 +524,8 @@ mod tests {
             agents: &mut ForegroundClaude::new(&environment, &ending),
             claude: Path::new("claude"),
             events: &mut TerminalLines,
+            recordings: &Recordings::new(&data),
+            run: None,
             data: &data,
             home: None,
         };
@@ -598,6 +603,8 @@ mod tests {
             agents: &mut ForegroundClaude::new(&environment, ending),
             claude: Path::new("claude"),
             events: &mut TerminalLines,
+            recordings: &Recordings::new(&data),
+            run: None,
             data: &data,
             home: None,
         };
@@ -624,6 +631,8 @@ mod tests {
             agents: &mut ForegroundClaude::new(&environment, &ending),
             claude: Path::new("claude"),
             events: &mut TerminalLines,
+            recordings: &Recordings::new(&data),
+            run: None,
             data: &data,
             home: None,
         };

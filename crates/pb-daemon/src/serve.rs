@@ -25,6 +25,7 @@ use tracing::{error, warn};
 
 use crate::log::data_dir;
 use crate::logging;
+use crate::recording::Recordings;
 use crate::shell::mute_steps;
 use crate::stop::{self, Endings};
 
@@ -127,7 +128,9 @@ async fn daemon(
         let data = data.clone();
         tokio::task::spawn_blocking(move || registry::scan(&data)).await?
     };
+    let recordings = Recordings::new(&data);
     let tools = Actors {
+        recordings: recordings.clone(),
         data,
         inbox: inbox.clone(),
         signalled: signalled.clone(),
@@ -137,7 +140,12 @@ async fn daemon(
     let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
     let (busy, mut idle) = mpsc::channel::<()>(1);
-    let accepting = tokio::spawn(accept(listener, inbox.clone(), busy.downgrade()));
+    let accepting = tokio::spawn(accept(
+        listener,
+        inbox.clone(),
+        busy.downgrade(),
+        recordings,
+    ));
     if let Some(report) = report {
         report.ready();
     }
@@ -166,11 +174,17 @@ async fn accept(
     listener: UnixListener,
     inbox: mpsc::UnboundedSender<Inbox>,
     busy: mpsc::WeakSender<()>,
+    recordings: Recordings,
 ) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(connection::serve(stream, inbox.clone(), busy.clone()));
+                tokio::spawn(connection::serve(
+                    stream,
+                    inbox.clone(),
+                    busy.clone(),
+                    recordings.clone(),
+                ));
             }
             Err(error) => warn!("couldn't accept a connection: {error}"),
         }

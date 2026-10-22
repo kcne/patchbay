@@ -41,6 +41,7 @@ pub(crate) enum Stream {
 
 impl ShellRuns for ForegroundShell<'_> {
     fn run(&mut self, run: ShellRun<'_>) -> ShellDone {
+        let shown = run.shown;
         let environment = self.environment.get().to_vec();
         self.ending.spawning();
         let spawned = Command::new("sh")
@@ -89,6 +90,7 @@ impl ShellRuns for ForegroundShell<'_> {
             drop(lines);
             for (stream, line) in received {
                 show(stream, &line);
+                shown(&lined(&line));
                 if tail.len() == KEPT_LINES {
                     tail.pop_front();
                 }
@@ -128,6 +130,15 @@ pub(crate) fn forward(pipe: impl Read, stream: Stream, lines: Sender<(Stream, Ve
             }
         }
     }
+}
+
+/// The line with a newline at its end; an unterminated last line gets one.
+pub(crate) fn lined(line: &[u8]) -> Vec<u8> {
+    let mut lined = line.to_vec();
+    if !lined.ends_with(b"\n") {
+        lined.push(b'\n');
+    }
+    lined
 }
 
 /// Set once by `patchbayd serve`: nobody is at its terminal, and the
@@ -222,6 +233,7 @@ mod tests {
         let done = shell.run(ShellRun {
             command: "true",
             workdir: std::path::Path::new("/no/such/workdir"),
+            shown: &mut |_| {},
         });
 
         assert_eq!(done.end, ShellEnd::Stopped);

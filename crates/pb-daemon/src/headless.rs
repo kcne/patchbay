@@ -14,9 +14,9 @@ use pb_harness::claude_code::{StreamError, claude_program, signal};
 use serde_json::Value;
 use tracing::warn;
 
-use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ShellEnd};
+use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
 use crate::login_env::StepEnvironment;
-use crate::shell::{Stream, forward, show};
+use crate::shell::{Stream, forward, lined, show};
 use crate::stop::Ending;
 
 /// Runs agent and route steps with this process's terminal as their output,
@@ -119,7 +119,10 @@ impl AgentRuns for ForegroundClaude<'_> {
             drop(lines);
             for (stream, line) in received {
                 match stream {
-                    Stream::Err => show(stream, &line),
+                    Stream::Err => {
+                        show(stream, &line);
+                        on(AgentSignal::Shown(lined(&line)));
+                    }
                     Stream::Out => stream_line(&String::from_utf8_lossy(&line), on),
                 }
             }
@@ -147,12 +150,37 @@ fn stream_line(line: &str, on: &mut dyn FnMut(AgentSignal)) {
     match signal(line) {
         Ok(Some(signal)) => on(AgentSignal::Stream(signal)),
         Ok(None) => {}
-        Err(StreamError::NotJson(_)) => show(Stream::Out, line.as_bytes()),
+        Err(StreamError::NotJson(_)) => {
+            show(Stream::Out, line.as_bytes());
+            on(AgentSignal::Shown(lined(line.as_bytes())));
+        }
         Err(error) => warn!("{error}"),
     }
     if let Some(text) = shown(line) {
         show(Stream::Out, text.as_bytes());
+        on(AgentSignal::Shown(lined(text.as_bytes())));
     }
+    if let Some(result) = result_line(line) {
+        on(AgentSignal::Result(result));
+    }
+}
+
+/// What Claude's final `result` line says about the run; none for any other line.
+fn result_line(line: &str) -> Option<ResultLine> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["type"].as_str() != Some("result") {
+        return None;
+    }
+    let usage = &value["usage"];
+    Some(ResultLine {
+        duration_ms: value["duration_ms"].as_u64(),
+        cost_usd: value["total_cost_usd"].as_f64(),
+        turns: value["num_turns"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok()),
+        input_tokens: usage["input_tokens"].as_u64(),
+        output_tokens: usage["output_tokens"].as_u64(),
+    })
 }
 
 /// What a stream line shows a person: an assistant message's text as written
@@ -195,6 +223,39 @@ mod tests {
         let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it"},{"type":"tool_use","name":"Bash","input":{"command":"ls\nwc"}},{"type":"tool_use","name":"Task","input":{}}]}}"#;
 
         assert_eq!(shown(line).as_deref(), Some("On it\n▸ Bash ls\n▸ Task"));
+    }
+
+    #[test]
+    fn a_result_line_gives_its_cost_time_turns_and_tokens() {
+        let line = r#"{"type":"result","subtype":"success","total_cost_usd":0.84,"duration_ms":372000,"num_turns":41,"usage":{"input_tokens":1000,"output_tokens":200}}"#;
+
+        let result = result_line(line);
+
+        assert_eq!(
+            result,
+            Some(ResultLine {
+                duration_ms: Some(372_000),
+                cost_usd: Some(0.84),
+                turns: Some(41),
+                input_tokens: Some(1000),
+                output_tokens: Some(200),
+            })
+        );
+    }
+
+    #[test]
+    fn a_result_line_that_says_little_gives_what_it_says() {
+        let result = result_line(r#"{"type":"result","num_turns":2}"#);
+
+        assert_eq!(
+            result,
+            Some(ResultLine {
+                turns: Some(2),
+                ..ResultLine::default()
+            })
+        );
+        assert_eq!(result_line(r#"{"type":"assistant"}"#), None);
+        assert_eq!(result_line("not json"), None);
     }
 
     #[test]

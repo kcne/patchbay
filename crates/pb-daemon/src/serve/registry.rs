@@ -772,6 +772,7 @@ mod tests {
             checks: JoinSet::new(),
             checks_ending: Ending::new(),
             tools: Actors {
+                recordings: crate::recording::Recordings::new(data),
                 data: data.to_path_buf(),
                 inbox,
                 signalled,

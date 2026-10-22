@@ -1,13 +1,14 @@
 //! One client's connection: JSON-RPC lines in, a line out for each.
 
-use std::collections::HashMap;
-use std::future::pending;
+use std::collections::{HashMap, VecDeque};
+use std::future::{pending, poll_fn};
+use std::task::Poll;
 
-use pb_core::PatchId;
+use pb_core::{PatchId, TerminalId};
 use pb_proto::{
-    AskList, AskView, Empty, ErrorResponse, Event, EventBody, InitializeResult, Line, Method,
-    Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, PatchView, Request,
-    RequestId, Response, RpcError, Subscribe, Topic, check_version, code,
+    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, InitializeResult,
+    Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, PatchView,
+    Request, RequestId, Response, RpcError, Subscribe, Topic, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -15,6 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::asks::{Answer, via};
 use super::registry::{ConnectionId, Inbox, Subscriber};
+use crate::recording::{Followed, Following, RecordingError, Recordings};
 
 /// What one connection keeps between lines.
 struct Session {
@@ -33,27 +35,51 @@ struct Subscriptions {
     /// The views of every `patch:<id>` topic, with the ones already sent.
     patch: Option<watch::Receiver<HashMap<PatchId, PatchView>>>,
     sent: HashMap<PatchId, PatchView>,
+    /// The `terminal:<id>` topics: unlike the snapshots, every frame is sent.
+    terminals: HashMap<TerminalId, Terminal>,
+}
+
+/// One followed terminal: the frames it missed, then its live ones while its run goes on.
+struct Terminal {
+    missed: VecDeque<Frame>,
+    live: Option<Following>,
+}
+
+/// What a connection is sent on its own: an event, or the end of a subscription.
+enum Pushed {
+    Event(Event),
+    /// A terminal subscriber that fell behind and was dropped.
+    Dropped(Topic),
 }
 
 impl Subscriptions {
     /// The next topic to change; never ready while there is none.
-    async fn next(&mut self) -> Event {
+    async fn next(&mut self) -> Pushed {
         loop {
-            if let Some(event) = self.unsent_view() {
-                return event;
+            if let Some(event) = self.unsent_view().or_else(|| self.missed_frame()) {
+                return Pushed::Event(event);
             }
             tokio::select! {
-                patches = changed(&mut self.patches) => return Event {
+                patches = changed(&mut self.patches) => return Pushed::Event(Event {
                     topic: Topic::Patches,
                     body: EventBody::Patches(patches),
-                },
-                asks = changed(&mut self.asks) => return Event {
+                }),
+                asks = changed(&mut self.asks) => return Pushed::Event(Event {
                     topic: Topic::Asks,
                     body: EventBody::Asks(asks),
-                },
+                }),
                 () = views_changed(&mut self.patch) => {}
+                pushed = live_frame(&mut self.terminals) => return pushed,
             }
         }
+    }
+
+    /// The next frame a terminal missed, read from its recording.
+    fn missed_frame(&mut self) -> Option<Event> {
+        self.terminals.iter_mut().find_map(|(terminal, followed)| {
+            let frame = followed.missed.pop_front()?;
+            Some(frame_event(*terminal, frame))
+        })
     }
 
     /// A `patch:<id>` view the registry pushed that this connection has not been sent.
@@ -69,6 +95,48 @@ impl Subscriptions {
             body: EventBody::Patch(Box::new(view)),
         })
     }
+}
+
+fn frame_event(terminal: TerminalId, frame: Frame) -> Event {
+    Event {
+        topic: Topic::Terminal(terminal),
+        body: EventBody::Terminal(frame),
+    }
+}
+
+/// The next live frame of any followed terminal; never ready while none has
+/// one coming. A terminal whose run ended is left quiet; one whose buffer
+/// filled is dropped and told to subscribe again.
+async fn live_frame(terminals: &mut HashMap<TerminalId, Terminal>) -> Pushed {
+    poll_fn(|cx| {
+        let mut dropped = None;
+        for (terminal, followed) in terminals.iter_mut() {
+            let Some(live) = &mut followed.live else {
+                continue;
+            };
+            match live.frames.poll_recv(cx) {
+                Poll::Ready(Some(frame)) => {
+                    return Poll::Ready(Pushed::Event(frame_event(*terminal, frame)));
+                }
+                Poll::Ready(None) => {
+                    if live.overflowed() {
+                        dropped = Some(*terminal);
+                        break;
+                    }
+                    followed.live = None;
+                }
+                Poll::Pending => {}
+            }
+        }
+        match dropped {
+            Some(terminal) => {
+                terminals.remove(&terminal);
+                Poll::Ready(Pushed::Dropped(Topic::Terminal(terminal)))
+            }
+            None => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// Returns when the registry pushed a view; never ready while there is no
@@ -107,6 +175,7 @@ pub(super) async fn serve(
     stream: UnixStream,
     inbox: mpsc::UnboundedSender<Inbox>,
     busy: mpsc::WeakSender<()>,
+    recordings: Recordings,
 ) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
@@ -123,13 +192,17 @@ pub(super) async fn serve(
             line = lines.next_line() => {
                 let Ok(Some(text)) = line else { return };
                 _busy = busy.upgrade();
-                let Some(answer) = answer(&text, &inbox, &mut session).await else {
+                let Some(answer) = answer(&text, &inbox, &recordings, &mut session).await else {
                     continue;
                 };
                 answer
             }
-            event = session.subscriptions.next() => {
-                match pb_proto::to_line(&Line::Notification(Notification::Event(event))) {
+            pushed = session.subscriptions.next() => {
+                let line = match pushed {
+                    Pushed::Event(event) => Line::Notification(Notification::Event(event)),
+                    Pushed::Dropped(topic) => resubscribe(topic),
+                };
+                match pb_proto::to_line(&line) {
                     Ok(text) => text,
                     Err(_) => continue,
                 }
@@ -142,21 +215,36 @@ pub(super) async fn serve(
     }
 }
 
+/// Tells a client its subscription to `topic` was dropped: it fell behind.
+fn resubscribe(topic: Topic) -> Line {
+    Line::Error(ErrorResponse {
+        id: None,
+        error: RpcError {
+            code: code::RESUBSCRIBE,
+            message: format!("`{topic}` fell behind; subscribe again"),
+            data: Some(ErrorData::Resubscribe { topic }),
+        },
+    })
+}
+
 /// The line to send back for one line received; none for a line that
 /// wants no answer.
 async fn answer(
     text: &str,
     inbox: &mpsc::UnboundedSender<Inbox>,
+    recordings: &Recordings,
     session: &mut Session,
 ) -> Option<String> {
     let line = match pb_proto::from_line(text) {
-        Ok(Line::Request(request)) => match call(request.clone(), inbox, session).await {
-            Ok(result) => Line::Response(result),
-            Err(error) => Line::Error(ErrorResponse {
-                id: Some(request.id),
-                error,
-            }),
-        },
+        Ok(Line::Request(request)) => {
+            match call(request.clone(), (inbox, recordings), session).await {
+                Ok(result) => Line::Response(result),
+                Err(error) => Line::Error(ErrorResponse {
+                    id: Some(request.id),
+                    error,
+                }),
+            }
+        }
         Ok(_) => return None,
         Err(error) => Line::Error(ErrorResponse {
             id: request_id(text),
@@ -168,7 +256,7 @@ async fn answer(
 
 async fn call(
     request: Request,
-    inbox: &mpsc::UnboundedSender<Inbox>,
+    (inbox, recordings): (&mpsc::UnboundedSender<Inbox>, &Recordings),
     session: &mut Session,
 ) -> Result<Response, RpcError> {
     let Request { id, method } = request;
@@ -242,7 +330,7 @@ async fn call(
             Response::new(id, &summary).map_err(|_| internal())
         }
         Method::Subscribe(params) => {
-            subscribe(params, inbox, session).await?;
+            subscribe(params, (inbox, recordings), session).await?;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         other => Err(RpcError {
@@ -256,19 +344,19 @@ async fn call(
 /// Subscribes to every topic or none: a topic that isn't served refuses the request.
 async fn subscribe(
     params: Subscribe,
-    inbox: &mpsc::UnboundedSender<Inbox>,
+    (inbox, recordings): (&mpsc::UnboundedSender<Inbox>, &Recordings),
     session: &mut Session,
 ) -> Result<(), RpcError> {
-    if let Some(topic) = params
-        .topics
-        .iter()
-        .find(|topic| matches!(topic, Topic::Terminal(_)))
-    {
-        return Err(RpcError {
-            code: code::INVALID_PARAMS,
-            message: format!("`{topic}` isn't served yet (#251)"),
-            data: None,
-        });
+    // What each terminal missed is read before anything is subscribed, so an
+    // unknown one refuses the request whole.
+    let mut terminals = Vec::new();
+    for topic in &params.topics {
+        if let Topic::Terminal(terminal) = topic {
+            let followed = recordings
+                .follow(*terminal, params.since.unwrap_or(0))
+                .map_err(recording_error)?;
+            terminals.push((*terminal, followed));
+        }
     }
     // The receivers join the session only once the registry accepts every
     // topic: a refused subscribe leaves the topics the connection had.
@@ -314,6 +402,14 @@ async fn subscribe(
     if views.is_some() {
         session.subscriptions.patch = views;
     }
+    // A terminal subscribed again replaces its stream.
+    for (terminal, Followed { missed, live }) in terminals {
+        let missed = missed.into();
+        session
+            .subscriptions
+            .terminals
+            .insert(terminal, Terminal { missed, live });
+    }
     // A topic subscribed again sends a fresh snapshot.
     for topic in &params.topics {
         if let Topic::Patch(patch) = topic {
@@ -321,6 +417,20 @@ async fn subscribe(
         }
     }
     Ok(())
+}
+
+/// A recording that can't be followed: no such terminal is the client's
+/// mistake, a file that can't be read is not.
+fn recording_error(error: RecordingError) -> RpcError {
+    let code = match error {
+        RecordingError::Unknown(_) => code::INVALID_PARAMS,
+        _ => code::INTERNAL_ERROR,
+    };
+    RpcError {
+        code,
+        message: error.to_string(),
+        data: None,
+    }
 }
 
 fn internal() -> RpcError {
