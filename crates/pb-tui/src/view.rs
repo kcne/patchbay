@@ -1046,4 +1046,278 @@ mod tests {
             notice.text
         );
     }
+
+    // qa: attacks on the answer prompts.
+
+    fn next_detail(steps: &[&str]) -> (View, AskView) {
+        let a = crate::fixtures::next_ask(1, 1, steps);
+        (detail_of(std::slice::from_ref(&a)), a)
+    }
+
+    #[test]
+    fn qa_global_keys_are_text_in_the_note() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        type_in(&mut view, "q?jkpuabx");
+        view.key(Key::Backspace);
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(a.id, Some("q?jkpuab"), Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+        assert!(!view.help);
+        assert!(!view.show_closed);
+    }
+
+    #[test]
+    fn qa_ctrl_c_quits_from_every_prompt() {
+        let (mut view, _) = next_detail(&["plan"]);
+        view.key(Key::Char('c'));
+        assert_eq!(view.key(Key::Interrupt), Flow::Quit);
+        view.key(Key::Esc);
+        view.key(Key::Char('g'));
+        assert_eq!(view.key(Key::Interrupt), Flow::Quit);
+    }
+
+    #[test]
+    fn qa_esc_drops_the_note_and_the_next_answer_starts_clean() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('r'));
+        type_in(&mut view, "stale");
+        assert_eq!(view.key(Key::Esc), Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(view.detail, "Esc leaves the answer, not the detail");
+
+        view.key(Key::Char('c'));
+        let flow = view.key(Key::Enter);
+        assert_eq!(
+            flow,
+            Flow::Call(Method::AskAnswer(answer(
+                a.id,
+                None,
+                Some(AnswerAction::Continue)
+            )))
+        );
+    }
+
+    #[test]
+    fn qa_a_blank_note_sends_no_text() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('R'));
+        type_in(&mut view, "   ");
+        let flow = view.key(Key::Enter);
+        let sent = answer(a.id, None, Some(AnswerAction::Rerun { from_start: true }));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn qa_go_to_step_picker_clamps_at_both_ends() {
+        let (mut view, a) = next_detail(&["plan", "work", "review"]);
+        view.key(Key::Char('g'));
+        view.key(Key::Char('k'));
+        for _ in 0..5 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+        let flow = view.key(Key::Enter);
+
+        let step = a.steps[2].clone();
+        let sent = answer(a.id, None, Some(AnswerAction::GoToStep { step }));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn qa_go_to_step_without_steps_says_so() {
+        let (mut view, _) = next_detail(&[]);
+        assert_eq!(view.key(Key::Char('g')), Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+    }
+
+    #[test]
+    fn qa_close_dropped_and_kept_sends_that() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('x'));
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        let flow = view.key(Key::Enter);
+        let action = AnswerAction::Close {
+            resolution: Resolution::Dropped,
+            cleanup: Cleanup::Keep,
+        };
+        assert_eq!(
+            flow,
+            Flow::Call(Method::AskAnswer(answer(a.id, None, Some(action))))
+        );
+    }
+
+    #[test]
+    fn qa_review_keys_send_a_review_and_no_action() {
+        for (c, review) in [
+            ('a', ReviewAnswer::Approve),
+            ('C', ReviewAnswer::Changes { fresh: false }),
+            ('F', ReviewAnswer::Changes { fresh: true }),
+        ] {
+            let a = ask(1, 1, "review");
+            let mut view = detail_of(std::slice::from_ref(&a));
+            view.key(Key::Char(c));
+            type_in(&mut view, "ok");
+            let flow = view.key(Key::Enter);
+            let mut sent = answer(a.id, Some("ok"), None);
+            sent.review = Some(review);
+            assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)), "key {c}");
+            assert!(!view.show_closed, "{c} toggled the closed patches");
+        }
+    }
+
+    #[test]
+    fn qa_a_broken_call_keeps_the_ask_and_says_why() {
+        let (mut view, _) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Err(CallError::Broken("socket closed".to_string())));
+
+        assert_eq!(view.asks.len(), 1, "an unsent answer must not drop the ask");
+        let notice = view.notice.clone().expect("a line");
+        assert!(notice.error && notice.text.contains("socket closed"));
+    }
+
+    #[test]
+    fn qa_unfinished_work_without_data_shows_the_message() {
+        let (mut view, _) = next_detail(&[]);
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(refused(
+            code::UNFINISHED_WORK,
+            Some(ErrorData::Unknown),
+        )));
+
+        assert!(view.prompt.is_none());
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        assert_eq!(view.asks.len(), 1);
+    }
+
+    #[test]
+    fn qa_confirmed_close_drops_the_ask_and_keeps_the_note() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        type_in(&mut view, "bye");
+        view.key(Key::Enter);
+        view.called(Err(lost_again()));
+        let Flow::Call(Method::AskAnswer(sent)) = view.key(Key::Char('y')) else {
+            panic!("y sent nothing");
+        };
+        view.called(Ok(()));
+
+        assert!(sent.confirm);
+        assert_eq!(sent.text.as_deref(), Some("bye"));
+        assert_eq!(sent.ask, a.id);
+        assert!(view.asks.is_empty());
+        assert!(!view.notice.as_ref().is_some_and(|notice| notice.error));
+    }
+
+    #[test]
+    fn qa_the_confirm_box_closes_when_its_ask_goes() {
+        let (mut view, _) = next_detail(&[]);
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(lost_again()));
+
+        view.apply(&asks_event(&[]));
+
+        assert!(view.prompt.is_none());
+        assert!(!view.detail);
+        assert_eq!(view.key(Key::Char('y')), Flow::Go);
+    }
+
+    #[test]
+    fn qa_a_picker_closes_when_its_ask_goes_and_others_stay() {
+        let (mut view, _) = next_detail(&["plan"]);
+        view.key(Key::Char('g'));
+        let other = crate::fixtures::next_ask(2, 1, &[]);
+
+        view.apply(&asks_event(std::slice::from_ref(&other)));
+
+        assert!(view.prompt.is_none());
+        assert!(!view.detail, "the detail must not jump to the other ask");
+        assert_eq!(view.key(Key::Enter), Flow::Go);
+        assert_eq!(view.asks.len(), 1);
+    }
+
+    #[test]
+    fn qa_a_push_that_keeps_the_ask_keeps_the_note() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        type_in(&mut view, "half");
+        view.apply(&asks_event(std::slice::from_ref(&a)));
+        type_in(&mut view, " done");
+        let flow = view.key(Key::Enter);
+        let sent = answer(a.id, Some("half done"), Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn qa_follow_up_with_no_workflows_or_a_read_error_says_so() {
+        let (mut view, _) = next_detail(&[]);
+        view.key(Key::Char('f'));
+        view.workflows(Ok(Vec::new()));
+        assert!(view.prompt.is_none());
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+
+        view.key(Key::Char('f'));
+        view.workflows(Err("no such dir".to_string()));
+        assert!(view.prompt.is_none());
+        let notice = view.notice.clone().expect("a line");
+        assert!(notice.error && notice.text.contains("no such dir"));
+    }
+
+    #[test]
+    fn qa_pause_refusal_shows_and_the_next_key_clears_it() {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        view.key(Key::Char('p'));
+        view.called(Err(refused(-32000, None)));
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+
+        view.key(Key::Down);
+        assert!(view.notice.is_none());
+        view.called(Ok(()));
+        assert!(
+            view.notice.is_none(),
+            "a reply with nothing sent is ignored"
+        );
+    }
+
+    #[test]
+    fn qa_pause_keys_do_nothing_in_the_asks_pane() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+        view.key(Key::Esc);
+        assert_eq!(view.key(Key::Char('p')), Flow::Go);
+        assert_eq!(view.key(Key::Char('u')), Flow::Go);
+    }
+
+    #[test]
+    fn qa_answer_keys_do_nothing_outside_the_detail() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+        view.key(Key::Esc);
+        for c in "crRgfx".chars() {
+            assert_eq!(view.key(Key::Char(c)), Flow::Go, "key {c}");
+            assert!(view.prompt.is_none(), "key {c}");
+        }
+    }
 }
