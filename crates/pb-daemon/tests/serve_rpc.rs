@@ -4445,3 +4445,285 @@ fn a_close_that_races_an_answer_still_closes() {
     });
     assert!(client.asks().is_empty());
 }
+
+// qa (#276): close and reopen.
+
+/// The answer to `call` on a fresh connection, or None when it takes longer
+/// than `limit`.
+fn within<T: Send + 'static>(
+    fixture: &Fixture,
+    limit: Duration,
+    call: impl FnOnce(&mut Client) -> T + Send + 'static,
+) -> Option<T> {
+    let mut client = fixture.connect();
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(call(&mut client));
+    });
+    receive.recv_timeout(limit).ok()
+}
+
+#[test]
+#[ignore = "qa: patch.reopen on an open patch waits for its live run to end"]
+fn qa_reopening_an_open_patch_with_a_live_run_answers_at_once() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    terminal_of(&mut client, &patch);
+
+    let id = patch.clone();
+    let reopened = within(&fixture, Duration::from_secs(5), move |client| {
+        client.reopen(&id)
+    });
+
+    let refused = reopened
+        .expect("patch.reopen answered while the run goes on")
+        .expect_err("not closed");
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert_eq!(view.steps[0].runs[0].state, RunState::Live);
+}
+
+#[test]
+#[ignore = "qa: a close refused with unfinished_work has already stopped the live run"]
+fn qa_a_refused_close_leaves_the_live_run_going() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi > dirty.txt; sleep 30"), "dirty")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    let workdir = workdir_of(&fixture, &patch);
+    eventually("the run dirtied its workdir", || {
+        Path::new(&workdir).join("dirty.txt").exists().then_some(())
+    });
+
+    let error = client
+        .close(&patch, Resolution::Dropped, Cleanup::Delete, false)
+        .expect_err("unfinished");
+
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    thread::sleep(Duration::from_millis(500));
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert_eq!(view.steps[0].runs.len(), 1, "{view:?}");
+    assert_eq!(view.steps[0].runs[0].state, RunState::Live, "{view:?}");
+    assert!(
+        !recording(&fixture, terminal)
+            .iter()
+            .any(|(frame, _)| matches!(frame.kind, Some(pb_proto::FrameKind::Done(_)))),
+        "the refused close stopped the run"
+    );
+    assert!(client.asks().is_empty(), "the run is still going");
+}
+
+#[test]
+fn qa_closing_a_stuck_patch_closes_it() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    fixture.unlock_log(&patch);
+
+    let closed = or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    assert_eq!(closed.status, PatchStatus::Closed);
+    assert!(closed.stuck.is_none(), "{closed:?}");
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Closed);
+    assert!(listed.stuck.is_none(), "{listed:?}");
+    assert!(client.asks().is_empty());
+}
+
+#[test]
+fn qa_closing_a_closed_patch_is_refused_and_records_nothing() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    let before = fixture.log_types(&patch);
+
+    let again = client
+        .close(&patch, Resolution::Dropped, Cleanup::Delete, true)
+        .expect_err("closed");
+
+    assert_eq!(again.code, code::INVALID_PARAMS, "{again:?}");
+    assert_eq!(fixture.log_types(&patch), before);
+    assert!(Path::new(&workdir_of(&fixture, &patch)).exists());
+}
+
+#[test]
+fn qa_close_and_reopen_of_an_unknown_patch_are_invalid_params() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let unknown = Uuid::new_v4().to_string();
+
+    let closed = client
+        .close(&unknown, Resolution::Done, Cleanup::Keep, false)
+        .expect_err("unknown");
+    let reopened = client.reopen(&unknown).expect_err("unknown");
+
+    assert_eq!(closed.code, code::INVALID_PARAMS, "{closed:?}");
+    assert_eq!(reopened.code, code::INVALID_PARAMS, "{reopened:?}");
+    assert_eq!(fixture.patch_dirs(), 0);
+}
+
+#[test]
+fn qa_close_delete_of_a_live_run_stops_it_and_removes_the_workdir() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    let workdir = workdir_of(&fixture, &patch);
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Delete, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+    eventually("the log says it", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"WorkdirRemoved".to_string())
+            .then_some(())
+    });
+    let frames = recording(&fixture, terminal);
+    match &frames.last().expect("a frame").0.kind {
+        Some(pb_proto::FrameKind::Done(summary)) => {
+            assert_eq!(summary.ended, Some(pb_proto::RunEnded::Closed));
+        }
+        other => panic!("not a done frame: {other:?}"),
+    }
+    assert!(client.asks().is_empty());
+    assert!(client.listed(&patch).stuck.is_none());
+}
+
+#[test]
+fn qa_close_reopen_close_again() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "again")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    or_panic(client.reopen(&patch), "patch.reopen");
+    let reopened = client.ask_of(&patch);
+    assert_eq!(reopened.why.as_deref(), Some("reopened"));
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert!(client.asks().is_empty());
+    let types = fixture.log_types(&patch);
+    let closes = types.iter().filter(|t| *t == "PatchClosed").count();
+    assert_eq!(closes, 2, "{types:?}");
+    assert_eq!(types.iter().filter(|t| *t == "PatchReopened").count(), 1);
+}
+
+#[test]
+fn qa_a_closed_patch_stays_closed_across_a_restart_and_reopens() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "kept")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Closed);
+    assert!(listed.stuck.is_none(), "{listed:?}");
+    assert!(client.asks().is_empty());
+    or_panic(client.reopen(&patch), "patch.reopen");
+    assert_eq!(client.ask_of(&patch).why.as_deref(), Some("reopened"));
+}
+
+#[test]
+fn qa_a_close_sent_with_a_pause_of_a_live_run_closes_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    terminal_of(&mut client, &patch);
+
+    let (paused, closed) = thread::scope(|scope| {
+        let paused = scope.spawn(|| fixture.connect().pause(&patch));
+        let closed = scope.spawn(|| {
+            fixture
+                .connect()
+                .close(&patch, Resolution::Dropped, Cleanup::Keep, false)
+        });
+        (paused.join(), closed.join())
+    });
+
+    assert!(paused.is_ok() && closed.is_ok(), "a call panicked");
+    let closed = closed.unwrap_or_else(|_| unreachable!());
+    // Whichever came second: a close after a pause still closes.
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
+    assert!(client.asks().is_empty());
+}
+
+#[test]
+fn qa_close_without_an_ask_on_a_waiting_exited_ask_closes_it() {
+    // A failing shell run opens no `next` ask but an `exited` one.
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("exit 3"), "fails")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert!(client.asks().is_empty());
+    assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
+}

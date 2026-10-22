@@ -611,6 +611,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "qa: a run a close stopped shows `done` or `signal 15`, not `closed`"]
+    fn qa_done_text_says_a_closed_run_was_closed() {
+        let stopped = [None, Some(15)].map(|signal| {
+            done_text(&RunDoneSummary {
+                duration_ms: 12_000,
+                signal,
+                ended: Some(pb_proto::RunEnded::Closed),
+                ..RunDoneSummary::default()
+            })
+        });
+
+        assert_eq!(stopped, ["closed · 12s", "closed · 12s"]);
+    }
+
+    #[test]
     fn qa_done_text_at_unit_boundaries() {
         let texts = [59_999, 60_000, 3_599_999, 3_600_000].map(|duration_ms| {
             done_text(&RunDoneSummary {
