@@ -63,6 +63,7 @@ The full definitions are in `schema/protocol.json`.
 - `Event`: The params of an `event` notification.
 - `EventBody`: What changed. Snapshots, not deltas: a missed one loses nothing.
 - `Frame`: One chunk of a terminal's output.
+- `FrameKind`: A frame that isn't plain output.
 - `InitializeParams`: `initialize` params.
 - `InitializeResult`: `initialize` result.
 - `Notification`: A push from the daemon; no answer is expected.
@@ -81,6 +82,7 @@ The full definitions are in `schema/protocol.json`.
 - `Resolution`: How a closed patch ended (D39).
 - `ReviewAnswer`: A person's answer to a `review` ask (D46).
 - `RpcError`: A JSON-RPC error object.
+- `RunDoneSummary`: How a run ended, as its recording's last frame tells it. Fields are absent when unknown.
 - `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
 - `RunState`: Where a run is in its life.
 - `RunView`: One run of a step.
