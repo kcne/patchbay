@@ -1162,6 +1162,110 @@ mod tests {
         );
     }
 
+    #[test]
+    fn qa_esc_out_of_a_patch_close_picker_sends_nothing() {
+        let mut view = patches_with_a_closed_one();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+
+        let backed_out = view.key(Key::Esc);
+        let next = view.key(Key::Enter);
+
+        assert_eq!(backed_out, Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(
+            !matches!(next, Flow::Call(Method::PatchClose(_))),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn qa_any_key_but_y_cancels_a_patch_close_confirm() {
+        let mut view = patches_with_a_closed_one();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.called(Err(refused(
+            code::UNFINISHED_WORK,
+            Some(ErrorData::UnfinishedWork {
+                changed: vec!["src/a.rs".to_string()],
+                commits: 0,
+                tip: None,
+                locked: None,
+            }),
+        )));
+
+        let flow = view.key(Key::Char('n'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.prompt.is_none());
+    }
+
+    #[test]
+    fn qa_a_patch_close_confirm_stays_when_the_asks_change() {
+        let mut view = patches_with_a_closed_one();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.called(Err(refused(
+            code::UNFINISHED_WORK,
+            Some(ErrorData::UnfinishedWork {
+                changed: vec!["src/a.rs".to_string()],
+                commits: 0,
+                tip: None,
+                locked: None,
+            }),
+        )));
+
+        view.apply(&event("asks", "asks", serde_json::json!([])));
+
+        assert!(matches!(view.prompt, Some(Prompt::Confirm { .. })));
+    }
+
+    #[test]
+    fn qa_closing_and_reopening_say_so_or_why_not() {
+        let mut view = patches_with_a_closed_one();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Ok(()));
+        let closed = view.notice.clone().expect("closed");
+        view.key(Key::Char('a'));
+        view.key(Key::Down);
+        view.key(Key::Char('o'));
+        view.called(Ok(()));
+        let reopened = view.notice.clone().expect("reopened");
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(CallError::Rpc(RpcError {
+            code: code::INVALID_PARAMS,
+            message: "the patch is closed".to_string(),
+            data: None,
+        })));
+        let refused = view.notice.clone().expect("refused");
+
+        assert_eq!((closed.text.as_str(), closed.error), ("closed", false));
+        assert_eq!(
+            (reopened.text.as_str(), reopened.error),
+            ("reopened", false)
+        );
+        assert_eq!(refused.text, "the patch is closed");
+        assert!(refused.error);
+    }
+
+    #[test]
+    fn qa_x_with_no_patches_opens_no_picker() {
+        let mut view = View::new();
+
+        view.key(Key::Char('x'));
+        view.key(Key::Char('o'));
+
+        assert!(view.prompt.is_none());
+    }
+
     fn lost_again() -> CallError {
         refused(
             code::UNFINISHED_WORK,
