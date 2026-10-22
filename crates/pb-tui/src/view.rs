@@ -395,7 +395,7 @@ impl View {
         };
         match prompt {
             Prompt::Note { answer, text } => self.note_key(key, answer, text),
-            Prompt::Confirm { mut answer, lost } => match key {
+            Prompt::Confirm { mut answer, .. } => match key {
                 Key::Char('y') => {
                     answer.confirm = true;
                     self.send(answer)

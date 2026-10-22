@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 use pb_client::Client;
 use pb_proto::Topic;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::crossterm::execute;
 
 use crate::TuiError;
 use crate::render::render;
@@ -27,7 +31,11 @@ pub(crate) fn run() -> Result<(), TuiError> {
     view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
     // `init` also installs the panic hook that restores the terminal.
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut client, &mut view);
+    // A paste comes as one event, so its newlines don't send a half-typed note.
+    let result = execute!(io::stdout(), EnableBracketedPaste)
+        .map_err(TuiError::from)
+        .and_then(|()| event_loop(&mut terminal, &mut client, &mut view));
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -43,13 +51,17 @@ fn event_loop(
         terminal.draw(|frame| render(view, frame))?;
         // Keys never wait here: the wait below is what paces an idle loop.
         while event::poll(Duration::ZERO)? {
-            if let event::Event::Key(key) = event::read()?
-                && let Some(key) = key_from(key)
-            {
-                let flow = view.key(key);
-                if act(view, client, flow) == Flow::Quit {
-                    return Ok(());
+            match event::read()? {
+                event::Event::Key(key) => {
+                    if let Some(key) = key_from(key) {
+                        let flow = view.key(key);
+                        if act(view, client, flow) == Flow::Quit {
+                            return Ok(());
+                        }
+                    }
                 }
+                event::Event::Paste(text) => view.paste(&text),
+                _ => {}
             }
         }
         if view.connected {
