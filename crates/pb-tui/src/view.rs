@@ -2519,6 +2519,54 @@ mod tests {
     }
 
     #[test]
+    fn an_ask_answered_from_the_page_leaves_it_at_once() {
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let (mut view, _) = page_of(std::slice::from_ref(&inline));
+        for _ in 0..10 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+        view.key(Key::Char('c'));
+        assert!(matches!(view.key(Key::Enter), Flow::Call(_)), "continue sent");
+
+        view.called(Ok(()));
+        let has_ask = |view: &View| {
+            view.page
+                .as_ref()
+                .is_some_and(|page| page.rows().iter().any(|row| matches!(row, Row::Ask(_))))
+        };
+        assert!(!has_ask(&view), "gone before the next snapshot");
+
+        // A snapshot from before the answer still lists it.
+        view.apply(&patch_event(
+            1,
+            patch_view(1, "alpha", "running", std::slice::from_ref(&inline)),
+        ));
+        assert!(!has_ask(&view), "an older snapshot doesn't bring it back");
+    }
+
+    #[test]
+    fn enter_on_an_ask_the_queue_has_not_heard_opens_it() {
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let (mut view, _) = page_of(&[]);
+        // The patch's snapshot lists the ask before the `asks` push does.
+        view.apply(&patch_event(
+            1,
+            patch_view(1, "alpha", "running", std::slice::from_ref(&inline)),
+        ));
+        for _ in 0..10 {
+            view.key(Key::Char('j'));
+        }
+
+        view.key(Key::Enter);
+
+        assert!(view.detail);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(inline.id));
+    }
+
+    #[test]
     fn an_answered_ask_closes_its_detail_back_to_the_page() {
         let mut inline = next_ask(1, 1, &["fix"]);
         inline.run = Some(from(serde_json::json!("s1/build#2")));
