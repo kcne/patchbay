@@ -513,7 +513,11 @@ impl View {
     /// never sends the answer; ignored anywhere else.
     pub(crate) fn paste(&mut self, pasted: &str) {
         if let Some(Prompt::Note { text, .. }) = &mut self.prompt {
-            let lines: Vec<&str> = pasted.lines().filter(|line| !line.is_empty()).collect();
+            // Terminals send a pasted newline as `\r`, `\n` or both.
+            let lines: Vec<&str> = pasted
+                .split(['\r', '\n'])
+                .filter(|line| !line.is_empty())
+                .collect();
             text.push_str(&lines.join(" "));
         }
     }
