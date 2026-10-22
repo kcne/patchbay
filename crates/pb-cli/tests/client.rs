@@ -1079,3 +1079,22 @@ fn the_hint_pastes_into_a_shell_when_the_reason_has_shell_characters() {
         "{answered:?}"
     );
 }
+
+#[test]
+fn help_lists_tui() {
+    let output = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbay"))
+            .arg("--help")
+            .output(),
+        "patchbay did not run",
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output)
+            .lines()
+            .any(|line| line.trim_start().starts_with("tui ")),
+        "{}",
+        stdout(&output)
+    );
+}

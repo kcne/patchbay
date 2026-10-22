@@ -257,4 +257,23 @@ mod tests {
         assert_eq!(unlisted(&members), ["pb-new"]);
         assert_eq!(violations(&members), [violation("pb-new", "pb-core")]);
     }
+
+    #[test]
+    fn tui_reaches_the_daemon_only_through_the_client() {
+        let members = [
+            product("pb-client", &["pb-proto", "pb-core"]),
+            product("pb-tui", &["pb-proto", "pb-client", "pb-daemon"]),
+            product("pb-cli", &["pb-proto", "pb-harness", "pb-client", "pb-tui"]),
+        ];
+
+        let found = violations(&members);
+
+        assert_eq!(
+            found,
+            [
+                violation("pb-client", "pb-core"),
+                violation("pb-tui", "pb-daemon"),
+            ]
+        );
+    }
 }
