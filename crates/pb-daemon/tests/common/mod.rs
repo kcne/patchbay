@@ -150,7 +150,9 @@ impl Fixture {
     }
 
     /// Waits for the state a person would come back to after answering `ask`
-    /// and, when the answer closed the patch with delete, for the cleanup.
+    /// and, when the answer closed the patch with delete, for the cleanup:
+    /// the workdir removed, or the daemon's log saying it couldn't be, which
+    /// records nothing.
     fn settle(&self, client: &mut Client, patch: PatchId, ask: AskId) {
         client.settle(patch, Some(ask));
         let log = self.home.join("patches").join(patch.to_string());
@@ -160,7 +162,8 @@ impl Fixture {
                 .iter()
                 .any(|e| e["type"] == "PatchClosed" && e["cleanup"] == "delete");
             let removed = events.iter().any(|e| e["type"] == "WorkdirRemoved");
-            (!deleting || removed).then_some(())
+            let failed = || self.daemon_log().contains("couldn't delete the workdir");
+            (!deleting || removed || failed()).then_some(())
         });
     }
 
