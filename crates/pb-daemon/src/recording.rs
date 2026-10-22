@@ -337,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_line_before_the_last_is_an_error_naming_it() {
+        let blank = format!("{}\n{}", line(1), line(2));
+
+        let error = read_frames(Path::new("a.pbrec"), blank.as_bytes()).unwrap_err();
+
+        let text = error.to_string();
+        assert!(text.starts_with("a.pbrec: line 2: "), "{text}");
+    }
+
+    #[test]
+    fn a_malformed_line_after_a_blank_one_is_named_by_its_own_number() {
+        let bad = format!("{}\n{}not json\n{}", line(1), line(2), line(3));
+
+        let error = read_frames(Path::new("a.pbrec"), bad.as_bytes()).unwrap_err();
+
+        let text = error.to_string();
+        assert!(text.starts_with("a.pbrec: line 2: "), "{text}");
+    }
+
+    #[test]
     fn done_text_tells_what_claude_or_the_process_said() {
         let result = RunDoneSummary {
             duration_ms: 372_000,
