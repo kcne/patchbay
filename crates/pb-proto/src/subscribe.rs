@@ -181,6 +181,8 @@ pub struct RunDoneSummary {
 pub enum RunEnded {
     /// Its patch was paused, or the daemon stopped, while it ran.
     Paused,
+    /// Its patch was closed while it ran.
+    Closed,
     /// Its process never ran.
     NotStarted,
     /// The daemon lost track of it: its end couldn't be read, or carrying

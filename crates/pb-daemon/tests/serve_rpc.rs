@@ -339,6 +339,27 @@ impl Client {
         })
     }
 
+    fn close(
+        &mut self,
+        patch: &str,
+        resolution: Resolution,
+        cleanup: Cleanup,
+        confirm: bool,
+    ) -> Result<PatchSummary, RpcError> {
+        self.summary(Method::PatchClose(pb_proto::PatchClose {
+            patch: patch_id(patch),
+            resolution,
+            cleanup,
+            confirm,
+        }))
+    }
+
+    fn reopen(&mut self, patch: &str) -> Result<PatchSummary, RpcError> {
+        self.summary(Method::PatchReopen {
+            patch: patch_id(patch),
+        })
+    }
+
     fn summary(&mut self, method: Method) -> Result<PatchSummary, RpcError> {
         match self.call(method) {
             Line::Response(response) => Ok(or_panic(response.result_as(), "PatchSummary")),
@@ -4201,4 +4222,223 @@ done"#;
     let seqs: Vec<u64> = rest.iter().map(|(seq, _)| *seq).collect();
     let wanted: Vec<u64> = (last + 1..=total as u64).collect();
     assert_eq!(seqs, wanted);
+}
+
+// #276: close and reopen over RPC.
+
+/// The workdir path `PatchOpened` planned.
+fn workdir_of(fixture: &Fixture, patch: &str) -> String {
+    fixture.log(patch)[0]["workdir"]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn patch_close_with_a_next_ask_answers_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let closed = client.close(&patch, Resolution::Done, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert!(client.asks().is_empty());
+    assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
+    let answered = answered_events(&fixture, &patch);
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["action"]["action"], "close", "{answered:?}");
+}
+
+#[test]
+fn patch_close_delete_on_unfinished_work_needs_confirm() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi > dirty.txt"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+
+    let error = client
+        .close(&patch, Resolution::Dropped, Cleanup::Delete, false)
+        .expect_err("unfinished");
+
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    match error.data {
+        Some(ErrorData::UnfinishedWork { changed, .. }) => assert_eq!(changed, ["dirty.txt"]),
+        other => panic!("{other:?}"),
+    }
+    assert_ne!(client.listed(&patch).status, PatchStatus::Closed);
+    let resent = client.close(&patch, Resolution::Dropped, Cleanup::Delete, true);
+    assert_eq!(or_panic(resent, "patch.close").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+}
+
+#[test]
+fn reopening_a_deleted_patch_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let deleted = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "deleted")),
+        "patch.start",
+    );
+    client.ask_of(&deleted);
+    or_panic(
+        client.close(&deleted, Resolution::Done, Cleanup::Delete, false),
+        "patch.close",
+    );
+    let kept = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "kept")),
+        "patch.start",
+    );
+    client.ask_of(&kept);
+    or_panic(
+        client.close(&kept, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let refused = client.reopen(&deleted).expect_err("closed with delete");
+    let reopened = client.reopen(&kept);
+
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    assert!(
+        refused.message.contains("delete") || refused.message.contains("removed"),
+        "{refused:?}"
+    );
+    assert_eq!(client.listed(&deleted).status, PatchStatus::Closed);
+    assert_ne!(or_panic(reopened, "patch.reopen").status, PatchStatus::Closed);
+    let ask = client.ask_of(&kept);
+    assert_eq!(ask.why.as_deref(), Some("reopened"));
+}
+
+#[test]
+fn reopening_an_open_patch_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "open")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let refused = client.reopen(&patch).expect_err("not closed");
+
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+}
+
+#[test]
+fn patch_close_without_an_ask_stops_a_live_run() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    let frames = eventually("the recording is done", || {
+        let frames = recording(&fixture, terminal);
+        matches!(
+            frames.last().map(|(frame, _)| &frame.kind),
+            Some(Some(pb_proto::FrameKind::Done(_)))
+        )
+        .then_some(frames)
+    });
+    match &frames.last().expect("a frame").0.kind {
+        Some(pb_proto::FrameKind::Done(summary)) => {
+            assert_eq!(summary.ended, Some(pb_proto::RunEnded::Closed));
+        }
+        other => panic!("not a done frame: {other:?}"),
+    }
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert_eq!(view.steps[0].runs[0].state, RunState::Done);
+    assert_eq!(view.steps[0].runs[0].outcome, None);
+}
+
+#[test]
+fn a_terminal_exit_after_the_close_changes_nothing() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    terminal_of(&mut client, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let types = fixture.log_types(&patch);
+    let closed = types.iter().position(|t| t == "PatchClosed");
+
+    assert!(closed.is_some(), "{types:?}");
+    assert!(
+        !types[closed.unwrap_or_default()..]
+            .iter()
+            .any(|t| t == "TerminalExited"),
+        "{types:?}"
+    );
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Closed);
+    assert!(listed.stuck.is_none(), "{listed:?}");
+}
+
+#[test]
+fn patch_close_on_a_paused_patch_closes_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(client.pause(&patch), "patch.pause");
+
+    let closed = client.close(&patch, Resolution::Done, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    assert!(client.asks().is_empty());
+}
+
+#[test]
+fn a_close_that_races_an_answer_still_closes() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = fixture.connect().answer(ask, AnswerAction::Continue);
+        });
+        let _ = client.close(&patch, Resolution::Done, Cleanup::Keep, false);
+    });
+
+    eventually("the patch is closed", || {
+        (client.listed(&patch).status == PatchStatus::Closed).then_some(())
+    });
+    assert!(client.asks().is_empty());
 }
