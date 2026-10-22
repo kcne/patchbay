@@ -1508,7 +1508,11 @@ mod tests {
 
         assert!(view.prompt.is_none());
         let notice = view.notice.clone().expect("a line");
-        assert!(notice.text.contains("answered elsewhere"), "{}", notice.text);
+        assert!(
+            notice.text.contains("answered elsewhere"),
+            "{}",
+            notice.text
+        );
     }
 
     #[test]
