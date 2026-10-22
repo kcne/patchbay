@@ -2634,4 +2634,71 @@ mod tests {
         assert!(view.prompt.is_none());
         assert!(view.page.is_some(), "Esc cancels the close, not the page");
     }
+
+    // qa recheck: the pick by id, and an ask the page opened before the queue heard it.
+
+    #[test]
+    fn a_picked_ask_stays_picked_when_a_run_comes_above_it() {
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let (mut view, _) = page_of(std::slice::from_ref(&inline));
+        for _ in 0..10 {
+            view.key(Key::Char('j'));
+        }
+        let picked_ask = |view: &View| match view.page.as_ref().and_then(PatchPage::picked) {
+            Some(Row::Ask(ask)) => Some(ask.id),
+            _ => None,
+        };
+        assert_eq!(picked_ask(&view), Some(inline.id));
+
+        // The plan step reruns: a run lists above the picked ask.
+        let mut seen = patch_view(1, "alpha", "running", std::slice::from_ref(&inline));
+        seen["steps"][0] = crate::fixtures::step(
+            "plan",
+            "route",
+            &[
+                crate::fixtures::run("s1/plan#1", "done", Some("small"), 1),
+                crate::fixtures::run("s1/plan#2", "live", None, 2),
+            ],
+        );
+        view.apply(&patch_event(1, seen));
+
+        assert_eq!(picked_ask(&view), Some(inline.id));
+    }
+
+    #[test]
+    fn a_page_only_ask_stays_open_when_the_queue_hears_it() {
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let other = next_ask(2, 2, &["fix"]);
+        let (mut view, _) = page_of(std::slice::from_ref(&other));
+        view.apply(&patch_event(
+            1,
+            patch_view(1, "alpha", "running", std::slice::from_ref(&inline)),
+        ));
+        for _ in 0..10 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+        assert!(view.detail);
+
+        // The `asks` push confirms it, listing it before the other ask.
+        view.apply(&asks_event(&[inline.clone(), other]));
+
+        assert!(view.detail, "the detail stays open");
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(inline.id));
+    }
+
+    #[test]
+    fn a_reopened_page_takes_the_fresh_snapshot() {
+        let (mut view, _) = page_of(&[]);
+        view.key(Key::Esc);
+        view.key(Key::Enter);
+
+        view.apply(&patch_event(1, patch_view(1, "alpha", "paused", &[])));
+
+        let page = view.page.as_ref().expect("the page");
+        let seen = page.view.as_ref().expect("its view");
+        assert_eq!(seen.summary.status, PatchStatus::Paused);
+    }
 }
