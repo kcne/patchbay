@@ -352,4 +352,104 @@ mod tests {
             ]
         );
     }
+
+    fn at(ms: i64) -> Timestamp {
+        Timestamp::from_millisecond(ms).unwrap()
+    }
+
+    fn terminal() -> TerminalId {
+        TerminalId::from_uuid(uuid::Uuid::new_v4())
+    }
+
+    #[test]
+    fn qa_a_follower_gets_the_missed_frames_then_the_live_ones_once_each() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(1_000));
+        recording.output(at(1_010), b"a\n");
+        recording.output(at(1_020), b"b\n");
+
+        let followed = recordings.follow(terminal, 1).unwrap();
+        recording.output(at(1_030), b"c\n");
+        recording.done(at(1_040), RunDoneSummary::default());
+
+        let missed: Vec<(u64, u64)> = followed.missed.iter().map(|f| (f.seq, f.t)).collect();
+        assert_eq!(missed, [(2, 20)]);
+        let mut live = followed.live.expect("live");
+        let mut seqs = Vec::new();
+        while let Ok(frame) = live.frames.try_recv() {
+            seqs.push(frame.seq);
+        }
+        assert_eq!(seqs, [3, 4]);
+        assert!(live.frames.is_closed());
+        assert!(!live.overflowed());
+    }
+
+    #[test]
+    fn qa_an_ended_recording_has_no_live_frames_and_ignores_later_writes() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(0));
+        recording.done(at(5), RunDoneSummary::default());
+        recording.warning(at(6), "late");
+
+        let followed = recordings.follow(terminal, 0).unwrap();
+
+        assert!(followed.live.is_none());
+        assert_eq!(followed.missed.len(), 1);
+    }
+
+    #[test]
+    fn qa_a_follower_that_falls_behind_is_dropped_and_told() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(0));
+        let mut live = recordings.follow(terminal, 0).unwrap().live.expect("live");
+
+        for _ in 0..=FOLLOWER_BUFFER {
+            recording.output(at(1), b"x\n");
+        }
+
+        let mut received = 0;
+        while live.frames.try_recv().is_ok() {
+            received += 1;
+        }
+        assert_eq!(received, FOLLOWER_BUFFER);
+        assert!(live.frames.is_closed());
+        assert!(live.overflowed());
+    }
+
+    #[test]
+    fn qa_an_unknown_terminal_is_unknown() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+
+        let error = recordings.follow(terminal, 0).err().expect("unknown");
+
+        assert_eq!(error.to_string(), format!("unknown terminal {terminal}"));
+    }
+
+    #[test]
+    fn qa_done_text_at_unit_boundaries() {
+        let texts = [59_999, 60_000, 3_599_999, 3_600_000].map(|duration_ms| {
+            done_text(&RunDoneSummary {
+                duration_ms,
+                ..RunDoneSummary::default()
+            })
+        });
+
+        assert_eq!(
+            texts,
+            [
+                "done · 59s",
+                "done · 1m00s",
+                "done · 59m59s",
+                "done · 1h00m"
+            ]
+        );
+    }
 }

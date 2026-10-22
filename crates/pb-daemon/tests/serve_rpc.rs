@@ -3914,3 +3914,286 @@ done"#;
         "{seqs:?}"
     );
 }
+
+// qa #251: recordings.
+
+/// The terminal frames `client` is pushed, `count` of them.
+fn frames_pushed(client: &mut Client, count: usize) -> Vec<(u64, String)> {
+    (0..count)
+        .map(|_| match client.event().body {
+            EventBody::Terminal(frame) => (frame.seq, shown(&frame)),
+            other => panic!("not a terminal frame: {other:?}"),
+        })
+        .collect()
+}
+
+fn is_done(frame: &pb_proto::Frame) -> bool {
+    matches!(frame.kind, Some(pb_proto::FrameKind::Done(_)))
+}
+
+#[test]
+fn qa_each_run_of_a_patch_has_its_own_recording_from_seq_1() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi"), "two runs")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    or_panic(client.answer(ask.id, continue_on()), "answer");
+    eventually("the patch carries on to a new ask", || {
+        (fixture.ask_kinds(&patch).len() == 2).then_some(())
+    });
+
+    let view = or_panic(client.get(&patch), "patch.get");
+    let terminals: Vec<TerminalId> = view.steps[0]
+        .runs
+        .iter()
+        .filter_map(|run| run.terminal)
+        .collect();
+
+    assert_eq!(terminals.len(), 2, "{view:?}");
+    assert_ne!(terminals[0], terminals[1]);
+    for terminal in terminals {
+        let frames = recording(&fixture, terminal);
+        let seqs: Vec<u64> = frames.iter().map(|(frame, _)| frame.seq).collect();
+        assert_eq!(seqs, [1, 2], "{frames:?}");
+        assert_eq!(frames[0].1, "hi\n");
+        assert!(is_done(&frames[1].0), "{frames:?}");
+    }
+}
+
+#[test]
+fn qa_subscribing_to_a_terminal_again_replays_from_the_new_since() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one; echo two"), "again")),
+        "patch.start",
+    );
+    finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(0)),
+        "subscribe",
+    );
+    let first = frames_pushed(&mut watcher, 3);
+
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(1)),
+        "subscribe again",
+    );
+    let again = frames_pushed(&mut watcher, 2);
+
+    assert_eq!(first[..2], [(1, "one\n".into()), (2, "two\n".into())]);
+    assert_eq!(again, first[1..]);
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_a_since_past_the_last_frame_replays_nothing() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one"), "past")),
+        "patch.start",
+    );
+    finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+
+    let subscribed = watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(99));
+
+    assert_eq!(subscribed, Ok(()));
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_a_refused_subscribe_doesnt_follow_its_known_terminal() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one"), "known")),
+        "patch.start",
+    );
+    finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+    let unknown = PatchId::from_uuid(Uuid::new_v4());
+
+    let subscribed = watcher.subscribe_since(
+        vec![Topic::Terminal(terminal), Topic::Patch(unknown)],
+        Some(0),
+    );
+
+    let error = subscribed.expect_err("unknown patch");
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_a_terminal_and_a_patch_topic_on_one_connection_both_are_served() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one"), "both")),
+        "patch.start",
+    );
+    finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+
+    or_panic(
+        watcher.subscribe_since(
+            vec![Topic::Terminal(terminal), Topic::Patch(patch_id(&patch))],
+            Some(0),
+        ),
+        "subscribe",
+    );
+
+    let mut frames = Vec::new();
+    let mut views = 0;
+    while frames.len() < 2 || views < 1 {
+        match watcher.event().body {
+            EventBody::Terminal(frame) => frames.push(frame.seq),
+            EventBody::Patch(_) => views += 1,
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    assert_eq!(frames, [1, 2]);
+}
+
+#[test]
+fn qa_a_paused_run_ends_its_recording_and_the_resumed_one_has_a_new_one() {
+    let fixture = Fixture::new();
+    let pid = fixture.root.join("pid");
+    fixture.fake(&format!(
+        "{}\n{}\nif [ $n = 1 ]; then echo $$ > {}; exec sleep 30; fi\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        assistant_line("working"),
+        pid.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "work")),
+        "patch.start",
+    );
+    let first = terminal_of(&mut client, &patch);
+    eventually("the agent sleeps", || pid.exists().then_some(()));
+
+    or_panic(client.pause(&patch), "patch.pause");
+
+    let paused = recording(&fixture, first);
+    assert_eq!(paused[0].1, "working\n", "{paused:?}");
+    assert!(is_done(&paused.last().expect("a frame").0), "{paused:?}");
+
+    or_panic(client.resume(&patch), "patch.resume");
+    client.ask_of(&patch);
+
+    let view = or_panic(client.get(&patch), "patch.get");
+    let terminals: Vec<TerminalId> = view
+        .steps
+        .iter()
+        .flat_map(|step| step.runs.iter().filter_map(|run| run.terminal))
+        .collect();
+    let latest = *terminals.last().expect("a terminal");
+    assert_ne!(latest, first, "{view:?}");
+    assert_eq!(recording(&fixture, first), paused);
+    let resumed = recording(&fixture, latest);
+    assert_eq!(resumed.first().map(|(frame, _)| frame.seq), Some(1));
+    assert!(is_done(&resumed.last().expect("a frame").0), "{resumed:?}");
+}
+
+#[test]
+fn qa_a_recording_is_served_after_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one"), "kept")),
+        "patch.start",
+    );
+    finished_recording(&fixture, &mut client, &patch);
+    let terminal = terminal_of(&mut client, &patch);
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(0)),
+        "subscribe",
+    );
+
+    let frames = frames_pushed(&mut watcher, 2);
+    assert_eq!(frames[0], (1, "one\n".to_string()));
+    let (_, events) = watcher.call_with_events(Method::AskList);
+    assert_eq!(events, Vec::new());
+}
+
+#[test]
+fn qa_a_subscriber_told_to_resubscribe_gets_a_fresh_replay() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    let flood = r#"line=$(printf '%3000s' '' | tr ' ' x)
+i=0
+while [ $i -lt 1000 ]; do
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$line"
+i=$((i+1))
+done"#;
+    fixture.fake(&format!(
+        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{flood}\n{WRITE_HANDOFF}",
+        Fixture::init_line(),
+        go.display(),
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "flood")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    or_panic(
+        watcher.subscribe(vec![Topic::Terminal(terminal)]),
+        "subscribe",
+    );
+    or_panic(fs::write(&go, ""), "go");
+    client.ask_of(&patch);
+    let mut last = 0;
+    loop {
+        match watcher.line() {
+            Line::Notification(pb_proto::Notification::Event(event)) => {
+                if let EventBody::Terminal(frame) = event.body {
+                    last = frame.seq;
+                }
+            }
+            Line::Error(error) => {
+                assert_eq!(error.error.code, code::RESUBSCRIBE);
+                break;
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(last)),
+        "subscribe again",
+    );
+
+    let total = recording(&fixture, terminal).len();
+    let rest = frames_pushed(&mut watcher, total - usize::try_from(last).unwrap_or(0));
+    let seqs: Vec<u64> = rest.iter().map(|(seq, _)| *seq).collect();
+    let wanted: Vec<u64> = (last + 1..=total as u64).collect();
+    assert_eq!(seqs, wanted);
+}
