@@ -1075,7 +1075,20 @@ mod tests {
     // qa #271: question and permission answers.
 
     #[test]
-    #[ignore = "qa: the note prompt says `answer`, not the choice the digit picked"]
+    fn a_permission_footer_offers_no_note_alone() {
+        let mut permission = ask(1, 1, "permission");
+        permission.choices = vec!["allow".to_string(), "deny".to_string()];
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("1-9 choose"), "{screen}");
+        assert!(!screen.contains("n note"), "{screen}");
+    }
+
+    #[test]
     fn the_note_prompt_names_the_picked_choice() {
         let mut question = ask(1, 1, "question");
         question.choices = vec!["sqlite".to_string(), "postgres".to_string()];
@@ -1109,7 +1122,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: the `1-9 n` help line starts its words one column left of the others"]
     fn the_help_words_line_up() {
         let mut view = view_with(json!([]), json!([]));
         view.key(Key::Char('?'));

@@ -2051,20 +2051,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: n on a permission ask sends an answer with no choice, which #215 refuses"]
     fn n_on_a_permission_ask_never_sends_without_a_choice() {
         let (mut view, _) = choice_detail("permission", &["allow", "deny"]);
 
-        view.key(Key::Char('n'));
-        type_in(&mut view, "not now");
-        let flow = view.key(Key::Enter);
+        let flow = view.key(Key::Char('n'));
 
-        if let Flow::Call(Method::AskAnswer(sent)) = &flow {
-            assert!(
-                sent.choice.is_some(),
-                "a permission answer is allow or deny: {sent:?}"
-            );
-        }
+        assert_eq!(flow, Flow::Go);
+        assert!(view.prompt.is_none(), "{:?}", view.prompt);
+        assert!(view.detail);
     }
 
     #[test]
