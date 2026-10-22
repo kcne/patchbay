@@ -1,13 +1,28 @@
 //! A patch's page: its steps, runs and open asks, one row picked.
 
-use pb_proto::{PatchId, PatchView};
+use pb_proto::{AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunView, StepView};
 
 /// A patch's page: its id, the last view heard, and the row picked.
 pub(crate) struct PatchPage {
     pub(crate) patch: PatchId,
     pub(crate) view: Option<PatchView>,
-    #[allow(dead_code)]
+    /// Which pickable row (a run or an ask) is picked.
     pick: usize,
+}
+
+/// One row of the page, in the order the page lists them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Row<'a> {
+    Step(&'a StepView),
+    Run(&'a RunView),
+    Ask(&'a AskView),
+}
+
+impl Row<'_> {
+    /// Runs and asks can be picked; steps only head their runs.
+    fn pickable(&self) -> bool {
+        !matches!(self, Row::Step(_))
+    }
 }
 
 impl PatchPage {
@@ -16,6 +31,99 @@ impl PatchPage {
             patch,
             view: None,
             pick: 0,
+        }
+    }
+
+    /// Takes a newer view, keeping the pick on a row that still exists.
+    pub(crate) fn hear(&mut self, view: PatchView) {
+        self.view = Some(view);
+        self.pick = self.pick.min(self.pickable().saturating_sub(1));
+    }
+
+    /// Takes the patches list's word on this patch: its newest summary, or
+    /// closed once it is gone. The last view's steps stay.
+    pub(crate) fn hear_summary(&mut self, patches: &[PatchSummary]) {
+        let Some(view) = &mut self.view else { return };
+        match patches.iter().find(|summary| summary.id == self.patch) {
+            Some(summary) => view.summary = summary.clone(),
+            None => view.summary.status = PatchStatus::Closed,
+        }
+    }
+
+    /// The rows in page order: asks with no run first, then each step with
+    /// its runs, an ask right under the run that raised it.
+    pub(crate) fn rows(&self) -> Vec<Row<'_>> {
+        let Some(view) = &self.view else {
+            return Vec::new();
+        };
+        let raised_by_a_run = |ask: &AskView| {
+            ask.run.as_ref().is_some_and(|key| {
+                view.steps
+                    .iter()
+                    .flat_map(|step| &step.runs)
+                    .any(|run| &run.key == key)
+            })
+        };
+        let mut rows: Vec<Row<'_>> = view
+            .asks
+            .iter()
+            .filter(|ask| !raised_by_a_run(ask))
+            .map(Row::Ask)
+            .collect();
+        for step in &view.steps {
+            rows.push(Row::Step(step));
+            for run in &step.runs {
+                rows.push(Row::Run(run));
+                rows.extend(
+                    view.asks
+                        .iter()
+                        .filter(|ask| ask.run.as_ref() == Some(&run.key))
+                        .map(Row::Ask),
+                );
+            }
+        }
+        rows
+    }
+
+    fn pickable(&self) -> usize {
+        self.rows().iter().filter(|row| row.pickable()).count()
+    }
+
+    /// The row picked, if the page has a run or an ask.
+    pub(crate) fn picked(&self) -> Option<Row<'_>> {
+        self.rows().into_iter().filter(Row::pickable).nth(self.pick)
+    }
+
+    /// Each row with whether it is the picked one.
+    pub(crate) fn marked_rows(&self) -> Vec<(Row<'_>, bool)> {
+        let mut seen = 0;
+        self.rows()
+            .into_iter()
+            .map(|row| {
+                let picked = row.pickable() && seen == self.pick;
+                seen += usize::from(row.pickable());
+                (row, picked)
+            })
+            .collect()
+    }
+
+    pub(crate) fn step(&mut self, down: bool) {
+        let last = self.pickable().saturating_sub(1);
+        self.pick = if down {
+            (self.pick + 1).min(last)
+        } else {
+            self.pick.saturating_sub(1)
+        };
+    }
+
+    /// The workdir path to copy: the view's, else the list's.
+    pub(crate) fn workdir(&self, patches: &[PatchSummary]) -> Option<String> {
+        match &self.view {
+            Some(view) => Some(view.summary.workdir.clone()),
+            None => patches
+                .iter()
+                .find(|summary| summary.id == self.patch)
+                .map(|summary| summary.workdir.clone()),
         }
     }
 }

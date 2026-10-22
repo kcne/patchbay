@@ -10,7 +10,7 @@ use pb_proto::{
     WorkflowSource, code,
 };
 
-use crate::page::PatchPage;
+use crate::page::{PatchPage, Row};
 
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +198,19 @@ impl View {
             EventBody::Patches(patches) => {
                 self.patches = patches.clone();
                 self.patch_pick.refresh(&self.visible_patch_ids());
+                if let Some(page) = &mut self.page {
+                    page.hear_summary(&self.patches);
+                }
+                Effect::Nothing
+            }
+            EventBody::Patch(view) => {
+                if let Some(page) = self
+                    .page
+                    .as_mut()
+                    .filter(|page| page.patch == view.summary.id)
+                {
+                    page.hear(view.as_ref().clone());
+                }
                 Effect::Nothing
             }
             EventBody::Asks(asks) => {
@@ -290,6 +303,7 @@ impl View {
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
+            Key::Tab if self.page.is_some() => {}
             Key::Tab => {
                 self.detail = false;
                 self.pane = match self.pane {
@@ -297,8 +311,18 @@ impl View {
                     Pane::Asks => Pane::Patches,
                 };
             }
+            Key::Enter if self.page.is_some() => {
+                if !self.detail {
+                    self.open_row();
+                }
+            }
+            Key::Enter if self.pane == Pane::Patches && self.picked_patch().is_some() => {
+                return self.open_page();
+            }
             Key::Enter => self.detail = self.pane == Pane::Asks && self.picked_ask().is_some(),
-            Key::Esc => self.detail = false,
+            Key::Esc if self.detail => self.detail = false,
+            Key::Esc => self.page = None,
+            Key::Char('y') if self.page.is_some() && !self.detail => return self.copy_workdir(),
             Key::Char('a') => {
                 self.show_closed = !self.show_closed;
                 self.patch_pick.refresh(&self.visible_patch_ids());
@@ -323,10 +347,11 @@ impl View {
                 _ => "crRgfxaCF".contains(c).then_some(Flow::Go),
             };
         }
-        if self.pane != Pane::Patches {
-            return None;
-        }
-        let patch = self.patch_pick.id;
+        let patch = match &self.page {
+            Some(page) => Some(page.patch),
+            None if self.pane == Pane::Patches => self.patch_pick.id,
+            None => return None,
+        };
         let (method, sent) = match c {
             'p' => (Method::PatchPause { patch: patch? }, Sent::Pause),
             'u' => (Method::PatchResume { patch: patch? }, Sent::Resume),
@@ -340,6 +365,47 @@ impl View {
         };
         self.sent = Some(sent);
         Some(Flow::Call(method))
+    }
+
+    /// Opens the picked patch's page; subscribes to it the first time.
+    fn open_page(&mut self) -> Flow {
+        let Some(patch) = self.picked_patch() else {
+            return Flow::Go;
+        };
+        self.page = Some(PatchPage::new(patch));
+        if self.subscribed.insert(patch) {
+            Flow::Subscribe(vec![Topic::Patch(patch)])
+        } else {
+            Flow::Go
+        }
+    }
+
+    /// Enter on the page: an ask opens its detail; a run has nothing to open yet.
+    fn open_row(&mut self) {
+        let Some(Row::Ask(ask)) = self.page.as_ref().and_then(PatchPage::picked) else {
+            return;
+        };
+        let id = ask.id;
+        // The detail is the queue's: it needs the ask in the queue.
+        if let Some(at) = self.asks.iter().position(|ask| ask.id == id) {
+            self.ask_pick.at = at;
+            self.ask_pick.id = Some(id);
+            self.detail = true;
+        }
+    }
+
+    fn copy_workdir(&mut self) -> Flow {
+        let path = self
+            .page
+            .as_ref()
+            .and_then(|page| page.workdir(&self.patches));
+        match path {
+            Some(path) => {
+                self.tell("copied the workdir path");
+                Flow::Copy(path)
+            }
+            None => Flow::Go,
+        }
     }
 
     fn next_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
@@ -444,7 +510,7 @@ impl View {
         }
     }
 
-    fn fail(&mut self, text: &str) {
+    pub(crate) fn fail(&mut self, text: &str) {
         self.notice = Some(Notice {
             text: text.to_string(),
             error: true,
@@ -731,6 +797,10 @@ impl View {
 
     fn step(&mut self, down: bool) {
         if self.detail {
+            return;
+        }
+        if let Some(page) = &mut self.page {
+            page.step(down);
             return;
         }
         match self.pane {
@@ -2251,7 +2321,8 @@ mod tests {
 
         assert!(view.detail);
         assert_eq!(view.picked_ask().map(|ask| ask.id), Some(inline.id));
-        let answered = view.key(Key::Char('c'));
+        view.key(Key::Char('c'));
+        let answered = view.key(Key::Enter);
         assert!(
             matches!(answered, Flow::Call(Method::AskAnswer(_))),
             "{answered:?}"

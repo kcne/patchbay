@@ -4,6 +4,8 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use pb_client::Client;
 use pb_proto::Topic;
 use ratatui::DefaultTerminal;
@@ -115,13 +117,26 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             view.workflows(workflows::read(&repo));
             Flow::Go
         }
+        Flow::Subscribe(topics) => {
+            // A refused subscribe leaves the page without live updates.
+            if let Err(error) = client.subscribe(topics) {
+                view.fail(&error.to_string());
+            }
+            Flow::Go
+        }
+        Flow::Copy(text) => {
+            let mut out = io::stdout();
+            let _ = out.write_all(&osc52(&text)).and_then(|()| out.flush());
+            Flow::Go
+        }
         other => other,
     }
 }
 
 /// The bytes that put `text` on the terminal's clipboard.
-fn osc52(_text: &str) -> Vec<u8> {
-    todo!("OSC 52")
+fn osc52(text: &str) -> Vec<u8> {
+    let encoded = BASE64.encode(text);
+    format!("\x1b]52;c;{encoded}\x07").into_bytes()
 }
 
 /// The terminal's bell.
