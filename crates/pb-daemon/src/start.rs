@@ -983,6 +983,58 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_step_that_never_started_reads_didnt_start() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: None,
+            end: ShellEnd::Exit(0),
+        };
+
+        let (_, recordings) = carry_one_step(
+            &dir,
+            "kind = \"shell\"\ncommand = \"true\"",
+            &mut NeverStarts,
+            &mut agents,
+        );
+
+        assert_eq!(last_frame_text(&recordings), "── didn't start\n");
+    }
+
+    /// Every step starts, and how it ended can't be read.
+    struct EndUnread;
+
+    impl ShellRuns for EndUnread {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::Unread("couldn't wait for it".to_owned()),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_step_whose_end_couldnt_be_read_reads_error() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: None,
+            end: ShellEnd::Exit(0),
+        };
+
+        let (done_at_ask, recordings) = carry_one_step(
+            &dir,
+            "kind = \"shell\"\ncommand = \"true\"",
+            &mut EndUnread,
+            &mut agents,
+        );
+
+        assert_eq!(done_at_ask, [true]);
+        let text = last_frame_text(&recordings);
+        assert!(text.starts_with("── error · "), "{text}");
+    }
+
+    #[test]
     fn qa_a_shell_step_that_never_started_warns_in_its_recording_then_ends_it() {
         use base64::Engine;
         let tmp = tempfile::tempdir().expect("temp dir");

@@ -167,7 +167,7 @@ impl CarriedPatch {
             self.fail_run(log, world, error)?;
             return Ok(RunEnd::Ended);
         }
-        if let ShellEnd::NotStarted(reason) = &done.end {
+        if let ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) = &done.end {
             world.warn(&format!("{key}: {reason}"));
         }
         let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
