@@ -1429,4 +1429,87 @@ mod tests {
         );
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
     }
+
+    // qa round 2: the answered filter and pastes.
+
+    #[test]
+    fn qa_a_stale_push_keeps_the_detail_on_the_ask_opened_next() {
+        let a = crate::fixtures::next_ask(1, 1, &[]);
+        let b = crate::fixtures::next_ask(2, 1, &[]);
+        let mut view = detail_of(&[a.clone(), b.clone()]);
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Ok(()));
+        view.key(Key::Enter);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(b.id));
+        view.key(Key::Char('r'));
+        type_in(&mut view, "half");
+
+        let effect = view.apply(&asks_event(&[a.clone(), b.clone()]));
+
+        assert_eq!(effect, Effect::Nothing);
+        assert_eq!(view.ask_ids(), vec![b.id]);
+        assert!(view.detail);
+        assert!(matches!(&view.prompt, Some(Prompt::Note { text, .. }) if text == "half"));
+    }
+
+    #[test]
+    fn qa_an_ask_found_closed_stays_gone_on_a_stale_push() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Err(refused(code::ASK_CLOSED, None)));
+
+        view.apply(&asks_event(std::slice::from_ref(&a)));
+
+        assert!(view.asks.is_empty());
+    }
+
+    #[test]
+    fn qa_a_failed_answer_is_not_filtered_from_the_next_push() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Err(CallError::Broken("socket closed".to_string())));
+
+        view.apply(&asks_event(std::slice::from_ref(&a)));
+
+        assert_eq!(view.ask_ids(), vec![a.id]);
+    }
+
+    #[test]
+    fn qa_a_paste_into_a_picker_or_the_confirm_box_does_nothing() {
+        let (mut view, _) = next_detail(&["plan", "work"]);
+        view.key(Key::Char('g'));
+        view.paste("y\n");
+        assert!(matches!(view.prompt, Some(Prompt::Steps { at: 0, .. })));
+        view.key(Key::Esc);
+
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(lost_again()));
+        view.paste("y");
+        assert!(matches!(view.prompt, Some(Prompt::Confirm { .. })));
+    }
+
+    #[test]
+    fn qa_typing_after_a_paste_appends_and_backspace_reaches_into_it() {
+        let (mut view, a) = next_detail(&[]);
+        view.key(Key::Char('c'));
+        type_in(&mut view, "see: ");
+        view.paste("héllo wörld");
+        view.key(Key::Backspace);
+        type_in(&mut view, "D!");
+        let flow = view.key(Key::Enter);
+
+        let sent = answer(
+            a.id,
+            Some("see: héllo wörlD!"),
+            Some(AnswerAction::Continue),
+        );
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
 }

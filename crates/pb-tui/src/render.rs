@@ -933,4 +933,76 @@ mod tests {
             "{screen}"
         );
     }
+
+    // qa round 2: the wrapped note, the packed footer, workflow names.
+
+    fn screen_of(view: &View, width: u16, height: u16) -> String {
+        let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
+            Ok(terminal) => terminal,
+            Err(error) => panic!("terminal: {error}"),
+        };
+        if let Err(error) = terminal.draw(|frame| render(view, frame)) {
+            panic!("draw: {error}");
+        }
+        let buffer = terminal.backend().buffer().clone();
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "qa: a note longer than the Answer pane hides its end and cursor"]
+    fn qa_a_long_pasted_note_shows_its_end() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        let pasted = "the migration test fails on a fresh store because the upcaster runs \
+                      before the schema exists; "
+            .repeat(6);
+        view.paste(&format!("{pasted}END"));
+
+        let screen = screen(&view);
+        assert!(screen.contains("END"), "{screen}");
+    }
+
+    #[test]
+    fn qa_a_long_unbroken_note_shows_its_end() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        let url = format!("https://example.com/{}END", "a".repeat(140));
+        for c in url.chars() {
+            view.key(Key::Char(c));
+        }
+
+        let screen = screen(&view);
+        assert!(screen.contains("END"), "{screen}");
+    }
+
+    #[test]
+    fn qa_a_narrow_footer_still_ends_with_its_way_out() {
+        let view = next_detail();
+        let screen = screen_of(&view, 40, 24);
+        assert!(screen.contains("Esc back"), "{screen}");
+        assert!(screen.contains("x close"), "{screen}");
+    }
+
+    #[test]
+    fn qa_the_chosen_workflow_is_named_in_the_note() {
+        let mut view = next_detail();
+        view.key(Key::Char('f'));
+        let source = |name: &str| pb_proto::WorkflowSource {
+            text: String::new(),
+            path: format!("/a/very/deep/repo/path/that/goes/on/.patchbay/workflows/{name}.toml"),
+        };
+        view.workflows(Ok(vec![source("instruct"), source("ship")]));
+        view.key(Key::Down);
+        view.key(Key::Enter);
+
+        let screen = screen(&view);
+        assert!(screen.contains("follow up with ship"), "{screen}");
+    }
 }
