@@ -387,6 +387,24 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_written_while_the_file_is_read_comes_once_live() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(0));
+        recording.output(at(1), b"a\n");
+
+        let (live, upto) = recordings.join(terminal);
+        recording.output(at(2), b"b\n");
+        let missed = recordings.replay(terminal, 0, upto).unwrap();
+
+        let missed: Vec<u64> = missed.iter().map(|frame| frame.seq).collect();
+        assert_eq!(missed, [1]);
+        let mut live = live.expect("live");
+        assert_eq!(live.frames.try_recv().map(|frame| frame.seq).ok(), Some(2));
+    }
+
+    #[test]
     fn qa_an_ended_recording_has_no_live_frames_and_ignores_later_writes() {
         let data = tempfile::tempdir().unwrap();
         let recordings = Recordings::new(data.path());
