@@ -7,15 +7,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
-use pb_core::{AskId, PatchId, PatchStatus, Via};
-use pb_proto::{AskView, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code};
+use pb_core::{AskId, Branch, PatchId, PatchStatus, Via};
+use pb_git::{Git, GitCli};
+use pb_proto::{
+    AskView, Cleanup, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info_span};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
-use super::asks::{Answer, AnswerReply, ask_closed, refused};
+use super::asks::{Answer, AnswerReply, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
@@ -66,6 +69,8 @@ pub(super) enum Inbox {
     Resume(PatchId, Reply),
     /// A client closes a patch.
     Close(PatchClose, Via, Reply),
+    /// A close with delete found no unfinished work in the workdir.
+    CloseChecked(PatchClose, Via, Reply),
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
     /// The daemon stops: end every actor, wait for them, then answer.
@@ -296,6 +301,7 @@ pub(super) async fn keep(
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
+            Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
             Inbox::Shutdown(done) => {
                 registry.stop().await;
@@ -479,20 +485,59 @@ impl Registry {
     }
 
     /// Closes `patch`: its actor answers the open `next` ask with the Close,
-    /// or closes it with no ask, and ends the live run.
+    /// or closes it with no ask, and ends the live run. A delete is first
+    /// checked for unfinished work off this task, so one refused for it
+    /// leaves the run going and a stuck patch stuck.
     fn close(&mut self, params: PatchClose, via: Via, reply: Reply) {
-        if self.stopping {
-            return refuse(reply, shutting_down());
-        }
-        let patch = params.patch;
-        let summary = match self.row(patch) {
+        let summary = match self.closable(params.patch) {
             Ok(summary) => summary,
             Err(error) => return refuse(reply, error),
         };
+        if params.cleanup != Cleanup::Delete || params.confirm {
+            return self.close_checked(params, via, reply);
+        }
+        reap(&mut self.checks);
+        let inbox = self.tools.inbox.clone();
+        self.checks.spawn(async move {
+            let checked = tokio::task::spawn_blocking(move || {
+                GitCli.unfinished_work(
+                    Path::new(&summary.repo),
+                    Path::new(&summary.workdir),
+                    &Branch::new(summary.branch),
+                )
+            })
+            .await;
+            match checked {
+                Ok(Ok(None)) => {
+                    let _ = inbox.send(Inbox::CloseChecked(params, via, reply));
+                }
+                Ok(Ok(Some(work))) => refuse(reply, unfinished_work(&work)),
+                Ok(Err(error)) => refuse(reply, internal(error.to_string())),
+                Err(error) => refuse(reply, internal(format!("the close broke: {error}"))),
+            }
+        });
+    }
+
+    /// The row of `patch`, if a close may be sent to it.
+    fn closable(&self, patch: PatchId) -> Result<PatchSummary, RpcError> {
+        if self.stopping {
+            return Err(shutting_down());
+        }
+        let summary = self.row(patch)?;
         // Closed already, its cleanup perhaps still running: nothing to close.
         if summary.status == PatchStatus::Closed {
-            return refuse(reply, refused("the patch is closed".to_string()));
+            return Err(refused("the patch is closed".to_string()));
         }
+        Ok(summary)
+    }
+
+    /// Sends a close that needs no more checks to `patch`'s actor.
+    fn close_checked(&mut self, params: PatchClose, via: Via, reply: Reply) {
+        // Checked off this task: the patch may have closed meanwhile.
+        if let Err(error) = self.closable(params.patch) {
+            return refuse(reply, error);
+        }
+        let patch = params.patch;
         match self.live.get_mut(&patch) {
             Some(live) if live.pausing => self.defer(patch, Deferred::Close(params, via, reply)),
             Some(live) => match live.commands.send(Command::Close(params, via, reply)) {
