@@ -1119,4 +1119,42 @@ mod tests {
             "the folder is not Patchbay's to remove"
         );
     }
+
+    #[test]
+    fn a_run_whose_end_isnt_known_still_ends_its_recording() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data = dir.path();
+        let (clock, mut ids) = (crate::foreground::SystemClock, crate::foreground::RandomIds);
+        let ending = Ending::new();
+        let environment = crate::login_env::StepEnvironment::fixed(Vec::new());
+        let recordings = Recordings::new(data);
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &pb_git::GitCli,
+            restore_points: &crate::foreground::RepoRestorePoints::of_patch(
+                data,
+                pb_core::PatchId::from_uuid(uuid::Uuid::new_v4()),
+            ),
+            ending: &ending,
+            shells: &mut crate::shell::ForegroundShell::new(&environment, &ending),
+            agents: &mut crate::headless::ForegroundClaude::new(&environment, &ending),
+            claude: Path::new("claude"),
+            events: &mut crate::foreground::TerminalLines,
+            recordings: &recordings,
+            run: None,
+            data,
+            home: None,
+        };
+        let terminal = TerminalId::from_uuid(uuid::Uuid::new_v4());
+        world.begin_recording(terminal, clock.now());
+
+        // As `run` does after a run that ended in an error, before its process did.
+        world.end_recording();
+
+        let followed = recordings.follow(terminal, 0).expect("recorded");
+        assert!(followed.live.is_none(), "still open");
+        let last = followed.missed.last().expect("a frame");
+        assert!(matches!(last.kind, Some(pb_proto::FrameKind::Done(_))));
+    }
 }

@@ -680,4 +680,213 @@ mod tests {
         assert_eq!(log.matches("\"TerminalStarted\"").count(), 2, "{log}");
         assert_eq!(log.matches("\"RunSpawned\"").count(), 2, "{log}");
     }
+
+    /// Tells, at each ask a run opens, whether the run's recording already
+    /// ends with its done frame.
+    struct DoneBeforeAsk {
+        recordings: PathBuf,
+        terminal: Option<pb_core::TerminalId>,
+        done_at_ask: Vec<bool>,
+    }
+
+    impl crate::carry::EventSink for DoneBeforeAsk {
+        fn event(&mut self, event: &pb_core::PatchEvent) {
+            match event {
+                pb_core::PatchEvent::TerminalStarted { terminal, .. } => {
+                    self.terminal = Some(*terminal);
+                }
+                pb_core::PatchEvent::AskOpened { .. } => {
+                    let Some(terminal) = self.terminal else { return };
+                    let path = self.recordings.join(format!("{terminal}.pbrec"));
+                    let text = fs::read_to_string(path).unwrap_or_default();
+                    let last = text.lines().last().unwrap_or_default();
+                    self.done_at_ask.push(last.contains("\"done\""));
+                }
+                _ => {}
+            }
+        }
+
+        fn warning(&mut self, _text: &str) {}
+    }
+
+    /// An agent run that starts, says `result` if given one, and ends with `end`.
+    struct Agent {
+        result: Option<crate::carry::ResultLine>,
+        end: ShellEnd,
+    }
+
+    impl crate::carry::AgentRuns for Agent {
+        fn run(
+            &mut self,
+            _run: crate::carry::AgentRun,
+            on: &mut dyn FnMut(crate::carry::AgentSignal),
+        ) -> crate::carry::AgentDone {
+            on(crate::carry::AgentSignal::Spawned);
+            if let Some(result) = self.result.clone() {
+                on(crate::carry::AgentSignal::Result(result));
+            }
+            crate::carry::AgentDone {
+                end: self.end.clone(),
+            }
+        }
+    }
+
+    /// Opens a one-step patch of `step` (TOML) and carries it until it waits,
+    /// with `shells` and `agents`; what the sink saw and the recordings' folder.
+    fn carry_one_step(
+        dir: &Path,
+        step: &str,
+        shells: &mut dyn ShellRuns,
+        agents: &mut dyn crate::carry::AgentRuns,
+    ) -> (Vec<bool>, PathBuf) {
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let file = dir.join("one.toml");
+        fs::write(
+            &file,
+            format!("name = \"One\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\n{step}\n"),
+        )
+        .expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let data = dir.join("data");
+        let ending = Ending::new();
+        let (git_cli, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let patch = ids.patch();
+        let mut log = PatchLog::create(&data, patch).expect("log");
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let name = PatchName::new("one").expect("name");
+        let open = PatchCommand::Open {
+            patch,
+            name: name.clone(),
+            workflow,
+            brief: Brief::new("qa".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: repo.clone(),
+                path: default_worktree_path(&data, &repo, &name),
+            },
+            branch: branch(&name),
+            autonomy: Autonomy::Manual,
+            now: clock.now(),
+        };
+        let mut sink = DoneBeforeAsk {
+            recordings: data.join("recordings"),
+            terminal: None,
+            done_at_ask: Vec::new(),
+        };
+        let mut world = World {
+            clock: &clock,
+            ids: &mut ids,
+            git: &git_cli,
+            restore_points: &restore_points,
+            ending: &ending,
+            shells,
+            agents,
+            claude: Path::new("claude"),
+            events: &mut sink,
+            recordings: &Recordings::new(&data),
+            run: None,
+            data: &data,
+            home: None,
+        };
+        let mut carried = CarriedPatch::fold(&log).expect("fold");
+        carried.record(&mut log, &mut world, open).expect("open");
+        let carried = carried.carry(&mut log, &mut world).expect("carry");
+        assert!(matches!(carried, Carried::Waits(_)));
+        (sink.done_at_ask, data.join("recordings"))
+    }
+
+    /// The text of the one recording in `recordings`' last frame.
+    fn last_frame_text(recordings: &Path) -> String {
+        use base64::Engine;
+        let entry = fs::read_dir(recordings)
+            .expect("recordings")
+            .next()
+            .expect("a recording")
+            .expect("entry");
+        let text = fs::read_to_string(entry.path()).expect("recording");
+        let line: pb_proto::RecordingLine =
+            serde_json::from_str(text.lines().last().expect("a frame")).expect("a line");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(line.frame.bytes_b64)
+            .expect("base64");
+        String::from_utf8(bytes).expect("text")
+    }
+
+    #[test]
+    fn a_shell_runs_done_frame_is_written_before_its_ask() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: None,
+            end: ShellEnd::Exit(0),
+        };
+
+        let (done_at_ask, _) = carry_one_step(
+            &dir,
+            "kind = \"shell\"\ncommand = \"exit 1\"",
+            &mut Fails,
+            &mut agents,
+        );
+
+        assert_eq!(done_at_ask, [true]);
+    }
+
+    #[test]
+    fn an_agent_runs_done_frame_is_written_before_its_ask() {
+        for end in [ShellEnd::Exit(0), ShellEnd::Exit(1)] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let mut agents = Agent { result: None, end };
+
+            let (done_at_ask, _) = carry_one_step(
+                &dir,
+                "kind = \"agent\"\nharness = \"claude-code\"",
+                &mut Passes,
+                &mut agents,
+            );
+
+            assert_eq!(done_at_ask, [true]);
+        }
+    }
+
+    #[test]
+    fn an_agent_that_says_result_and_exits_non_zero_reads_as_its_exit() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: Some(crate::carry::ResultLine {
+                duration_ms: Some(2_000),
+                cost_usd: Some(0.3),
+                turns: Some(2),
+                ..crate::carry::ResultLine::default()
+            }),
+            end: ShellEnd::Exit(1),
+        };
+
+        let (_, recordings) = carry_one_step(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        assert_eq!(
+            last_frame_text(&recordings),
+            "── exit 1 · $0.30 · 2s · 2 turns\n"
+        );
+    }
+
+    /// Every step exits 1.
+    struct Fails;
+
+    impl ShellRuns for Fails {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::Exit(1),
+                tail: Vec::new(),
+            }
+        }
+    }
 }
