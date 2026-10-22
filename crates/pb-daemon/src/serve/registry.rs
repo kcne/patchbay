@@ -339,6 +339,7 @@ pub(super) async fn keep(
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
             Inbox::Shutdown(done) => {
                 registry.stop().await;
+                refuse_unread(&mut inbox);
                 let _ = done.send(());
                 return;
             }
@@ -858,6 +859,11 @@ impl Registry {
 /// keeps no entry per start. `outlive` already turned a panic into a row.
 fn reap(tasks: &mut JoinSet<()>) {
     while tasks.try_join_next().is_some() {}
+}
+
+/// Answers what a check left in the inbox before the stop ended it.
+fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
+    while inbox.try_recv().is_ok() {}
 }
 
 fn refuse(reply: Reply, error: RpcError) {
@@ -1418,6 +1424,33 @@ mod tests {
             registry.close(close, Via::Cli, reply);
 
             registry.stop().await;
+
+            assert_eq!(replied.try_recv(), Ok(Err(shutting_down())));
+        });
+    }
+
+    /// A delete's check that ended just before a stop left its close in the
+    /// inbox: the stop answers it with why, rather than dropping its reply.
+    #[test]
+    fn a_close_checked_just_before_the_daemon_stops_is_refused() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, mut received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox.clone(), patch, ask);
+            registry.live.clear();
+            let close = PatchClose {
+                patch,
+                resolution: pb_proto::Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+                confirm: false,
+            };
+            let (reply, mut replied) = oneshot::channel();
+            let _ = inbox.send(Inbox::CloseChecked(close, Via::Cli, reply));
+
+            registry.stop().await;
+            refuse_unread(&mut received);
 
             assert_eq!(replied.try_recv(), Ok(Err(shutting_down())));
         });
