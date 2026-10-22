@@ -330,4 +330,19 @@ mod tests {
         let notice = view.notice.expect("a notice");
         assert!(notice.text.contains("set-clipboard on"), "{}", notice.text);
     }
+
+    #[test]
+    fn tmux_is_told_to_select_the_path_when_its_terminal_drops_osc52() {
+        let mut view = View::new();
+
+        // Inside tmux, TERM_PROGRAM names tmux, not the terminal around it.
+        copy(&mut view, &mut Vec::new(), "/w", |name| match name {
+            "TMUX" => Some("/tmp/tmux-501/default,1,0".to_string()),
+            "TERM_PROGRAM" => Some("tmux".to_string()),
+            _ => None,
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.text.contains("select the path"), "{}", notice.text);
+    }
 }
