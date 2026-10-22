@@ -4940,9 +4940,15 @@ fn qa_a_delete_of_a_dirty_paused_patch_needs_confirm_and_leaves_it_paused() {
 fn a_delete_of_a_patch_whose_workdir_was_never_recorded_needs_no_confirm() {
     let fixture = Fixture::new();
     let patch = fixture.patch_cut_off("unrecorded");
-    // Cut to `PatchOpened`: the folder `start` made is no workdir of the log's.
+    // Cut before `WorkdirReady`: the folder `start` made is no workdir of the log's.
+    let types = fixture.log_types(&patch);
+    let made = types.iter().position(|kind| kind == "WorkdirReady");
     let text = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
-    let opened: String = text.lines().take(1).map(|l| format!("{l}\n")).collect();
+    let opened: String = text
+        .lines()
+        .take(or_panic(made.ok_or("no WorkdirReady"), "WorkdirReady"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     or_panic(fs::write(fixture.log_path(&patch), opened), "cut log");
     fixture.lock_log(&patch);
     let _daemon = fixture.serve();
