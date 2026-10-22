@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ErrorData, RpcError, code};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 2, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 3, 0);
 
 /// A semver `major.minor.patch`, written as `"0.1.0"` on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
