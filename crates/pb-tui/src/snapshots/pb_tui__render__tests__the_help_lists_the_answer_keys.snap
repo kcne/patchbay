@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen(&view)
+---
+"patchbay                                                                        "
+"┌Keys──────────────────────────────────────────────────────────────────────────┐"
+"│↑ ↓ / j k   move in the pane                                                  │"
+"│Tab         switch pane                                                       │"
+"│Enter       show the picked ask                                               │"
+"│Esc         back, or cancel an answer                                         │"
+"│p / u       pause / resume the picked patch                                   │"
+"│c r R g f x answer a next ask: continue, rerun, rerun from start,             │"
+"│            go to step, follow up, close                                      │"
+"│a C F       answer a review ask: approve, changes, changes in a fresh session │"
+"│a           show or hide closed patches (in the patches list)                 │"
+"│b           bell on or off                                                    │"
+"│?           this list                                                         │"
+"│q           quit                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"any key closes · q quit                                                         "

@@ -1,9 +1,10 @@
 //! `patchbay tui`: the patches list and the ask queue, live, in a terminal.
-//! Read-only for now; answering comes with #267.
+//! A person answers `next` and `review` asks and pauses or resumes patches here.
 
 mod render;
 mod shell;
 mod view;
+mod workflows;
 
 #[cfg(test)]
 mod fixtures;

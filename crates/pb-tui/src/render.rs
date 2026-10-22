@@ -1,15 +1,20 @@
 //! Draws a [`View`]. Pure: the same view gives the same screen.
 
-use pb_proto::{AskView, PatchSummary};
+use pb_proto::{AskKind, AskView, PatchSummary};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::view::{Pane, View};
+use crate::view::{Pane, Prompt, View};
 
-const MAIN_KEYS: &str = "↑↓/jk move · Tab pane · Enter open · a closed · b bell · ? keys · q quit";
+const MAIN_KEYS: &str = "jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q";
+const NEXT_KEYS: &str =
+    "c continue · r rerun · R rerun from start · g go to step · f follow up · x close · Esc back";
+const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
+const CLI_HINT: &str =
+    "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
 
 pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     let [header, body, footer] = Layout::vertical([
@@ -19,7 +24,7 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     ])
     .areas(frame.area());
     frame.render_widget(Paragraph::new(header_line(view)), header);
-    frame.render_widget(Paragraph::new(footer_text(view)), footer);
+    frame.render_widget(footer_line(view), footer);
     if view.help {
         frame.render_widget(help(), body);
         return;
@@ -27,7 +32,9 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     let [top, bottom] =
         Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
     frame.render_widget(patches_pane(view, top), top);
-    if view.detail {
+    if let Some(prompt) = &view.prompt {
+        frame.render_widget(prompt_pane(view, prompt), bottom);
+    } else if view.detail {
         frame.render_widget(detail_pane(view), bottom);
     } else {
         frame.render_widget(asks_pane(view, bottom), bottom);
@@ -53,11 +60,32 @@ fn header_line(view: &View) -> Line<'static> {
     Line::from(spans)
 }
 
+/// A notice if there is one, else the keys that work now.
+fn footer_line(view: &View) -> Line<'static> {
+    match &view.notice {
+        Some(notice) if notice.error => {
+            Line::styled(notice.text.clone(), Style::new().fg(Color::Red))
+        }
+        Some(notice) => Line::styled(notice.text.clone(), Style::new().fg(Color::Green)),
+        None => Line::from(footer_text(view)),
+    }
+}
+
 fn footer_text(view: &View) -> String {
-    if view.help {
+    if let Some(prompt) = &view.prompt {
+        match prompt {
+            Prompt::Note { .. } => "Enter send · Esc cancel".to_string(),
+            Prompt::Confirm { .. } => "y delete anyway · any other key cancels".to_string(),
+            _ => "↑↓/jk move · Enter pick · Esc cancel".to_string(),
+        }
+    } else if view.help {
         "any key closes · q quit".to_string()
     } else if view.detail {
-        "Esc back · q quit".to_string()
+        match view.picked_ask().map(|ask| ask.kind) {
+            Some(AskKind::Next) => NEXT_KEYS.to_string(),
+            Some(AskKind::Review) => REVIEW_KEYS.to_string(),
+            _ => CLI_HINT.to_string(),
+        }
     } else if view.bell_on {
         MAIN_KEYS.to_string()
     } else {
@@ -236,7 +264,7 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
         }
         lines.push(Line::from(""));
         lines.push(Line::styled(
-            format!("answers: {} (read-only for now)", actions(ask)),
+            answer_hint(ask),
             Style::new().fg(Color::DarkGray),
         ));
     }
@@ -257,15 +285,108 @@ fn run_word(run: pb_proto::RunState) -> &'static str {
     }
 }
 
-/// What a person can answer, as `patchbay answer` reads it: `next` and
-/// `review` take action words, every other kind takes the line as its text.
-fn actions(ask: &AskView) -> &'static str {
-    use pb_proto::AskKind;
+/// What the detail says a person can do here: `next` and `review` asks take
+/// the keys in the footer; every other kind is answered with `patchbay answer`.
+fn answer_hint(ask: &AskView) -> String {
     match ask.kind {
-        AskKind::Next => "continue · rerun · goto <step> · followup · close",
-        AskKind::Review => "approve · changes <comments>",
-        _ if ask.choices.is_empty() => "text",
-        _ => "a choice, or text",
+        AskKind::Next | AskKind::Review => "answer with the keys below".to_string(),
+        _ if ask.choices.is_empty() => {
+            "answers: text (in the run's terminal, or with `patchbay answer`)".to_string()
+        }
+        _ => "answers: a choice, or text (in the run's terminal, or with `patchbay answer`)"
+            .to_string(),
+    }
+}
+
+/// The picker or prompt that replaces the ask's detail.
+fn prompt_pane(view: &View, prompt: &Prompt) -> Paragraph<'static> {
+    let ask_name = |id| {
+        view.asks
+            .iter()
+            .find(|ask| ask.id == id)
+            .map_or_else(String::new, |ask| patch_name(view, ask))
+    };
+    let (title, rows, at): (&str, Vec<String>, usize) = match prompt {
+        Prompt::Steps { ask, at } => {
+            let steps = view.asks.iter().find(|other| other.id == *ask);
+            let rows = steps.map_or_else(Vec::new, |ask| {
+                ask.steps.iter().map(ToString::to_string).collect()
+            });
+            ("Go to step", rows, *at)
+        }
+        Prompt::Workflows { found, at, .. } => {
+            let rows = found.iter().map(|source| source.path.clone()).collect();
+            ("Follow up with workflow", rows, *at)
+        }
+        Prompt::Resolution { at, .. } => (
+            "Close as",
+            vec!["done".to_string(), "dropped".to_string()],
+            *at,
+        ),
+        Prompt::Cleanup { at, .. } => (
+            "Close, and the workdir",
+            vec!["keep it".to_string(), "delete it".to_string()],
+            *at,
+        ),
+        Prompt::Note { answer, text } => {
+            let lines = vec![
+                Line::from(format!("{}: {}", ask_name(answer.ask), words(answer))),
+                Line::from(""),
+                Line::from(format!("note: {text}█")),
+            ];
+            return Paragraph::new(lines).block(pane("Answer".to_string(), true));
+        }
+        Prompt::Confirm { lost, .. } => {
+            return Paragraph::new(
+                lost.lines()
+                    .map(|line| Line::from(line.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+            .style(Style::new().fg(Color::Red))
+            .block(pane("Delete anyway? [y/N]".to_string(), true));
+        }
+    };
+    let lines: Vec<Line<'static>> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(n, row)| {
+            let text = format!("{}{row}", marker(n == at));
+            if n == at {
+                Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+            } else {
+                Line::from(text)
+            }
+        })
+        .collect();
+    Paragraph::new(lines).block(pane(title.to_string(), true))
+}
+
+/// The answer being built, in words.
+fn words(answer: &pb_proto::AskAnswer) -> String {
+    use pb_proto::{AnswerAction, ReviewAnswer};
+    match (&answer.action, &answer.review) {
+        (Some(AnswerAction::Continue), _) => "continue".to_string(),
+        (Some(AnswerAction::Rerun { from_start: true }), _) => {
+            "rerun from the restore point".to_string()
+        }
+        (Some(AnswerAction::Rerun { .. }), _) => "rerun".to_string(),
+        (Some(AnswerAction::GoToStep { step }), _) => format!("go to {step}"),
+        (Some(AnswerAction::FollowUp { workflow }), _) => {
+            format!("follow up with {}", workflow.path)
+        }
+        (
+            Some(AnswerAction::Close {
+                resolution,
+                cleanup,
+            }),
+            _,
+        ) => format!("close as {resolution:?}, workdir {cleanup:?}").to_lowercase(),
+        (_, Some(ReviewAnswer::Approve)) => "approve".to_string(),
+        (_, Some(ReviewAnswer::Changes { fresh: true })) => {
+            "changes, in a fresh session".to_string()
+        }
+        (_, Some(_)) => "changes".to_string(),
+        _ => "answer".to_string(),
     }
 }
 
@@ -274,8 +395,12 @@ fn help() -> Paragraph<'static> {
         "↑ ↓ / j k   move in the pane",
         "Tab         switch pane",
         "Enter       show the picked ask",
-        "Esc         back",
-        "a           show or hide closed patches",
+        "Esc         back, or cancel an answer",
+        "p / u       pause / resume the picked patch",
+        "c r R g f x answer a next ask: continue, rerun, rerun from start,",
+        "            go to step, follow up, close",
+        "a C F       answer a review ask: approve, changes, changes in a fresh session",
+        "a           show or hide closed patches (in the patches list)",
         "b           bell on or off",
         "?           this list",
         "q           quit",
@@ -594,10 +719,85 @@ mod tests {
         view.key(Key::Tab);
         view.key(Key::Enter);
 
-        let flows: Vec<_> = "crRgfxaCF".chars().map(|c| view.key(Key::Char(c))).collect();
+        let flows: Vec<_> = "crRgfxaCF"
+            .chars()
+            .map(|c| view.key(Key::Char(c)))
+            .collect();
 
         assert!(flows.iter().all(|flow| *flow == crate::view::Flow::Go));
         assert!(view.prompt.is_none());
         assert!(screen(&view).contains("patchbay answer"));
+    }
+
+    fn next_detail() -> View {
+        let mut view = view_with(
+            json!([patch(1, "alpha", "needs-you")]),
+            json!([next_ask(1, 1, &["plan", "work", "review"])]),
+        );
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        view
+    }
+
+    #[test]
+    fn the_go_to_step_picker_lists_the_steps() {
+        let mut view = next_detail();
+        view.key(Key::Char('g'));
+        view.key(Key::Down);
+
+        insta::assert_snapshot!(screen(&view));
+    }
+
+    #[test]
+    fn the_note_prompt_shows_the_answer_and_the_typed_note() {
+        let mut view = next_detail();
+        view.key(Key::Char('R'));
+        for c in "try again".chars() {
+            view.key(Key::Char(c));
+        }
+
+        insta::assert_snapshot!(screen(&view));
+    }
+
+    #[test]
+    fn the_confirm_box_lists_what_would_be_lost() {
+        let mut view = next_detail();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        view.key(Key::Enter);
+        view.called(Err(pb_client::CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::UNFINISHED_WORK,
+            message: "unfinished".to_string(),
+            data: Some(pb_proto::ErrorData::UnfinishedWork {
+                changed: vec!["src/a.rs".to_string()],
+                commits: 2,
+                tip: Some("abc123".to_string()),
+                locked: None,
+            }),
+        })));
+
+        insta::assert_snapshot!(screen(&view));
+    }
+
+    #[test]
+    fn a_refusal_shows_on_the_footer_line() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+        view.called(Err(pb_client::CallError::Broken(
+            "socket closed".to_string(),
+        )));
+
+        insta::assert_snapshot!(screen(&view));
+    }
+
+    #[test]
+    fn the_help_lists_the_answer_keys() {
+        let mut view = next_detail();
+        view.key(Key::Char('?'));
+
+        insta::assert_snapshot!(screen(&view));
     }
 }
