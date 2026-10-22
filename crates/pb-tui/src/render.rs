@@ -66,7 +66,10 @@ fn header_line(view: &View) -> Line<'static> {
 fn footer_lines(view: &View, width: u16) -> Vec<Line<'static>> {
     match &view.notice {
         Some(notice) if notice.error => {
-            vec![Line::styled(notice.text.clone(), Style::new().fg(Color::Red))]
+            vec![Line::styled(
+                notice.text.clone(),
+                Style::new().fg(Color::Red),
+            )]
         }
         Some(notice) => vec![Line::styled(
             notice.text.clone(),
@@ -435,9 +438,10 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
 /// A workflow by its file's stem (`ship` for `…/.patchbay/workflows/ship.toml`):
 /// full paths are cut before the name in a deep repo.
 fn workflow_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_stem()
-        .map_or_else(|| path.to_string(), |stem| stem.to_string_lossy().into_owned())
+    std::path::Path::new(path).file_stem().map_or_else(
+        || path.to_string(),
+        |stem| stem.to_string_lossy().into_owned(),
+    )
 }
 
 fn help() -> Paragraph<'static> {
