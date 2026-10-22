@@ -257,10 +257,10 @@ fn read_frames(path: &Path, bytes: &[u8]) -> Result<Vec<Frame>, RecordingError> 
         .rposition(|&b| b == b'\n')
         .map_or(0, |last| last + 1);
     bytes[..whole]
-        .split(|&b| b == b'\n')
-        .filter(|line| !line.is_empty())
+        .split_inclusive(|&b| b == b'\n')
         .enumerate()
         .map(|(index, line)| {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
             serde_json::from_slice::<RecordingLine>(line)
                 .map(|line| line.frame)
                 .map_err(|error| RecordingError::Line {
