@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    Action, By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, ValidWorkflow,
+    Action, AskKind, By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchStatus, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
-use pb_proto::{PatchSummary, RpcError, code};
+use pb_proto::{AnswerAction, AskAnswer, PatchClose, PatchSummary, RpcError, code};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -54,6 +54,12 @@ pub(super) enum Command {
     /// Record the answer, and a resume if the patch is paused, answer, and
     /// carry on.
     Answer(Answer, AnswerReply),
+    /// Close the patch: the answer to its open `next` ask, else a close with
+    /// no ask. Answer with the patch's row and end; another actor carries a
+    /// deleted patch's cleanup, or a refused close's patch.
+    Close(PatchClose, Via, Reply),
+    /// Record the reopen, answer, and wait on the `next` ask it opens.
+    Reopen(Reply),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -96,10 +102,13 @@ pub(super) fn run(
 /// Answers `command` with why it can't be done.
 fn fail(command: Command, error: &str) {
     match command {
-        Command::Pause(reply) | Command::Resume(reply) => {
+        Command::Pause(reply) | Command::Resume(reply) | Command::Reopen(reply) => {
             let _ = reply.send(Err(failed(error)));
         }
         Command::Answer(_, reply) => {
+            let _ = reply.send(Err(failed(error)));
+        }
+        Command::Close(_, _, reply) => {
             let _ = reply.send(Err(failed(error)));
         }
         Command::Stop => {}
@@ -214,21 +223,26 @@ fn carry(
         home: home.as_deref(),
     };
     let mut asked = Vec::new();
+    let mut handed_over = false;
     loop {
         // What was asked while the last carry ran, or before this actor began.
         while let Ok(command) = commands.try_recv() {
             asked.push(command);
         }
-        if answer(
+        match answer(
             patch,
             &mut carried,
             &mut log,
             &mut world,
             &tools.inbox,
             mem::take(&mut asked),
-        )? == Next::End
-        {
-            break;
+        )? {
+            Next::Carry => {}
+            Next::End => break,
+            Next::HandOver => {
+                handed_over = true;
+                break;
+            }
         }
         let carry = carried.carry(&mut log, &mut world)?;
         report_asks(patch, &carried, &tools.inbox);
@@ -249,14 +263,15 @@ fn carry(
     while let Ok(command) = commands.try_recv() {
         late.push(command);
     }
-    answer_late(
+    let carry_on = answer_late(
         patch,
         &mut carried,
         &mut log,
         &mut world,
         &tools.inbox,
         late,
-    )
+    )?;
+    Ok(handed_over || carry_on)
 }
 
 /// Answers what raced the end of the actor. True when that left the patch
@@ -273,7 +288,7 @@ fn answer_late(
     if late.is_empty() {
         return Ok(false);
     }
-    Ok(answer(patch, carried, log, world, inbox, late)? == Next::Carry)
+    Ok(answer(patch, carried, log, world, inbox, late)? != Next::End)
 }
 
 /// Whether the actor goes on after answering.
@@ -281,6 +296,10 @@ fn answer_late(
 enum Next {
     Carry,
     End,
+    /// A close ended this actor's ending, so it can't make what the patch
+    /// still wants true (a deleted workdir's removal, a refused close's
+    /// run): another actor does.
+    HandOver,
 }
 
 /// Records and answers what clients asked, in order; ends at a pause, a
@@ -296,6 +315,7 @@ fn answer(
     commands: Vec<Command>,
 ) -> anyhow::Result<Next> {
     let mut next = Next::Carry;
+    let mut closing = false;
     let mut commands = commands.into_iter();
     while let Some(command) = commands.next() {
         let now = world.clock.now();
@@ -335,6 +355,22 @@ fn answer(
                 }
                 continue;
             }
+            Command::Close(params, via, reply) => {
+                let closed = record_close(carried, log, world, params, via);
+                settle(patch, carried, inbox, closed, reply, &mut commands)?;
+                closing = true;
+                continue;
+            }
+            Command::Reopen(reply) => {
+                let cmd = PatchCommand::Reopen {
+                    by: By::Person,
+                    ask: world.ids.ask(),
+                    now,
+                };
+                let reopened = record_reopen(carried, log, world, &cmd);
+                settle(patch, carried, inbox, reopened, reply, &mut commands)?;
+                continue;
+            }
             Command::Stop => {
                 next = Next::End;
                 continue;
@@ -363,8 +399,133 @@ fn answer(
     // resume starts one. Decided once, as a later command may resume it.
     if carried.state().status() == Some(PatchStatus::Paused) {
         next = Next::End;
+    } else if closing && next != Next::End {
+        next = if finished(carried) {
+            Next::End
+        } else {
+            Next::HandOver
+        };
     }
     Ok(next)
+}
+
+/// Answers a client who closed or reopened the patch with its row, or with why
+/// not. A log that can't be written fails the actor: those asked after are
+/// answered with why.
+fn settle(
+    patch: PatchId,
+    carried: &CarriedPatch,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    recorded: Result<(), Rejected>,
+    reply: Reply,
+    rest: &mut dyn Iterator<Item = Command>,
+) -> anyhow::Result<()> {
+    let failure = match recorded {
+        Ok(()) => {
+            // Before the reply: the next answer to a closed ask finds it closed.
+            report_asks(patch, carried, inbox);
+            match row(patch, carried) {
+                Ok(summary) => {
+                    let _ = reply.send(Ok(summary));
+                    return Ok(());
+                }
+                Err(error) => error,
+            }
+        }
+        Err(Rejected::Client(error)) => {
+            let _ = reply.send(Err(error));
+            return Ok(());
+        }
+        Err(Rejected::Log(error)) => error,
+    };
+    let text = format!("{failure:#}");
+    let _ = reply.send(Err(failed(&text)));
+    for command in rest {
+        fail(command, &text);
+    }
+    Err(failure)
+}
+
+/// Whether the patch is closed with nothing left to make true.
+fn finished(carried: &CarriedPatch) -> bool {
+    carried.state().status() == Some(PatchStatus::Closed)
+        && Patch::wants(carried.state()).is_empty()
+}
+
+/// Records a Close a client sent for the patch: the answer to its open
+/// `next` ask, which every client closes with, else a close with no ask.
+fn record_close(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    params: PatchClose,
+    via: Via,
+) -> Result<(), Rejected> {
+    let next = carried
+        .open_asks()
+        .into_iter()
+        .find(|ask| ask.kind == AskKind::Next);
+    if let Some(ask) = next {
+        let answer = Answer {
+            params: AskAnswer {
+                ask: ask.id,
+                choice: None,
+                text: None,
+                action: Some(AnswerAction::Close {
+                    resolution: params.resolution,
+                    cleanup: params.cleanup,
+                }),
+                review: None,
+                confirm: params.confirm,
+            },
+            via,
+        };
+        return record_answer(carried, log, world, answer);
+    }
+    let (resolution, cleanup) = asks::closing(params.resolution, params.cleanup)?;
+    let cmd = PatchCommand::Close {
+        resolution,
+        cleanup,
+        by: By::Person,
+        now: world.clock.now(),
+    };
+    let events = carried
+        .decide(&cmd)
+        .map_err(|error| asks::refused(error.to_string()))?;
+    check_unfinished_work(carried, world, &cmd, params.confirm)?;
+    carried.append(log, world, &events).map_err(Rejected::Log)
+}
+
+/// Records a Reopen, or says why the patch refuses it.
+fn record_reopen(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    cmd: &PatchCommand,
+) -> Result<(), Rejected> {
+    let events = carried
+        .decide(cmd)
+        .map_err(|error| asks::refused(error.to_string()))?;
+    carried.append(log, world, &events).map_err(Rejected::Log)
+}
+
+/// Refuses a Close with delete over unfinished work until it is confirmed.
+fn check_unfinished_work(
+    carried: &CarriedPatch,
+    world: &World<'_>,
+    cmd: &PatchCommand,
+    confirm: bool,
+) -> Result<(), RpcError> {
+    if !deletes(cmd) || confirm {
+        return Ok(());
+    }
+    let work = carried
+        .unfinished_work(world)
+        .map_err(|error| failed(&format!("{error:#}")))?;
+    match work {
+        Some(work) => Err(asks::unfinished_work(&work)),
+        None => Ok(()),
+    }
 }
 
 /// Why an answer wasn't recorded.
@@ -417,14 +578,7 @@ fn record_answer(
         PatchError::AskNotOpen(ask) => asks::ask_closed(ask),
         other => asks::refused(other.to_string()),
     })?;
-    if deletes(&cmd) && !params.confirm {
-        let work = carried
-            .unfinished_work(world)
-            .map_err(|error| failed(&format!("{error:#}")))?;
-        if let Some(work) = work {
-            return Err(asks::unfinished_work(&work).into());
-        }
-    }
+    check_unfinished_work(carried, world, &cmd, params.confirm)?;
     carried.append(log, world, &events).map_err(Rejected::Log)?;
     for line in followup_warnings {
         warn!("{line}");

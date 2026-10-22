@@ -41,6 +41,9 @@ pub(crate) fn deletes(cmd: &PatchCommand) -> bool {
                 ..
             }),
             ..
+        } | PatchCommand::Close {
+            cleanup: Cleanup::Delete,
+            ..
         }
     )
 }

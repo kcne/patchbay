@@ -7,15 +7,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
-use pb_core::{AskId, PatchId, PatchStatus};
-use pb_proto::{AskView, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code};
+use pb_core::{AskId, PatchId, PatchStatus, Via};
+use pb_proto::{AskView, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info_span};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
-use super::asks::{Answer, AnswerReply, ask_closed};
+use super::asks::{Answer, AnswerReply, ask_closed, refused};
 use super::rows::Shape;
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
@@ -64,6 +64,10 @@ pub(super) enum Inbox {
     Pause(PatchId, Reply),
     /// A client resumes a patch.
     Resume(PatchId, Reply),
+    /// A client closes a patch.
+    Close(PatchClose, Via, Reply),
+    /// A client reopens a closed patch.
+    Reopen(PatchId, Reply),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -187,6 +191,8 @@ struct Answering {
 enum Deferred {
     Pause(Reply),
     Resume(Reply),
+    Close(PatchClose, Via, Reply),
+    Reopen(Reply),
     Answer(Answer, AnswerReply),
 }
 
@@ -289,6 +295,8 @@ pub(super) async fn keep(
             }
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
+            Inbox::Close(params, via, reply) => registry.close(params, via, reply),
+            Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
             Inbox::Shutdown(done) => {
                 registry.stop().await;
                 let _ = done.send(());
@@ -306,7 +314,8 @@ impl Registry {
         reap(&mut self.actors);
         let ending = Ending::new();
         let (commands, received) = mpsc::unbounded_channel();
-        let pausing = matches!(first, Some(Command::Pause(_)));
+        // A pause or a close ends the actor: what comes meanwhile waits for it.
+        let pausing = matches!(first, Some(Command::Pause(_) | Command::Close(..)));
         if let Some(first) = first {
             let _ = commands.send(first);
         }
@@ -466,6 +475,67 @@ impl Registry {
             None => {
                 let _ = reply.send(Ok(summary));
             }
+        }
+    }
+
+    /// Closes `patch`: its actor answers the open `next` ask with the Close,
+    /// or closes it with no ask, and ends the live run.
+    fn close(&mut self, params: PatchClose, via: Via, reply: Reply) {
+        if self.stopping {
+            return refuse(reply, shutting_down());
+        }
+        let patch = params.patch;
+        let summary = match self.row(patch) {
+            Ok(summary) => summary,
+            Err(error) => return refuse(reply, error),
+        };
+        // Closed already, its cleanup perhaps still running: nothing to close.
+        if summary.status == PatchStatus::Closed {
+            return refuse(reply, refused("the patch is closed".to_string()));
+        }
+        match self.live.get_mut(&patch) {
+            Some(live) if live.pausing => self.defer(patch, Deferred::Close(params, via, reply)),
+            Some(live) => match live.commands.send(Command::Close(params, via, reply)) {
+                Ok(()) => {
+                    live.pausing = true;
+                    // After the command is sent: the carry returns, finds it and records it.
+                    live.ending.end_for_close();
+                }
+                // The actor is already gone; its end is on its way here.
+                Err(mpsc::error::SendError(Command::Close(params, via, reply))) => {
+                    self.defer(patch, Deferred::Close(params, via, reply));
+                }
+                Err(_) => {}
+            },
+            // Paused or stuck: no actor holds the log, so one is started to record it.
+            None => {
+                if let Some(row) = self.patches.get_mut(&patch.to_string()) {
+                    row.stuck = None;
+                }
+                self.spawn_actor(patch, Some(Command::Close(params, via, reply)));
+            }
+        }
+    }
+
+    /// Reopens `patch`; its actor, started if it has none, records it and
+    /// waits on the `next` ask it opens.
+    fn reopen(&mut self, patch: PatchId, reply: Reply) {
+        if self.stopping {
+            return refuse(reply, shutting_down());
+        }
+        if let Err(error) = self.row(patch) {
+            return refuse(reply, error);
+        }
+        match self.live.get(&patch) {
+            Some(live) if live.pausing => self.defer(patch, Deferred::Reopen(reply)),
+            Some(live) => {
+                if let Err(mpsc::error::SendError(Command::Reopen(reply))) =
+                    live.commands.send(Command::Reopen(reply))
+                {
+                    self.defer(patch, Deferred::Reopen(reply));
+                }
+            }
+            None => self.spawn_actor(patch, Some(Command::Reopen(reply))),
         }
     }
 
@@ -672,6 +742,8 @@ impl Registry {
             match ask {
                 Deferred::Pause(reply) => self.pause(patch, reply),
                 Deferred::Resume(reply) => self.resume(patch, reply),
+                Deferred::Close(params, via, reply) => self.close(params, via, reply),
+                Deferred::Reopen(reply) => self.reopen(patch, reply),
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
             }
         }
