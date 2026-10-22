@@ -666,7 +666,7 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 
 **v0.1 — stable for daily use (due 2026-11-09)**
 
-Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every day to build Patchbay. `patchbay` CLI and `patchbay tui` over the background daemon, Claude Code headless in worktrees, one ask queue (permission, `next`, review). Installed with `just install`; no packaging, no promise yet that later versions read v0.1's logs. Four epics, worked as three lanes so agents run in parallel, one open PR per lane; lane 1 alone owns `pb-daemon`. Feature freeze 2026-11-05.
+Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every day to build Patchbay. `patchbay` CLI and `patchbay tui` over the background daemon, Claude Code headless in worktrees, one ask queue (permission, `next`, review). Installed with `just install`; no packaging, no promise yet that later versions read v0.1's logs. Four epics, worked as three lanes so agents run in parallel, at most three open PRs at a time; lane 1 alone owns `pb-daemon`. Feature freeze 2026-11-05.
 
 | Epic | Lane | Issues |
 | --- | --- | --- |
