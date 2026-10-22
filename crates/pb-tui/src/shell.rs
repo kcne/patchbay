@@ -152,4 +152,15 @@ mod tests {
             Some(Key::Down)
         );
     }
+
+    #[test]
+    #[ignore = "qa: Ctrl-W/Ctrl-U in the note type a plain w/u into the answer"]
+    fn qa_other_control_keys_are_not_typed_as_text() {
+        for c in ['w', 'u', 'a'] {
+            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            assert_eq!(key_from(key), None, "Ctrl-{c}");
+        }
+        let shifted = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+        assert_eq!(key_from(shifted), Some(Key::Char('R')));
+    }
 }

@@ -800,4 +800,49 @@ mod tests {
 
         insta::assert_snapshot!(screen(&view));
     }
+
+    // qa: what a person sees at 80 columns.
+
+    #[test]
+    #[ignore = "qa: picker rows are full paths, cut at 80 columns before the file name"]
+    fn qa_the_workflow_picker_tells_workflows_apart_in_a_deep_repo() {
+        let mut view = next_detail();
+        view.key(Key::Char('f'));
+        let repo = "/Users/someone/dev/a-project-with-a-long-name/.worktrees/123-a-long-slug";
+        let source = |name: &str| pb_proto::WorkflowSource {
+            text: String::new(),
+            path: format!("{repo}/.patchbay/workflows/{name}.toml"),
+        };
+        view.workflows(Ok(vec![source("instruct"), source("ship")]));
+
+        let screen = screen(&view);
+        assert!(screen.contains("instruct"), "{screen}");
+        assert!(screen.contains("ship"), "{screen}");
+    }
+
+    #[test]
+    #[ignore = "qa: a note longer than the pane is cut off; the end of what was typed is hidden"]
+    fn qa_a_long_note_shows_what_was_just_typed() {
+        let mut view = next_detail();
+        view.key(Key::Char('c'));
+        let note =
+            "please fix the failing test in pb-store and then rerun the whole migrations check END";
+        for c in note.chars() {
+            view.key(Key::Char(c));
+        }
+
+        let screen = screen(&view);
+        assert!(screen.contains("END"), "{screen}");
+    }
+
+    #[test]
+    fn qa_review_detail_footer_lists_the_review_keys() {
+        let mut view = view_with(
+            json!([patch(1, "alpha", "needs-you")]),
+            json!([ask(1, 1, "review")]),
+        );
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        assert!(screen(&view).contains("a approve"));
+    }
 }
