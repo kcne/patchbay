@@ -45,7 +45,7 @@ Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`
 
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and one open PR per lane at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most three open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 
