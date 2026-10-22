@@ -306,6 +306,7 @@ impl View {
             return match ask.kind {
                 AskKind::Next => self.next_key(c, &ask),
                 AskKind::Review => self.review_key(c, &ask),
+                AskKind::Question | AskKind::Permission => self.harness_key(c, &ask),
                 _ => "crRgfxaCF".contains(c).then_some(Flow::Go),
             };
         }
@@ -364,19 +365,57 @@ impl View {
         Some(Flow::Go)
     }
 
-    /// Opens the note prompt for an answer with this action or review.
-    fn ask_note(&mut self, ask: AskId, action: Option<AnswerAction>, review: Option<ReviewAnswer>) {
+    /// A question or permission ask: `1`-`9` pick that choice, `n` answers
+    /// with a note alone. Choices past the ninth are answered by note.
+    fn harness_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
+        let answer = match c {
+            'n' => self.answer_of(ask.id, None, None, None),
+            '1'..='9' => {
+                let at = c as usize - '1' as usize;
+                let Some(choice) = ask.choices.get(at) else {
+                    self.fail("this ask has no such choice");
+                    return Some(Flow::Go);
+                };
+                // A permission's `allow` takes no reason, so it goes at once.
+                if ask.kind == AskKind::Permission && choice == "allow" {
+                    let answer = self.answer_of(ask.id, Some(choice.clone()), None, None);
+                    return Some(self.send(answer));
+                }
+                self.answer_of(ask.id, Some(choice.clone()), None, None)
+            }
+            _ => return None,
+        };
         self.prompt = Some(Prompt::Note {
-            answer: AskAnswer {
-                ask,
-                choice: None,
-                text: None,
-                action,
-                review,
-                confirm: false,
-            },
+            answer,
             text: String::new(),
         });
+        Some(Flow::Go)
+    }
+
+    /// Opens the note prompt for an answer with this action or review.
+    fn ask_note(&mut self, ask: AskId, action: Option<AnswerAction>, review: Option<ReviewAnswer>) {
+        let answer = self.answer_of(ask, None, action, review);
+        self.prompt = Some(Prompt::Note {
+            answer,
+            text: String::new(),
+        });
+    }
+
+    fn answer_of(
+        &self,
+        ask: AskId,
+        choice: Option<String>,
+        action: Option<AnswerAction>,
+        review: Option<ReviewAnswer>,
+    ) -> AskAnswer {
+        AskAnswer {
+            ask,
+            choice,
+            text: None,
+            action,
+            review,
+            confirm: false,
+        }
     }
 
     fn read_workflows(&mut self, ask: &AskView) -> Flow {
@@ -424,6 +463,16 @@ impl View {
         match key {
             Key::Enter => {
                 answer.text = (!text.trim().is_empty()).then(|| text.trim().to_string());
+                // The core refuses an answer that says nothing; keep typing.
+                if answer.text.is_none()
+                    && answer.choice.is_none()
+                    && answer.action.is_none()
+                    && answer.review.is_none()
+                {
+                    self.fail("type a note first, or Esc to cancel");
+                    self.prompt = Some(Prompt::Note { answer, text });
+                    return Flow::Go;
+                }
                 return self.send(answer);
             }
             Key::Esc => return Flow::Go,
