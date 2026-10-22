@@ -125,12 +125,17 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             Flow::Go
         }
         Flow::Copy(text) => {
-            let mut out = io::stdout();
-            let _ = out.write_all(&osc52(&text)).and_then(|()| out.flush());
+            copy(view, &mut io::stdout(), &text);
             Flow::Go
         }
         other => other,
     }
+}
+
+/// Puts `text` on the terminal's clipboard; a failed write takes back the
+/// view's "copied".
+fn copy(view: &mut View, out: &mut impl Write, text: &str) {
+    let _ = (view, out, text);
 }
 
 /// The bytes that put `text` on the terminal's clipboard.
@@ -250,5 +255,40 @@ mod tests {
     #[test]
     fn y_copies_the_workdir_path() {
         assert_eq!(osc52("/w"), b"\x1b]52;c;L3c=\x07");
+    }
+
+    /// A terminal whose writes fail.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("the terminal went away"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_says_so() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Broken, "/w");
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.error);
+        assert!(notice.text.contains("the terminal went away"), "{}", notice.text);
+    }
+
+    #[test]
+    fn a_copy_writes_the_osc52_bytes() {
+        let mut view = View::new();
+        let mut out = Vec::new();
+
+        copy(&mut view, &mut out, "/w");
+
+        assert_eq!(out, osc52("/w"));
+        assert!(view.notice.is_none());
     }
 }
