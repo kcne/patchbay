@@ -4464,7 +4464,6 @@ fn within<T: Send + 'static>(
 }
 
 #[test]
-#[ignore = "qa: patch.reopen on an open patch waits for its live run to end"]
 fn qa_reopening_an_open_patch_with_a_live_run_answers_at_once() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();

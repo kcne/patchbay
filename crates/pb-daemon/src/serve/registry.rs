@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
-use pb_core::{AskId, Branch, PatchId, PatchStatus, Via};
+use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, Via};
 use pb_git::{Git, GitCli};
 use pb_proto::{
     AskView, Cleanup, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
@@ -568,8 +568,13 @@ impl Registry {
         if self.stopping {
             return refuse(reply, shutting_down());
         }
-        if let Err(error) = self.row(patch) {
-            return refuse(reply, error);
+        match self.row(patch) {
+            Err(error) => return refuse(reply, error),
+            // Refused at once, not after the live run its actor carries ends.
+            Ok(summary) if summary.status != PatchStatus::Closed => {
+                return refuse(reply, refused(PatchError::PatchNotClosed.to_string()));
+            }
+            Ok(_) => {}
         }
         match self.live.get(&patch) {
             Some(live) if live.pausing => self.defer(patch, Deferred::Reopen(reply)),
