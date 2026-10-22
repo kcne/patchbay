@@ -1071,4 +1071,61 @@ mod tests {
         assert!(screen.contains("note: short█"), "{screen}");
         assert!(screen.contains("continue"), "{screen}");
     }
+
+    // qa #271: question and permission answers.
+
+    #[test]
+    #[ignore = "qa: the note prompt says `answer`, not the choice the digit picked"]
+    fn the_note_prompt_names_the_picked_choice() {
+        let mut question = ask(1, 1, "question");
+        question.choices = vec!["sqlite".to_string(), "postgres".to_string()];
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        view.key(Key::Char('2'));
+
+        let screen = screen(&view);
+
+        let head = screen
+            .lines()
+            .find(|line| line.contains("alpha:"))
+            .unwrap_or_default();
+        assert!(head.contains("postgres"), "{screen}");
+    }
+
+    #[test]
+    #[ignore = "qa: at 80x24 the detail clips after choice 8; 9 is keyed but unseen"]
+    fn the_tenth_choice_is_listed_in_the_detail() {
+        let mut question = ask(1, 1, "question");
+        question.choices = (1..=10).map(|n| format!("c{n}")).collect();
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("10. c10"), "{screen}");
+        assert!(screen.contains("1-9 choose"), "{screen}");
+    }
+
+    #[test]
+    #[ignore = "qa: the `1-9 n` help line starts its words one column left of the others"]
+    fn the_help_words_line_up() {
+        let mut view = view_with(json!([]), json!([]));
+        view.key(Key::Char('?'));
+
+        let screen = screen(&view);
+
+        let column = |key: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(key))
+                .and_then(|line| {
+                    let rest = line.split_once(key)?.1;
+                    Some(rest.len() - rest.trim_start().len() + key.chars().count())
+                })
+        };
+        assert!(column("1-9 n").is_some(), "{screen}");
+        assert_eq!(column("1-9 n"), column("a C F"), "{screen}");
+    }
 }

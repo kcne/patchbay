@@ -2035,4 +2035,121 @@ mod tests {
         let sent = answer(a.id, Some("lines"), Some(AnswerAction::Continue));
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
     }
+
+    // qa #271: question and permission answers.
+
+    #[test]
+    fn digits_and_n_in_a_choice_note_are_typed() {
+        let (mut view, a) = choice_detail("question", &["a", "b", "c"]);
+        view.key(Key::Char('1'));
+        type_in(&mut view, "2n 9");
+
+        let flow = view.key(Key::Enter);
+
+        let sent = choice_answer(a.id, Some("a"), Some("2n 9"));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    #[ignore = "qa: n on a permission ask sends an answer with no choice, which #215 refuses"]
+    fn n_on_a_permission_ask_never_sends_without_a_choice() {
+        let (mut view, _) = choice_detail("permission", &["allow", "deny"]);
+
+        view.key(Key::Char('n'));
+        type_in(&mut view, "not now");
+        let flow = view.key(Key::Enter);
+
+        if let Flow::Call(Method::AskAnswer(sent)) = &flow {
+            assert!(
+                sent.choice.is_some(),
+                "a permission answer is allow or deny: {sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_is_sent_at_once_only_on_a_permission_ask() {
+        let (mut view, _) = choice_detail("question", &["allow", "deny"]);
+
+        let flow = view.key(Key::Char('1'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(matches!(
+            &view.prompt,
+            Some(Prompt::Note { answer, .. }) if answer.choice.as_deref() == Some("allow")
+        ));
+        assert!(view.sent.is_none());
+    }
+
+    #[test]
+    fn a_closed_permission_allow_shows_the_error() {
+        let (mut view, a) = choice_detail("permission", &["allow", "deny"]);
+        view.key(Key::Char('1'));
+
+        view.called(Err(refused(
+            code::ASK_CLOSED,
+            Some(ErrorData::AskClosed { ask: a.id }),
+        )));
+
+        let notice = view.notice.clone().expect("an error line");
+        assert!(notice.error);
+        assert!(notice.text.contains("already answered"), "{}", notice.text);
+        assert!(view.asks.is_empty());
+    }
+
+    #[test]
+    fn esc_on_a_choice_note_sends_nothing_and_keeps_the_detail() {
+        let (mut view, _) = choice_detail("question", &["a", "b"]);
+        view.key(Key::Char('2'));
+        type_in(&mut view, "half");
+
+        let flow = view.key(Key::Esc);
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(view.sent.is_none());
+        assert!(view.detail);
+    }
+
+    #[test]
+    fn a_blank_note_alone_sends_nothing_and_keeps_the_prompt() {
+        let (mut view, _) = choice_detail("question", &[]);
+        view.key(Key::Char('n'));
+        type_in(&mut view, "   ");
+
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.sent.is_none());
+        assert!(matches!(&view.prompt, Some(Prompt::Note { .. })));
+        type_in(&mut view, "ok");
+        let flow = view.key(Key::Enter);
+        assert!(matches!(
+            flow,
+            Flow::Call(Method::AskAnswer(AskAnswer { text: Some(ref t), .. })) if t == "ok"
+        ));
+    }
+
+    #[test]
+    fn help_and_quit_still_work_in_a_question_detail() {
+        let (mut view, _) = choice_detail("question", &["a"]);
+
+        view.key(Key::Char('?'));
+
+        assert!(view.help);
+        assert!(view.prompt.is_none());
+        view.key(Key::Char('x'));
+        assert_eq!(view.key(Key::Char('q')), Flow::Quit);
+    }
+
+    #[test]
+    fn a_digit_on_a_question_ask_with_no_choices_sends_nothing() {
+        let (mut view, _) = choice_detail("question", &[]);
+
+        let flow = view.key(Key::Char('1'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(view.sent.is_none());
+    }
 }
