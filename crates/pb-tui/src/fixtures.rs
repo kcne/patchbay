@@ -43,3 +43,12 @@ pub(crate) fn next_ask(n: u32, patch_n: u32, steps: &[&str]) -> AskView {
         "why": null, "run": null, "text": null, "steps": steps
     }))
 }
+
+/// A `question` or `permission` ask offering `choices`.
+pub(crate) fn choice_ask(n: u32, patch_n: u32, kind: &str, choices: &[&str]) -> AskView {
+    from(json!({
+        "id": uuid(100 + n), "patch": uuid(patch_n), "kind": kind,
+        "why": null, "run": null, "text": "Which one?", "steps": [],
+        "choices": choices
+    }))
+}
