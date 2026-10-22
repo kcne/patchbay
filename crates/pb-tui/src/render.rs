@@ -1147,4 +1147,49 @@ mod tests {
         assert!(column("1-9 n").is_some(), "{screen}");
         assert_eq!(column("1-9 n"), column("a C F"), "{screen}");
     }
+
+    fn page_screen(view: &View) -> String {
+        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+            Ok(terminal) => terminal,
+            Err(error) => panic!("terminal: {error}"),
+        };
+        if let Err(error) = terminal.draw(|frame| render(view, frame)) {
+            panic!("draw: {error}");
+        }
+        terminal.backend().to_string()
+    }
+
+    fn page_view(status: &str) -> View {
+        let mut view = view_with(json!([patch(1, "alpha", status)]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, "alpha", status, &[]);
+        seen["summary"]["workdir"] = json!("/Users/me/.patchbay/workdirs/alpha");
+        view.apply(&patch_event(1, seen));
+        view
+    }
+
+    #[test]
+    fn patch_view_lists_steps_with_run_states() {
+        let view = page_view("running");
+
+        insta::assert_snapshot!(page_screen(&view));
+    }
+
+    #[test]
+    fn patch_view_shows_workdir_and_branch() {
+        let view = page_view("running");
+
+        let screen = page_screen(&view);
+
+        let head = screen
+            .lines()
+            .find(|line| line.contains("alpha"))
+            .expect("a header line");
+        assert!(head.contains("running"), "{screen}");
+        assert!(
+            head.contains("/Users/me/.patchbay/workdirs/alpha"),
+            "{screen}"
+        );
+        assert!(head.contains("pb/alpha"), "{screen}");
+    }
 }

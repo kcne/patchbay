@@ -52,3 +52,44 @@ pub(crate) fn choice_ask(n: u32, patch_n: u32, kind: &str, choices: &[&str]) -> 
         "choices": choices
     }))
 }
+
+/// The topic of patch `n`'s page.
+pub(crate) fn patch_topic(n: u32) -> String {
+    format!("patch:{}", uuid(n))
+}
+
+/// A run of a step: `key` like `s1/build#2`, its state and outcome.
+pub(crate) fn run(key: &str, state: &str, outcome: Option<&str>, used: u32) -> Value {
+    json!({
+        "key": key, "state": state, "outcome": outcome, "runs_used": used,
+        "terminal": null, "handoff": false
+    })
+}
+
+/// A step of `kind` with `runs`.
+pub(crate) fn step(id: &str, kind: &str, runs: &[Value]) -> Value {
+    json!({"id": id, "kind": kind, "runs": runs})
+}
+
+/// A `patch:<id>` snapshot of patch `n`: three steps (a route that reported
+/// `small`, a build with two runs, a pending ship) and the edge taken.
+pub(crate) fn patch_view(n: u32, name: &str, status: &str, asks: &[AskView]) -> Value {
+    json!({
+        "summary": patch(n, name, status),
+        "steps": [
+            step("plan", "route", &[run("s1/plan#1", "done", Some("small"), 1)]),
+            step("build", "agent", &[
+                run("s1/build#1", "done", Some("fail"), 1),
+                run("s1/build#2", "live", None, 2),
+            ]),
+            step("ship", "shell", &[]),
+        ],
+        "edges_taken": [0],
+        "asks": asks
+    })
+}
+
+/// The `patch:<id>` event for `view`, a [`patch_view`].
+pub(crate) fn patch_event(n: u32, view: Value) -> Event {
+    event(&patch_topic(n), "patch", view)
+}

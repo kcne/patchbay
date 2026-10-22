@@ -119,6 +119,11 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
     }
 }
 
+/// The bytes that put `text` on the terminal's clipboard.
+fn osc52(_text: &str) -> Vec<u8> {
+    todo!("OSC 52")
+}
+
 /// The terminal's bell.
 fn ring() -> io::Result<()> {
     let mut out = io::stdout();
@@ -225,5 +230,10 @@ mod tests {
         }
         let shifted = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
         assert_eq!(key_from(shifted), Some(Key::Char('R')));
+    }
+
+    #[test]
+    fn y_copies_the_workdir_path() {
+        assert_eq!(osc52("/w"), b"\x1b]52;c;L3c=\x07");
     }
 }

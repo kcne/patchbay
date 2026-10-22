@@ -6,8 +6,11 @@ use std::path::PathBuf;
 use pb_client::CallError;
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Method,
-    PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, WorkflowSource, code,
+    PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, Topic,
+    WorkflowSource, code,
 };
+
+use crate::page::PatchPage;
 
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +42,10 @@ pub(crate) enum Flow {
     Call(Method),
     /// Read the workflows of this repo path, then hand them to [`View::workflows`].
     ReadWorkflows(PathBuf),
+    /// Subscribe to these topics, then carry on.
+    Subscribe(Vec<Topic>),
+    /// Put this text on the terminal's clipboard (OSC 52).
+    Copy(String),
 }
 
 /// A line under the panes: what a call gave, or why it was refused.
@@ -128,6 +135,10 @@ pub(crate) struct View {
     pub(crate) help: bool,
     /// The picked ask's detail replaces the queue.
     pub(crate) detail: bool,
+    /// The open patch's page replaces the panes.
+    pub(crate) page: Option<PatchPage>,
+    /// Patches whose `patch:<id>` topic this run subscribed to.
+    subscribed: HashSet<PatchId>,
     /// False while the connection is broken and being retried.
     pub(crate) connected: bool,
     /// Set when the daemon is another build: the line to show.
@@ -168,6 +179,8 @@ impl View {
             bell_on: true,
             help: false,
             detail: false,
+            page: None,
+            subscribed: HashSet::new(),
             connected: true,
             version_warning: None,
             seen: HashSet::new(),
@@ -2147,5 +2160,156 @@ mod tests {
         assert_eq!(flow, Flow::Go);
         assert!(view.prompt.is_none());
         assert!(view.sent.is_none());
+    }
+
+    /// A view of one patch, picked, with its page open and its first view heard.
+    fn page_of(asks: &[AskView]) -> (View, PatchId) {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        view.apply(&asks_event(asks));
+        let id = view.picked_patch().expect("a patch is picked");
+        view.key(Key::Enter);
+        view.apply(&patch_event(1, patch_view(1, "alpha", "running", asks)));
+        (view, id)
+    }
+
+    #[test]
+    fn enter_opens_the_patch_and_esc_returns() {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        let id = view.picked_patch().expect("a patch is picked");
+
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(flow, Flow::Subscribe(vec![Topic::Patch(id)]));
+        assert_eq!(view.page.as_ref().map(|page| page.patch), Some(id));
+
+        view.key(Key::Esc);
+
+        assert!(view.page.is_none());
+        assert_eq!(view.picked_patch(), Some(id));
+        assert_eq!(view.key(Key::Enter), Flow::Go, "subscribed once");
+        assert!(view.page.is_some());
+    }
+
+    #[test]
+    fn a_closed_patch_keeps_its_page() {
+        let (mut view, _) = page_of(&[]);
+
+        view.apply(&patch_event(1, patch_view(1, "alpha", "closed", &[])));
+        let closed = |view: &View| {
+            let page = view.page.as_ref().expect("the page stays");
+            let seen = page.view.as_ref().expect("the last view stays");
+            seen.summary.status == PatchStatus::Closed && seen.steps.len() == 3
+        };
+        assert!(closed(&view), "a patch snapshot");
+
+        let (mut view, _) = page_of(&[]);
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "closed")]),
+        ));
+        assert!(closed(&view), "a patches snapshot");
+
+        let (mut view, _) = page_of(&[]);
+        view.apply(&event("patches", "patches", serde_json::json!([])));
+        assert!(closed(&view), "the patch gone from patches");
+    }
+
+    #[test]
+    fn y_copies_the_workdir_path() {
+        let (mut view, _) = page_of(&[]);
+
+        let flow = view.key(Key::Char('y'));
+
+        assert_eq!(flow, Flow::Copy("/w".to_string()));
+        let notice = view.notice.clone().expect("a notice says it was copied");
+        assert!(!notice.error);
+        assert!(notice.text.contains("copied"), "{}", notice.text);
+    }
+
+    #[test]
+    fn an_inline_ask_opens_its_detail() {
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let (mut view, _) = page_of(std::slice::from_ref(&inline));
+
+        // Rows: plan#1, build#1, build#2, then the ask under build#2.
+        for _ in 0..3 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+
+        assert!(view.detail);
+        assert_eq!(view.picked_ask().map(|ask| ask.id), Some(inline.id));
+        let answered = view.key(Key::Char('c'));
+        assert!(
+            matches!(answered, Flow::Call(Method::AskAnswer(_))),
+            "{answered:?}"
+        );
+
+        let (mut view, _) = page_of(std::slice::from_ref(&inline));
+        for _ in 0..3 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+        view.key(Key::Esc);
+
+        assert!(!view.detail);
+        assert!(
+            view.page.is_some(),
+            "Esc goes back to the page, not the queue"
+        );
+    }
+
+    #[test]
+    fn patch_keys_act_on_the_open_patch() {
+        let (mut view, id) = page_of(&[]);
+
+        assert_eq!(
+            view.key(Key::Char('p')),
+            Flow::Call(Method::PatchPause { patch: id })
+        );
+        assert_eq!(
+            view.key(Key::Char('u')),
+            Flow::Call(Method::PatchResume { patch: id })
+        );
+        assert_eq!(
+            view.key(Key::Char('o')),
+            Flow::Call(Method::PatchReopen { patch: id })
+        );
+        view.key(Key::Char('x'));
+        assert!(matches!(
+            view.prompt,
+            Some(Prompt::Resolution { target: Target::Patch(patch), .. }) if patch == id
+        ));
+
+        let mut inline = next_ask(1, 1, &["fix"]);
+        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        let (mut view, _) = page_of(std::slice::from_ref(&inline));
+        for _ in 0..3 {
+            view.key(Key::Char('j'));
+        }
+        view.key(Key::Enter);
+        view.key(Key::Char('x'));
+        assert!(
+            matches!(
+                view.prompt,
+                Some(Prompt::Resolution {
+                    target: Target::Ask(_),
+                    ..
+                })
+            ),
+            "the open ask's own key wins"
+        );
     }
 }
