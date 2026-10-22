@@ -11,6 +11,10 @@ pub fn files() -> Result<Vec<(&'static str, String)>> {
     Ok(vec![
         ("schema/workflow.json", pretty(&pb_core::workflow_schema())?),
         ("schema/protocol.json", pretty(&protocol)?),
+        (
+            "schema/recording.json",
+            pretty(&pb_proto::recording_schema())?,
+        ),
         ("docs/protocol.md", protocol_doc(&protocol)),
     ])
 }

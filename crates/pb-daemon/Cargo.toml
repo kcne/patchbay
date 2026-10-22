@@ -20,6 +20,7 @@ pb-pty.workspace = true
 pb-harness.workspace = true
 pb-devices.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
 jiff.workspace = true
 nix.workspace = true

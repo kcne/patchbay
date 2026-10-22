@@ -23,6 +23,9 @@ pub use method::{
 };
 pub use pb_core::{AskId, AskKind, PatchId, PatchStatus};
 pub use schema::protocol_schema;
-pub use subscribe::{Event, EventBody, Frame, Subscribe, Topic, TopicError};
+pub use subscribe::{
+    Event, EventBody, Frame, FrameKind, RecordingLine, RunDoneSummary, Subscribe, Topic, TopicError,
+    recording_schema,
+};
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};
 pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};

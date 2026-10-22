@@ -126,11 +126,61 @@ pub enum EventBody {
 }
 
 /// One chunk of a terminal's output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Frame {
     /// Counts per terminal, from 1.
     pub seq: u64,
     /// Milliseconds since the recording began.
     pub t: u64,
+    /// The text shown, so a client that knows nothing of `kind` can print it.
     pub bytes_b64: String,
+    /// What the frame is beyond output: none for plain output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FrameKind>,
+}
+
+/// A frame that isn't plain output.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameKind {
+    /// A warning about the run, also in the daemon's log.
+    Warning,
+    /// The run ended; the recording's last frame.
+    Done(RunDoneSummary),
+}
+
+/// How a run ended, as its recording's last frame tells it. Fields are
+/// absent when unknown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunDoneSummary {
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// The exit code, when the process exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The signal that ended the process, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+}
+
+/// One line of a `<terminal>.pbrec` file: a [`Frame`] and the line's version (D25).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordingLine {
+    pub v: u32,
+    #[serde(flatten)]
+    pub frame: Frame,
+}
+
+/// The JSON Schema of a recording's lines, for `schema/recording.json`.
+pub fn recording_schema() -> serde_json::Value {
+    // Serializing a schema to a Value can't fail: it is a map of strings.
+    serde_json::to_value(schemars::schema_for!(RecordingLine)).unwrap_or(serde_json::Value::Null)
 }
