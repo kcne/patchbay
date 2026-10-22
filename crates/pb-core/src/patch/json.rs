@@ -323,6 +323,9 @@ enum StoredEvent {
     },
     SweepEnded {
         sweep: NonZeroU32,
+        /// Absent when a Close with no ask ended the sweep (#235), and from
+        /// no older event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<AskId>,
         at: Timestamp,
     },

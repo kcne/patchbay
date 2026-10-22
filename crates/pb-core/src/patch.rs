@@ -1166,15 +1166,51 @@ impl PatchState {
         Ok(vec![PatchEvent::PatchResumed { by, at: now }])
     }
 
-    /// `by` closes the open patch with no `next` ask open.
+    /// `by` closes the open patch with no `next` ask open: every run of the
+    /// sweep that isn't done ends with no outcome, then the sweep, then the
+    /// patch. The daemon ends the live terminals after recording.
     fn close(
         &self,
-        _resolution: Resolution,
-        _cleanup: Cleanup,
-        _by: By,
-        _now: Timestamp,
+        resolution: Resolution,
+        cleanup: Cleanup,
+        by: By,
+        now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        todo!()
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        if let Some(next) = self.asks.iter().find(|open| open.kind == AskKind::Next) {
+            return Err(PatchError::NextAskOpen(next.ask));
+        }
+        let sweep = self.sweep()?.number;
+        let mut unfinished: Vec<(&RunKey, &Run)> = self
+            .runs
+            .iter()
+            .filter(|(key, run)| key.sweep == sweep && run.state != RunState::Done)
+            .collect();
+        unfinished.sort_by_key(|(_, run)| run.seq);
+        let mut events: Vec<PatchEvent> = unfinished
+            .into_iter()
+            .map(|(key, _)| PatchEvent::RunDone {
+                key: key.clone(),
+                outcome: None,
+                handoff: None,
+                restore_point: None,
+                at: now,
+            })
+            .collect();
+        events.push(PatchEvent::SweepEnded {
+            sweep,
+            answer: None,
+            at: now,
+        });
+        events.push(PatchEvent::PatchClosed {
+            resolution,
+            cleanup,
+            by,
+            at: now,
+        });
+        Ok(events)
     }
 
     /// How the patch was closed; an error unless it is.
@@ -1783,6 +1819,9 @@ impl PatchState {
             PatchEvent::SweepEnded { .. } => {}
             PatchEvent::PatchClosed { cleanup, at, .. } => {
                 self.paused = false;
+                // A close takes the other open asks with it; a reopen
+                // opens its own.
+                self.asks.clear();
                 self.closed = Some(Closed {
                     cleanup: *cleanup,
                     at: *at,
