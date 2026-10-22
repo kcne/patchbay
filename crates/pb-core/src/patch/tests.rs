@@ -3408,7 +3408,13 @@ fn closed_patch_rejects_commands() {
     let rejected = [
         answer(Some("Go on"), Some(Action::Continue)),
         report("impl", 1, Outcome::Success),
-        turn_ended("impl", 1, check("impl", 1, FILLED), true),
+        turn_ended_in(
+            "impl",
+            1,
+            other_terminal_id(),
+            check("impl", 1, FILLED),
+            true,
+        ),
         terminal_started("impl", 1, other_terminal_id()),
         session_started("impl", 1, session(2)),
         interrupt("impl", 1, By::Person),
@@ -3424,7 +3430,11 @@ fn closed_patch_rejects_commands() {
     given::<Patch>(history.clone())
         .when(open(AGENT))
         .then_err(PatchError::AlreadyOpened);
-    // A late exit from the terminal impl#1 had before changes nothing.
+    // A late turn end or exit from the terminal impl#1 had before changes
+    // nothing.
+    given::<Patch>(history.clone())
+        .when(turn_ended("impl", 1, check("impl", 1, FILLED), true))
+        .then([]);
     given::<Patch>(history)
         .when(exited_without_outcome("impl", 1, terminal_id()))
         .then([]);
@@ -7306,7 +7316,6 @@ fn qa_limit_reached_after_close_changes_nothing() {
 }
 
 #[test]
-#[ignore = "qa: a live run's last turn ending after a bare close is refused PatchClosed, not stale"]
 fn qa_turn_ended_in_the_closed_runs_terminal_changes_nothing() {
     // The person closes while the agent is mid-turn: its Stop hook reports
     // from the terminal the close left before the daemon ends it.

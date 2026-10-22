@@ -1123,8 +1123,8 @@ impl PatchState {
     }
 
     /// A closed patch takes only Reopen and WorkdirRemoved, and ignores Pause
-    /// and Resume; a late exit from a terminal one of its runs had before
-    /// changes nothing.
+    /// and Resume; a late turn end or exit from a terminal one of its runs had
+    /// before changes nothing.
     fn decide_closed(&self, cmd: &PatchCommand) -> Result<Vec<PatchEvent>, PatchError> {
         match cmd {
             PatchCommand::Open { .. } => Err(PatchError::AlreadyOpened),
@@ -1133,6 +1133,7 @@ impl PatchState {
             PatchCommand::Pause { .. } | PatchCommand::Resume { .. } => Ok(vec![]),
             PatchCommand::TerminalExited { key, terminal, .. }
             | PatchCommand::LimitReached { key, terminal, .. }
+            | PatchCommand::TurnEnded { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
