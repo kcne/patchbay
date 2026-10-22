@@ -97,7 +97,8 @@ fn key_from(key: KeyEvent) -> Option<Key> {
         KeyCode::Tab => Some(Key::Tab),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Esc),
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Char('q')),
+        KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Interrupt),
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
@@ -124,7 +125,7 @@ mod tests {
         let mut release = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
         release.kind = KeyEventKind::Release;
 
-        assert_eq!(key_from(ctrl_c), Some(Key::Char('q')));
+        assert_eq!(key_from(ctrl_c), Some(Key::Interrupt));
         assert_eq!(key_from(release), None);
         assert_eq!(
             key_from(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),

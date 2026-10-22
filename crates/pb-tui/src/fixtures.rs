@@ -35,3 +35,11 @@ pub(crate) fn from<T: serde::de::DeserializeOwned>(value: Value) -> T {
 pub(crate) fn event(topic: &str, kind: &str, data: Value) -> Event {
     from(json!({"topic": topic, "body": {"kind": kind, "data": data}}))
 }
+
+/// A `next` ask that can go to `steps`.
+pub(crate) fn next_ask(n: u32, patch_n: u32, steps: &[&str]) -> AskView {
+    from(json!({
+        "id": uuid(100 + n), "patch": uuid(patch_n), "kind": "next",
+        "why": null, "run": null, "text": null, "steps": steps
+    }))
+}

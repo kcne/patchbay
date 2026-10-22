@@ -1,8 +1,13 @@
 //! What the screen shows and what a key or an event changes. Plain data; no I/O.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
-use pb_proto::{AskId, AskView, Event, EventBody, PatchId, PatchStatus, PatchSummary};
+use pb_client::CallError;
+use pb_proto::{
+    AskAnswer, AskId, AskView, Event, EventBody, Method, PatchId, PatchStatus,
+    PatchSummary, Resolution, WorkflowSource,
+};
 
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +17,9 @@ pub(crate) enum Key {
     Tab,
     Enter,
     Esc,
+    Backspace,
+    /// Ctrl-C: quits even while a note is being typed.
+    Interrupt,
     Char(char),
 }
 
@@ -23,10 +31,47 @@ pub(crate) enum Effect {
 }
 
 /// What the shell must do after a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Flow {
     Go,
     Quit,
+    /// Send this call, then hand its result to [`View::called`].
+    Call(Method),
+    /// Read the workflows of this repo path, then hand them to [`View::workflows`].
+    ReadWorkflows(PathBuf),
+}
+
+/// A line under the panes: what a call gave, or why it was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) text: String,
+    pub(crate) error: bool,
+}
+
+/// What an answer being built is waiting for. Each picker and the note
+/// belong to one ask; when that ask goes, the prompt closes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Prompt {
+    /// Go to step: one of the ask's steps.
+    Steps { ask: AskId, at: usize },
+    /// Follow up: one of the repo's workflows.
+    Workflows {
+        ask: AskId,
+        found: Vec<WorkflowSource>,
+        at: usize,
+    },
+    /// Close: done or dropped.
+    Resolution { ask: AskId, at: usize },
+    /// Close: keep or delete the workdir.
+    Cleanup {
+        ask: AskId,
+        resolution: Resolution,
+        at: usize,
+    },
+    /// The answer's optional one-line note, being typed.
+    Note { answer: AskAnswer, text: String },
+    /// Closing would lose work: `y` sends the answer again, confirmed.
+    Confirm { answer: AskAnswer, lost: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +129,10 @@ pub(crate) struct View {
     seen: HashSet<AskId>,
     /// The first asks snapshot only fills `seen`.
     seeded: bool,
+    /// The answer being built, if any.
+    pub(crate) prompt: Option<Prompt>,
+    /// The last call's result or refusal; the next key clears it.
+    pub(crate) notice: Option<Notice>,
 }
 
 impl View {
@@ -102,6 +151,8 @@ impl View {
             version_warning: None,
             seen: HashSet::new(),
             seeded: false,
+            prompt: None,
+            notice: None,
         }
     }
 
@@ -172,7 +223,7 @@ impl View {
     }
 
     pub(crate) fn key(&mut self, key: Key) -> Flow {
-        if key == Key::Char('q') {
+        if key == Key::Interrupt || key == Key::Char('q') {
             return Flow::Quit;
         }
         if self.help {
@@ -197,7 +248,7 @@ impl View {
             }
             Key::Char('b') => self.bell_on = !self.bell_on,
             Key::Char('?') => self.help = true,
-            Key::Char(_) => {}
+            Key::Char(_) | Key::Backspace | Key::Interrupt => {}
         }
         Flow::Go
     }
@@ -221,6 +272,16 @@ impl View {
     /// The connection broke.
     pub(crate) fn lost(&mut self) {
         self.connected = false;
+    }
+
+    /// The daemon's reply to the last [`Flow::Call`].
+    pub(crate) fn called(&mut self, _result: Result<(), CallError>) {
+        todo!("#267")
+    }
+
+    /// The repo's workflow files for the Follow up picker, or why they couldn't be read.
+    pub(crate) fn workflows(&mut self, _found: Result<Vec<WorkflowSource>, String>) {
+        todo!("#267")
     }
 
     /// The daemon answered `initialize` (again), as `daemon_version`.
@@ -461,5 +522,201 @@ mod tests {
         assert!(view.picked_patch().is_none());
         assert!(view.picked_ask().is_none());
         assert!(!view.detail);
+    }
+
+    use pb_proto::{AnswerAction, ErrorData, RpcError, code};
+
+    /// A view with `asks` queued, the first one's detail open.
+    fn detail_of(asks: &[AskView]) -> View {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        view.apply(&asks_event(asks));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        view
+    }
+
+    fn type_in(view: &mut View, text: &str) {
+        for c in text.chars() {
+            view.key(Key::Char(c));
+        }
+    }
+
+    fn answer(ask: AskId, text: Option<&str>, action: Option<AnswerAction>) -> AskAnswer {
+        AskAnswer {
+            ask,
+            choice: None,
+            text: text.map(str::to_string),
+            action,
+            review: None,
+            confirm: false,
+        }
+    }
+
+    fn refused(code: i64, data: Option<ErrorData>) -> CallError {
+        CallError::Rpc(RpcError {
+            code,
+            message: "refused".to_string(),
+            data,
+        })
+    }
+
+    fn source(name: &str) -> WorkflowSource {
+        WorkflowSource {
+            text: format!("name = \"{name}\""),
+            path: format!("/r/.patchbay/workflows/{name}.toml"),
+        }
+    }
+
+    #[test]
+    fn answering_sends_ask_answer_and_drops_the_ask() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+
+        assert_eq!(view.key(Key::Char('c')), Flow::Go);
+        type_in(&mut view, "looks good");
+        let flow = view.key(Key::Enter);
+        view.called(Ok(()));
+
+        let sent = answer(a.id, Some("looks good"), Some(AnswerAction::Continue));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+        assert!(view.asks.is_empty(), "the ask stays until the push");
+        assert!(view.prompt.is_none());
+    }
+
+    #[test]
+    fn closed_ask_answer_shows_the_error() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+        view.key(Key::Char('c'));
+        view.key(Key::Enter);
+
+        view.called(Err(refused(
+            code::ASK_CLOSED,
+            Some(ErrorData::AskClosed { ask: a.id }),
+        )));
+
+        let notice = view.notice.clone().expect("an error line");
+        assert!(notice.error);
+        assert!(notice.text.contains("already answered"), "{}", notice.text);
+        assert!(view.asks.is_empty());
+    }
+
+    #[test]
+    fn close_with_unfinished_work_confirms_first() {
+        let a = ask(1, 1, "next");
+        let lost = || {
+            refused(
+                code::UNFINISHED_WORK,
+                Some(ErrorData::UnfinishedWork {
+                    changed: vec!["src/a.rs".to_string()],
+                    commits: 3,
+                    tip: Some("abc123".to_string()),
+                    locked: Some("merging".to_string()),
+                }),
+            )
+        };
+        let closed = |confirm| {
+            let mut sent = answer(
+                a.id,
+                None,
+                Some(AnswerAction::Close {
+                    resolution: Resolution::Done,
+                    cleanup: pb_proto::Cleanup::Delete,
+                }),
+            );
+            sent.confirm = confirm;
+            Flow::Call(Method::AskAnswer(sent))
+        };
+        let mut view = detail_of(std::slice::from_ref(&a));
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        assert_eq!(view.key(Key::Enter), closed(false));
+
+        view.called(Err(lost()));
+
+        let Some(Prompt::Confirm { lost, .. }) = &view.prompt else {
+            panic!("no confirm box: {:?}", view.prompt);
+        };
+        for part in ["src/a.rs", "3 commits", "abc123", "merging"] {
+            assert!(lost.contains(part), "{part} missing from {lost}");
+        }
+        assert_eq!(view.key(Key::Char('y')), closed(true));
+
+        // Any other key cancels and sends nothing.
+        view.called(Err(lost_again()));
+        assert_eq!(view.key(Key::Char('n')), Flow::Go);
+        assert!(view.prompt.is_none());
+    }
+
+    fn lost_again() -> CallError {
+        refused(
+            code::UNFINISHED_WORK,
+            Some(ErrorData::UnfinishedWork {
+                changed: Vec::new(),
+                commits: 1,
+                tip: None,
+                locked: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn follow_up_picker_sends_the_workflow_text() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+
+        let read = view.key(Key::Char('f'));
+        view.workflows(Ok(vec![source("instruct"), source("ship")]));
+        view.key(Key::Down);
+        view.key(Key::Enter);
+        type_in(&mut view, "go");
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(read, Flow::ReadWorkflows(PathBuf::from("/r")));
+        let action = AnswerAction::FollowUp {
+            workflow: source("ship"),
+        };
+        let sent = answer(a.id, Some("go"), Some(action));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn pause_and_resume_keys_send_their_calls() {
+        let mut view = View::new();
+        assert_eq!(view.key(Key::Char('p')), Flow::Go);
+        assert_eq!(view.key(Key::Char('u')), Flow::Go);
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        let id = view.patches[0].id;
+
+        let paused = view.key(Key::Char('p'));
+        let resumed = view.key(Key::Char('u'));
+
+        assert_eq!(paused, Flow::Call(Method::PatchPause { patch: id }));
+        assert_eq!(resumed, Flow::Call(Method::PatchResume { patch: id }));
+    }
+
+    #[test]
+    fn an_ask_answered_elsewhere_closes_the_prompt() {
+        let a = ask(1, 1, "next");
+        let mut view = detail_of(std::slice::from_ref(&a));
+        view.key(Key::Char('c'));
+        type_in(&mut view, "half a note");
+
+        view.apply(&asks_event(&[]));
+
+        assert!(view.prompt.is_none());
+        let notice = view.notice.clone().expect("a line");
+        assert!(notice.text.contains("answered elsewhere"), "{}", notice.text);
     }
 }

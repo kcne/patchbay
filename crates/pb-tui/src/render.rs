@@ -584,4 +584,20 @@ mod tests {
 
         assert!(screen(&view).contains("bell (off)"));
     }
+
+    #[test]
+    fn other_ask_kinds_point_to_the_cli() {
+        let mut view = view_with(
+            json!([patch(1, "alpha", "running")]),
+            json!([ask(1, 1, "question")]),
+        );
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+
+        let flows: Vec<_> = "crRgfxaCF".chars().map(|c| view.key(Key::Char(c))).collect();
+
+        assert!(flows.iter().all(|flow| *flow == crate::view::Flow::Go));
+        assert!(view.prompt.is_none());
+        assert!(screen(&view).contains("patchbay answer"));
+    }
 }
