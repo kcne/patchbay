@@ -513,12 +513,18 @@ impl View {
     /// never sends the answer; ignored anywhere else.
     pub(crate) fn paste(&mut self, pasted: &str) {
         if let Some(Prompt::Note { text, .. }) = &mut self.prompt {
-            // Terminals send a pasted newline as `\r`, `\n` or both.
-            let lines: Vec<&str> = pasted
-                .split(['\r', '\n'])
-                .filter(|line| !line.is_empty())
-                .collect();
-            text.push_str(&lines.join(" "));
+            // The note is one line: a pasted newline (`\r`, `\n` or both)
+            // or tab becomes one space, so the words on either side stay
+            // apart; other control characters would only garble the screen.
+            for c in pasted.chars() {
+                if matches!(c, '\r' | '\n' | '\t') {
+                    if !text.is_empty() && !text.ends_with(' ') {
+                        text.push(' ');
+                    }
+                } else if !c.is_control() {
+                    text.push(c);
+                }
+            }
         }
     }
 
