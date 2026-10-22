@@ -4842,3 +4842,94 @@ fn qa_close_without_an_ask_on_a_waiting_exited_ask_closes_it() {
     assert!(client.asks().is_empty());
     assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
 }
+
+#[test]
+fn qa_reopening_right_after_closing_a_live_run_reopens_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("sleep 30"), "long")),
+        "patch.start",
+    );
+    terminal_of(&mut client, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let reopened = client.reopen(&patch);
+
+    assert_ne!(
+        or_panic(reopened, "patch.reopen").status,
+        PatchStatus::Closed
+    );
+    assert_eq!(client.ask_of(&patch).why.as_deref(), Some("reopened"));
+}
+
+#[test]
+fn qa_a_confirmed_delete_after_a_refusal_stops_the_live_run_and_removes_the_workdir() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi > dirty.txt; sleep 30"), "dirty")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    let workdir = workdir_of(&fixture, &patch);
+    eventually("the run dirtied its workdir", || {
+        Path::new(&workdir).join("dirty.txt").exists().then_some(())
+    });
+    let refused = client.close(&patch, Resolution::Dropped, Cleanup::Delete, false);
+    assert_eq!(refused.expect_err("unfinished").code, code::UNFINISHED_WORK);
+
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Delete, true);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+    let frames = recording(&fixture, terminal);
+    match &frames.last().expect("a frame").0.kind {
+        Some(pb_proto::FrameKind::Done(summary)) => {
+            assert_eq!(summary.ended, Some(pb_proto::RunEnded::Closed));
+        }
+        other => panic!("not a done frame: {other:?}"),
+    }
+    assert!(client.asks().is_empty());
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "PatchClosed").count(),
+        1,
+        "{types:?}"
+    );
+}
+
+#[test]
+fn qa_a_delete_of_a_dirty_paused_patch_needs_confirm_and_leaves_it_paused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo hi > dirty.txt; sleep 30"), "dirty")),
+        "patch.start",
+    );
+    terminal_of(&mut client, &patch);
+    let workdir = workdir_of(&fixture, &patch);
+    eventually("the run dirtied its workdir", || {
+        Path::new(&workdir).join("dirty.txt").exists().then_some(())
+    });
+    let paused = or_panic(client.pause(&patch), "patch.pause").status;
+
+    let refused = client.close(&patch, Resolution::Dropped, Cleanup::Delete, false);
+
+    assert_eq!(refused.expect_err("unfinished").code, code::UNFINISHED_WORK);
+    assert_eq!(client.listed(&patch).status, paused);
+    assert!(Path::new(&workdir).join("dirty.txt").exists());
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Delete, true);
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+}
