@@ -137,8 +137,6 @@ pub(crate) struct View {
     pub(crate) detail: bool,
     /// The open patch's page replaces the panes.
     pub(crate) page: Option<PatchPage>,
-    /// Patches whose `patch:<id>` topic this run subscribed to.
-    subscribed: HashSet<PatchId>,
     /// False while the connection is broken and being retried.
     pub(crate) connected: bool,
     /// Set when the daemon is another build: the line to show.
@@ -180,7 +178,6 @@ impl View {
             help: false,
             detail: false,
             page: None,
-            subscribed: HashSet::new(),
             connected: true,
             version_warning: None,
             seen: HashSet::new(),
@@ -367,17 +364,15 @@ impl View {
         Some(Flow::Call(method))
     }
 
-    /// Opens the picked patch's page; subscribes to it the first time.
+    /// Opens the picked patch's page and subscribes to it again: the daemon
+    /// sends a `patch:<id>` snapshot only on subscribe and on change, so an
+    /// idle patch's page would otherwise wait for one forever.
     fn open_page(&mut self) -> Flow {
         let Some(patch) = self.picked_patch() else {
             return Flow::Go;
         };
         self.page = Some(PatchPage::new(patch));
-        if self.subscribed.insert(patch) {
-            Flow::Subscribe(vec![Topic::Patch(patch)])
-        } else {
-            Flow::Go
-        }
+        Flow::Subscribe(vec![Topic::Patch(patch)])
     }
 
     /// Enter on the page: an ask opens its detail; a run has nothing to open yet.
@@ -2266,7 +2261,11 @@ mod tests {
 
         assert!(view.page.is_none());
         assert_eq!(view.picked_patch(), Some(id));
-        assert_eq!(view.key(Key::Enter), Flow::Go, "subscribed once");
+        assert_eq!(
+            view.key(Key::Enter),
+            Flow::Subscribe(vec![Topic::Patch(id)]),
+            "subscribes again for a fresh snapshot"
+        );
         assert!(view.page.is_some());
     }
 
@@ -2387,7 +2386,6 @@ mod tests {
     // qa: a reopened page and other patches' pages.
 
     #[test]
-    #[ignore = "qa: reopening a page drops the last view and never subscribes again, so an idle patch stays on loading"]
     fn reopening_a_page_shows_its_last_view() {
         let (mut view, id) = page_of(&[]);
         view.key(Key::Esc);
@@ -2406,7 +2404,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: snapshots of a patch heard while another page is open are dropped, so going back shows loading"]
     fn going_back_to_an_earlier_page_shows_its_newest_view() {
         let mut view = View::new();
         view.apply(&event(
