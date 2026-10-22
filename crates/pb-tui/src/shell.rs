@@ -119,6 +119,8 @@ fn key_from(key: KeyEvent) -> Option<Key> {
         KeyCode::Esc => Some(Key::Esc),
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Interrupt),
+        // Other Ctrl-chords (Ctrl-W, Ctrl-U…) would otherwise type their letter into a note.
+        KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => None,
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
@@ -154,7 +156,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: Ctrl-W/Ctrl-U in the note type a plain w/u into the answer"]
     fn qa_other_control_keys_are_not_typed_as_text() {
         for c in ['w', 'u', 'a'] {
             let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
