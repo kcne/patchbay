@@ -107,9 +107,10 @@ impl Fixture {
                 Ok(()) => self.settle(&mut client, patch, ask.id),
                 Err(refusal) if refusal.code == code::UNFINISHED_WORK => {
                     started.refusals.push(refusal);
-                    // As the prompt does: `y` or `yes` confirms; any other
+                    // As the prompt does: `y` or `yes`, in any case, confirms; any other
                     // line declines and is used up; no line leaves the ask open.
-                    if let Some("y" | "yes") = lines.next().map(|reply| reply.trim()) {
+                    let reply = lines.next().map(|reply| reply.trim().to_lowercase());
+                    if let Some("y" | "yes") = reply.as_deref() {
                         match client.send_line(ask, line, &self.repo, true) {
                             Ok(()) => self.settle(&mut client, patch, ask.id),
                             Err(refusal) => started.refusals.push(refusal),

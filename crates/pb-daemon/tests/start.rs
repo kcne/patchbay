@@ -956,7 +956,6 @@ fn reply_with_a_line_that_isnt_an_answer_is_an_error_and_the_ask_stays_open() {
 }
 
 #[test]
-#[ignore = "qa: the harness confirms only lowercase y/yes; the prompt takes any case"]
 fn an_uppercase_y_after_an_unfinished_work_refusal_confirms() {
     for reply in ["Y", "YES", "Yes"] {
         let fixture = Fixture::new();
