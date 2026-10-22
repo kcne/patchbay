@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use pb_core::{AskId, PatchEvent, PatchId, PatchStatus};
 use pb_proto::{
-    AskAnswer, AskList, AskView, Line, LineAction, Method, PatchList, PatchStart, PatchStarted,
-    PatchSummary, Request, RequestId, RpcError, WorkflowSource, code,
+    AnswerAction, AskAnswer, AskList, AskView, Line, LineAction, Method, PatchList, PatchStart,
+    PatchStarted, PatchSummary, Request, RequestId, RpcError, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -31,6 +31,7 @@ pub struct Fixture {
     daemon: OnceCell<Daemon>,
     /// The patch `begin` started, for `reply`.
     patch: OnceCell<PatchId>,
+    shell: PathBuf,
     _tmp: TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
@@ -48,6 +49,10 @@ pub struct Started {
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::with_login_shell(Path::new("/bin/sh"))
+    }
+
+    fn with_login_shell(shell: &Path) -> Self {
         let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
         let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
         let (repo, home) = (root.join("repo"), root.join("home"));
@@ -58,6 +63,7 @@ impl Fixture {
         Self {
             daemon: OnceCell::new(),
             patch: OnceCell::new(),
+            shell: shell.to_path_buf(),
             _tmp: tmp,
             root,
             repo,
@@ -97,15 +103,19 @@ impl Fixture {
                 unsent.extend(lines);
                 panic!("unsent lines after the patch closed: {unsent:?}");
             };
-            let answer = match line_answer(ask, line) {
-                Ok(answer) => answer,
-                Err(refusal) => {
-                    started.refusals.push(refusal);
-                    continue;
-                }
-            };
-            match client.answer_with(answer) {
+            match client.send_line(ask, line, &self.repo, false) {
                 Ok(()) => client.settle(patch, Some(ask.id)),
+                Err(refusal) if refusal.code == code::UNFINISHED_WORK => {
+                    started.refusals.push(refusal);
+                    // As the prompt does: `y` or `yes` confirms; any other
+                    // line declines and is used up; no line leaves the ask open.
+                    if let Some("y" | "yes") = lines.next().map(|reply| reply.trim()) {
+                        match client.send_line(ask, line, &self.repo, true) {
+                            Ok(()) => client.settle(patch, Some(ask.id)),
+                            Err(refusal) => started.refusals.push(refusal),
+                        }
+                    }
+                }
                 Err(refusal) => started.refusals.push(refusal),
             }
         }
@@ -116,12 +126,22 @@ impl Fixture {
     /// Answers the patch's open ask with one line, as `patchbay answer` would; waits until
     /// the patch settles. Refusals go to the returned `Err`, the ask stays open.
     pub fn reply(&self, line: &str) -> Result<(), RpcError> {
-        todo!("reply {line}")
+        let Some(&patch) = self.patch.get() else {
+            panic!("reply needs a started patch");
+        };
+        let mut client = self.connect();
+        let asks = client.asks_of(patch);
+        let Some(ask) = asks.first() else {
+            panic!("reply needs an open ask");
+        };
+        client.send_line(ask, line, &self.repo, false)?;
+        client.settle(patch, Some(ask.id));
+        Ok(())
     }
 
     /// A fixture whose daemon runs with `SHELL` set to `shell` (login-shell warning test).
     pub fn with_shell(shell: &Path) -> Self {
-        todo!("with_shell {shell:?}")
+        Self::with_login_shell(shell)
     }
 
     /// The one patch's `log.jsonl`, one JSON value per line.
@@ -169,6 +189,7 @@ impl Fixture {
                 (started, None)
             }
             Ok(patch) => {
+                let _ = self.patch.set(patch);
                 client.settle(patch, None);
                 let started = Started {
                     refused: None,
@@ -195,9 +216,9 @@ impl Fixture {
                 .env("HOME", self.root.join("login"))
                 // As on a machine without `claude`.
                 .env("PATCHBAY_CLAUDE", self.root.join("no-such-claude"))
-                // `/bin/sh` as the login shell, so steps don't run the
-                // developer's own shell startup files.
-                .env("SHELL", "/bin/sh")
+                // `/bin/sh` as the login shell by default, so steps don't run
+                // the developer's own shell startup files.
+                .env("SHELL", &self.shell)
                 .env("PATCHBAY_TERM_AFTER_MS", "300")
                 .env("PATCHBAY_KILL_AFTER_MS", "300")
                 .stdin(Stdio::null())
@@ -270,18 +291,17 @@ impl Fixture {
 }
 
 /// Reads `line` as `patchbay answer` does and makes the `ask.answer` for `ask`;
-/// a line that isn't an answer is a refusal, as the daemon's would be.
-fn line_answer(ask: &AskView, line: &str) -> Result<AskAnswer, RpcError> {
-    let read = pb_proto::read_answer(ask.kind, line).map_err(|error| RpcError {
-        code: code::INVALID_PARAMS,
-        message: error.to_string(),
-        data: None,
-    })?;
+/// a line that isn't an answer is a refusal, as the daemon's would be. A
+/// follow-up's workflow is looked up as `patchbay answer` does, from `repo`.
+fn line_answer(ask: &AskView, line: &str, repo: &Path) -> Result<AskAnswer, RpcError> {
+    let read = pb_proto::read_answer(ask.kind, line).map_err(|error| refusal(error.to_string()))?;
     let action = match read.action {
         None => None,
         Some(LineAction::Action(action)) => Some(action),
-        // A Follow up needs the workflow's text: the tests that use one are #261's.
-        Some(_) => panic!("answer lines that follow up aren't supported yet: {line:?}"),
+        Some(LineAction::FollowUp { workflow }) => Some(AnswerAction::FollowUp {
+            workflow: workflow_source(&workflow, repo).map_err(refusal)?,
+        }),
+        Some(_) => panic!("answer lines of this kind aren't supported: {line:?}"),
     };
     Ok(AskAnswer {
         ask: ask.id,
@@ -291,6 +311,60 @@ fn line_answer(ask: &AskView, line: &str) -> Result<AskAnswer, RpcError> {
         review: read.review,
         confirm: false,
     })
+}
+
+fn refusal(message: String) -> RpcError {
+    RpcError {
+        code: code::INVALID_PARAMS,
+        message,
+        data: None,
+    }
+}
+
+/// The workflow file `named` points to: a path when it has a `/` or ends in
+/// `.toml` (relative to `repo`, where the foreground ran), else
+/// `<repo>/.patchbay/workflows/<name>.toml`. As `pb-cli`'s lookup does.
+fn workflow_source(named: &str, repo: &Path) -> Result<WorkflowSource, String> {
+    let path = if named.contains('/') || named.ends_with(".toml") {
+        repo.join(named)
+    } else {
+        let dir = repo.join(".patchbay").join("workflows");
+        let path = dir.join(format!("{named}.toml"));
+        if !path.is_file() {
+            return Err(format!(
+                "no workflow `{named}` in {}; it has: {}",
+                dir.display(),
+                workflow_names(&dir)
+            ));
+        }
+        path
+    };
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("couldn't read {}: {error}", path.display()))?;
+    let path = fs::canonicalize(&path).unwrap_or(path);
+    Ok(WorkflowSource {
+        text,
+        path: path.display().to_string(),
+    })
+}
+
+/// The workflows in `dir` by name, or `none`.
+fn workflow_names(dir: &Path) -> String {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+                .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    names.join(", ")
 }
 
 fn read_log(patch_dir: &Path) -> Vec<Value> {
@@ -364,6 +438,20 @@ impl Client {
                 .collect(),
             other => panic!("ask.list: {other:?}"),
         }
+    }
+
+    /// Sends `line` as the answer to `ask`; `confirm` is the person's yes to a
+    /// delete over unfinished work.
+    fn send_line(
+        &mut self,
+        ask: &AskView,
+        line: &str,
+        repo: &Path,
+        confirm: bool,
+    ) -> Result<(), RpcError> {
+        let mut answer = line_answer(ask, line, repo)?;
+        answer.confirm = confirm;
+        self.answer_with(answer)
     }
 
     fn answer_with(&mut self, params: AskAnswer) -> Result<(), RpcError> {
