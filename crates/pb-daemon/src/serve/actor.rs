@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus,
-    ValidWorkflow,
+    Action, By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
+    PatchStatus, ValidWorkflow,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -29,6 +29,7 @@ use crate::login_env::StepEnvironment;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
+use crate::workflow_file::warnings;
 
 /// What every actor is given.
 #[derive(Clone)]
@@ -389,6 +390,12 @@ fn record_answer(
         .action
         .map(|action| asks::action(action, carried, world.home))
         .transpose()?;
+    // A follow-up's warnings are logged only once the answer is recorded,
+    // so a refused one says nothing about a workflow that never runs.
+    let followup_warnings = match &action {
+        Some(Action::FollowUp { workflow }) => warnings(workflow),
+        _ => Vec::new(),
+    };
     let review = params.review.map(asks::review).transpose()?;
     let cmd = answer_command::command(
         world,
@@ -414,6 +421,9 @@ fn record_answer(
         }
     }
     carried.append(log, world, &events).map_err(Rejected::Log)?;
+    for line in followup_warnings {
+        warn!("{line}");
+    }
     if carried.state().status() == Some(PatchStatus::Paused) {
         let resume = PatchCommand::Resume {
             by: By::Person,
