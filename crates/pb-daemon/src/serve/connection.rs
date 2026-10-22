@@ -457,3 +457,54 @@ fn request_id(text: &str) -> Option<RequestId> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     serde_json::from_value(value.get("id")?.clone()).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::Timestamp;
+
+    #[test]
+    fn busy_terminals_on_one_connection_take_turns() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let mut subscriptions = Subscriptions::default();
+        let mut writers = Vec::new();
+        for _ in 0..3 {
+            let terminal = TerminalId::from_uuid(uuid::Uuid::new_v4());
+            let recording = recordings.begin(terminal, Timestamp::UNIX_EPOCH);
+            let Followed { missed, live } = recordings.follow(terminal, 0).unwrap();
+            let missed = missed.into();
+            subscriptions
+                .terminals
+                .insert(terminal, Terminal { missed, live });
+            for _ in 0..4 {
+                recording.output(Timestamp::UNIX_EPOCH, b"x\n");
+            }
+            writers.push(recording);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        let served: Vec<TerminalId> = runtime.block_on(async {
+            let mut served = Vec::new();
+            for _ in 0..12 {
+                match subscriptions.next().await {
+                    Pushed::Event(Event {
+                        topic: Topic::Terminal(terminal),
+                        ..
+                    }) => served.push(terminal),
+                    _ => panic!("not a terminal's frame"),
+                }
+            }
+            served
+        });
+
+        assert!(
+            served.windows(3).all(|three| three[0] != three[1]
+                && three[1] != three[2]
+                && three[0] != three[2]),
+            "{served:?}"
+        );
+    }
+}
