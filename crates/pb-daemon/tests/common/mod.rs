@@ -49,10 +49,11 @@ pub struct Started {
 
 impl Fixture {
     pub fn new() -> Self {
-        Self::with_login_shell(Path::new("/bin/sh"))
+        Self::with_shell(Path::new("/bin/sh"))
     }
 
-    fn with_login_shell(shell: &Path) -> Self {
+    /// A fixture whose daemon runs with `SHELL` set to `shell` (login-shell warning test).
+    pub fn with_shell(shell: &Path) -> Self {
         let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
         let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
         let (repo, home) = (root.join("repo"), root.join("home"));
@@ -146,11 +147,6 @@ impl Fixture {
             panic!("open_asks needs a started patch");
         };
         self.connect().asks_of(patch)
-    }
-
-    /// A fixture whose daemon runs with `SHELL` set to `shell` (login-shell warning test).
-    pub fn with_shell(shell: &Path) -> Self {
-        Self::with_login_shell(shell)
     }
 
     /// Waits for the state a person would come back to after answering `ask`
