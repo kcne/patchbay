@@ -35,7 +35,7 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
         Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
     frame.render_widget(patches_pane(view, top), top);
     if let Some(prompt) = &view.prompt {
-        frame.render_widget(prompt_pane(view, prompt), bottom);
+        frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
     } else if view.detail {
         frame.render_widget(detail_pane(view), bottom);
     } else {
@@ -326,7 +326,7 @@ fn answer_hint(ask: &AskView) -> String {
 }
 
 /// The picker or prompt that replaces the ask's detail.
-fn prompt_pane(view: &View, prompt: &Prompt) -> Paragraph<'static> {
+fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
     let ask_name = |id| {
         view.asks
             .iter()
@@ -364,9 +364,14 @@ fn prompt_pane(view: &View, prompt: &Prompt) -> Paragraph<'static> {
                 Line::from(""),
                 Line::from(format!("note: {text}█")),
             ];
-            // Wrapped, so the end of a long note and its cursor stay in view.
-            return Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
+            // Wrapped and scrolled to its last rows, so the end of a long
+            // note and its cursor stay in view.
+            let note = Paragraph::new(lines).wrap(Wrap { trim: false });
+            let rows = note.line_count(area.width.saturating_sub(2));
+            let shown = usize::from(area.height.saturating_sub(2));
+            let hidden = u16::try_from(rows.saturating_sub(shown)).unwrap_or(u16::MAX);
+            return note
+                .scroll((hidden, 0))
                 .block(pane("Answer".to_string(), true));
         }
         Prompt::Confirm { lost, .. } => {
@@ -956,7 +961,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a note longer than the Answer pane hides its end and cursor"]
     fn qa_a_long_pasted_note_shows_its_end() {
         let mut view = next_detail();
         view.key(Key::Char('c'));

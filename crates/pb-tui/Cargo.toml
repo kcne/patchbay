@@ -10,7 +10,8 @@ publish.workspace = true
 [dependencies]
 pb-proto.workspace = true
 pb-client.workspace = true
-ratatui.workspace = true
+# `unstable-rendered-line-info` for `Paragraph::line_count`: a long note scrolls to its end.
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 serde_json.workspace = true
 thiserror.workspace = true
 
