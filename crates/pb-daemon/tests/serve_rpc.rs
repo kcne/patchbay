@@ -4374,6 +4374,9 @@ fn patch_close_without_an_ask_stops_a_live_run() {
     assert_eq!(view.steps[0].runs[0].outcome, None);
 }
 
+/// The daemon records no exit of a run a close stopped, so no late
+/// `TerminalExited` is delivered here: this checks none is logged after the
+/// close and the patch isn't stuck. Core's `decide_closed` covers a late one.
 #[test]
 fn a_terminal_exit_after_the_close_changes_nothing() {
     let fixture = Fixture::new();
