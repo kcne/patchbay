@@ -932,7 +932,10 @@ mod tests {
 
         let sent = answer(a.id, Some("looks good"), Some(AnswerAction::Continue));
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
-        assert!(view.asks.is_empty(), "the ask leaves the queue before the push");
+        assert!(
+            view.asks.is_empty(),
+            "the ask leaves the queue before the push"
+        );
         assert!(view.prompt.is_none());
     }
 
