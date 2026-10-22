@@ -138,10 +138,13 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
 /// view's "copied". `env` reads the environment, to name the terminals that
 /// drop OSC 52.
 fn copy(view: &mut View, out: &mut impl Write, text: &str, env: impl Fn(&str) -> Option<String>) {
-    let _ = &env;
     let written = out.write_all(&osc52(text)).and_then(|()| out.flush());
     if let Err(error) = written {
         view.fail(&format!("couldn't copy the workdir path: {error}"));
+    } else if env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
+        view.fail("Terminal.app can't take OSC 52 copies; select the path in the header");
+    } else if env("TMUX").is_some() {
+        view.tell("sent the workdir path; tmux passes it on with set-clipboard on");
     }
 }
 

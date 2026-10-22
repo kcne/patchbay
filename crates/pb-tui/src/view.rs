@@ -521,7 +521,7 @@ impl View {
         });
     }
 
-    fn tell(&mut self, text: &str) {
+    pub(crate) fn tell(&mut self, text: &str) {
         self.notice = Some(Notice {
             text: text.to_string(),
             error: false,
