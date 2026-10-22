@@ -955,6 +955,148 @@ fn reply_with_a_line_that_isnt_an_answer_is_an_error_and_the_ask_stays_open() {
     assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
 }
 
+#[test]
+#[ignore = "qa: the harness confirms only lowercase y/yes; the prompt takes any case"]
+fn an_uppercase_y_after_an_unfinished_work_refusal_confirms() {
+    for reply in ["Y", "YES", "Yes"] {
+        let fixture = Fixture::new();
+
+        let started = fixture.answer(
+            &one_step("test", LEAVES_WORK),
+            "x",
+            &format!("close delete\n{reply}\n"),
+        );
+
+        assert!(started.open.is_empty(), "{reply}: {started:?}");
+        let log = fixture.log();
+        assert_eq!(
+            of_type(&log, "PatchClosed")[0]["cleanup"],
+            "delete",
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn no_line_after_an_unfinished_work_refusal_records_nothing() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\n");
+
+    let codes: Vec<i64> = started.refusals.iter().map(|r| r.code).collect();
+    assert_eq!(codes, [code::UNFINISHED_WORK], "{started:?}");
+    assert_eq!(started.open.len(), 1, "{started:?}");
+    let log = fixture.log();
+    assert!(of_type(&log, "PatchClosed").is_empty(), "{log:?}");
+    assert!(workdir(&log).join("untracked.txt").is_file());
+}
+
+#[test]
+fn a_declined_delete_lets_the_next_line_answer_the_same_ask() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(
+        &one_step("test", LEAVES_WORK),
+        "x",
+        "close delete\nn\nclose delete\ny\n",
+    );
+
+    let codes: Vec<i64> = started.refusals.iter().map(|r| r.code).collect();
+    assert_eq!(
+        codes,
+        [code::UNFINISHED_WORK, code::UNFINISHED_WORK],
+        "{started:?}"
+    );
+    assert!(started.open.is_empty(), "{started:?}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "Answered").len(), 1, "{log:?}");
+    assert_eq!(of_type(&log, "WorkdirRemoved").len(), 1, "{log:?}");
+}
+
+#[test]
+fn a_y_after_a_line_refused_for_another_reason_is_a_line_of_its_own() {
+    let fixture = Fixture::new();
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "goto\ny\nclose\n");
+
+    assert_eq!(started.refusals.len(), 2, "{started:?}");
+    assert!(started.open.is_empty(), "{started:?}");
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "Answered").len(), 1, "{log:?}");
+    assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "keep");
+}
+
+#[test]
+fn reply_to_a_delete_over_unfinished_work_is_refused_and_the_ask_stays_open() {
+    let fixture = Fixture::new();
+    let started = fixture.start(&one_step("test", LEAVES_WORK), "x", &[]);
+    assert_waits_on_ask(&started);
+
+    let result = fixture.reply("close delete");
+
+    let Err(refusal) = result else {
+        panic!("not refused");
+    };
+    assert_eq!(refusal.code, code::UNFINISHED_WORK, "{refusal:?}");
+    assert_eq!(fixture.open_asks().len(), 1);
+    let log = fixture.log();
+    assert!(of_type(&log, "Answered").is_empty(), "{log:?}");
+}
+
+#[test]
+fn followup_to_a_missing_name_lists_only_toml_workflows_sorted() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    for file in ["lint.toml", "a.toml", "notes.md"] {
+        or_panic(fs::write(workflows.join(file), one_step("s", "true")), file);
+    }
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup nope\nclose\n");
+
+    assert_line_refused(&started, "it has: a, lint");
+    assert_closed(&fixture, &started);
+}
+
+#[test]
+fn an_invalid_followup_by_name_is_refused_naming_its_file() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    or_panic(
+        fs::write(workflows.join("bad.toml"), "not toml ["),
+        "bad.toml",
+    );
+
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup bad\nclose\n");
+
+    let path = workflows.join("bad.toml").display().to_string();
+    assert_line_refused(&started, &path);
+    assert_closed(&fixture, &started);
+}
+
+#[test]
+fn a_followup_sweep_closed_with_delete_settles_after_the_cleanup() {
+    let fixture = Fixture::new();
+    let workflows = fixture.repo.join(".patchbay").join("workflows");
+    or_panic(fs::create_dir_all(&workflows), "workflows dir");
+    or_panic(
+        fs::write(workflows.join("lint.toml"), one_step("lint", "true")),
+        "lint.toml",
+    );
+
+    let started = fixture.answer(
+        &one_step("test", "true"),
+        "x",
+        "followup lint\nclose delete\n",
+    );
+
+    assert_closed(&fixture, &started);
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "WorkdirRemoved").len(), 1, "{log:?}");
+    assert!(!workdir(&log).exists());
+}
+
 // #186: answering asks on stdin.
 
 /// The answers in the log, in order.
