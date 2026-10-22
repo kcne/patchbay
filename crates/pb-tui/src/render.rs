@@ -1,6 +1,6 @@
 //! Draws a [`View`]. Pure: the same view gives the same screen.
 
-use pb_proto::{AskKind, AskView, Cleanup, PatchSummary, Resolution};
+use pb_proto::{AskKind, AskView, Cleanup, PatchStatus, PatchSummary, Resolution};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -157,7 +157,7 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     };
     let summary = &view.summary;
     let status = summary.status.to_string();
-    let status_color = if status == "closed" {
+    let status_color = if summary.status == PatchStatus::Closed {
         Color::DarkGray
     } else {
         Color::Reset
