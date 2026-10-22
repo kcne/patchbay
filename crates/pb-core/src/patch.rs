@@ -373,6 +373,15 @@ pub enum PatchCommand {
     /// `by` reopens a closed patch whose workdir still exists; `ask` is the
     /// `next` ask it opens.
     Reopen { by: By, ask: AskId, now: Timestamp },
+    /// `by` closes the open patch with no `next` ask open: live and exited
+    /// runs end with no outcome, the sweep ends, and every open ask closes
+    /// (D39).
+    Close {
+        resolution: Resolution,
+        cleanup: Cleanup,
+        by: By,
+        now: Timestamp,
+    },
     /// The daemon removed a deleted patch's workdir.
     WorkdirRemoved { now: Timestamp },
 }
@@ -404,12 +413,12 @@ pub enum PatchEvent {
         input: Option<String>,
         at: Timestamp,
     },
-    /// The sweep ended, by the answer to `answer` (Follow up or Close). A
-    /// sweep a Reopen resumed ends again, with another `SweepEnded` for the
-    /// same number.
+    /// The sweep ended, by the answer to `answer` (Follow up or Close), or by
+    /// a Close with no ask when `None`. A sweep a Reopen resumed ends again,
+    /// with another `SweepEnded` for the same number.
     SweepEnded {
         sweep: SweepNumber,
-        answer: AskId,
+        answer: Option<AskId>,
         at: Timestamp,
     },
     /// `by` closed the patch.
@@ -762,6 +771,9 @@ pub enum PatchError {
     /// Only a person starts a sweep past the patch's 10.
     #[error("only a person starts a sweep past the patch's {MAX_SWEEPS_PER_PATCH}")]
     PatchSweepCapNeedsPerson,
+    /// A `next` ask is open: answer it to close the patch.
+    #[error("answer ask `{0}` to close the patch")]
+    NextAskOpen(AskId),
     /// The patch is closed: only Reopen and WorkdirRemoved act on it.
     #[error("the patch is closed")]
     PatchClosed,
@@ -980,6 +992,12 @@ impl Decider for Patch {
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
+            PatchCommand::Close {
+                resolution,
+                cleanup,
+                by,
+                now,
+            } => state.close(*resolution, *cleanup, *by, *now),
             PatchCommand::Pause { by, now } => state.pause(*by, *now),
             PatchCommand::Resume { by, now } => state.resume(*by, *now),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
@@ -1146,6 +1164,17 @@ impl PatchState {
             return Ok(vec![]);
         }
         Ok(vec![PatchEvent::PatchResumed { by, at: now }])
+    }
+
+    /// `by` closes the open patch with no `next` ask open.
+    fn close(
+        &self,
+        _resolution: Resolution,
+        _cleanup: Cleanup,
+        _by: By,
+        _now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        todo!()
     }
 
     /// How the patch was closed; an error unless it is.

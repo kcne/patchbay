@@ -323,7 +323,7 @@ enum StoredEvent {
     },
     SweepEnded {
         sweep: NonZeroU32,
-        answer: AskId,
+        answer: Option<AskId>,
         at: Timestamp,
     },
     PatchClosed {
