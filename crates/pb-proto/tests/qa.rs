@@ -566,3 +566,64 @@ fn error_data_without_a_name_still_reads_its_code() {
         );
     }
 }
+
+// qa (#235): patch.close and patch.reopen params.
+
+#[test]
+fn qa_patch_close_without_its_resolution_or_cleanup_is_invalid_params() {
+    for params in [
+        format!(r#"{{"patch":"{PATCH}","cleanup":"keep"}}"#),
+        format!(r#"{{"patch":"{PATCH}","resolution":"done"}}"#),
+        format!(r#"{{"patch":"{PATCH}","resolution":"shipped","cleanup":"keep"}}"#),
+        format!(r#"{{"patch":"{PATCH}","resolution":"done","cleanup":"keep","confirm":"yes"}}"#),
+        r#"{"resolution":"done","cleanup":"keep"}"#.to_string(),
+    ] {
+        let text =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"patch.close","params":{params}}}"#);
+        let error = from_line(&text).unwrap_err().rpc_error();
+        assert_eq!(error.code, code::INVALID_PARAMS, "{params}: {error:?}");
+    }
+}
+
+#[test]
+fn qa_patch_reopen_without_a_patch_is_invalid_params() {
+    for params in ["{}", "null", r#"{"patch":"nope"}"#] {
+        let text =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"patch.reopen","params":{params}}}"#);
+        let error = from_line(&text).unwrap_err().rpc_error();
+        assert_eq!(error.code, code::INVALID_PARAMS, "{params}: {error:?}");
+    }
+}
+
+#[test]
+fn qa_patch_close_and_reopen_without_an_id_are_refused() {
+    for (method, params) in [
+        (
+            "patch.close",
+            format!(r#"{{"patch":"{PATCH}","resolution":"done","cleanup":"keep"}}"#),
+        ),
+        ("patch.reopen", format!(r#"{{"patch":"{PATCH}"}}"#)),
+    ] {
+        let text = format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#);
+        assert!(from_line(&text).is_err(), "{method}");
+    }
+}
+
+#[test]
+fn qa_patch_reopen_writes_its_patch_and_reads_back() {
+    let request = Line::Request(Request {
+        id: RequestId::Number(7),
+        method: Method::PatchReopen {
+            patch: PatchId::from_uuid(Uuid::parse_str(PATCH).unwrap()),
+        },
+    });
+
+    let text = to_line(&request).unwrap();
+
+    assert!(text.contains(r#""method":"patch.reopen""#), "{text}");
+    assert!(
+        text.contains(&format!(r#""params":{{"patch":"{PATCH}"}}"#)),
+        "{text}"
+    );
+    assert_eq!(from_line(&text).unwrap(), request);
+}
