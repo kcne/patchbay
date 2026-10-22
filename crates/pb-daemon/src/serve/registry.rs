@@ -534,7 +534,7 @@ impl Registry {
             _ => return self.close_checked(params, via, reply),
         };
         reap(&mut self.checks);
-        let inbox = self.tools.inbox.clone();
+        let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
                 GitCli.unfinished_work(
@@ -544,6 +544,10 @@ impl Registry {
                 )
             })
             .await;
+            // A stop came meanwhile: the inbox is no longer read.
+            if ending.asked() {
+                return refuse(reply, shutting_down());
+            }
             match checked {
                 Ok(Ok(None)) => {
                     let _ = inbox.send(Inbox::CloseChecked(params, via, reply));
