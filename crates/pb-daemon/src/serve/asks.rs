@@ -7,11 +7,10 @@ use pb_core::{Action, AskId, Cleanup, Resolution, ReviewAnswer, Via};
 use pb_git::UnfinishedWork;
 use pb_proto::{AnswerAction, AskAnswer, ErrorData, RpcError, code};
 use tokio::sync::oneshot;
-use tracing::warn;
 
 use crate::carry::CarriedPatch;
 use crate::skills::skills_present;
-use crate::workflow_file::{parse, warnings};
+use crate::workflow_file::parse;
 
 /// A client's answer, with the surface it came through.
 pub(super) struct Answer {
@@ -71,7 +70,7 @@ pub(super) fn unfinished_work(work: &UnfinishedWork) -> RpcError {
 }
 
 /// The action a client chose. A Follow up's workflow comes as text and is
-/// checked as `patch.start` checks its own; its warnings go to the log.
+/// checked as `patch.start` checks its own.
 pub(super) fn action(
     chosen: AnswerAction,
     carried: &CarriedPatch,
@@ -89,9 +88,6 @@ pub(super) fn action(
                 .map_err(|error| refused(format!("{error:#}")))?;
             skills_present(&workflow, carried.workdir().as_deref(), &repo, home)
                 .map_err(|error| refused(error.to_string()))?;
-            for line in warnings(&workflow) {
-                warn!("{line}");
-            }
             Action::FollowUp {
                 workflow: Box::new(workflow),
             }
