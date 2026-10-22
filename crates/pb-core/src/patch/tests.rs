@@ -7147,8 +7147,7 @@ fn open_asks_on_live_run() -> Vec<PatchEvent> {
 fn close_without_an_ask_ends_the_sweep_and_the_patch() {
     let history = impl_exited_no_ask();
 
-    let when = given::<Patch>(history.clone())
-        .when(close_now(Resolution::Dropped, Cleanup::Keep));
+    let when = given::<Patch>(history.clone()).when(close_now(Resolution::Dropped, Cleanup::Keep));
 
     when.then([
         left_done("impl", 1),
@@ -7261,7 +7260,10 @@ fn a_patch_closed_without_an_ask_reopens_into_the_same_sweep() {
 fn a_patch_closed_without_an_ask_and_deleted_does_not_reopen() {
     given::<Patch>({
         let mut history = impl_exited_no_ask();
-        act(&mut history, close_now(Resolution::Dropped, Cleanup::Delete));
+        act(
+            &mut history,
+            close_now(Resolution::Dropped, Cleanup::Delete),
+        );
         history
     })
     .when(reopen())

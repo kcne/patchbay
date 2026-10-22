@@ -7,7 +7,7 @@ use pb_core::{
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, Empty, ErrorData, ErrorResponse, Event,
     EventBody, Frame, InitializeParams, InitializeResult, Line, Method, Notification,
-    PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
+    PROTOCOL_VERSION, PatchClose, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
     ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunState,
     RunView, StepView, Stuck, Subscribe, Topic, WorkflowSource, check_version, code, from_line,
     protocol_schema, to_line,
@@ -199,6 +199,16 @@ fn every_method_round_trips() {
         ("patch.get", Method::PatchGet { patch: patch_id() }),
         ("patch.pause", Method::PatchPause { patch: patch_id() }),
         ("patch.resume", Method::PatchResume { patch: patch_id() }),
+        (
+            "patch.close",
+            Method::PatchClose(PatchClose {
+                patch: patch_id(),
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+                confirm: true,
+            }),
+        ),
+        ("patch.reopen", Method::PatchReopen { patch: patch_id() }),
         ("ask.list", Method::AskList),
         (
             "ask.answer",
@@ -470,5 +480,28 @@ fn an_asks_event_is_a_kind_and_a_list() {
     assert_eq!(
         json,
         serde_json::json!({"topic": "asks", "body": {"kind": "asks", "data": []}})
+    );
+}
+
+#[test]
+fn patch_close_confirm_defaults_to_false() {
+    let text = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"patch.close","params":{{"patch":"{}","resolution":"done","cleanup":"keep"}}}}"#,
+        patch_id()
+    );
+
+    let line = from_line(&text).unwrap();
+
+    let Line::Request(request) = line else {
+        panic!("expected a request, got {line:?}")
+    };
+    assert_eq!(
+        request.method,
+        Method::PatchClose(PatchClose {
+            patch: patch_id(),
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Keep,
+            confirm: false,
+        })
     );
 }

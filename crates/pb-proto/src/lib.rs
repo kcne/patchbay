@@ -19,7 +19,7 @@ pub use line::{
 };
 pub use method::{
     AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult, Method,
-    PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
+    PatchClose, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
 };
 pub use pb_core::{AskId, AskKind, PatchId, PatchStatus};
 pub use schema::protocol_schema;
