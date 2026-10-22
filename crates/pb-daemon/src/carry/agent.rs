@@ -148,6 +148,7 @@ impl CarriedPatch {
                 ask: world.ids.ask(),
                 now: world.clock.now(),
             };
+            world.end_recording();
             self.record(log, world, cmd)?;
             if done.end == ShellEnd::Stopped {
                 return Ok(RunEnd::Stopped);
@@ -155,6 +156,7 @@ impl CarriedPatch {
             return Ok(RunEnd::Ended);
         }
         if done.end == ShellEnd::Stopped {
+            world.end_recording();
             return Ok(RunEnd::Stopped);
         }
         if !spawned {
@@ -182,6 +184,7 @@ impl CarriedPatch {
             ask: world.ids.ask(),
             now: world.clock.now(),
         };
+        world.end_recording();
         self.record(log, world, cmd)?;
         Ok(RunEnd::Ended)
     }
@@ -356,6 +359,7 @@ impl CarriedPatch {
             ask: world.ids.ask(),
             now: world.clock.now(),
         };
+        world.end_recording();
         self.record(log, world, cmd)
     }
 }
