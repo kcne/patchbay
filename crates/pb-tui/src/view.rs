@@ -2148,4 +2148,29 @@ mod tests {
         assert!(view.prompt.is_none());
         assert!(view.sent.is_none());
     }
+
+    // qa #271 recheck.
+
+    #[test]
+    fn allow_goes_at_once_wherever_it_is_listed() {
+        let (mut view, a) = choice_detail("permission", &["deny", "allow"]);
+
+        let flow = view.key(Key::Char('2'));
+
+        let sent = choice_answer(a.id, Some("allow"), None);
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+        assert!(view.prompt.is_none());
+    }
+
+    #[test]
+    fn n_on_a_question_still_takes_a_note_alone() {
+        let (mut view, a) = choice_detail("question", &["a", "b"]);
+        view.key(Key::Char('n'));
+        type_in(&mut view, "neither");
+
+        let flow = view.key(Key::Enter);
+
+        let sent = choice_answer(a.id, None, Some("neither"));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
 }

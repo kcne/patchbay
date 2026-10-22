@@ -1147,4 +1147,49 @@ mod tests {
         assert!(column("1-9 n").is_some(), "{screen}");
         assert_eq!(column("1-9 n"), column("a C F"), "{screen}");
     }
+
+    // qa #271 recheck.
+
+    #[test]
+    fn the_deny_prompt_names_deny() {
+        let mut permission = ask(1, 1, "permission");
+        permission.choices = vec!["allow".to_string(), "deny".to_string()];
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        view.key(Key::Char('2'));
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("alpha: deny"), "{screen}");
+        assert!(screen.contains("Enter send"), "{screen}");
+    }
+
+    #[test]
+    fn a_note_alone_prompt_still_says_answer() {
+        let mut question = ask(1, 1, "question");
+        question.choices = vec!["sqlite".to_string()];
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        view.key(Key::Char('n'));
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("alpha: answer"), "{screen}");
+    }
+
+    #[test]
+    fn n_on_a_permission_ask_leaves_the_screen_as_it_was() {
+        let mut permission = ask(1, 1, "permission");
+        permission.choices = vec!["allow".to_string(), "deny".to_string()];
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
+        view.key(Key::Tab);
+        view.key(Key::Enter);
+        let before = screen(&view);
+
+        view.key(Key::Char('n'));
+
+        assert_eq!(screen(&view), before);
+    }
 }
