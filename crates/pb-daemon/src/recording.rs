@@ -327,6 +327,7 @@ pub(crate) fn done_text(summary: &RunDoneSummary) -> String {
     }
     let mut parts = vec![match (summary.ended, summary.exit, summary.signal) {
         (Some(RunEnded::Paused), ..) => "paused".to_string(),
+        (Some(RunEnded::Closed), ..) => "closed".to_string(),
         (Some(RunEnded::Error), ..) => "error".to_string(),
         (_, Some(code), _) if code != 0 => format!("exit {code}"),
         (_, _, Some(signal)) => format!("signal {signal}"),
@@ -611,7 +612,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a run a close stopped shows `done` or `signal 15`, not `closed`"]
     fn qa_done_text_says_a_closed_run_was_closed() {
         let stopped = [None, Some(15)].map(|signal| {
             done_text(&RunDoneSummary {
