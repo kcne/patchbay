@@ -207,34 +207,28 @@ impl World<'_> {
     }
 
     /// Ends the run's recording with how the run ended: Claude's `result`
-    /// when it said, else the process's end and the time it took. A run that
-    /// has no recording, or whose end isn't known, ends none.
-    fn end_recording(&mut self) {
+    /// when it said, and the process's end, else the time it took. Called
+    /// before the event that ends the run, so whoever sees that end finds the
+    /// done frame; a run with no recording, or already ended, ends none.
+    pub(crate) fn end_recording(&mut self) {
         let Some(run) = self.run.take() else { return };
-        let Some(end) = run.end else { return };
         let now = self.clock.now();
         let elapsed = now.as_millisecond() - run.began.as_millisecond();
         let elapsed = u64::try_from(elapsed).unwrap_or_default();
-        let summary = match run.result {
-            Some(result) => RunDoneSummary {
-                duration_ms: result.duration_ms.unwrap_or(elapsed),
-                cost_usd: result.cost_usd,
-                turns: result.turns,
-                input_tokens: result.input_tokens,
-                output_tokens: result.output_tokens,
-                ..RunDoneSummary::default()
+        let result = run.result.unwrap_or_default();
+        let summary = RunDoneSummary {
+            duration_ms: result.duration_ms.unwrap_or(elapsed),
+            cost_usd: result.cost_usd,
+            turns: result.turns,
+            input_tokens: result.input_tokens,
+            output_tokens: result.output_tokens,
+            exit: match run.end {
+                Some(ShellEnd::Exit(code)) => Some(code),
+                _ => None,
             },
-            None => RunDoneSummary {
-                duration_ms: elapsed,
-                exit: match end {
-                    ShellEnd::Exit(code) => Some(code),
-                    _ => None,
-                },
-                signal: match end {
-                    ShellEnd::Signal(signal) => Some(signal),
-                    _ => None,
-                },
-                ..RunDoneSummary::default()
+            signal: match run.end {
+                Some(ShellEnd::Signal(signal)) => Some(signal),
+                _ => None,
             },
         };
         run.recording.done(now, summary);
@@ -689,7 +683,7 @@ impl CarriedPatch {
             }
             step => bail!("{key}: {} steps don't run yet", step.kind()),
         };
-        // After the run's last warning: a recording ends with its done frame.
+        // A run that stopped, or ended in an error, ends its recording here.
         world.end_recording();
         ended
     }
@@ -743,6 +737,7 @@ impl CarriedPatch {
             run.end = Some(done.end.clone());
         }
         if done.end == ShellEnd::Stopped {
+            world.end_recording();
             return Ok(RunEnd::Stopped);
         }
         let finished = world.clock.now();
@@ -769,6 +764,7 @@ impl CarriedPatch {
             .ok();
         let ask = world.ids.ask();
         let now = world.clock.now();
+        world.end_recording();
         self.record(
             log,
             world,
