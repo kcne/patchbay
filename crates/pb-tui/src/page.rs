@@ -68,6 +68,15 @@ impl PatchPage {
         self.picked_id = ids.get(self.pick).cloned();
     }
 
+    /// Drops an ask answered here before the next view says so.
+    pub(crate) fn forget_ask(&mut self, ask: AskId) {
+        let Some(mut view) = self.view.clone() else {
+            return;
+        };
+        view.asks.retain(|other| other.id != ask);
+        self.hear(view);
+    }
+
     /// Takes the patches list's word on this patch: its newest summary, or
     /// closed once it is gone. The last view's steps stay.
     pub(crate) fn hear_summary(&mut self, patches: &[PatchSummary]) {

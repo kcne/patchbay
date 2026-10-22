@@ -206,7 +206,10 @@ impl View {
                     .as_mut()
                     .filter(|page| page.patch == view.summary.id)
                 {
-                    page.hear(view.as_ref().clone());
+                    // An ask answered here stays gone until the daemon agrees.
+                    let mut view = view.as_ref().clone();
+                    view.asks.retain(|ask| !self.answered.contains(&ask.id));
+                    page.hear(view);
                 }
                 Effect::Nothing
             }
@@ -381,12 +384,18 @@ impl View {
             return;
         };
         let id = ask.id;
-        // The detail is the queue's: it needs the ask in the queue.
-        if let Some(at) = self.asks.iter().position(|ask| ask.id == id) {
-            self.ask_pick.at = at;
-            self.ask_pick.id = Some(id);
-            self.detail = true;
-        }
+        // The detail is the queue's: an ask the patch's view lists before the
+        // `asks` push does joins the queue now; that push confirms it.
+        let at = match self.asks.iter().position(|ask| ask.id == id) {
+            Some(at) => at,
+            None => {
+                self.asks.push(ask.clone());
+                self.asks.len() - 1
+            }
+        };
+        self.ask_pick.at = at;
+        self.ask_pick.id = Some(id);
+        self.detail = true;
     }
 
     fn copy_workdir(&mut self) -> Flow {
@@ -757,6 +766,9 @@ impl View {
     /// An answered ask leaves the queue at once; the next `asks` push confirms it.
     fn drop_ask(&mut self, ask: AskId) {
         self.asks.retain(|other| other.id != ask);
+        if let Some(page) = &mut self.page {
+            page.forget_ask(ask);
+        }
         self.ask_pick.refresh(&self.ask_ids());
         self.detail = false;
         self.prompt = None;
@@ -2528,7 +2540,10 @@ mod tests {
         }
         view.key(Key::Enter);
         view.key(Key::Char('c'));
-        assert!(matches!(view.key(Key::Enter), Flow::Call(_)), "continue sent");
+        assert!(
+            matches!(view.key(Key::Enter), Flow::Call(_)),
+            "continue sent"
+        );
 
         view.called(Ok(()));
         let has_ask = |view: &View| {
