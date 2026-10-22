@@ -1299,6 +1299,11 @@ expression: protocol_schema()
           "type": "string"
         },
         {
+          "const": "closed",
+          "description": "Its patch was closed while it ran.",
+          "type": "string"
+        },
+        {
           "const": "not_started",
           "description": "Its process never ran.",
           "type": "string"

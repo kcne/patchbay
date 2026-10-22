@@ -169,8 +169,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.2.0"));
-    assert!(check_version(&version("0.2.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.3.0"));
+    assert!(check_version(&version("0.3.7")).is_ok());
 }
 
 #[test]
