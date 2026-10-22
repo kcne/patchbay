@@ -4317,7 +4317,10 @@ fn reopening_a_deleted_patch_is_refused() {
         "{refused:?}"
     );
     assert_eq!(client.listed(&deleted).status, PatchStatus::Closed);
-    assert_ne!(or_panic(reopened, "patch.reopen").status, PatchStatus::Closed);
+    assert_ne!(
+        or_panic(reopened, "patch.reopen").status,
+        PatchStatus::Closed
+    );
     let ask = client.ask_of(&kept);
     assert_eq!(ask.why.as_deref(), Some("reopened"));
 }
