@@ -1335,6 +1335,150 @@ mod tests {
         );
     }
 
+    fn choice_detail(kind: &str, choices: &[&str]) -> (View, AskView) {
+        let a = crate::fixtures::choice_ask(1, 1, kind, choices);
+        (detail_of(std::slice::from_ref(&a)), a)
+    }
+
+    fn choice_answer(ask: AskId, choice: Option<&str>, text: Option<&str>) -> AskAnswer {
+        AskAnswer {
+            choice: choice.map(str::to_string),
+            ..answer(ask, text, None)
+        }
+    }
+
+    #[test]
+    fn question_answer_sends_the_choice() {
+        let (mut view, a) = choice_detail("question", &["a", "b", "c"]);
+
+        assert_eq!(view.key(Key::Char('2')), Flow::Go);
+        let bare = view.key(Key::Enter);
+
+        let (mut view, _) = choice_detail("question", &["a", "b", "c"]);
+        view.key(Key::Char('2'));
+        type_in(&mut view, "because");
+        let noted = view.key(Key::Enter);
+
+        let sent = choice_answer(a.id, Some("b"), None);
+        assert_eq!(bare, Flow::Call(Method::AskAnswer(sent)));
+        let sent = choice_answer(a.id, Some("b"), Some("because"));
+        assert_eq!(noted, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    #[test]
+    fn permission_answer_sends_allow_or_deny() {
+        let (mut view, a) = choice_detail("permission", &["allow", "deny"]);
+
+        let allow = view.key(Key::Char('1'));
+
+        assert_eq!(
+            allow,
+            Flow::Call(Method::AskAnswer(choice_answer(a.id, Some("allow"), None)))
+        );
+        assert!(view.prompt.is_none(), "allow takes no note");
+
+        let (mut view, a) = choice_detail("permission", &["allow", "deny"]);
+        assert_eq!(view.key(Key::Char('2')), Flow::Go);
+        type_in(&mut view, "not on main");
+        let deny = view.key(Key::Enter);
+        assert_eq!(
+            deny,
+            Flow::Call(Method::AskAnswer(choice_answer(
+                a.id,
+                Some("deny"),
+                Some("not on main")
+            )))
+        );
+
+        let (mut view, a) = choice_detail("permission", &["allow", "deny"]);
+        view.key(Key::Char('2'));
+        let bare = view.key(Key::Enter);
+        assert_eq!(
+            bare,
+            Flow::Call(Method::AskAnswer(choice_answer(a.id, Some("deny"), None)))
+        );
+    }
+
+    #[test]
+    fn question_without_choices_takes_a_note() {
+        let (mut view, a) = choice_detail("question", &[]);
+
+        assert_eq!(view.key(Key::Char('n')), Flow::Go);
+        type_in(&mut view, "use sqlite");
+        let flow = view.key(Key::Enter);
+
+        let sent = choice_answer(a.id, None, Some("use sqlite"));
+        assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+
+        let (mut view, _) = choice_detail("question", &[]);
+        view.key(Key::Char('n'));
+        let empty = view.key(Key::Enter);
+        assert_eq!(empty, Flow::Go, "core refuses an empty answer");
+        assert!(view.sent.is_none());
+    }
+
+    #[test]
+    fn a_choice_past_the_ninth_is_listed_not_keyed() {
+        let names: Vec<String> = (1..=10).map(|n| format!("c{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut view, _) = choice_detail("question", &refs);
+
+        let zero = view.key(Key::Char('0'));
+
+        assert_eq!(zero, Flow::Go);
+        assert!(view.prompt.is_none());
+        assert_eq!(view.picked_ask().map(|a| a.choices.len()), Some(10));
+        for c in '1'..='9' {
+            view.key(Key::Char(c));
+            let Some(Prompt::Note { answer, .. }) = view.prompt.take() else {
+                panic!("{c} opens a note");
+            };
+            assert_ne!(answer.choice.as_deref(), Some("c10"));
+        }
+    }
+
+    #[test]
+    fn a_digit_with_no_such_choice_does_nothing() {
+        let (mut view, _) = choice_detail("question", &["a", "b", "c"]);
+
+        let flow = view.key(Key::Char('5'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.prompt.is_none());
+        assert!(view.sent.is_none());
+        assert!(view.notice.is_some());
+    }
+
+    #[test]
+    fn a_question_prompt_closes_when_its_ask_goes() {
+        let (mut view, _) = choice_detail("question", &["a", "b"]);
+        view.key(Key::Char('1'));
+        type_in(&mut view, "half a note");
+
+        view.apply(&asks_event(&[]));
+
+        assert!(view.prompt.is_none());
+        let notice = view.notice.clone().expect("a line");
+        assert!(notice.text.contains("answered elsewhere"), "{}", notice.text);
+    }
+
+    #[test]
+    fn a_closed_question_answer_shows_the_error() {
+        let (mut view, a) = choice_detail("question", &["a", "b"]);
+        view.key(Key::Char('1'));
+        view.key(Key::Enter);
+
+        view.called(Err(refused(
+            code::ASK_CLOSED,
+            Some(ErrorData::AskClosed { ask: a.id }),
+        )));
+
+        let notice = view.notice.clone().expect("an error line");
+        assert!(notice.error);
+        assert!(notice.text.contains("already answered"), "{}", notice.text);
+        assert!(view.asks.is_empty());
+    }
+
     // qa: attacks on the answer prompts.
 
     fn next_detail(steps: &[&str]) -> (View, AskView) {

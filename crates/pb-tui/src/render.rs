@@ -658,6 +658,7 @@ mod tests {
     #[test]
     fn a_harness_ask_offers_what_patchbay_answer_reads() {
         let mut permission = ask(1, 1, "permission");
+        permission.choices = vec!["allow".to_string(), "deny".to_string()];
         permission.text = Some("Run rm -rf target?".to_string());
         let mut question = ask(2, 1, "question");
         question.choices = vec!["sqlite".to_string(), "postgres".to_string()];
@@ -673,9 +674,13 @@ mod tests {
         view.key(Key::Enter);
         let second = screen(&view);
 
-        assert!(first.contains("answers: text"), "{first}");
-        assert!(!first.contains("allow"), "{first}");
-        assert!(second.contains("answers: a choice, or text"), "{second}");
+        assert!(first.contains("1. allow"), "{first}");
+        assert!(first.contains("2. deny"), "{first}");
+        assert!(first.contains("1-9 choose"), "{first}");
+        assert!(!first.contains("patchbay answer"), "{first}");
+        assert!(second.contains("1. sqlite"), "{second}");
+        assert!(second.contains("n note"), "{second}");
+        assert!(!second.contains("patchbay answer"), "{second}");
     }
 
     #[test]
@@ -773,7 +778,7 @@ mod tests {
     fn other_ask_kinds_point_to_the_cli() {
         let mut view = view_with(
             json!([patch(1, "alpha", "running")]),
-            json!([ask(1, 1, "question")]),
+            json!([ask(1, 1, "pick")]),
         );
         view.key(Key::Tab);
         view.key(Key::Enter);
