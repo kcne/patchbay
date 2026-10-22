@@ -1,14 +1,13 @@
 //! A shell patch's whole journey on a temp git repo with its own
-//! `PATCHBAY_HOME` (#127). Most tests drive `patchbayd serve` over its socket
-//! (`common::Fixture`, #248); the rest still run the foreground `patchbayd
-//! start` (`ForegroundFixture`) until #261 moves them.
+//! `PATCHBAY_HOME` (#127). Every test drives `patchbayd serve` over its socket
+//! (`common::Fixture`, #248, #261); the foreground's own stdin tests are in
+//! `foreground.rs`.
 
 mod common;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use pb_core::{
     ActionTaken, AskKind, By, Cleanup, Decider, Outcome, Patch, PatchEvent, PatchState,
@@ -19,122 +18,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use common::{Fixture, Started, git, or_panic};
-use pb_proto::code;
-
-/// The foreground `patchbayd start` on a temp dir holding `repo/` (a git repo
-/// with one commit), `home/` (the `PATCHBAY_HOME`) and the workflow file.
-/// Paths are canonical (macOS temp dirs
-/// sit behind the `/var` → `/private/var` symlink).
-struct ForegroundFixture {
-    _tmp: TempDir,
-    root: PathBuf,
-    repo: PathBuf,
-    home: PathBuf,
-}
-
-impl ForegroundFixture {
-    fn new() -> Self {
-        let tmp = or_panic(TempDir::new(), "temp dir");
-        let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
-        let repo = root.join("repo");
-        let home = root.join("home");
-        or_panic(fs::create_dir(&repo), "repo dir");
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        Self {
-            _tmp: tmp,
-            root,
-            repo,
-            home,
-        }
-    }
-
-    /// Writes `check.toml` and runs `patchbayd start check.toml <brief> <args>` in the repo.
-    fn start(&self, workflow: &str, brief: &str, args: &[&str]) -> Output {
-        let file = self.root.join("check.toml");
-        or_panic(fs::write(&file, workflow), "workflow file");
-        let mut command = patchbayd();
-        command
-            .arg("start")
-            .arg(&file)
-            .arg(brief)
-            .args(args)
-            .current_dir(&self.repo)
-            .env("PATCHBAY_HOME", &self.home);
-        or_panic(command.output(), "patchbayd did not run")
-    }
-
-    /// Like `start`, with `input` as stdin: one answer per line, then its end.
-    fn answer(&self, workflow: &str, brief: &str, input: &str) -> Output {
-        let file = self.root.join("check.toml");
-        or_panic(fs::write(&file, workflow), "workflow file");
-        let mut child = or_panic(
-            patchbayd()
-                .arg("start")
-                .arg(&file)
-                .arg(brief)
-                .current_dir(&self.repo)
-                .env("PATCHBAY_HOME", &self.home)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn(),
-            "patchbayd did not run",
-        );
-        let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
-        or_panic(stdin.write_all(input.as_bytes()), "write stdin");
-        drop(stdin);
-        or_panic(child.wait_with_output(), "patchbayd exit")
-    }
-
-    /// The one patch's `log.jsonl`, one JSON value per line.
-    fn log(&self) -> Vec<Value> {
-        let patches = self.home.join("patches");
-        let dirs: Vec<PathBuf> = or_panic(fs::read_dir(&patches), "patches dir")
-            .map(|entry| or_panic(entry, "patch dir").path())
-            .collect();
-        assert_eq!(dirs.len(), 1, "one patch: {dirs:?}");
-        let text = or_panic(fs::read_to_string(dirs[0].join("log.jsonl")), "log.jsonl");
-        assert!(text.ends_with('\n'), "every line is whole: {text}");
-        text.lines()
-            .map(|line| or_panic(serde_json::from_str(line), "a JSON line"))
-            .collect()
-    }
-
-    fn events(&self) -> Vec<PatchEvent> {
-        self.log()
-            .into_iter()
-            .map(|json| or_panic(PatchEvent::from_json(json), "a patch event"))
-            .collect()
-    }
-}
-
-/// `patchbayd` with `/bin/sh` as the login shell, so steps don't run the
-/// developer's own shell startup files.
-fn patchbayd() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
-    command.env("SHELL", "/bin/sh");
-    command
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-/// Exit 0, or a panic showing what the daemon printed.
-fn foreground_waits_on_ask(output: &Output) {
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "stdout:\n{}\nstderr:\n{}",
-        stdout(output),
-        stderr(output)
-    );
-}
+use pb_proto::{ErrorData, code};
 
 /// The start went through and the patch waits on one ask, or a panic showing why not.
 fn assert_waits_on_ask(started: &Started) {
@@ -1082,16 +966,40 @@ fn answers(events: &[PatchEvent]) -> Vec<PatchEvent> {
         .collect()
 }
 
-/// Exit 0 and a closed patch, or a panic showing what the daemon printed.
-fn assert_closed(fixture: &ForegroundFixture, output: &Output) {
-    foreground_waits_on_ask(output);
-    let state = fold(&fixture.events());
+/// The start went through, every line was taken and the patch closed, or a
+/// panic showing what the daemon refused.
+fn assert_closed(fixture: &Fixture, started: &Started) {
+    assert_started(started);
+    assert!(started.open.is_empty(), "{started:?}");
     assert_eq!(
-        state.status(),
+        fold(&fixture.events()).status(),
         Some(PatchStatus::Closed),
-        "stdout:\n{}",
-        stdout(output)
+        "{started:?}"
     );
+}
+
+/// The refusal messages of the answer lines, in order.
+fn refusal_messages(started: &Started) -> String {
+    started
+        .refusals
+        .iter()
+        .map(|refusal| refusal.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Exactly one answer line was refused with invalid params, naming `what`.
+fn assert_line_refused(started: &Started, what: &str) {
+    let [refusal] = started.refusals.as_slice() else {
+        panic!("one refusal: {started:?}");
+    };
+    assert_eq!(refusal.code, code::INVALID_PARAMS, "{refusal:?}");
+    assert!(refusal.message.contains(what), "{refusal:?}");
+}
+
+/// The start went through, or a panic showing why not.
+fn assert_started(started: &Started) {
+    assert!(started.refused.is_none(), "{started:?}");
 }
 
 /// One shell step `test` running `command`, with no edges, reviewed by a person.
@@ -1104,11 +1012,11 @@ fn reviewed_step(command: &str) -> String {
 
 #[test]
 fn shell_workflow_reaches_next_ask_and_closes() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "close\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "close\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let events = fixture.events();
     let answered = answers(&events);
     let [
@@ -1143,15 +1051,15 @@ fn shell_workflow_reaches_next_ask_and_closes() {
 
 #[test]
 fn answer_with_action_and_text_from_stdin() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "close dropped -- flaky, not worth it\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let answered = answers(&fixture.events());
     let [PatchEvent::Answered { action, text, .. }] = answered.as_slice() else {
         panic!("one answer: {answered:?}");
@@ -1170,63 +1078,21 @@ fn answer_with_action_and_text_from_stdin() {
 
 #[test]
 fn failed_workdir_opens_next_ask_and_continue_retries() {
-    use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
-
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     // A file where the worktrees folder goes: the worktree can't be made.
     or_panic(fs::create_dir_all(&fixture.home), "home");
     let blocker = fixture.home.join("worktrees");
     or_panic(fs::write(&blocker, "in the way"), "blocker");
-    let file = fixture.root.join("check.toml");
-    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
-    let mut child = or_panic(
-        patchbayd()
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn(),
-        "patchbayd did not run",
-    );
-    let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
-    let (lines, received) = mpsc::channel();
-    thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if lines.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    // Lines until the printed ask that `matches`; a hang fails the test.
-    let mut seen = Vec::new();
-    let mut wait_for_ask = |matches: &str| loop {
-        let line = match received.recv_timeout(Duration::from_secs(30)) {
-            Ok(line) => line,
-            Err(error) => panic!("no ask with {matches} ({error}); saw:\n{}", seen.join("\n")),
-        };
-        seen.push(line.clone());
-        if line.starts_with("ask ") && line.contains(matches) {
-            return;
-        }
-    };
-    let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
 
-    wait_for_ask("failed(workdir)");
+    let started = fixture.start(&one_step("test", "true"), "x", &[]);
+
+    assert_waits_on_ask(&started);
+    assert_eq!(started.open[0].why.as_deref(), Some("failed(workdir)"));
     or_panic(fs::remove_file(&blocker), "remove blocker");
-    or_panic(stdin.write_all(b"continue\n"), "write stdin");
-    or_panic(stdin.flush(), "flush stdin");
-    wait_for_ask("ended(success)");
-    drop(stdin);
-    let status = or_panic(child.wait(), "patchbayd exit");
-
-    assert_eq!(status.code(), Some(0));
+    let result = fixture.reply("continue");
+    assert!(result.is_ok(), "{result:?}");
+    let asks = fixture.open_asks();
+    assert_eq!(asks[0].why.as_deref(), Some("ended(success)"), "{asks:?}");
     let log = fixture.log();
     let types: Vec<&str> = log
         .iter()
@@ -1250,13 +1116,13 @@ fn failed_workdir_opens_next_ask_and_continue_retries() {
 
 #[test]
 fn rerun_from_start_restores_the_workdir() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     // Succeeds only if the first run's file is still there.
     let command = "test -f made && exit 0; touch made; exit 1";
 
-    let output = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
+    let started = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
 
-    foreground_waits_on_ask(&output);
+    assert_started(&started);
     let log = fixture.log();
     let done = of_type(&log, "RunDone");
     let ends: Vec<(&Value, &Value)> = done.iter().map(|d| (&d["key"], &d["outcome"])).collect();
@@ -1288,16 +1154,17 @@ fn rerun_from_start_restores_the_workdir() {
 
 #[test]
 fn rejected_answer_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "continue some text\nclose dleete\ngoto\n\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
-    let printed = stdout(&output);
+    assert_closed(&fixture, &started);
+    let printed = refusal_messages(&started);
+    assert_eq!(started.refusals.len(), 4, "{started:?}");
     assert!(printed.contains("takes no text"), "{printed}");
     assert!(printed.contains("dleete"), "{printed}");
     assert!(printed.contains("goto needs a step"), "{printed}");
@@ -1323,11 +1190,11 @@ fn review_ask_takes_approve_and_changes() {
         ),
     ];
     for (input, outcome, review_answer, comments) in cases {
-        let fixture = ForegroundFixture::new();
+        let fixture = Fixture::new();
 
-        let output = fixture.answer(&reviewed_step("true"), "x", input);
+        let started = fixture.answer(&reviewed_step("true"), "x", input);
 
-        foreground_waits_on_ask(&output);
+        assert_started(&started);
         let events = fixture.events();
         let answered = answers(&events);
         let [PatchEvent::Answered { review, text, .. }] = answered.as_slice() else {
@@ -1348,7 +1215,7 @@ fn review_ask_takes_approve_and_changes() {
 
 #[test]
 fn followup_by_name_starts_a_new_sweep() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     or_panic(
@@ -1356,16 +1223,16 @@ fn followup_by_name_starts_a_new_sweep() {
         "lint.toml",
     );
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup nope\nfollowup lint\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
-    let printed = stdout(&output);
+    assert_closed(&fixture, &started);
+    let printed = refusal_messages(&started);
     assert!(printed.contains("nope"), "{printed}");
-    assert!(printed.contains("lint"), "{printed}");
+    assert_eq!(started.refusals.len(), 1, "{started:?}");
     let log = fixture.log();
     let answered = of_type(&log, "Answered");
     assert_eq!(answered.len(), 2, "{log:?}");
@@ -1414,20 +1281,17 @@ fn types(log: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The prompt that asks before a delete loses work.
-const CONFIRM: &str = "delete anyway? [y/N]";
-
 /// A step that leaves an untracked file and a commit on the branch.
 const LEAVES_WORK: &str = "echo a > untracked.txt && echo b > committed.txt && git add committed.txt \\
     && git -c user.name=t -c user.email=t@t.invalid commit -q -m work";
 
 #[test]
 fn close_with_delete_removes_worktree_branch_and_restore_points() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "delete");
     let types = types(&log);
@@ -1448,7 +1312,7 @@ fn close_with_delete_removes_worktree_branch_and_restore_points() {
 
 #[test]
 fn close_with_delete_without_a_workdir_removes_nothing() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     // A file where the worktrees folder goes: the worktree can't be made.
     or_panic(fs::create_dir_all(&fixture.home), "home");
     or_panic(
@@ -1456,9 +1320,9 @@ fn close_with_delete_without_a_workdir_removes_nothing() {
         "blocker",
     );
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "close dropped delete\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "close dropped delete\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let types = types(&log);
     assert_eq!(
@@ -1473,13 +1337,13 @@ fn close_with_delete_without_a_workdir_removes_nothing() {
 
 #[test]
 fn cleanup_keeps_a_branch_checked_out_elsewhere() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let other = fixture.root.join("other");
     let step = format!("git worktree add -q --force {} pb/x", other.display());
 
-    let output = fixture.answer(&one_step("test", &step), "x", "close delete\n");
+    let started = fixture.answer(&one_step("test", &step), "x", "close delete\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     assert!(!workdir(&log).exists());
     assert!(other.is_dir());
@@ -1487,17 +1351,18 @@ fn cleanup_keeps_a_branch_checked_out_elsewhere() {
         git_stdout(&fixture.repo, &["branch", "--list", "pb/x"]),
         "+ pb/x"
     );
-    assert!(stderr(&output).contains("pb/x"), "{}", stderr(&output));
+    let warnings = fixture.daemon_log();
+    assert!(warnings.contains("pb/x"), "{warnings}");
     assert!(!of_type(&log, "WorkdirRemoved").is_empty(), "{log:?}");
 }
 
 #[test]
 fn close_with_delete_keeps_the_handoffs() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "echo hi"), "x", "close delete\n");
+    let started = fixture.answer(&one_step("test", "echo hi"), "x", "close delete\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let written = of_type(&log, "HandoffWritten")[0];
     let original = PathBuf::from(or_panic(written["path"].as_str().ok_or("path"), "path"));
@@ -1525,7 +1390,7 @@ fn close_with_delete_keeps_the_handoffs() {
 
 #[test]
 fn delete_with_unfinished_work_asks_to_confirm() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
     // The step records its tip: the branch is gone once the delete is confirmed.
     let tip_file = fixture.root.join("tip");
@@ -1533,32 +1398,46 @@ fn delete_with_unfinished_work_asks_to_confirm() {
         "{LEAVES_WORK} && git rev-parse --short=7 HEAD > {}",
         tip_file.display()
     );
-    let output = fixture.answer(&one_step("test", &step), "x", "close delete\ny\n");
+    let started = fixture.answer(&one_step("test", &step), "x", "close delete\ny\n");
 
-    assert_closed(&fixture, &output);
-    let printed = stdout(&output);
+    assert_closed(&fixture, &started);
     let tip = or_panic(std::fs::read_to_string(&tip_file), "tip file");
     let tip = tip.trim();
     assert_eq!(tip.len(), 7, "{tip}");
-    assert!(printed.contains(CONFIRM), "{printed}");
-    assert!(printed.contains("untracked.txt"), "{printed}");
-    assert!(printed.contains("1 commit"), "{printed}");
-    assert!(printed.contains(tip), "{printed}");
+    let [refusal] = started.refusals.as_slice() else {
+        panic!("one refusal: {started:?}");
+    };
+    assert_eq!(refusal.code, code::UNFINISHED_WORK, "{refusal:?}");
+    let Some(ErrorData::UnfinishedWork {
+        changed,
+        commits,
+        tip: lost_tip,
+        ..
+    }) = &refusal.data
+    else {
+        panic!("what would be lost: {refusal:?}");
+    };
+    assert!(changed.iter().any(|f| f == "untracked.txt"), "{changed:?}");
+    assert_eq!(*commits, 1, "{refusal:?}");
+    assert!(
+        lost_tip.as_deref().is_some_and(|t| t.starts_with(tip)),
+        "{refusal:?}"
+    );
     let log = fixture.log();
     assert_eq!(of_type(&log, "WorkdirRemoved").len(), 1, "{log:?}");
 }
 
 #[test]
 fn declined_delete_leaves_the_ask_open() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", LEAVES_WORK),
         "x",
         "close delete\nn\nclose keep\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     assert_eq!(of_type(&log, "PatchClosed")[0]["cleanup"], "keep");
     assert!(of_type(&log, "WorkdirRemoved").is_empty(), "{log:?}");
@@ -1567,26 +1446,26 @@ fn declined_delete_leaves_the_ask_open() {
 
 #[test]
 fn declining_the_delete_says_the_ask_is_still_open() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\nn\n");
+    let started = fixture.answer(&one_step("test", LEAVES_WORK), "x", "close delete\nn\n");
 
-    let out = stdout(&output);
-    let confirm = out.find(CONFIRM).unwrap_or(usize::MAX);
-    let declined = out
-        .find("not deleted; the ask is still open")
-        .unwrap_or_default();
-    assert!(declined > confirm && confirm != usize::MAX, "{out}");
+    let codes: Vec<i64> = started.refusals.iter().map(|r| r.code).collect();
+    assert_eq!(codes, [code::UNFINISHED_WORK], "{started:?}");
+    assert_eq!(started.open.len(), 1, "{started:?}");
+    let events = fixture.events();
+    assert_ne!(fold(&events).status(), Some(PatchStatus::Closed));
+    assert!(answers(&events).is_empty(), "{events:?}");
 }
 
 #[test]
 fn delete_of_a_clean_workdir_doesnt_ask() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "close delete\n");
 
-    assert_closed(&fixture, &output);
-    assert!(!stdout(&output).contains(CONFIRM), "{}", stdout(&output));
+    assert_closed(&fixture, &started);
+    assert!(started.refusals.is_empty(), "{started:?}");
 }
 
 // qa (#186): attacks on answering asks on stdin.
@@ -1621,21 +1500,21 @@ on = "success"
 
 #[test]
 fn continue_on_an_ended_run_runs_its_step_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "continue\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "continue\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s1/test#2"]);
 }
 
 #[test]
 fn rerun_without_from_start_runs_its_step_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "rerun\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "rerun\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     assert_eq!(done_keys(&log), ["s1/test#1", "s1/test#2"]);
     assert!(
@@ -1647,12 +1526,12 @@ fn rerun_without_from_start_runs_its_step_again() {
 
 #[test]
 fn goto_runs_the_named_step() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
     // The sweep ends at `other`; go back to `test`, which runs `other` again.
-    let output = fixture.answer(TWO_STEPS, "x", "goto test\nclose\n");
+    let started = fixture.answer(TWO_STEPS, "x", "goto test\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     assert_eq!(
         done_keys(&fixture.log()),
         ["s1/test#1", "s1/other#1", "s1/test#2", "s1/other#2"]
@@ -1661,22 +1540,18 @@ fn goto_runs_the_named_step() {
 
 #[test]
 fn goto_an_unknown_step_says_why_and_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(TWO_STEPS, "x", "goto nope\nclose\n");
+    let started = fixture.answer(TWO_STEPS, "x", "goto nope\nclose\n");
 
-    assert_closed(&fixture, &output);
-    assert!(
-        stdout(&output).contains("can't answer that"),
-        "{}",
-        stdout(&output)
-    );
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "nope");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
 
 #[test]
 fn continue_on_a_cap_ask_gives_the_step_one_more_run() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflow = r#"name = "Check"
 start = "test"
 
@@ -1701,9 +1576,9 @@ from = "test"
 to = "done"
 "#;
 
-    let output = fixture.answer(workflow, "x", "continue\nclose\n");
+    let started = fixture.answer(workflow, "x", "continue\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     assert_eq!(
         done_keys(&fixture.log()),
         ["s1/test#1", "s1/test#2", "s1/test#3"]
@@ -1712,7 +1587,7 @@ to = "done"
 
 #[test]
 fn rerun_from_start_on_a_cap_ask_restores_and_runs() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflow = r#"name = "Check"
 start = "test"
 
@@ -1737,9 +1612,9 @@ from = "test"
 to = "done"
 "#;
 
-    let output = fixture.answer(workflow, "x", "rerun from-start\nclose\n");
+    let started = fixture.answer(workflow, "x", "rerun from-start\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let outcomes: Vec<&Value> = of_type(&log, "RunDone")
         .iter()
@@ -1750,16 +1625,16 @@ to = "done"
 
 #[test]
 fn rerun_from_start_twice_restores_each_time() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let command = "test -f made && exit 0; touch made; exit 1";
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", command),
         "x",
         "rerun from-start\nrerun from-start\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let outcomes: Vec<&Value> = of_type(&log, "RunDone")
         .iter()
@@ -1770,16 +1645,16 @@ fn rerun_from_start_twice_restores_each_time() {
 
 #[test]
 fn rerun_from_start_puts_back_a_changed_tracked_file() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     or_panic(fs::write(fixture.repo.join("f"), "one\n"), "f");
     git(&fixture.repo, &["add", "f"]);
     git(&fixture.repo, &["commit", "-q", "-m", "f"]);
     // Passes only if the first run's edit is still there.
     let command = "grep -q two f && exit 0; echo two > f; exit 1";
 
-    let output = fixture.answer(&one_step("test", command), "x", "rerun from-start\nclose\n");
+    let started = fixture.answer(&one_step("test", command), "x", "rerun from-start\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let outcomes: Vec<&Value> = of_type(&log, "RunDone")
         .iter()
@@ -1794,7 +1669,7 @@ fn rerun_from_start_puts_back_a_changed_tracked_file() {
 
 #[test]
 fn rerun_from_start_on_a_failed_workdir_ask_doesnt_crash() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     or_panic(fs::create_dir_all(&fixture.home), "home");
     // The worktree can never be made: every retry fails again.
     or_panic(
@@ -1802,80 +1677,40 @@ fn rerun_from_start_on_a_failed_workdir_ask_doesnt_crash() {
         "blocker",
     );
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "rerun from-start\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "rerun from-start\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
 }
 
 #[test]
 fn goto_on_a_failed_workdir_ask_starts_that_step_once_ready() {
-    use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
-
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     or_panic(fs::create_dir_all(&fixture.home), "home");
     let blocker = fixture.home.join("worktrees");
     or_panic(fs::write(&blocker, "in the way"), "blocker");
-    let file = fixture.root.join("check.toml");
-    or_panic(fs::write(&file, TWO_STEPS), "workflow file");
-    let mut child = or_panic(
-        patchbayd()
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn(),
-        "patchbayd did not run",
-    );
-    let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
-    let (lines, received) = mpsc::channel();
-    thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if lines.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    let mut seen = Vec::new();
-    let mut wait_for_ask = |matches: &str| loop {
-        let line = match received.recv_timeout(Duration::from_secs(30)) {
-            Ok(line) => line,
-            Err(error) => panic!("no ask with {matches} ({error}); saw:\n{}", seen.join("\n")),
-        };
-        seen.push(line.clone());
-        if line.starts_with("ask ") && line.contains(matches) {
-            return;
-        }
-    };
-    let mut stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
 
-    wait_for_ask("failed(workdir)");
+    let started = fixture.start(TWO_STEPS, "x", &[]);
+
+    assert_waits_on_ask(&started);
+    assert_eq!(started.open[0].why.as_deref(), Some("failed(workdir)"));
     or_panic(fs::remove_file(&blocker), "remove blocker");
-    or_panic(stdin.write_all(b"goto other\n"), "write stdin");
-    or_panic(stdin.flush(), "flush stdin");
-    wait_for_ask("ended(success)");
-    or_panic(stdin.write_all(b"close\n"), "write stdin");
-    drop(stdin);
-    let status = or_panic(child.wait(), "patchbayd exit");
-
-    assert_eq!(status.code(), Some(0));
+    let result = fixture.reply("goto other");
+    assert!(result.is_ok(), "{result:?}");
+    let asks = fixture.open_asks();
+    assert_eq!(asks[0].why.as_deref(), Some("ended(success)"), "{asks:?}");
+    let result = fixture.reply("close");
+    assert!(result.is_ok(), "{result:?}");
     assert_eq!(done_keys(&fixture.log()), ["s1/other#1"]);
     assert_eq!(fold(&fixture.events()).status(), Some(PatchStatus::Closed));
 }
 
 #[test]
 fn approve_after_review_then_close_closes() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&reviewed_step("true"), "x", "approve\nclose\n");
+    let started = fixture.answer(&reviewed_step("true"), "x", "approve\nclose\n");
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let kinds: Vec<&Value> = of_type(&log, "AskOpened")
         .iter()
@@ -1886,29 +1721,29 @@ fn approve_after_review_then_close_closes() {
 
 #[test]
 fn approve_with_text_never_strands_the_patch() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &reviewed_step("true"),
         "x",
         "approve looks good\napprove\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
 }
 
 #[test]
 fn changes_fresh_on_a_shell_review_is_recorded_and_carries_on() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
     // A shell step ends with `changes` either way (D46); the answer says fresh.
-    let output = fixture.answer(
+    let started = fixture.answer(
         &reviewed_step("true"),
         "x",
         "changes fresh do it again\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let answered = answers(&fixture.events());
     let [PatchEvent::Answered { review, text, .. }, _] = answered.as_slice() else {
         panic!("two answers: {answered:?}");
@@ -1919,25 +1754,25 @@ fn changes_fresh_on_a_shell_review_is_recorded_and_carries_on() {
 
 #[test]
 fn followup_by_path_relative_to_the_cwd() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     or_panic(
         fs::write(fixture.root.join("lint.toml"), one_step("lint", "true")),
         "lint.toml",
     );
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup ../lint.toml\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s2/lint#1"]);
 }
 
 #[test]
 fn followup_by_absolute_path() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let lint = fixture.root.join("elsewhere").join("lint.toml");
     or_panic(
         fs::create_dir_all(lint.parent().unwrap_or(&fixture.root)),
@@ -1945,38 +1780,34 @@ fn followup_by_absolute_path() {
     );
     or_panic(fs::write(&lint, one_step("lint", "true")), "lint.toml");
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         &format!("followup {}\nclose\n", lint.display()),
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s2/lint#1"]);
 }
 
 #[test]
 fn followup_to_a_missing_path_says_why_and_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup ./nope.toml\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
-    assert!(
-        stdout(&output).contains("not an answer"),
-        "{}",
-        stdout(&output)
-    );
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "nope.toml");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
 
 #[test]
 fn followup_to_an_invalid_workflow_says_why_and_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     or_panic(
@@ -1984,20 +1815,16 @@ fn followup_to_an_invalid_workflow_says_why_and_asks_again() {
         "bad.toml",
     );
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "followup bad\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup bad\nclose\n");
 
-    assert_closed(&fixture, &output);
-    assert!(
-        stdout(&output).contains("not an answer"),
-        "{}",
-        stdout(&output)
-    );
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "bad");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
 
 #[test]
 fn followup_with_a_skill_step_says_why_and_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     let agent = r#"name = "Impl"
@@ -2011,18 +1838,17 @@ skill = "project:fix"
 "#;
     or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");
 
-    assert_closed(&fixture, &output);
-    let printed = stdout(&output);
-    assert!(printed.contains("impl"), "{printed}");
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "impl");
     assert_eq!(answers(&fixture.events()).len(), 1);
     assert_eq!(done_keys(&fixture.log()), ["s1/test#1"]);
 }
 
 #[test]
 fn followup_with_input_to_a_shell_start_says_why_and_asks_again() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     or_panic(
@@ -2030,34 +1856,30 @@ fn followup_with_input_to_a_shell_start_says_why_and_asks_again() {
         "lint.toml",
     );
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup lint check the docs\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
-    assert!(
-        stdout(&output).contains("can't answer that"),
-        "{}",
-        stdout(&output)
-    );
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "takes no text");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
 
 #[test]
 fn followup_lists_names_when_there_is_no_workflows_folder() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "followup lint\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup lint\nclose\n");
 
-    assert_closed(&fixture, &output);
-    assert!(stdout(&output).contains("none"), "{}", stdout(&output));
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "it has: none");
 }
 
 #[test]
 fn followup_then_close_in_the_second_sweep_ends_both_sweeps() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     or_panic(
@@ -2065,13 +1887,13 @@ fn followup_then_close_in_the_second_sweep_ends_both_sweeps() {
         "lint.toml",
     );
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup lint\ncontinue\nrerun from-start\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     assert_eq!(of_type(&log, "SweepEnded").len(), 2, "{log:?}");
     assert_eq!(
@@ -2082,16 +1904,16 @@ fn followup_then_close_in_the_second_sweep_ends_both_sweeps() {
 
 #[test]
 fn log_after_answers_replays_to_the_live_state() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let command = "test -f made && exit 0; touch made; exit 1";
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", command),
         "x",
         "continue some text\nrerun from-start\nrerun\nclose dropped -- done here\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
     let log = fixture.log();
     let events = fixture.events();
     for (json, event) in log.iter().zip(&events) {
@@ -2109,7 +1931,7 @@ fn log_after_answers_replays_to_the_live_state() {
 
 #[test]
 fn a_refused_followup_prints_no_warnings_for_its_workflow() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     // Ships with no reviewed step: a warning.
@@ -2121,29 +1943,29 @@ fn a_refused_followup_prints_no_warnings_for_its_workflow() {
         "ship.toml",
     );
 
-    let output = fixture.answer(
+    let started = fixture.answer(
         &one_step("test", "true"),
         "x",
         "followup ship with some input\nfollowup ship\nclose\n",
     );
 
-    assert_closed(&fixture, &output);
+    assert_closed(&fixture, &started);
+    let warnings = fixture.daemon_log();
     assert_eq!(
-        stderr(&output).matches("no reviewed step").count(),
+        warnings.matches("no reviewed step").count(),
         1,
-        "{}",
-        stderr(&output)
+        "{warnings}"
     );
 }
 
 #[test]
 fn a_failed_restore_opens_an_ask() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     // The first run leaves a file in a folder it makes read-only, so the
     // restore can't remove it.
     let command = "test -d out && exit 0; mkdir out; touch out/made; chmod 555 out; exit 1";
 
-    let output = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
+    let started = fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
 
     let log = fixture.log();
     let out = workdir(&log).join("out");
@@ -2152,10 +1974,9 @@ fn a_failed_restore_opens_an_ask() {
         "make out writable again",
     );
     // Nobody answers the new ask: the input ended, and the ask stays open.
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let said = String::from_utf8_lossy(&output.stdout);
-    assert!(said.contains("didn't start"), "{said}");
-    assert!(said.contains("its ask stays open"), "{said}");
+    assert_started(&started);
+    assert_eq!(started.open.len(), 1, "{started:?}");
+    assert_eq!(started.open[0].why.as_deref(), Some("failed(restore)"));
     let failed = of_type(&log, "EffectFailed");
     assert_eq!(failed.len(), 1, "{log:?}");
     assert_eq!(failed[0]["want"], "restore", "{log:?}");
@@ -2183,7 +2004,7 @@ fn a_failed_restore_opens_an_ask() {
 
 #[test]
 fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let command = "test -d out && exit 0; mkdir out; touch out/made; chmod 555 out; exit 1";
 
     fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
@@ -2209,17 +2030,17 @@ fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
 
 #[test]
 fn follow_up_refuses_a_missing_skill() {
-    let fixture = ForegroundFixture::new();
+    let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
     let agent = "name = \"Impl\"\nstart = \"impl\"\n\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"project:fix\"\n";
     or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
 
-    let output = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");
+    let started = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");
 
-    assert_closed(&fixture, &output);
-    let printed = stdout(&output);
-    assert!(printed.contains("impl"), "{printed}");
+    assert_closed(&fixture, &started);
+    assert_line_refused(&started, "impl");
+    let printed = refusal_messages(&started);
     assert!(printed.contains(".claude/skills/fix"), "{printed}");
     assert_eq!(answers(&fixture.events()).len(), 1);
 }
@@ -2228,30 +2049,17 @@ fn follow_up_refuses_a_missing_skill() {
 
 #[test]
 fn a_warning_keeps_its_stderr_text() {
-    let fixture = ForegroundFixture::new();
-    let file = fixture.root.join("check.toml");
-    or_panic(fs::write(&file, one_step("test", "true")), "workflow file");
+    let fixture = Fixture::with_shell(Path::new("/no/such/shell"));
 
-    let output = or_panic(
-        patchbayd()
-            .env("SHELL", fixture.root.join("no-such-shell"))
-            .arg("start")
-            .arg(&file)
-            .arg("x")
-            .current_dir(&fixture.repo)
-            .env("PATCHBAY_HOME", &fixture.home)
-            .output(),
-        "patchbayd did not run",
-    );
+    fixture.start(&one_step("test", "true"), "x", &[]);
 
-    let errors = stderr(&output);
+    let errors = fixture.daemon_log();
     let warning = errors
         .lines()
-        .find(|line| line.starts_with("warning: "))
+        .find(|line| line.contains("couldn't run the login shell: "))
         .unwrap_or_default();
     assert!(
-        warning.starts_with("warning: couldn't run the login shell: ")
-            && warning.ends_with("; steps get patchbayd's own environment"),
+        warning.contains("; steps get patchbayd's own environment"),
         "{errors}"
     );
 }

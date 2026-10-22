@@ -104,14 +104,14 @@ impl Fixture {
                 panic!("unsent lines after the patch closed: {unsent:?}");
             };
             match client.send_line(ask, line, &self.repo, false) {
-                Ok(()) => client.settle(patch, Some(ask.id)),
+                Ok(()) => self.settle(&mut client, patch, ask.id),
                 Err(refusal) if refusal.code == code::UNFINISHED_WORK => {
                     started.refusals.push(refusal);
                     // As the prompt does: `y` or `yes` confirms; any other
                     // line declines and is used up; no line leaves the ask open.
                     if let Some("y" | "yes") = lines.next().map(|reply| reply.trim()) {
                         match client.send_line(ask, line, &self.repo, true) {
-                            Ok(()) => client.settle(patch, Some(ask.id)),
+                            Ok(()) => self.settle(&mut client, patch, ask.id),
                             Err(refusal) => started.refusals.push(refusal),
                         }
                     }
@@ -135,13 +135,36 @@ impl Fixture {
             panic!("reply needs an open ask");
         };
         client.send_line(ask, line, &self.repo, false)?;
-        client.settle(patch, Some(ask.id));
+        self.settle(&mut client, patch, ask.id);
         Ok(())
+    }
+
+    /// The started patch's open asks (`ask.list`).
+    pub fn open_asks(&self) -> Vec<AskView> {
+        let Some(&patch) = self.patch.get() else {
+            panic!("open_asks needs a started patch");
+        };
+        self.connect().asks_of(patch)
     }
 
     /// A fixture whose daemon runs with `SHELL` set to `shell` (login-shell warning test).
     pub fn with_shell(shell: &Path) -> Self {
         Self::with_login_shell(shell)
+    }
+
+    /// Waits for the state a person would come back to after answering `ask`
+    /// and, when the answer closed the patch with delete, for the cleanup.
+    fn settle(&self, client: &mut Client, patch: PatchId, ask: AskId) {
+        client.settle(patch, Some(ask));
+        let log = self.home.join("patches").join(patch.to_string());
+        eventually("the cleanup is done", || {
+            let events = read_log(&log);
+            let deleting = events
+                .iter()
+                .any(|e| e["type"] == "PatchClosed" && e["cleanup"] == "delete");
+            let removed = events.iter().any(|e| e["type"] == "WorkdirRemoved");
+            (!deleting || removed).then_some(())
+        });
     }
 
     /// The one patch's `log.jsonl`, one JSON value per line.
