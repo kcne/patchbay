@@ -135,7 +135,10 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
 /// Puts `text` on the terminal's clipboard; a failed write takes back the
 /// view's "copied".
 fn copy(view: &mut View, out: &mut impl Write, text: &str) {
-    let _ = (view, out, text);
+    let written = out.write_all(&osc52(text)).and_then(|()| out.flush());
+    if let Err(error) = written {
+        view.fail(&format!("couldn't copy the workdir path: {error}"));
+    }
 }
 
 /// The bytes that put `text` on the terminal's clipboard.
@@ -278,7 +281,11 @@ mod tests {
 
         let notice = view.notice.expect("a notice");
         assert!(notice.error);
-        assert!(notice.text.contains("the terminal went away"), "{}", notice.text);
+        assert!(
+            notice.text.contains("the terminal went away"),
+            "{}",
+            notice.text
+        );
     }
 
     #[test]
