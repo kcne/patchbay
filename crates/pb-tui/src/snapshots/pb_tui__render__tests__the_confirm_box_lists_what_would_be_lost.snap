@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen(&view)
+---
+"patchbay                                                                        "
+"┌Patches (1)───────────────────────────────────────────────────────────────────┐"
+"│▶ alpha  work        needs-you (live)                                         │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"┌Delete anyway? [y/N]──────────────────────────────────────────────────────────┐"
+"│closing and deleting the workdir would lose:                                  │"
+"│  uncommitted changes: src/a.rs                                               │"
+"│  2 commits no other branch has (tip abc123)                                  │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"y delete anyway · any other key cancels                                         "

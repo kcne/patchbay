@@ -12,6 +12,7 @@ use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifi
 use crate::TuiError;
 use crate::render::render;
 use crate::view::{Effect, Flow, Key, View};
+use crate::workflows;
 
 /// How long the loop waits for a key or an event before it looks again.
 const TICK: Duration = Duration::from_millis(25);
@@ -44,9 +45,11 @@ fn event_loop(
         while event::poll(Duration::ZERO)? {
             if let event::Event::Key(key) = event::read()?
                 && let Some(key) = key_from(key)
-                && view.key(key) == Flow::Quit
             {
-                return Ok(());
+                let flow = view.key(key);
+                if act(view, client, flow) == Flow::Quit {
+                    return Ok(());
+                }
             }
         }
         if view.connected {
@@ -73,6 +76,23 @@ fn event_loop(
         } else {
             std::thread::sleep(TICK);
         }
+    }
+}
+
+/// Does what a key asked of the shell: a call, or reading workflows. Their
+/// results go back to the view.
+fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
+    match flow {
+        Flow::Call(method) => {
+            let result = client.call::<serde_json::Value>(method).map(|_| ());
+            view.called(result);
+            Flow::Go
+        }
+        Flow::ReadWorkflows(repo) => {
+            view.workflows(workflows::read(&repo));
+            Flow::Go
+        }
+        other => other,
     }
 }
 

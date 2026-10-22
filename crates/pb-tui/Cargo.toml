@@ -11,12 +11,12 @@ publish.workspace = true
 pb-proto.workspace = true
 pb-client.workspace = true
 ratatui.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use pb_client::CallError;
 use pb_proto::{
-    AskAnswer, AskId, AskView, Event, EventBody, Method, PatchId, PatchStatus,
-    PatchSummary, Resolution, WorkflowSource,
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Method,
+    PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, WorkflowSource, code,
 };
 
 /// A key the TUI understands.
@@ -133,6 +133,15 @@ pub(crate) struct View {
     pub(crate) prompt: Option<Prompt>,
     /// The last call's result or refusal; the next key clears it.
     pub(crate) notice: Option<Notice>,
+    /// The call the shell is making; `called` says what its result means.
+    sent: Option<Sent>,
+}
+
+/// What a [`Flow::Call`] was for.
+enum Sent {
+    Answer(AskAnswer),
+    Pause,
+    Resume,
 }
 
 impl View {
@@ -153,6 +162,7 @@ impl View {
             seeded: false,
             prompt: None,
             notice: None,
+            sent: None,
         }
     }
 
@@ -173,6 +183,7 @@ impl View {
                 }
                 self.asks = asks.clone();
                 self.ask_pick.refresh(&self.ask_ids());
+                self.close_prompt_of_gone_ask();
                 self.hear_of(asks)
             }
             _ => Effect::Nothing,
@@ -223,12 +234,22 @@ impl View {
     }
 
     pub(crate) fn key(&mut self, key: Key) -> Flow {
-        if key == Key::Interrupt || key == Key::Char('q') {
+        if key == Key::Interrupt {
+            return Flow::Quit;
+        }
+        self.notice = None;
+        if self.prompt.is_some() {
+            return self.prompt_key(key);
+        }
+        if key == Key::Char('q') {
             return Flow::Quit;
         }
         if self.help {
             self.help = false;
             return Flow::Go;
+        }
+        if let Some(flow) = self.action_key(key) {
+            return flow;
         }
         match key {
             Key::Up | Key::Char('k') => self.step(false),
@@ -253,6 +274,302 @@ impl View {
         Flow::Go
     }
 
+    /// Keys that answer the open ask or pause the picked patch; `None` for
+    /// any other key.
+    fn action_key(&mut self, key: Key) -> Option<Flow> {
+        let Key::Char(c) = key else { return None };
+        if self.detail {
+            let ask = self.picked_ask()?.clone();
+            return match ask.kind {
+                AskKind::Next => self.next_key(c, &ask),
+                AskKind::Review => self.review_key(c, &ask),
+                _ => "crRgfxaCF".contains(c).then_some(Flow::Go),
+            };
+        }
+        if self.pane != Pane::Patches {
+            return None;
+        }
+        let patch = self.patch_pick.id;
+        let (method, sent) = match c {
+            'p' => (Method::PatchPause { patch: patch? }, Sent::Pause),
+            'u' => (Method::PatchResume { patch: patch? }, Sent::Resume),
+            _ => return None,
+        };
+        self.sent = Some(sent);
+        Some(Flow::Call(method))
+    }
+
+    fn next_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
+        let action = match c {
+            'c' => AnswerAction::Continue,
+            'r' => AnswerAction::Rerun { from_start: false },
+            'R' => AnswerAction::Rerun { from_start: true },
+            'g' => {
+                if ask.steps.is_empty() {
+                    self.fail("this ask has no steps to go to");
+                } else {
+                    self.prompt = Some(Prompt::Steps { ask: ask.id, at: 0 });
+                }
+                return Some(Flow::Go);
+            }
+            'f' => return Some(self.read_workflows(ask)),
+            'x' => {
+                self.prompt = Some(Prompt::Resolution { ask: ask.id, at: 0 });
+                return Some(Flow::Go);
+            }
+            _ => return None,
+        };
+        self.ask_note(ask.id, Some(action), None);
+        Some(Flow::Go)
+    }
+
+    fn review_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
+        let review = match c {
+            'a' => ReviewAnswer::Approve,
+            'C' => ReviewAnswer::Changes { fresh: false },
+            'F' => ReviewAnswer::Changes { fresh: true },
+            _ => return None,
+        };
+        self.ask_note(ask.id, None, Some(review));
+        Some(Flow::Go)
+    }
+
+    /// Opens the note prompt for an answer with this action or review.
+    fn ask_note(&mut self, ask: AskId, action: Option<AnswerAction>, review: Option<ReviewAnswer>) {
+        self.prompt = Some(Prompt::Note {
+            answer: AskAnswer {
+                ask,
+                choice: None,
+                text: None,
+                action,
+                review,
+                confirm: false,
+            },
+            text: String::new(),
+        });
+    }
+
+    fn read_workflows(&self, ask: &AskView) -> Flow {
+        let repo = self.patches.iter().find(|patch| patch.id == ask.patch);
+        match repo {
+            Some(patch) => Flow::ReadWorkflows(PathBuf::from(&patch.repo)),
+            None => Flow::Go,
+        }
+    }
+
+    fn fail(&mut self, text: &str) {
+        self.notice = Some(Notice {
+            text: text.to_string(),
+            error: true,
+        });
+    }
+
+    fn tell(&mut self, text: &str) {
+        self.notice = Some(Notice {
+            text: text.to_string(),
+            error: false,
+        });
+    }
+
+    /// A key while a picker, the note or the confirm box is open.
+    fn prompt_key(&mut self, key: Key) -> Flow {
+        let Some(prompt) = self.prompt.take() else {
+            return Flow::Go;
+        };
+        match prompt {
+            Prompt::Note { answer, text } => self.note_key(key, answer, text),
+            Prompt::Confirm { mut answer, lost } => match key {
+                Key::Char('y') => {
+                    answer.confirm = true;
+                    self.send(answer)
+                }
+                Key::Char(_) | Key::Esc | Key::Enter | Key::Up | Key::Down | Key::Tab => Flow::Go,
+                Key::Backspace | Key::Interrupt => {
+                    self.prompt = Some(Prompt::Confirm { answer, lost });
+                    Flow::Go
+                }
+            },
+            picker => {
+                self.picker_key(key, picker);
+                Flow::Go
+            }
+        }
+    }
+
+    fn note_key(&mut self, key: Key, mut answer: AskAnswer, mut text: String) -> Flow {
+        match key {
+            Key::Enter => {
+                answer.text = (!text.trim().is_empty()).then(|| text.trim().to_string());
+                return self.send(answer);
+            }
+            Key::Esc => return Flow::Go,
+            Key::Backspace => {
+                text.pop();
+            }
+            Key::Char(c) => text.push(c),
+            Key::Up | Key::Down | Key::Tab | Key::Interrupt => {}
+        }
+        self.prompt = Some(Prompt::Note { answer, text });
+        Flow::Go
+    }
+
+    fn send(&mut self, answer: AskAnswer) -> Flow {
+        self.sent = Some(Sent::Answer(answer.clone()));
+        Flow::Call(Method::AskAnswer(answer))
+    }
+
+    /// Moves in a picker, picks, or backs out of it.
+    fn picker_key(&mut self, key: Key, mut prompt: Prompt) {
+        let len = self.picker_len(&prompt);
+        let at = match &mut prompt {
+            Prompt::Steps { at, .. }
+            | Prompt::Workflows { at, .. }
+            | Prompt::Resolution { at, .. }
+            | Prompt::Cleanup { at, .. } => at,
+            _ => return,
+        };
+        match key {
+            Key::Up | Key::Char('k') => *at = at.saturating_sub(1),
+            Key::Down | Key::Char('j') => *at = (*at + 1).min(len.saturating_sub(1)),
+            Key::Enter => return self.pick(prompt),
+            Key::Esc => return,
+            _ => {}
+        }
+        self.prompt = Some(prompt);
+    }
+
+    fn picker_len(&self, prompt: &Prompt) -> usize {
+        match prompt {
+            Prompt::Steps { ask, .. } => self
+                .asks
+                .iter()
+                .find(|other| other.id == *ask)
+                .map_or(0, |ask| ask.steps.len()),
+            Prompt::Workflows { found, .. } => found.len(),
+            _ => 2,
+        }
+    }
+
+    /// The row a picker is on becomes the answer's action, then its note.
+    fn pick(&mut self, prompt: Prompt) {
+        match prompt {
+            Prompt::Steps { ask, at } => {
+                let step = self
+                    .asks
+                    .iter()
+                    .find(|other| other.id == ask)
+                    .and_then(|ask| ask.steps.get(at).cloned());
+                if let Some(step) = step {
+                    self.ask_note(ask, Some(AnswerAction::GoToStep { step }), None);
+                }
+            }
+            Prompt::Workflows { ask, found, at } => {
+                if let Some(workflow) = found.get(at).cloned() {
+                    self.ask_note(ask, Some(AnswerAction::FollowUp { workflow }), None);
+                }
+            }
+            Prompt::Resolution { ask, at } => {
+                let resolution = [Resolution::Done, Resolution::Dropped][at.min(1)];
+                self.prompt = Some(Prompt::Cleanup {
+                    ask,
+                    resolution,
+                    at: 0,
+                });
+            }
+            Prompt::Cleanup {
+                ask,
+                resolution,
+                at,
+            } => {
+                let cleanup = [Cleanup::Keep, Cleanup::Delete][at.min(1)];
+                self.ask_note(
+                    ask,
+                    Some(AnswerAction::Close {
+                        resolution,
+                        cleanup,
+                    }),
+                    None,
+                );
+            }
+            Prompt::Note { .. } | Prompt::Confirm { .. } => {}
+        }
+    }
+
+    /// The daemon's reply to the last [`Flow::Call`].
+    pub(crate) fn called(&mut self, result: Result<(), CallError>) {
+        let Some(sent) = self.sent.take() else { return };
+        match (sent, result) {
+            (Sent::Answer(answer), Ok(())) => {
+                self.drop_ask(answer.ask);
+                self.tell("answered");
+            }
+            (Sent::Pause, Ok(())) => self.tell("paused"),
+            (Sent::Resume, Ok(())) => self.tell("resumed"),
+            (Sent::Answer(answer), Err(CallError::Rpc(error)))
+                if error.code == code::ASK_CLOSED =>
+            {
+                self.drop_ask(answer.ask);
+                self.fail("that ask was already answered");
+            }
+            (Sent::Answer(answer), Err(CallError::Rpc(error)))
+                if error.code == code::UNFINISHED_WORK =>
+            {
+                match error.data {
+                    Some(ErrorData::UnfinishedWork {
+                        changed,
+                        commits,
+                        tip,
+                        locked,
+                    }) => {
+                        let lost = lost_text(&changed, commits, tip.as_deref(), locked.as_deref());
+                        self.prompt = Some(Prompt::Confirm { answer, lost });
+                    }
+                    _ => self.fail(&error.message),
+                }
+            }
+            (_, Err(error)) => self.fail(&error.to_string()),
+        }
+    }
+
+    /// The repo's workflow files for the Follow up picker, or why they couldn't be read.
+    pub(crate) fn workflows(&mut self, found: Result<Vec<WorkflowSource>, String>) {
+        let Some(ask) = self.picked_ask().map(|ask| ask.id) else {
+            return;
+        };
+        match found {
+            Ok(found) if found.is_empty() => {
+                self.fail("this repo has no workflows to follow up with")
+            }
+            Ok(found) => self.prompt = Some(Prompt::Workflows { ask, found, at: 0 }),
+            Err(why) => self.fail(&why),
+        }
+    }
+
+    /// An answered ask leaves the queue at once; the next `asks` push confirms it.
+    fn drop_ask(&mut self, ask: AskId) {
+        self.asks.retain(|other| other.id != ask);
+        self.ask_pick.refresh(&self.ask_ids());
+        self.detail = false;
+        self.prompt = None;
+    }
+
+    fn close_prompt_of_gone_ask(&mut self) {
+        let ask = match &self.prompt {
+            Some(
+                Prompt::Steps { ask, .. }
+                | Prompt::Workflows { ask, .. }
+                | Prompt::Resolution { ask, .. }
+                | Prompt::Cleanup { ask, .. },
+            ) => *ask,
+            Some(Prompt::Note { answer, .. } | Prompt::Confirm { answer, .. }) => answer.ask,
+            None => return,
+        };
+        if !self.asks.iter().any(|other| other.id == ask) {
+            self.prompt = None;
+            self.fail("ask answered elsewhere");
+        }
+    }
+
     fn step(&mut self, down: bool) {
         if self.detail {
             return;
@@ -274,16 +591,6 @@ impl View {
         self.connected = false;
     }
 
-    /// The daemon's reply to the last [`Flow::Call`].
-    pub(crate) fn called(&mut self, _result: Result<(), CallError>) {
-        todo!("#267")
-    }
-
-    /// The repo's workflow files for the Follow up picker, or why they couldn't be read.
-    pub(crate) fn workflows(&mut self, _found: Result<Vec<WorkflowSource>, String>) {
-        todo!("#267")
-    }
-
     /// The daemon answered `initialize` (again), as `daemon_version`.
     pub(crate) fn found(&mut self, daemon_version: &str, mine: &str) {
         self.connected = true;
@@ -291,6 +598,22 @@ impl View {
             format!("the daemon is {daemon_version}, this is {mine}; run `patchbay daemon restart`")
         });
     }
+}
+
+/// What closing and deleting would lose, as `patchbay answer` words it.
+fn lost_text(changed: &[String], commits: u32, tip: Option<&str>, locked: Option<&str>) -> String {
+    let mut lines = vec!["closing and deleting the workdir would lose:".to_string()];
+    if !changed.is_empty() {
+        lines.push(format!("  uncommitted changes: {}", changed.join(", ")));
+    }
+    if commits > 0 {
+        let tip = tip.map_or_else(String::new, |tip| format!(" (tip {tip})"));
+        lines.push(format!("  {commits} commits no other branch has{tip}"));
+    }
+    if let Some(why) = locked {
+        lines.push(format!("  the workdir is locked: {why}"));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -717,6 +1040,10 @@ mod tests {
 
         assert!(view.prompt.is_none());
         let notice = view.notice.clone().expect("a line");
-        assert!(notice.text.contains("answered elsewhere"), "{}", notice.text);
+        assert!(
+            notice.text.contains("answered elsewhere"),
+            "{}",
+            notice.text
+        );
     }
 }
