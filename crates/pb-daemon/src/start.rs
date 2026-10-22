@@ -880,6 +880,156 @@ mod tests {
         );
     }
 
+    /// An agent run that starts, hits the usage limit, then exits 0.
+    struct HitsLimit;
+
+    impl crate::carry::AgentRuns for HitsLimit {
+        fn run(
+            &mut self,
+            _run: crate::carry::AgentRun,
+            on: &mut dyn FnMut(crate::carry::AgentSignal),
+        ) -> crate::carry::AgentDone {
+            on(crate::carry::AgentSignal::Spawned);
+            on(crate::carry::AgentSignal::Stream(
+                pb_harness::claude_code::Signal::LimitReached {
+                    resets_at: jiff::Timestamp::UNIX_EPOCH,
+                },
+            ));
+            crate::carry::AgentDone {
+                end: ShellEnd::Exit(0),
+            }
+        }
+    }
+
+    #[test]
+    fn qa_a_limit_reached_runs_done_frame_is_written_before_its_ask() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+
+        let (done_at_ask, _) = carry_one_step(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut HitsLimit,
+        );
+
+        assert_eq!(done_at_ask, [true]);
+    }
+
+    fn qa_result() -> crate::carry::ResultLine {
+        crate::carry::ResultLine {
+            duration_ms: Some(2_000),
+            cost_usd: Some(0.3),
+            turns: Some(2),
+            ..crate::carry::ResultLine::default()
+        }
+    }
+
+    #[test]
+    fn qa_an_agent_killed_after_its_result_reads_as_its_signal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: Some(qa_result()),
+            end: ShellEnd::Signal(9),
+        };
+
+        let (done_at_ask, recordings) = carry_one_step(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        assert_eq!(done_at_ask, [true]);
+        assert_eq!(
+            last_frame_text(&recordings),
+            "── signal 9 · $0.30 · 2s · 2 turns\n"
+        );
+    }
+
+    #[test]
+    fn qa_an_agent_that_says_result_and_exits_zero_reads_done() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: Some(qa_result()),
+            end: ShellEnd::Exit(0),
+        };
+
+        let (_, recordings) = carry_one_step(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        assert_eq!(
+            last_frame_text(&recordings),
+            "── done · $0.30 · 2s · 2 turns\n"
+        );
+    }
+
+    /// Every step fails to start.
+    struct NeverStarts;
+
+    impl ShellRuns for NeverStarts {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::NotStarted("no such shell".to_owned()),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn qa_a_shell_step_that_never_started_warns_in_its_recording_then_ends_it() {
+        use base64::Engine;
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = Agent {
+            result: None,
+            end: ShellEnd::Exit(0),
+        };
+
+        let (done_at_ask, recordings) = carry_one_step(
+            &dir,
+            "kind = \"shell\"\ncommand = \"true\"",
+            &mut NeverStarts,
+            &mut agents,
+        );
+
+        assert_eq!(done_at_ask, [true]);
+        let entry = fs::read_dir(&recordings)
+            .expect("recordings")
+            .next()
+            .expect("a recording")
+            .expect("entry");
+        let text = fs::read_to_string(entry.path()).expect("recording");
+        let frames: Vec<pb_proto::Frame> = text
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<pb_proto::RecordingLine>(line)
+                    .expect("a line")
+                    .frame
+            })
+            .collect();
+        let seqs: Vec<u64> = frames.iter().map(|frame| frame.seq).collect();
+        assert_eq!(seqs, (1..=frames.len() as u64).collect::<Vec<_>>());
+        let warned = frames.iter().position(|frame| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&frame.bytes_b64)
+                .expect("base64");
+            matches!(frame.kind, Some(pb_proto::FrameKind::Warning))
+                && String::from_utf8_lossy(&bytes).contains("no such shell")
+        });
+        assert!(warned.is_some(), "{text}");
+        assert!(matches!(
+            frames.last().and_then(|frame| frame.kind.clone()),
+            Some(pb_proto::FrameKind::Done(_))
+        ));
+    }
+
     /// Every step exits 1.
     struct Fails;
 
