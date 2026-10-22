@@ -1376,6 +1376,49 @@ mod tests {
         });
     }
 
+    /// A stop that lands while a delete is checked for unfinished work
+    /// answers the close with why, rather than leaving it in the inbox.
+    #[test]
+    fn a_close_checked_while_the_daemon_stops_is_refused() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.live.clear();
+            registry.patches.insert(
+                patch.to_string(),
+                PatchSummary {
+                    id: patch,
+                    name: "check".to_string(),
+                    brief: String::new(),
+                    repo: String::new(),
+                    workdir: String::new(),
+                    branch: String::new(),
+                    step: None,
+                    run_state: None,
+                    open_asks: 1,
+                    status: PatchStatus::NeedsYou,
+                    stuck: None,
+                },
+            );
+            registry.workdirs.insert(patch, data.path().join("gone"));
+            let close = PatchClose {
+                patch,
+                resolution: pb_proto::Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+                confirm: false,
+            };
+            let (reply, mut replied) = oneshot::channel();
+            registry.close(close, Via::Cli, reply);
+
+            registry.stop().await;
+
+            assert_eq!(replied.try_recv(), Ok(Err(shutting_down())));
+        });
+    }
+
     /// A stop ended the pause's actor the answer waited for: the answer is
     /// refused, and no actor is started for it.
     #[test]
