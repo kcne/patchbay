@@ -2477,7 +2477,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: the page's pick is an index, so a row heard above it moves the pick onto another row"]
     fn the_pick_stays_on_its_run_when_a_row_comes_above_it() {
         let (mut view, _) = page_of(&[]);
         // Pick the live run s1/build#2.

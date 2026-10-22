@@ -1,6 +1,8 @@
 //! A patch's page: its steps, runs and open asks, one row picked.
 
-use pb_proto::{AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunView, StepView};
+use pb_proto::{
+    AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey, RunView, StepView,
+};
 
 /// A patch's page: its id, the last view heard, and the row picked.
 pub(crate) struct PatchPage {
@@ -8,6 +10,16 @@ pub(crate) struct PatchPage {
     pub(crate) view: Option<PatchView>,
     /// Which pickable row (a run or an ask) is picked.
     pick: usize,
+    /// The picked row's id, so a newer view keeps the pick on the same run
+    /// or ask when rows come or go above it.
+    picked_id: Option<RowId>,
+}
+
+/// What a pickable row is, whatever its place on the page.
+#[derive(Debug, Clone, PartialEq)]
+enum RowId {
+    Run(RunKey),
+    Ask(AskId),
 }
 
 /// One row of the page, in the order the page lists them.
@@ -23,6 +35,14 @@ impl Row<'_> {
     fn pickable(&self) -> bool {
         !matches!(self, Row::Step(_))
     }
+
+    fn id(&self) -> Option<RowId> {
+        match self {
+            Row::Step(_) => None,
+            Row::Run(run) => Some(RowId::Run(run.key.clone())),
+            Row::Ask(ask) => Some(RowId::Ask(ask.id)),
+        }
+    }
 }
 
 impl PatchPage {
@@ -31,13 +51,21 @@ impl PatchPage {
             patch,
             view: None,
             pick: 0,
+            picked_id: None,
         }
     }
 
-    /// Takes a newer view, keeping the pick on a row that still exists.
+    /// Takes a newer view, keeping the pick on the same run or ask, or on the
+    /// nearest row when that one is gone.
     pub(crate) fn hear(&mut self, view: PatchView) {
         self.view = Some(view);
-        self.pick = self.pick.min(self.pickable().saturating_sub(1));
+        let ids = self.pickable_ids();
+        let same = self
+            .picked_id
+            .as_ref()
+            .and_then(|id| ids.iter().position(|other| other == id));
+        self.pick = same.unwrap_or_else(|| self.pick.min(ids.len().saturating_sub(1)));
+        self.picked_id = ids.get(self.pick).cloned();
     }
 
     /// Takes the patches list's word on this patch: its newest summary, or
@@ -85,8 +113,8 @@ impl PatchPage {
         rows
     }
 
-    fn pickable(&self) -> usize {
-        self.rows().iter().filter(|row| row.pickable()).count()
+    fn pickable_ids(&self) -> Vec<RowId> {
+        self.rows().iter().filter_map(Row::id).collect()
     }
 
     /// The row picked, if the page has a run or an ask.
@@ -108,12 +136,13 @@ impl PatchPage {
     }
 
     pub(crate) fn step(&mut self, down: bool) {
-        let last = self.pickable().saturating_sub(1);
+        let ids = self.pickable_ids();
         self.pick = if down {
-            (self.pick + 1).min(last)
+            (self.pick + 1).min(ids.len().saturating_sub(1))
         } else {
             self.pick.saturating_sub(1)
         };
+        self.picked_id = ids.get(self.pick).cloned();
     }
 
     /// The workdir path to copy: the view's, else the list's.
