@@ -24,7 +24,7 @@ use pb_git::{
     common_dir, remove_restore_points,
 };
 use pb_harness::claude_code::{LaunchSpec, Signal};
-use pb_proto::RunDoneSummary;
+use pb_proto::{RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
@@ -213,6 +213,17 @@ impl World<'_> {
     /// before the event that ends the run, so whoever sees that end finds the
     /// done frame; a run with no recording, or already ended, ends none.
     pub(crate) fn end_recording(&mut self) {
+        self.close_recording(None);
+    }
+
+    /// Ends the run's recording as one that ended in an error.
+    pub(crate) fn end_recording_in_error(&mut self) {
+        self.close_recording(Some(RunEnded::Error));
+    }
+
+    /// Ends the run's recording; `ended`, when given, wins over what the
+    /// process's end says.
+    fn close_recording(&mut self, ended: Option<RunEnded>) {
         let Some(run) = self.run.take() else { return };
         let now = self.clock.now();
         let elapsed = now.as_millisecond() - run.began.as_millisecond();
@@ -232,14 +243,14 @@ impl World<'_> {
                 Some(ShellEnd::Signal(signal)) => Some(signal),
                 _ => None,
             },
-            ended: None,
+            ended: ended.or(match run.end {
+                Some(ShellEnd::Stopped) => Some(RunEnded::Paused),
+                Some(ShellEnd::NotStarted(_)) => Some(RunEnded::NotStarted),
+                Some(ShellEnd::Unread(_)) => Some(RunEnded::Error),
+                _ => None,
+            }),
         };
         run.recording.done(now, summary);
-    }
-
-    /// Ends the run's recording as one that ended in an error.
-    pub(crate) fn end_recording_in_error(&mut self) {
-        self.end_recording();
     }
 }
 
@@ -691,8 +702,13 @@ impl CarriedPatch {
             }
             step => bail!("{key}: {} steps don't run yet", step.kind()),
         };
-        // A run that stopped, or ended in an error, ends its recording here.
-        world.end_recording();
+        // A run that ended in an error, or stopped before its process said
+        // how it ended, ends its recording here.
+        if ended.is_err() {
+            world.end_recording_in_error();
+        } else {
+            world.end_recording();
+        }
         ended
     }
 

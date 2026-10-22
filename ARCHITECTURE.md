@@ -493,7 +493,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 
 **Recordings (D9)**
 
-- While live: `recordings/<terminal>.pbrec`, append-only JSON lines, each a frame of `{v, seq, t, bytes_b64}` and an optional `kind` (`warning`, or `done` with the run's cost, time, turns and tokens, or exit or signal, as the last frame of every ended run). `bytes_b64` always holds the text shown, so a plain client prints it; the file's schema is `schema/recording.json`. The same stream feeds subscribers.
+- While live: `recordings/<terminal>.pbrec`, append-only JSON lines, each a frame of `{v, seq, t, bytes_b64}` and an optional `kind` (`warning`, or `done` with the run's cost, time, turns and tokens, or exit or signal, and `ended` (`paused`, `not_started` or `error`) for a run that didn't finish, as the last frame of every ended run). `bytes_b64` always holds the text shown, so a plain client prints it; the file's schema is `schema/recording.json`. The same stream feeds subscribers.
 - When the terminal exits: compressed with zstd. A crash leaves at most the last partial frame, which is dropped on read.
 - A keyframe (the full screen) is stored every 60 s or 1 MB of output, so seeking replays from the nearest keyframe.
 - `patchbay export <terminal>` writes asciicast v2. Kept 30 days by default.
