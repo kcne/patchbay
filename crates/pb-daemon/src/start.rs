@@ -696,7 +696,9 @@ mod tests {
                     self.terminal = Some(*terminal);
                 }
                 pb_core::PatchEvent::AskOpened { .. } => {
-                    let Some(terminal) = self.terminal else { return };
+                    let Some(terminal) = self.terminal else {
+                        return;
+                    };
                     let path = self.recordings.join(format!("{terminal}.pbrec"));
                     let text = fs::read_to_string(path).unwrap_or_default();
                     let last = text.lines().last().unwrap_or_default();

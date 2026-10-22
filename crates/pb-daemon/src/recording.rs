@@ -126,14 +126,46 @@ impl Recordings {
     }
 
     /// The frames of `terminal` after `since`, and the live ones if its run
-    /// goes on. Both are taken under one lock, so no frame is twice or missing.
+    /// goes on. The follower joins first, so no frame is twice or missing;
+    /// the file is read after, without holding up the runs' writes.
     pub(crate) fn follow(
         &self,
         terminal: TerminalId,
         since: u64,
     ) -> Result<Followed, RecordingError> {
-        let path = self.path(terminal);
+        let (live, upto) = self.join(terminal);
+        let missed = self.replay(terminal, since, upto)?;
+        Ok(Followed { missed, live })
+    }
+
+    /// Follows `terminal`'s live frames if its run goes on, with the last
+    /// frame written before: frames up to it are whole in the file.
+    fn join(&self, terminal: TerminalId) -> (Option<Following>, Option<u64>) {
         let mut open = self.lock();
+        let Some(recording) = open.get_mut(&terminal) else {
+            return (None, None);
+        };
+        let (frames, receiver) = mpsc::channel(FOLLOWER_BUFFER);
+        let overflowed = Arc::new(AtomicBool::new(false));
+        recording.followers.push(Follower {
+            frames,
+            overflowed: overflowed.clone(),
+        });
+        let live = Following {
+            frames: receiver,
+            overflowed,
+        };
+        (Some(live), Some(recording.last_seq))
+    }
+
+    /// The frames of `terminal`'s file after `since` and up to `upto`, if given.
+    fn replay(
+        &self,
+        terminal: TerminalId,
+        since: u64,
+        upto: Option<u64>,
+    ) -> Result<Vec<Frame>, RecordingError> {
+        let path = self.path(terminal);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -141,21 +173,9 @@ impl Recordings {
             }
             Err(source) => return Err(RecordingError::Io { path, source }),
         };
-        let mut missed = read_frames(&path, &bytes)?;
-        missed.retain(|frame| frame.seq > since);
-        let live = open.get_mut(&terminal).map(|recording| {
-            let (frames, receiver) = mpsc::channel(FOLLOWER_BUFFER);
-            let overflowed = Arc::new(AtomicBool::new(false));
-            recording.followers.push(Follower {
-                frames,
-                overflowed: overflowed.clone(),
-            });
-            Following {
-                frames: receiver,
-                overflowed,
-            }
-        });
-        Ok(Followed { missed, live })
+        let mut frames = read_frames(&path, &bytes)?;
+        frames.retain(|frame| frame.seq > since && upto.is_none_or(|upto| frame.seq <= upto));
+        Ok(frames)
     }
 }
 

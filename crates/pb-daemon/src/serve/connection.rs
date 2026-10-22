@@ -352,10 +352,14 @@ async fn subscribe(
     let mut terminals = Vec::new();
     for topic in &params.topics {
         if let Topic::Terminal(terminal) = topic {
-            let followed = recordings
-                .follow(*terminal, params.since.unwrap_or(0))
+            // A long recording is read off the connection's worker.
+            let (recordings, terminal, since) =
+                (recordings.clone(), *terminal, params.since.unwrap_or(0));
+            let followed = tokio::task::spawn_blocking(move || recordings.follow(terminal, since))
+                .await
+                .map_err(|_| internal())?
                 .map_err(recording_error)?;
-            terminals.push((*terminal, followed));
+            terminals.push((terminal, followed));
         }
     }
     // The receivers join the session only once the registry accepts every
