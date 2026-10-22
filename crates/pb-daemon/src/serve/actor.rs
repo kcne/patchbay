@@ -627,6 +627,9 @@ impl EventSink for Reporting {
         if let PatchEvent::SweepStarted { workflow, .. } = event {
             self.workflow = Some(workflow.as_ref().clone());
         }
+        if let PatchEvent::WorkdirReady { path, .. } = event {
+            let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
+        }
         if let Some(workflow) = &self.workflow {
             let _ = self
                 .inbox

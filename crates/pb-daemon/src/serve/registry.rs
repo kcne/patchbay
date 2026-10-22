@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
@@ -34,6 +34,8 @@ pub(super) enum Inbox {
     Shape(PatchId, Shape),
     /// A patch's actor says which asks are open now.
     Asks(PatchId, Vec<AskView>),
+    /// A patch's actor recorded its workdir at this path.
+    Workdir(PatchId, PathBuf),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
     /// A patch's actor ended and let go of its log; true when a command
@@ -108,6 +110,8 @@ pub(super) struct Found {
     pub(super) asks: Vec<AskView>,
     /// Its steps and runs.
     pub(super) shape: Shape,
+    /// The workdir its log recorded, if one was made.
+    pub(super) workdir: Option<PathBuf>,
     /// Whether it is open and unpaused: its actor carries it.
     pub(super) carry: bool,
 }
@@ -126,11 +130,17 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
     ids.into_iter()
         .map(|patch| {
             match fold(data, patch).map_err(|error| carried_elsewhere(data, patch, error)) {
-                Ok((summary, asks, shape)) => Found {
+                Ok(Folded {
+                    summary,
+                    asks,
+                    shape,
+                    workdir,
+                }) => Found {
                     carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
                     summary,
                     asks,
                     shape,
+                    workdir,
                 },
                 Err(error) => {
                     info_span!("patch", id = %patch)
@@ -139,6 +149,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                         summary: rows::unreadable(patch, format!("{error:#}")),
                         asks: Vec::new(),
                         shape: Shape::default(),
+                        workdir: None,
                         carry: false,
                     }
                 }
@@ -154,7 +165,15 @@ fn patch_id(dir: &str) -> Option<PatchId> {
     (patch.to_string() == dir).then_some(patch)
 }
 
-fn fold(data: &Path, patch: PatchId) -> anyhow::Result<(PatchSummary, Vec<AskView>, Shape)> {
+/// What the startup fold of one log knows.
+struct Folded {
+    summary: PatchSummary,
+    asks: Vec<AskView>,
+    shape: Shape,
+    workdir: Option<PathBuf>,
+}
+
+fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
     let log = PatchLog::open_unlocked(data, patch)?;
     let carried = CarriedPatch::fold(&log)?;
     let folded = carried
@@ -165,7 +184,12 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<(PatchSummary, Vec<AskVie
         .workflow()
         .map(|workflow| rows::shape(workflow, carried.state()))
         .unwrap_or_default();
-    Ok((rows::summary(patch, &folded), carried.open_asks(), shape))
+    Ok(Folded {
+        summary: rows::summary(patch, &folded),
+        asks: carried.open_asks(),
+        shape,
+        workdir: carried.workdir(),
+    })
 }
 
 /// A log that can't be folded may be one another patchbayd is still
@@ -210,6 +234,9 @@ struct Registry {
     asks: HashMap<PatchId, Vec<AskView>>,
     /// The steps and runs of each patch, from its actor's reports and the startup fold.
     shapes: HashMap<PatchId, Shape>,
+    /// The workdir each patch's log recorded, from its actor's reports and
+    /// the startup fold: a planned one that was never made has nothing to lose.
+    workdirs: HashMap<PatchId, PathBuf>,
     /// The asks one answer is in flight for, with the answers that arrived
     /// meanwhile: the first answer wins, and the rest wait only for its reply.
     answering: HashMap<AskId, Answering>,
@@ -239,6 +266,7 @@ pub(super) async fn keep(
         deferred: HashMap::new(),
         asks: HashMap::new(),
         shapes: HashMap::new(),
+        workdirs: HashMap::new(),
         answering: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
@@ -254,6 +282,9 @@ pub(super) async fn keep(
         registry.patches.insert(id.to_string(), patch.summary);
         registry.asks.insert(id, patch.asks);
         registry.shapes.insert(id, patch.shape);
+        if let Some(workdir) = patch.workdir {
+            registry.workdirs.insert(id, workdir);
+        }
         if patch.carry {
             registry.spawn_actor(id, None);
         }
@@ -269,6 +300,9 @@ pub(super) async fn keep(
             }
             Inbox::Shape(patch, shape) => {
                 registry.shapes.insert(patch, shape);
+            }
+            Inbox::Workdir(patch, workdir) => {
+                registry.workdirs.insert(patch, workdir);
             }
             Inbox::Stuck(patch, error) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
@@ -493,16 +527,19 @@ impl Registry {
             Ok(summary) => summary,
             Err(error) => return refuse(reply, error),
         };
-        if params.cleanup != Cleanup::Delete || params.confirm {
-            return self.close_checked(params, via, reply);
-        }
+        let workdir = match self.workdirs.get(&params.patch) {
+            Some(workdir) if params.cleanup == Cleanup::Delete && !params.confirm => {
+                workdir.clone()
+            }
+            _ => return self.close_checked(params, via, reply),
+        };
         reap(&mut self.checks);
         let inbox = self.tools.inbox.clone();
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
                 GitCli.unfinished_work(
                     Path::new(&summary.repo),
-                    Path::new(&summary.workdir),
+                    &workdir,
                     &Branch::new(summary.branch),
                 )
             })
@@ -889,6 +926,7 @@ mod tests {
             deferred: HashMap::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
+            workdirs: HashMap::new(),
             answering: HashMap::new(),
             actors: JoinSet::new(),
             checks: JoinSet::new(),
