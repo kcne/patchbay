@@ -20,7 +20,7 @@ use pb_harness::report_file;
 use sha2::{Digest, Sha256};
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, RunEnd, ShellEnd, World, symlink_under,
+    AgentRun, AgentSignal, CarriedPatch, RunEnd, RunRecording, ShellEnd, World, symlink_under,
     take_restore_point, within,
 };
 use crate::log::PatchLog;
@@ -71,14 +71,37 @@ impl CarriedPatch {
         let mut limit: Option<Timestamp> = None;
         let clock = world.clock;
         let events = &mut *world.events;
+        let recordings = world.recordings;
+        let run_recording = &mut world.run;
         let done = world.agents.run(AgentRun { spec }, &mut |signal| {
+            let now = clock.now();
+            match signal {
+                AgentSignal::Shown(text) => {
+                    if let Some(run) = run_recording {
+                        run.recording.output(now, &text);
+                    }
+                    return;
+                }
+                AgentSignal::Result(result) => {
+                    if let Some(run) = run_recording {
+                        run.result = Some(result);
+                    }
+                    return;
+                }
+                _ => {}
+            }
             if failure.is_some() {
                 return;
             }
-            let now = clock.now();
             let cmd = match signal {
                 AgentSignal::Spawned => {
                     spawned = true;
+                    *run_recording = Some(RunRecording {
+                        recording: recordings.begin(terminal, now),
+                        began: now,
+                        result: None,
+                        end: None,
+                    });
                     PatchCommand::TerminalStarted {
                         key: key.clone(),
                         terminal,
@@ -106,6 +129,9 @@ impl CarriedPatch {
                 failure = Some(error);
             }
         });
+        if let Some(run) = &mut world.run {
+            run.end = Some(done.end.clone());
+        }
         if let Some(error) = failure {
             return Err(error);
         }
@@ -140,7 +166,7 @@ impl CarriedPatch {
             return Ok(RunEnd::Ended);
         }
         if let ShellEnd::NotStarted(reason) = &done.end {
-            world.events.warning(&format!("{key}: {reason}"));
+            world.warn(&format!("{key}: {reason}"));
         }
         let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
         if done.end == ShellEnd::Exit(0) {
@@ -268,7 +294,7 @@ impl CarriedPatch {
             let workdir = self.workdir.as_ref()?;
             // A link in the way could quote a file from outside the workdir.
             if let Some(link) = symlink_under(workdir, &handoff.path) {
-                world.events.warning(&format!(
+                world.warn(&format!(
                     "handoff {}: {} is a symlink; not quoted",
                     within(workdir, &handoff.path),
                     within(workdir, &link)
@@ -315,13 +341,11 @@ impl CarriedPatch {
                 };
                 match self.decide(&cmd) {
                     Ok(events) => self.append(log, world, &events)?,
-                    Err(error) => world
-                        .events
-                        .warning(&format!("{key}: report ignored: {error}")),
+                    Err(error) => world.warn(&format!("{key}: report ignored: {error}")),
                 }
             }
             Ok(_) => {}
-            Err(error) => world.events.warning(&format!("{key}: no report: {error}")),
+            Err(error) => world.warn(&format!("{key}: no report: {error}")),
         }
         let cmd = PatchCommand::TurnEnded {
             key: key.clone(),
@@ -341,7 +365,7 @@ impl CarriedPatch {
 /// point outside the workdir.
 fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<HandoffCheck> {
     if let Some(link) = symlink_under(workdir, path) {
-        world.events.warning(&format!(
+        world.warn(&format!(
             "handoff {}: {} is a symlink",
             within(workdir, path),
             within(workdir, &link)
@@ -353,9 +377,7 @@ fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<Ha
     }
     let text = fs::read_to_string(path)
         .map_err(|error| {
-            world
-                .events
-                .warning(&format!("handoff {}: {error}", path.display()));
+            world.warn(&format!("handoff {}: {error}", path.display()));
         })
         .ok()?;
     let sha: String = Sha256::digest(text.as_bytes())

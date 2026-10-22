@@ -20,6 +20,7 @@ use crate::foreground::{RandomIds, RepoRestorePoints, StdinAnswers, SystemClock,
 use crate::headless::ForegroundClaude;
 use crate::log::{LogError, PatchLog, data_dir};
 use crate::login_env::StepEnvironment;
+use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::Ending;
@@ -100,6 +101,8 @@ fn resume(args: &ResumeArgs, ending: &Ending) -> Result<(), ResumeError> {
         agents: &mut ForegroundClaude::new(&environment, ending),
         claude: &program,
         events: &mut TerminalLines,
+        recordings: &Recordings::new(&data),
+        run: None,
         data: &data,
         home: home.as_deref(),
     };

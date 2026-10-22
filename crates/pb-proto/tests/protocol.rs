@@ -6,11 +6,11 @@ use pb_core::{
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, Empty, ErrorData, ErrorResponse, Event,
-    EventBody, Frame, InitializeParams, InitializeResult, Line, Method, Notification,
+    EventBody, Frame, FrameKind, InitializeParams, InitializeResult, Line, Method, Notification,
     PROTOCOL_VERSION, PatchClose, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
-    ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunState,
-    RunView, StepView, Stuck, Subscribe, Topic, WorkflowSource, check_version, code, from_line,
-    protocol_schema, to_line,
+    ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError,
+    RunDoneSummary, RunState, RunView, StepView, Stuck, Subscribe, Topic, WorkflowSource,
+    check_version, code, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -263,6 +263,18 @@ fn events_round_trip_for_every_body() {
         seq: 3,
         t: 1500,
         bytes_b64: "aGk=".into(),
+        kind: None,
+    };
+    let done = Frame {
+        seq: 4,
+        t: 1600,
+        bytes_b64: "ZG9uZQ==".into(),
+        kind: Some(FrameKind::Done(RunDoneSummary {
+            duration_ms: 372_000,
+            cost_usd: Some(0.84),
+            turns: Some(41),
+            ..RunDoneSummary::default()
+        })),
     };
     let events = vec![
         Event {
@@ -276,6 +288,10 @@ fn events_round_trip_for_every_body() {
         Event {
             topic: Topic::Terminal(TerminalId::from_uuid(uuid(4))),
             body: EventBody::Terminal(frame),
+        },
+        Event {
+            topic: Topic::Terminal(TerminalId::from_uuid(uuid(4))),
+            body: EventBody::Terminal(done),
         },
     ];
 

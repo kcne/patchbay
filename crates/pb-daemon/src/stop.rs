@@ -413,6 +413,7 @@ mod tests {
                 .run(ShellRun {
                     command: &command,
                     workdir: &workdir,
+                    shown: &mut |_| {},
                 })
                 .end
         })

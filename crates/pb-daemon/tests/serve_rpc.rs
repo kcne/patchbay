@@ -3642,7 +3642,7 @@ fn run_output_is_recorded_as_frames() {
         frames.iter().map(|(frame, _)| frame.seq).collect()
     };
     assert_eq!(texts(&shell_frames)[..2], ["one\n", "two\n"]);
-    assert_eq!(texts(&agent_frames)[..2], ["On it", "▸ Edit src/a.rs"]);
+    assert_eq!(texts(&agent_frames)[..2], ["On it\n", "▸ Edit src/a.rs\n"]);
     assert_eq!(seqs(&shell_frames), [1, 2, 3]);
     assert_eq!(seqs(&agent_frames), [1, 2, 3]);
 }
@@ -3665,7 +3665,7 @@ fn headless_result_becomes_a_summary_frame() {
     let frames = finished_recording(&fixture, &mut client, &patch);
 
     let (last, text) = frames.last().expect("a frame");
-    assert_eq!(text, "── done · $0.84 · 6m12s · 41 turns");
+    assert_eq!(text, "── done · $0.84 · 6m12s · 41 turns\n");
     let Some(pb_proto::FrameKind::Done(summary)) = &last.kind else {
         panic!("not a done frame: {last:?}");
     };
@@ -3751,8 +3751,8 @@ fn terminal_subscription_replays_then_follows() {
         seen.push((frame.seq, shown(&frame)));
     }
     // b was replayed, c followed live, then the run's end; nothing twice or missing.
-    assert_eq!(seen[0], (2, "b".to_string()));
-    assert_eq!(seen[1], (3, "c".to_string()));
+    assert_eq!(seen[0], (2, "b\n".to_string()));
+    assert_eq!(seen[1], (3, "c\n".to_string()));
     assert_eq!(seen[2].0, 4);
 }
 
@@ -3858,11 +3858,17 @@ fn an_ended_terminal_replays_then_stays_quiet() {
 fn a_terminal_subscriber_that_falls_behind_gets_resubscribe() {
     let fixture = Fixture::new();
     let go = fixture.root.join("go");
+    // 1000 lines of 3 KB: far more than the kernel's socket buffers and the daemon's.
+    let flood = r#"line=$(printf '%3000s' '' | tr ' ' x)
+i=0
+while [ $i -lt 1000 ]; do
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$line"
+i=$((i+1))
+done"#;
     fixture.fake(&format!(
-        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\ni=0\nwhile [ $i -lt 4000 ]; do {}; i=$((i+1)); done\n{WRITE_HANDOFF}",
+        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{flood}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
         go.display(),
-        assistant_line("a line that fills the buffer of a client that doesn't read")
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -3902,7 +3908,7 @@ fn a_terminal_subscriber_that_falls_behind_gets_resubscribe() {
         })
     );
     // What came before is whole and in order, and not all of it.
-    assert!(!seqs.is_empty() && seqs.len() < 4000, "{}", seqs.len());
+    assert!(!seqs.is_empty() && seqs.len() < 1000, "{}", seqs.len());
     assert!(
         seqs.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "{seqs:?}"

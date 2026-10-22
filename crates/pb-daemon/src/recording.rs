@@ -1,0 +1,355 @@
+//! Recordings: what a terminal shows, kept as frames in
+//! `<data>/recordings/<terminal>.pbrec` (one `RecordingLine` of JSON per
+//! line) and pushed to whoever follows it. A run's recording ends with a
+//! `done` frame; a client that asks for a terminal gets the frames it missed
+//! from the file, then the live ones.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use base64::Engine;
+use jiff::Timestamp;
+use pb_core::TerminalId;
+use pb_proto::{Frame, FrameKind, RecordingLine, RunDoneSummary};
+use tokio::sync::mpsc;
+use tracing::warn;
+
+/// The version of a recording's lines (D25).
+const LINE_VERSION: u32 = 1;
+
+/// How many live frames a follower may have waiting before it is dropped.
+const FOLLOWER_BUFFER: usize = 256;
+
+/// Why a terminal's frames can't be given.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecordingError {
+    /// No recording by that name: the terminal never started here.
+    #[error("unknown terminal {0}")]
+    Unknown(TerminalId),
+    #[error("{}: {source}", .path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// A line that isn't the torn last one doesn't hold a frame.
+    #[error("{}: line {line}: {message}", .path.display())]
+    Line {
+        path: PathBuf,
+        line: usize,
+        message: String,
+    },
+}
+
+/// Every recording being written, and where the finished ones are.
+#[derive(Clone)]
+pub(crate) struct Recordings {
+    dir: PathBuf,
+    open: Arc<Mutex<HashMap<TerminalId, Open>>>,
+}
+
+/// One recording being written.
+struct Open {
+    file: File,
+    began: Timestamp,
+    last_seq: u64,
+    followers: Vec<Follower>,
+}
+
+struct Follower {
+    frames: mpsc::Sender<Frame>,
+    overflowed: Arc<AtomicBool>,
+}
+
+/// The live frames of a terminal after what [`Recordings::follow`] replayed.
+pub(crate) struct Following {
+    pub(crate) frames: mpsc::Receiver<Frame>,
+    overflowed: Arc<AtomicBool>,
+}
+
+impl Following {
+    /// Whether the recording dropped this follower for falling behind, rather
+    /// than ending.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.overflowed.load(Ordering::SeqCst)
+    }
+}
+
+/// What a client gets of a terminal: the frames it missed, then the live ones
+/// while the run goes on.
+pub(crate) struct Followed {
+    pub(crate) missed: Vec<Frame>,
+    pub(crate) live: Option<Following>,
+}
+
+impl Recordings {
+    pub(crate) fn new(data: &Path) -> Self {
+        Self {
+            dir: data.join("recordings"),
+            open: Arc::default(),
+        }
+    }
+
+    fn path(&self, terminal: TerminalId) -> PathBuf {
+        self.dir.join(format!("{terminal}.pbrec"))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Open>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Creates `terminal`'s recording, which began at `now`. A recording that
+    /// can't be made is warned of; the run goes on without one.
+    pub(crate) fn begin(&self, terminal: TerminalId, now: Timestamp) -> Recording {
+        let path = self.path(terminal);
+        let made = fs::create_dir_all(&self.dir)
+            .and_then(|()| OpenOptions::new().append(true).create_new(true).open(&path));
+        match made {
+            Ok(file) => {
+                let open = Open {
+                    file,
+                    began: now,
+                    last_seq: 0,
+                    followers: Vec::new(),
+                };
+                self.lock().insert(terminal, open);
+            }
+            Err(error) => warn!("couldn't make {}: {error}", path.display()),
+        }
+        Recording {
+            recordings: self.clone(),
+            terminal,
+        }
+    }
+
+    /// The frames of `terminal` after `since`, and the live ones if its run
+    /// goes on. Both are taken under one lock, so no frame is twice or missing.
+    pub(crate) fn follow(
+        &self,
+        terminal: TerminalId,
+        since: u64,
+    ) -> Result<Followed, RecordingError> {
+        let path = self.path(terminal);
+        let mut open = self.lock();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(RecordingError::Unknown(terminal));
+            }
+            Err(source) => return Err(RecordingError::Io { path, source }),
+        };
+        let mut missed = read_frames(&path, &bytes)?;
+        missed.retain(|frame| frame.seq > since);
+        let live = open.get_mut(&terminal).map(|recording| {
+            let (frames, receiver) = mpsc::channel(FOLLOWER_BUFFER);
+            let overflowed = Arc::new(AtomicBool::new(false));
+            recording.followers.push(Follower {
+                frames,
+                overflowed: overflowed.clone(),
+            });
+            Following {
+                frames: receiver,
+                overflowed,
+            }
+        });
+        Ok(Followed { missed, live })
+    }
+}
+
+/// A terminal's recording, as its run writes it. Every write that fails is
+/// warned of and dropped: a run never stops for its recording.
+#[derive(Clone)]
+pub(crate) struct Recording {
+    recordings: Recordings,
+    terminal: TerminalId,
+}
+
+impl Recording {
+    /// Output the terminal showed, as it showed it.
+    pub(crate) fn output(&self, now: Timestamp, text: &[u8]) {
+        self.append(now, text, None);
+    }
+
+    /// A warning about the run, also in the daemon's log.
+    pub(crate) fn warning(&self, now: Timestamp, text: &str) {
+        self.append(
+            now,
+            format!("warning: {text}\n").as_bytes(),
+            Some(FrameKind::Warning),
+        );
+    }
+
+    /// The run's end: the recording's last frame, after which it is closed.
+    pub(crate) fn done(&self, now: Timestamp, summary: RunDoneSummary) {
+        let text = format!("── {}\n", done_text(&summary));
+        self.append(now, text.as_bytes(), Some(FrameKind::Done(summary)));
+        self.recordings.lock().remove(&self.terminal);
+    }
+
+    fn append(&self, now: Timestamp, text: &[u8], kind: Option<FrameKind>) {
+        let mut open = self.recordings.lock();
+        let Some(recording) = open.get_mut(&self.terminal) else {
+            return;
+        };
+        recording.last_seq += 1;
+        let millis = now.as_millisecond() - recording.began.as_millisecond();
+        let frame = Frame {
+            seq: recording.last_seq,
+            t: u64::try_from(millis).unwrap_or_default(),
+            bytes_b64: base64::engine::general_purpose::STANDARD.encode(text),
+            kind,
+        };
+        let line = RecordingLine {
+            v: LINE_VERSION,
+            frame: frame.clone(),
+        };
+        // One write of a whole line: a crash leaves at most a torn last one.
+        let written = serde_json::to_string(&line)
+            .map_err(std::io::Error::other)
+            .and_then(|json| recording.file.write_all(format!("{json}\n").as_bytes()));
+        if let Err(error) = written {
+            warn!(
+                "couldn't write {}: {error}",
+                self.recordings.path(self.terminal).display()
+            );
+        }
+        recording
+            .followers
+            .retain(|follower| match follower.frames.try_send(frame.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    follower.overflowed.store(true, Ordering::SeqCst);
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
+    }
+}
+
+/// The frames in a recording's `bytes`; a torn last line is dropped, any
+/// other line that isn't a frame is an error naming it.
+fn read_frames(path: &Path, bytes: &[u8]) -> Result<Vec<Frame>, RecordingError> {
+    let whole = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |last| last + 1);
+    bytes[..whole]
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_slice::<RecordingLine>(line)
+                .map(|line| line.frame)
+                .map_err(|error| RecordingError::Line {
+                    path: path.to_path_buf(),
+                    line: index + 1,
+                    message: error.to_string(),
+                })
+        })
+        .collect()
+}
+
+/// What a done frame shows: `done · $0.84 · 6m12s · 41 turns`, or how the
+/// process ended when Claude didn't say.
+pub(crate) fn done_text(summary: &RunDoneSummary) -> String {
+    let mut parts = vec![match (summary.exit, summary.signal) {
+        (Some(code), _) if code != 0 => format!("exit {code}"),
+        (_, Some(signal)) => format!("signal {signal}"),
+        _ => "done".to_string(),
+    }];
+    if let Some(cost) = summary.cost_usd {
+        parts.push(format!("${cost:.2}"));
+    }
+    parts.push(duration_text(summary.duration_ms));
+    if let Some(turns) = summary.turns {
+        parts.push(format!("{turns} turn{}", if turns == 1 { "" } else { "s" }));
+    }
+    parts.join(" · ")
+}
+
+fn duration_text(millis: u64) -> String {
+    let seconds = millis / 1000;
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m{s:02}s"),
+        (h, m, _) => format!("{h}h{m:02}m"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(seq: u64) -> String {
+        let frame = Frame {
+            seq,
+            t: 0,
+            bytes_b64: String::new(),
+            kind: None,
+        };
+        format!(
+            "{}\n",
+            serde_json::to_string(&RecordingLine { v: 1, frame }).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_torn_last_frame_is_dropped_on_read() {
+        let torn = format!("{}{}{{\"v\":1,\"seq\":3", line(1), line(2));
+
+        let frames = read_frames(Path::new("a.pbrec"), torn.as_bytes()).unwrap();
+
+        let seqs: Vec<u64> = frames.iter().map(|frame| frame.seq).collect();
+        assert_eq!(seqs, [1, 2]);
+    }
+
+    #[test]
+    fn a_malformed_line_before_the_last_is_an_error_naming_file_and_line() {
+        let bad = format!("{}not json\n{}", line(1), line(3));
+
+        let error = read_frames(Path::new("a.pbrec"), bad.as_bytes()).unwrap_err();
+
+        let text = error.to_string();
+        assert!(text.starts_with("a.pbrec: line 2: "), "{text}");
+    }
+
+    #[test]
+    fn done_text_tells_what_claude_or_the_process_said() {
+        let result = RunDoneSummary {
+            duration_ms: 372_000,
+            cost_usd: Some(0.84),
+            turns: Some(41),
+            ..RunDoneSummary::default()
+        };
+        let failed = RunDoneSummary {
+            duration_ms: 2_999,
+            exit: Some(3),
+            ..RunDoneSummary::default()
+        };
+        let killed = RunDoneSummary {
+            duration_ms: 3_725_000,
+            signal: Some(9),
+            ..RunDoneSummary::default()
+        };
+        let clean = RunDoneSummary {
+            exit: Some(0),
+            turns: Some(1),
+            ..RunDoneSummary::default()
+        };
+
+        let texts = [result, failed, killed, clean].map(|summary| done_text(&summary));
+
+        assert_eq!(
+            texts,
+            [
+                "done · $0.84 · 6m12s · 41 turns",
+                "exit 3 · 2s",
+                "signal 9 · 1h02m",
+                "done · 0s · 1 turn",
+            ]
+        );
+    }
+}

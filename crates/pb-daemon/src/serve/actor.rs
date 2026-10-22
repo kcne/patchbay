@@ -26,6 +26,7 @@ use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
+use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
@@ -40,6 +41,8 @@ pub(super) struct Actors {
     pub(super) signalled: watch::Receiver<bool>,
     pub(super) endings: Endings,
     pub(super) handle: Handle,
+    /// The recordings of every patch's terminals.
+    pub(super) recordings: Recordings,
 }
 
 /// What a client asks of a patch's actor.
@@ -205,6 +208,8 @@ fn carry(
         agents: &mut ForegroundClaude::new(&environment, ending),
         claude: &program,
         events: &mut events,
+        recordings: &tools.recordings,
+        run: None,
         data: &tools.data,
         home: home.as_deref(),
     };
@@ -602,6 +607,8 @@ mod tests {
             agents: &mut ForegroundClaude::new(&environment, &ending),
             claude: Path::new("claude"),
             events: &mut TerminalLines,
+            recordings: &Recordings::new(&data),
+            run: None,
             data: &data,
             home: None,
         };
