@@ -12,6 +12,8 @@ use crate::view::{Pane, Prompt, View};
 const MAIN_KEYS: &str = "jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell · ? keys · q quit";
 const NEXT_KEYS: &str = "c continue · r rerun · R rerun from restore point · g go to step · f follow up · x close · Esc back";
 const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
+const CHOICE_KEYS: &str = "1-9 choose · n note · Esc back";
+const NOTE_ONLY_KEYS: &str = "n note · Esc back";
 const CLI_HINT: &str =
     "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
 
@@ -110,6 +112,10 @@ fn footer_text(view: &View) -> String {
         match view.picked_ask().map(|ask| ask.kind) {
             Some(AskKind::Next) => NEXT_KEYS.to_string(),
             Some(AskKind::Review) => REVIEW_KEYS.to_string(),
+            Some(AskKind::Question | AskKind::Permission) => {
+                let choices = view.picked_ask().is_some_and(|ask| !ask.choices.is_empty());
+                (if choices { CHOICE_KEYS } else { NOTE_ONLY_KEYS }).to_string()
+            }
             _ => CLI_HINT.to_string(),
         }
     } else if view.bell_on {
@@ -315,7 +321,9 @@ fn run_word(run: pb_proto::RunState) -> &'static str {
 /// the keys in the footer; every other kind is answered with `patchbay answer`.
 fn answer_hint(ask: &AskView) -> String {
     match ask.kind {
-        AskKind::Next | AskKind::Review => "answer with the keys below".to_string(),
+        AskKind::Next | AskKind::Review | AskKind::Question | AskKind::Permission => {
+            "answer with the keys below".to_string()
+        }
         _ if ask.choices.is_empty() => {
             "answers: text (in the run's terminal, or with `patchbay answer`)".to_string()
         }
@@ -458,6 +466,7 @@ fn help() -> Paragraph<'static> {
         "x / o       close / reopen the picked patch (x also answers a next ask)",
         "c r R g f x answer a next ask: continue, rerun, rerun from the restore point,",
         "            go to step, follow up, close",
+        "1-9 n      answer a question or permission ask: pick a choice, or a note alone",
         "a C F       answer a review ask: approve, changes, changes in a fresh session",
         "a           show or hide closed patches (in the patches list)",
         "b           bell on or off",
