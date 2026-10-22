@@ -1,6 +1,6 @@
 //! Draws a [`View`]. Pure: the same view gives the same screen.
 
-use pb_proto::{AskKind, AskView, PatchSummary};
+use pb_proto::{AskKind, AskView, Cleanup, PatchSummary, Resolution};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -9,22 +9,24 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::view::{Pane, Prompt, View};
 
-const MAIN_KEYS: &str = "jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q";
-const NEXT_KEYS: &str =
-    "c continue · r rerun · R rerun from start · g go to step · f follow up · x close · Esc back";
+const MAIN_KEYS: &str =
+    "jk move · Tab pane · p pause · u resume · a closed · b bell · ? keys · q quit";
+const NEXT_KEYS: &str = "c continue · r rerun · R rerun from restore point · g go to step · f follow up · x close · Esc back";
 const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
 const CLI_HINT: &str =
     "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
 
 pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
+    let footer_lines = footer_lines(view, frame.area().width);
+    let rows = u16::try_from(footer_lines.len()).unwrap_or(1);
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(rows),
     ])
     .areas(frame.area());
     frame.render_widget(Paragraph::new(header_line(view)), header);
-    frame.render_widget(footer_line(view), footer);
+    frame.render_widget(Paragraph::new(footer_lines), footer);
     if view.help {
         frame.render_widget(help(), body);
         return;
@@ -61,14 +63,36 @@ fn header_line(view: &View) -> Line<'static> {
 }
 
 /// A notice if there is one, else the keys that work now.
-fn footer_line(view: &View) -> Line<'static> {
+fn footer_lines(view: &View, width: u16) -> Vec<Line<'static>> {
     match &view.notice {
         Some(notice) if notice.error => {
-            Line::styled(notice.text.clone(), Style::new().fg(Color::Red))
+            vec![Line::styled(notice.text.clone(), Style::new().fg(Color::Red))]
         }
-        Some(notice) => Line::styled(notice.text.clone(), Style::new().fg(Color::Green)),
-        None => Line::from(footer_text(view)),
+        Some(notice) => vec![Line::styled(
+            notice.text.clone(),
+            Style::new().fg(Color::Green),
+        )],
+        None => fit(&footer_text(view), usize::from(width))
+            .into_iter()
+            .map(Line::from)
+            .collect(),
     }
+}
+
+/// The keys on as many rows as `width` needs, broken only between keys so
+/// none is cut off.
+fn fit(keys: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for key in keys.split(" · ") {
+        match rows.last_mut() {
+            Some(row) if row.chars().count() + 3 + key.chars().count() <= width => {
+                row.push_str(" · ");
+                row.push_str(key);
+            }
+            _ => rows.push(key.to_string()),
+        }
+    }
+    rows
 }
 
 fn footer_text(view: &View) -> String {
@@ -315,7 +339,10 @@ fn prompt_pane(view: &View, prompt: &Prompt) -> Paragraph<'static> {
             ("Go to step", rows, *at)
         }
         Prompt::Workflows { found, at, .. } => {
-            let rows = found.iter().map(|source| source.path.clone()).collect();
+            let rows = found
+                .iter()
+                .map(|source| workflow_name(&source.path))
+                .collect();
             ("Follow up with workflow", rows, *at)
         }
         Prompt::Resolution { at, .. } => (
@@ -334,7 +361,10 @@ fn prompt_pane(view: &View, prompt: &Prompt) -> Paragraph<'static> {
                 Line::from(""),
                 Line::from(format!("note: {text}█")),
             ];
-            return Paragraph::new(lines).block(pane("Answer".to_string(), true));
+            // Wrapped, so the end of a long note and its cursor stay in view.
+            return Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(pane("Answer".to_string(), true));
         }
         Prompt::Confirm { lost, .. } => {
             return Paragraph::new(
@@ -372,7 +402,7 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
         (Some(AnswerAction::Rerun { .. }), _) => "rerun".to_string(),
         (Some(AnswerAction::GoToStep { step }), _) => format!("go to {step}"),
         (Some(AnswerAction::FollowUp { workflow }), _) => {
-            format!("follow up with {}", workflow.path)
+            format!("follow up with {}", workflow_name(&workflow.path))
         }
         (
             Some(AnswerAction::Close {
@@ -380,7 +410,19 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
                 cleanup,
             }),
             _,
-        ) => format!("close as {resolution:?}, workdir {cleanup:?}").to_lowercase(),
+        ) => {
+            let resolution = match resolution {
+                Resolution::Done => "done",
+                Resolution::Dropped => "dropped",
+                _ => "?",
+            };
+            let cleanup = match cleanup {
+                Cleanup::Keep => "keep the workdir",
+                Cleanup::Delete => "delete the workdir",
+                _ => "?",
+            };
+            format!("close as {resolution}, {cleanup}")
+        }
         (_, Some(ReviewAnswer::Approve)) => "approve".to_string(),
         (_, Some(ReviewAnswer::Changes { fresh: true })) => {
             "changes, in a fresh session".to_string()
@@ -390,6 +432,14 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
     }
 }
 
+/// A workflow by its file's stem (`ship` for `…/.patchbay/workflows/ship.toml`):
+/// full paths are cut before the name in a deep repo.
+fn workflow_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map_or_else(|| path.to_string(), |stem| stem.to_string_lossy().into_owned())
+}
+
 fn help() -> Paragraph<'static> {
     let keys = [
         "↑ ↓ / j k   move in the pane",
@@ -397,7 +447,7 @@ fn help() -> Paragraph<'static> {
         "Enter       show the picked ask",
         "Esc         back, or cancel an answer",
         "p / u       pause / resume the picked patch",
-        "c r R g f x answer a next ask: continue, rerun, rerun from start,",
+        "c r R g f x answer a next ask: continue, rerun, rerun from the restore point,",
         "            go to step, follow up, close",
         "a C F       answer a review ask: approve, changes, changes in a fresh session",
         "a           show or hide closed patches (in the patches list)",
@@ -804,7 +854,6 @@ mod tests {
     // qa: what a person sees at 80 columns.
 
     #[test]
-    #[ignore = "qa: picker rows are full paths, cut at 80 columns before the file name"]
     fn qa_the_workflow_picker_tells_workflows_apart_in_a_deep_repo() {
         let mut view = next_detail();
         view.key(Key::Char('f'));
@@ -821,7 +870,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a note longer than the pane is cut off; the end of what was typed is hidden"]
     fn qa_a_long_note_shows_what_was_just_typed() {
         let mut view = next_detail();
         view.key(Key::Char('c'));

@@ -23,6 +23,6 @@ expression: first
 "│                                                                              │"
 "│answer with the keys below                                                    │"
 "│                                                                              │"
-"│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"c continue · r rerun · R rerun from start · g go to step · f follow up · x close"
+"c continue · r rerun · R rerun from restore point · g go to step · f follow up  "
+"x close · Esc back                                                              "
