@@ -1,5 +1,8 @@
 //! The green mark against a real throwaway git repository.
 
+// unwrap is fine in tests, helpers included.
+#![allow(clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -139,7 +142,10 @@ fn the_mark_is_per_worktree() {
     let dir = repo.path();
     let other = TempDir::new().unwrap();
     let other_dir: PathBuf = other.path().join("wt");
-    git(dir, &["worktree", "add", "--quiet", other_dir.to_str().unwrap()]);
+    git(
+        dir,
+        &["worktree", "add", "--quiet", other_dir.to_str().unwrap()],
+    );
     green::write_mark(dir, &green::tree_id(dir).unwrap()).unwrap();
 
     assert_eq!(green::read_mark(&other_dir).unwrap(), None);

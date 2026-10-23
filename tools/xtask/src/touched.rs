@@ -200,7 +200,10 @@ mod tests {
         let selection = select(&members(), &changed);
 
         assert!(selection.crates.is_empty());
-        assert_eq!(selection.binaries, [("pb-git".to_string(), "foo".to_string())]);
+        assert_eq!(
+            selection.binaries,
+            [("pb-git".to_string(), "foo".to_string())]
+        );
         assert_eq!(
             nextest_args(&selection),
             ["--package", "pb-git", "-E", "binary_id(=pb-git::foo)"]

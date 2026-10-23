@@ -34,14 +34,15 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | Command | Does |
 | --- | --- |
 | `just test` | nextest for the whole workspace |
-| `just test-touched` | nextest for crates changed vs `origin/main`, plus their dependents |
+| `just test-touched` | nextest for crates changed vs `origin/main`, plus their dependents; a changed `tests/<name>.rs` runs only its binary |
+| `just test-since-green` | the same, but only for what changed since the last passing run in this worktree (the Stop hook) |
 | `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
 | `just gen` | Regenerate `pb-theme` and `schema/` |
 | `just ui` / `just gallery` | Run the app / the component gallery |
 | `just e2e` | Real Claude Code against `mock-anthropic` |
 | `cargo check -p <crate>` | Fast feedback on one crate |
 
-Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-touched` and blocks on failures.
+Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-since-green` and blocks on failures.
 
 ## How to work an issue
 
