@@ -364,4 +364,80 @@ mod tests {
         let notice = view.notice.expect("a notice");
         assert!(notice.text.contains("select the path"), "{}", notice.text);
     }
+
+    /// Hands out `queued` one by one, noting each wait it was asked for.
+    fn queue(
+        queued: Vec<Result<Option<pb_proto::Event>, CallError>>,
+        waits: &mut Vec<Duration>,
+    ) -> impl FnMut(Duration) -> Result<Option<pb_proto::Event>, CallError> + '_ {
+        let mut queued = std::collections::VecDeque::from(queued);
+        move |wait| {
+            waits.push(wait);
+            queued.pop_front().unwrap_or(Ok(None))
+        }
+    }
+
+    #[test]
+    fn events_already_waiting_are_heard_before_the_next_draw() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let frames = (1..=3).map(|seq| {
+            Ok(Some(crate::fixtures::frame_event(
+                1,
+                &crate::fixtures::frame(seq, &format!("line {seq}\n")),
+            )))
+        });
+        let mut waits = Vec::new();
+
+        let (effect, result) = hear(&mut view, queue(frames.collect(), &mut waits));
+
+        assert_eq!((effect, result.is_ok()), (Effect::Nothing, true));
+        let output = view
+            .outputs
+            .get(crate::fixtures::terminal_id(1))
+            .expect("heard");
+        assert_eq!(output.len(), 3);
+        assert_eq!(waits, [TICK, Duration::ZERO, Duration::ZERO, Duration::ZERO]);
+    }
+
+    #[test]
+    fn a_batch_stops_at_its_cap_so_keys_are_read() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let frames = (1..=EVENTS_PER_DRAW as u64 + 5).map(|seq| {
+            Ok(Some(crate::fixtures::frame_event(
+                1,
+                &crate::fixtures::frame(seq, "x\n"),
+            )))
+        });
+        let mut waits = Vec::new();
+
+        let _ = hear(&mut view, queue(frames.collect(), &mut waits));
+
+        assert_eq!(waits.len(), EVENTS_PER_DRAW);
+    }
+
+    #[test]
+    fn a_bell_heard_before_the_connection_broke_still_rings() {
+        let (a, b) = (
+            crate::fixtures::ask(1, 1, "next"),
+            crate::fixtures::ask(2, 1, "next"),
+        );
+        let asks = |list: &[pb_proto::AskView]| {
+            crate::fixtures::event("asks", "asks", serde_json::json!(list))
+        };
+        let mut view = View::new();
+        view.found("1.0.0", "1.0.0");
+        let queued = vec![
+            Ok(Some(asks(std::slice::from_ref(&a)))),
+            Ok(Some(asks(&[a.clone(), b]))),
+            Err(CallError::Broken("connection reset".to_string())),
+        ];
+        let mut waits = Vec::new();
+
+        let (effect, result) = hear(&mut view, queue(queued, &mut waits));
+
+        assert_eq!(effect, Effect::Bell);
+        assert!(result.is_err());
+    }
 }
