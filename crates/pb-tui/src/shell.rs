@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pb_client::Client;
-use pb_proto::Topic;
+use pb_client::{CallError, Client};
+use pb_proto::{Event, Topic};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyEventKind,
@@ -25,6 +25,10 @@ const TICK: Duration = Duration::from_millis(25);
 /// Reconnect tries start this far apart and double up to [`LONGEST`].
 const SHORTEST: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_secs(1);
+/// Most events heard between two draws. A recording replays as one frame
+/// per line, thousands of them; drawing after each makes the pane crawl,
+/// and the cap still lets keys in between batches.
+const EVENTS_PER_DRAW: usize = 1000;
 
 pub(crate) fn run() -> Result<(), TuiError> {
     let mut client = Client::connect("patchbay-tui")?;
@@ -79,19 +83,16 @@ fn event_loop(
             }
         }
         if view.connected {
-            match client.next_event(TICK) {
-                Ok(Some(event)) => {
-                    if view.apply(&event) == Effect::Bell {
-                        ring()?;
-                    }
-                    act_on_wants(view, client);
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    view.lost();
-                    wait = SHORTEST;
-                    next_try = Instant::now();
-                }
+            let (effect, result) = hear(view, |wait| client.next_event(wait));
+            if effect == Effect::Bell {
+                ring()?;
+            }
+            if result.is_ok() {
+                act_on_wants(view, client);
+            } else {
+                view.lost();
+                wait = SHORTEST;
+                next_try = Instant::now();
             }
         } else if Instant::now() >= next_try {
             if client.reconnect().is_ok() {
@@ -104,6 +105,30 @@ fn event_loop(
             std::thread::sleep(TICK);
         }
     }
+}
+
+/// Applies the next event within [`TICK`], then those already waiting, up to
+/// [`EVENTS_PER_DRAW`]. The bell of an event heard before the connection
+/// broke still rings.
+fn hear(
+    view: &mut View,
+    mut next: impl FnMut(Duration) -> Result<Option<Event>, CallError>,
+) -> (Effect, Result<(), CallError>) {
+    let mut effect = Effect::Nothing;
+    let mut wait = TICK;
+    for _ in 0..EVENTS_PER_DRAW {
+        match next(wait) {
+            Ok(Some(event)) => {
+                if view.apply(&event) == Effect::Bell {
+                    effect = Effect::Bell;
+                }
+                wait = Duration::ZERO;
+            }
+            Ok(None) => break,
+            Err(error) => return (effect, Err(error)),
+        }
+    }
+    (effect, Ok(()))
 }
 
 /// Subscribes to the picked run's terminal and fetches its handoff, once each.
