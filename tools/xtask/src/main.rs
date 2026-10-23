@@ -105,10 +105,10 @@ fn main() -> Result<ExitCode> {
 /// Files that differ from the last green run in this worktree; without a
 /// usable mark, the same files as `changed_since_main`.
 fn changed_since_green(root: &Path) -> Result<Vec<PathBuf>> {
-    if let Some(mark) = green::read_mark(root)? {
-        if let Some(changed) = green::changed_since(root, &mark)? {
-            return Ok(changed);
-        }
+    if let Some(mark) = green::read_mark(root)?
+        && let Some(changed) = green::changed_since(root, &mark)?
+    {
+        return Ok(changed);
     }
     changed_since_main(root)
 }
