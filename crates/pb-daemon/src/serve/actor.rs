@@ -623,8 +623,8 @@ struct Reporting {
     state: PatchState,
     /// The current sweep's workflow, which orders the view's steps.
     workflow: Option<ValidWorkflow>,
-    /// Where each done run's valid handoff was.
-    handoffs: BTreeMap<RunKey, PathBuf>,
+    /// Every run the patch spawned, with where its valid handoff was.
+    handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
 }
 
@@ -634,13 +634,17 @@ impl EventSink for Reporting {
         if let PatchEvent::SweepStarted { workflow, .. } = event {
             self.workflow = Some(workflow.as_ref().clone());
         }
+        if let PatchEvent::RunSpawned { key, .. } = event {
+            self.handoffs.insert(key.clone(), None);
+        }
         if let PatchEvent::RunDone {
             key,
             handoff: Some(handoff),
             ..
         } = event
         {
-            self.handoffs.insert(key.clone(), handoff.path.clone());
+            self.handoffs
+                .insert(key.clone(), Some(handoff.path.clone()));
         }
         if let PatchEvent::WorkdirReady { path, .. } = event {
             let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));

@@ -653,11 +653,14 @@ impl Registry {
     /// reads them, so this task never touches the disk.
     fn handoff_paths(&self, patch: PatchId, run: &RunKey) -> Result<Vec<PathBuf>, RpcError> {
         self.row(patch)?;
-        let shape = self.shapes.get(&patch).cloned().unwrap_or_default();
-        if !shape.has_run(run) {
+        let Some(handoff) = self
+            .shapes
+            .get(&patch)
+            .and_then(|shape| shape.handoffs.get(run))
+        else {
             return Err(refused(format!("patch {patch} has no run {run}")));
-        }
-        let Some(path) = shape.handoffs.get(run) else {
+        };
+        let Some(path) = handoff else {
             return Err(refused(format!("run {run} has no handoff")));
         };
         let mut paths = vec![path.clone()];

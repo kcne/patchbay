@@ -285,8 +285,9 @@ pub(crate) struct CarriedPatch {
     autonomy: Option<Autonomy>,
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
-    /// Where each run's valid handoff was when it ended.
-    handoffs: BTreeMap<RunKey, PathBuf>,
+    /// Every run the patch spawned, in any sweep, with where its valid handoff was when it
+    /// ended.
+    handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
@@ -321,8 +322,8 @@ impl CarriedPatch {
         &self.state
     }
 
-    /// Where each done run's valid handoff was.
-    pub(crate) fn handoffs(&self) -> &BTreeMap<RunKey, PathBuf> {
+    /// Every run the patch spawned, with where its valid handoff was.
+    pub(crate) fn handoffs(&self) -> &BTreeMap<RunKey, Option<PathBuf>> {
         &self.handoffs
     }
 
@@ -858,6 +859,7 @@ impl CarriedPatch {
                 key, seq, session, ..
             } => {
                 self.seqs.insert(key.clone(), *seq);
+                self.handoffs.insert(key.clone(), None);
                 if session.is_some() {
                     self.sessions.insert(key.clone());
                 }
@@ -874,7 +876,8 @@ impl CarriedPatch {
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
                 if let Some(handoff) = handoff {
-                    self.handoffs.insert(key.clone(), handoff.path.clone());
+                    self.handoffs
+                        .insert(key.clone(), Some(handoff.path.clone()));
                     self.last_handoff = Some(handoff.clone());
                 }
             }

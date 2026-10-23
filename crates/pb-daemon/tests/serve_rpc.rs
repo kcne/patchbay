@@ -5256,7 +5256,6 @@ fn qa_patch_handoff_serves_each_run_of_a_step_its_own() {
 }
 
 #[test]
-#[ignore = "qa: a run of an earlier sweep reads as 'no run' though its handoff is kept"]
 fn qa_patch_handoff_serves_a_run_of_an_earlier_sweep() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
