@@ -266,14 +266,22 @@ impl View {
     }
 
     /// A subscribe that failed. pb-client only resubscribes topics it
-    /// took, so a terminal lost to a broken connection is asked again.
+    /// took, so a terminal lost to a broken connection is asked again. The
+    /// header already says the connection is gone, and the terminal comes
+    /// back by itself, so that leaves no error line to outlive the reconnect.
     pub(crate) fn subscribe_failed(&mut self, topics: &[Topic], error: &CallError) {
-        if matches!(error, CallError::Broken(_)) {
-            for topic in topics {
-                if let Topic::Terminal(terminal) = topic {
-                    self.outputs.forget_subscribe(*terminal);
-                }
+        let terminals: Vec<TerminalId> = topics
+            .iter()
+            .filter_map(|topic| match topic {
+                Topic::Terminal(terminal) => Some(*terminal),
+                _ => None,
+            })
+            .collect();
+        if matches!(error, CallError::Broken(_)) && terminals.len() == topics.len() {
+            for terminal in terminals {
+                self.outputs.forget_subscribe(terminal);
             }
+            return;
         }
         self.fail(&error.to_string());
     }
@@ -3159,6 +3167,19 @@ mod tests {
         );
 
         assert!(view.notice.is_none(), "{:?}", view.notice);
+    }
+
+    #[test]
+    fn a_patch_subscribe_lost_to_a_broken_connection_still_says_so() {
+        let mut view = output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+
+        view.subscribe_failed(
+            &[Topic::Patch(patch)],
+            &CallError::Broken("connection reset".to_string()),
+        );
+
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
     }
 
     #[test]
