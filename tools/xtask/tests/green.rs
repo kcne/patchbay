@@ -177,7 +177,14 @@ fn a_non_ascii_file_name_on_the_branch_selects_its_crate() {
 
     write(dir, "crates/pb-git/src/naïve.rs", "// 1\n");
     write(dir, "crates/pb-proto/src/lib.rs", "// ü\n");
-    git(dir, &["mv", "crates/pb-proto/src/lib.rs", "crates/pb-proto/src/lïb.rs"]);
+    git(
+        dir,
+        &[
+            "mv",
+            "crates/pb-proto/src/lib.rs",
+            "crates/pb-proto/src/lïb.rs",
+        ],
+    );
     git(dir, &["commit", "--quiet", "-m", "rename"]);
 
     let changed = green::changed_since_main(dir).unwrap();

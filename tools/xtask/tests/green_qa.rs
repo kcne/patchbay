@@ -58,7 +58,6 @@ fn selection_since(dir: &Path, green: &str) -> Selection {
 /// `binary_id(=…)` names a test binary that does not exist, so a deleted test
 /// file must never become a binary in the selection.
 #[test]
-#[ignore = "qa: a deleted tests/<name>.rs selects binary_id(=crate::name), nextest exits 94 and the hook never goes green"]
 fn qa_a_deleted_tests_file_names_no_binary() {
     let repo = repo();
     let dir = repo.path();
@@ -76,7 +75,6 @@ fn qa_a_deleted_tests_file_names_no_binary() {
 }
 
 #[test]
-#[ignore = "qa: a renamed tests file selects the old binary too, which nextest rejects (exit 94)"]
 fn qa_a_renamed_tests_file_names_only_the_new_binary() {
     let repo = repo();
     let dir = repo.path();
@@ -93,7 +91,6 @@ fn qa_a_renamed_tests_file_names_only_the_new_binary() {
 }
 
 #[test]
-#[ignore = "qa: diff-tree quotes non-ASCII paths (\"crates/…\"), so the change selects no crate"]
 fn qa_a_non_ascii_file_name_selects_its_crate() {
     let repo = repo();
     let dir = repo.path();

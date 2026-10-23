@@ -26,7 +26,9 @@ pub struct Selection {
 
 /// Selection for `changed` paths. A top-level `tests/<name>.rs` selects only
 /// that binary; anything else in a crate selects the whole crate and its
-/// dependents.
+/// dependents. Code shared between test binaries belongs in
+/// `tests/<dir>/mod.rs`: a `tests/<name>.rs` pulled in with `mod name;` would
+/// select only its own binary, not the ones that use it.
 pub fn select(members: &[Member], changed: &[PathBuf]) -> Selection {
     let mut other: Vec<PathBuf> = Vec::new();
     let mut binaries: Vec<(String, String)> = Vec::new();
