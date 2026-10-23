@@ -1,0 +1,14 @@
+# Local and CI test runs. Every test always runs: no retries (a retry hides a
+# flake), and a hang fails instead of eating the whole Stop hook.
+
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Tests that spawn `patchbayd` and the `patchbay` CLI: a handful at once is
+# fast, ten times the cores starves the daemons' own timeouts.
+[test-groups.spawns-daemons]
+max-threads = 4
+
+[[profile.default.overrides]]
+filter = "binary_id(=pb-cli::client) | package(pb-daemon) & kind(test)"
+test-group = "spawns-daemons"

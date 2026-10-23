@@ -5,17 +5,31 @@ nextest := "cargo nextest run --no-tests=warn"
 default:
     @just --list
 
-# Run every test in the workspace
+# Run every test in the workspace; a pass is the new green mark
 test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The tree is taken before the tests start: an edit during the run is not marked green.
+    tree=$(cargo xtask tree 2>/dev/null || true)
     {{nextest}} --workspace
+    if [ -n "$tree" ]; then cargo xtask green "$tree"; fi
 
 # Test crates changed vs origin/main, plus the crates that depend on them
 test-touched:
+    @just _test-selected ""
+
+# Like test-touched, but only what changed since the last passing run in this worktree (the Stop hook)
+test-since-green:
+    @just _test-selected "--since-green"
+
+_test-selected mode:
     #!/usr/bin/env bash
     set -euo pipefail
-    packages=$(cargo xtask touched)
+    tree=$(cargo xtask tree)
+    packages=$(cargo xtask touched {{mode}})
     if [ -z "$packages" ]; then
-        echo "test-touched: no crate changed"
+        echo "test: nothing changed to test"
+        cargo xtask green "$tree"
         exit 0
     fi
     # pb-cli's tests spawn `patchbayd` from beside `patchbay`. A test never
@@ -25,6 +39,7 @@ test-touched:
         cargo build --quiet -p pb-daemon --bin patchbayd
     fi
     {{nextest}} $packages
+    cargo xtask green "$tree"
 
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
 lint:
