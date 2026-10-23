@@ -385,27 +385,41 @@ async fn call(
 /// The text of the first of `paths` that exists. Read here, off the
 /// registry's task and on a blocking thread.
 async fn read_handoff(run: &RunKey, paths: Vec<std::path::PathBuf>) -> Result<String, RpcError> {
-    let read = tokio::task::spawn_blocking(move || {
-        for path in &paths {
-            match std::fs::read_to_string(path) {
-                Ok(text) => return Ok(Some(text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+    let run = run.clone();
+    tokio::task::spawn_blocking(move || read_first(&run, &paths))
+        .await
+        .map_err(|_| internal())?
+}
+
+/// The text of the first of `paths` that exists, if it is a plain file in
+/// plain folders. A step can swap its handoff, or a folder above it, for a
+/// symlink once it is done; following one could serve a file from outside
+/// the workdir, which `keep_handoffs` refuses to copy for the same reason.
+fn read_first(run: &RunKey, paths: &[std::path::PathBuf]) -> Result<String, RpcError> {
+    let unreadable = |error: std::io::Error| RpcError {
+        code: code::INTERNAL_ERROR,
+        message: format!("run {run}'s handoff can't be read: {error}"),
+        data: None,
+    };
+    for path in paths {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unreadable(error)),
+        };
+        // The handoff's folder and the one above it: `.patchbay/handoffs`
+        // in the workdir, `<patch>/handoffs` in the kept copy.
+        let in_plain_folders = path
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()));
+        if !meta.is_file() || !in_plain_folders {
+            return Err(refused(format!("run {run}'s handoff isn't a plain file")));
         }
-        Ok(None)
-    })
-    .await
-    .map_err(|_| internal())?;
-    match read {
-        Ok(Some(text)) => Ok(text),
-        Ok(None) => Err(refused(format!("run {run}'s handoff file is gone"))),
-        Err(error) => Err(RpcError {
-            code: code::INTERNAL_ERROR,
-            message: format!("run {run}'s handoff can't be read: {error}"),
-            data: None,
-        }),
+        return std::fs::read_to_string(path).map_err(unreadable);
     }
+    Err(refused(format!("run {run}'s handoff file is gone")))
 }
 
 /// Subscribes to every topic or none: a topic that isn't served refuses the request.
