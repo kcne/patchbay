@@ -567,8 +567,10 @@ fn qa_login_shell_with_a_background_job_still_gives_its_environment() {
         "{}",
         stdout(&output)
     );
+    // Under the login shell's 10 s timeout and the job's 30 s, with room for
+    // macOS checking the new script on its first run, which queues under load (#278).
     assert!(
-        began.elapsed() < Duration::from_secs(5),
+        began.elapsed() < Duration::from_secs(9),
         "{:?}",
         began.elapsed()
     );

@@ -441,10 +441,12 @@ mod tests {
         let shell = shell(&dir, "sleep 30 &\nexport PB_LOGIN_MARKER=yes");
         let began = std::time::Instant::now();
 
-        let env = login_environment(shell.as_os_str(), Duration::from_secs(10), &Ending::new());
+        let env = login_environment(shell.as_os_str(), Duration::from_secs(60), &Ending::new());
 
+        // Well under the job's 30 s and the 60 s timeout, with room for macOS
+        // checking the new script on its first run, which queues under load (#278).
         assert!(
-            began.elapsed() < Duration::from_secs(3),
+            began.elapsed() < Duration::from_secs(15),
             "{:?}",
             began.elapsed()
         );
