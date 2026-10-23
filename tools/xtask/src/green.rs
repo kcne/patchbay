@@ -47,15 +47,17 @@ pub fn write_mark(dir: &Path, tree: &str) -> Result<()> {
 }
 
 /// Files that differ between the `green` tree and the working directory now.
-/// `None` when the green tree no longer exists (pruned), so the caller falls
-/// back to the diff against `origin/main`.
+/// `None` when the green tree is gone, whole or in part (pruned), so the
+/// caller falls back to the diff against `origin/main`.
 pub fn changed_since(dir: &Path, green: &str) -> Result<Option<Vec<PathBuf>>> {
     let green_tree = format!("{green}^{{tree}}");
     if git(dir, &[], &["cat-file", "-e", &green_tree]).is_err() {
         return Ok(None);
     }
     let now = tree_id(dir)?;
-    let status = git(
+    // `git gc` prunes an unreachable tree object by object: a subtree can be
+    // gone while the root is still there, and then the diff fails.
+    let Ok(status) = git(
         dir,
         &[],
         &[
@@ -67,7 +69,9 @@ pub fn changed_since(dir: &Path, green: &str) -> Result<Option<Vec<PathBuf>>> {
             green,
             &now,
         ],
-    )?;
+    ) else {
+        return Ok(None);
+    };
     Ok(Some(changed_paths(&status)))
 }
 
