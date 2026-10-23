@@ -422,7 +422,10 @@ mod tests {
             .get(crate::fixtures::terminal_id(1))
             .expect("heard");
         assert_eq!(output.len(), 3);
-        assert_eq!(waits, [TICK, Duration::ZERO, Duration::ZERO, Duration::ZERO]);
+        assert_eq!(
+            waits,
+            [TICK, Duration::ZERO, Duration::ZERO, Duration::ZERO]
+        );
     }
 
     #[test]
