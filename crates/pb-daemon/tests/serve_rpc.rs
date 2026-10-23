@@ -5224,6 +5224,59 @@ fn patch_handoff_reads_after_a_daemon_restart() {
 // qa (#284): patch.handoff.
 
 /// The handoff file named `name` in `workdir`.
+#[test]
+fn patch_handoff_refuses_a_handoff_swapped_for_a_symlink() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let secret = fixture.root.join("secret.txt");
+    or_panic(
+        fs::write(&secret, "outside the workdir"),
+        "write the secret",
+    );
+    let handoff = only_file(&workdir.join(".patchbay/handoffs"));
+    or_panic(fs::remove_file(&handoff), "remove the handoff");
+    or_panic(std::os::unix::fs::symlink(&secret, &handoff), "link");
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("a symlink isn't served");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(!error.message.contains("outside"), "{error:?}");
+}
+
+#[test]
+fn patch_handoff_refuses_a_handoffs_folder_swapped_for_a_symlink() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let handoffs = workdir.join(".patchbay/handoffs");
+    let name = or_panic(
+        only_file(&handoffs)
+            .file_name()
+            .map(PathBuf::from)
+            .ok_or("no name"),
+        "the handoff's name",
+    );
+    let outside = fixture.root.join("outside");
+    or_panic(fs::create_dir_all(&outside), "make the outside folder");
+    or_panic(
+        fs::write(outside.join(&name), "outside the workdir"),
+        "write the outside file",
+    );
+    or_panic(fs::remove_dir_all(&handoffs), "remove the handoffs");
+    or_panic(std::os::unix::fs::symlink(&outside, &handoffs), "link");
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("a symlinked folder isn't served");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+}
+
 fn handoff_file(workdir: &Path, name: &str) -> String {
     or_panic(
         fs::read_to_string(workdir.join(".patchbay/handoffs").join(name)),
