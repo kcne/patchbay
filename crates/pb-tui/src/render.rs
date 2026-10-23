@@ -1644,7 +1644,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a scrolled-back pane shifts by one line when the run's done frame arrives"]
     fn a_scrolled_back_pane_holds_still_when_the_run_ends() {
         let mut view = crate::fixtures::output_page();
         view.key(Key::Down);
@@ -1674,7 +1673,35 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: at the cap, output arriving while scrolled to the top makes j do nothing"]
+    fn a_scrolled_back_pane_holds_still_when_its_handoff_arrives() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "one\ntwo\nthree".to_string(),
+            }),
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
     fn scrolling_forward_moves_after_output_past_the_cap() {
         let mut view = crate::fixtures::output_page();
         view.key(Key::Down);

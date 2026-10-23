@@ -265,6 +265,11 @@ impl View {
         flows
     }
 
+    /// A subscribe the daemon or the connection refused.
+    pub(crate) fn subscribe_failed(&mut self, _topics: &[Topic], why: &str) {
+        self.fail(why);
+    }
+
     /// A run's handoff, or why the daemon refused it.
     pub(crate) fn handoff(
         &mut self,
@@ -2966,6 +2971,10 @@ mod tests {
             view.handoffs.get(&(patch_id, run)),
             Some(&HandoffText::Fetched("all green".to_string()))
         );
+        assert_eq!(
+            view.output_tail(),
+            ["done · 4m12s · $0.83 · 31 turns", "handoff:", "all green"]
+        );
     }
 
     #[test]
@@ -3071,5 +3080,40 @@ mod tests {
         assert!(!view.page.as_ref().expect("the page").output_focus);
         assert_eq!(picked, Some(terminal_id(1)), "j scrolled, did not pick");
         assert_eq!(view.picked_terminal(), Some(terminal_id(2)), "Down picked");
+    }
+
+    #[test]
+    fn a_handoff_lost_to_a_broken_connection_is_asked_again() {
+        let mut view = output_page();
+        view.wants();
+        let patch_id = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+
+        view.handoff(
+            patch_id,
+            run.clone(),
+            Err(CallError::Broken("connection reset".to_string())),
+        );
+
+        assert_eq!(view.handoffs.get(&(patch_id, run.clone())), None);
+        assert_eq!(
+            view.wants(),
+            [Flow::Handoff {
+                patch: patch_id,
+                run
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_terminal_subscribe_is_asked_again() {
+        let mut view = output_page();
+        let wants = view.wants();
+        let topic = Topic::Terminal(terminal_id(1));
+        assert!(wants.contains(&Flow::Subscribe(vec![topic.clone()])));
+
+        view.subscribe_failed(&[topic.clone()], "connection reset");
+
+        assert_eq!(view.wants(), [Flow::Subscribe(vec![topic])]);
     }
 }

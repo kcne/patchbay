@@ -470,6 +470,17 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_between_halves_of_an_escape_sequence_is_kept_whole() {
+        let mut outputs = heard(&["\x1b[3"]);
+
+        outputs.hear(terminal_id(1), &warning_frame(2, "careful\n"));
+        outputs.hear(terminal_id(1), &frame(3, "1mafter\n"));
+
+        let output = outputs.get(terminal_id(1)).expect("heard");
+        assert_eq!(texts(output), ["careful", "after"]);
+    }
+
+    #[test]
     fn the_extent_grows_once_per_line() {
         let mut outputs = heard(&["a"]);
         let first = outputs.get(terminal_id(1)).expect("heard").extent();
