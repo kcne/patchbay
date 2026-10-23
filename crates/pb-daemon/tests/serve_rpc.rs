@@ -5365,6 +5365,55 @@ fn qa_patch_handoff_serves_a_run_of_an_earlier_sweep() {
 }
 
 #[test]
+fn qa_patch_handoff_serves_a_run_of_an_earlier_sweep_after_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo first"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let workdir = PathBuf::from(
+        fixture.log(&patch)[0]["workdir"]["path"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let follow_up = AnswerAction::FollowUp {
+        workflow: WorkflowSource {
+            text: shell_flow("echo second"),
+            path: "/nowhere/second.toml".to_string(),
+        },
+    };
+    or_panic(client.answer(ask, follow_up), "ask.answer");
+    eventually("the second sweep's run handed off", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        let run = view.steps[0].runs.first()?;
+        (run.key.to_string() == "s2/work#1" && run.handoff).then_some(())
+    });
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let first = client.handoff(&patch, "s1/work#1");
+    let unknown = client
+        .handoff(&patch, "s1/work#2")
+        .map(|handoff| handoff.text);
+
+    assert_eq!(
+        first.map(|handoff| handoff.text),
+        Ok(handoff_file(&workdir, "01-work-r1.md")),
+        "the log rebuilds the first sweep's runs too"
+    );
+    assert_eq!(
+        unknown.map_err(|error| error.code),
+        Err(code::INVALID_PARAMS),
+        "a run no sweep spawned is still unknown"
+    );
+}
+
+#[test]
 fn qa_patch_handoff_reads_the_kept_copy_after_a_restart() {
     let fixture = Fixture::new();
     let daemon = fixture.serve();
