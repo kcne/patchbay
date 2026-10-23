@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use pb_core::{AskId, PatchId, PatchStatus, RunKey, TerminalId};
 use pb_proto::{
-    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody,
-    Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
+    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody, Handoff,
+    InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
     PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError, RunState,
     Subscribe, Topic, WorkflowSource, code,
 };
@@ -5202,4 +5202,21 @@ fn patch_handoff_says_when_the_file_is_gone() {
 
     assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
     assert!(error.message.contains("gone"), "{error:?}");
+}
+
+#[test]
+fn patch_handoff_reads_after_a_daemon_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, _) = done_shell_patch(&fixture, &mut client);
+    let before = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let after = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(after, before);
 }

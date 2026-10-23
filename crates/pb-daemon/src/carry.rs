@@ -285,6 +285,8 @@ pub(crate) struct CarriedPatch {
     autonomy: Option<Autonomy>,
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
+    /// Where each run's valid handoff was when it ended.
+    handoffs: BTreeMap<RunKey, PathBuf>,
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
@@ -317,6 +319,11 @@ impl CarriedPatch {
     /// What the log folded to.
     pub(crate) fn state(&self) -> &PatchState {
         &self.state
+    }
+
+    /// Where each done run's valid handoff was.
+    pub(crate) fn handoffs(&self) -> &BTreeMap<RunKey, PathBuf> {
+        &self.handoffs
     }
 
     /// The patch's id.
@@ -866,8 +873,9 @@ impl CarriedPatch {
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
-                if handoff.is_some() {
-                    self.last_handoff.clone_from(handoff);
+                if let Some(handoff) = handoff {
+                    self.handoffs.insert(key.clone(), handoff.path.clone());
+                    self.last_handoff = Some(handoff.clone());
                 }
             }
             PatchEvent::AskOpened {

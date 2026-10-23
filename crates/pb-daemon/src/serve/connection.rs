@@ -4,17 +4,18 @@ use std::collections::{HashMap, VecDeque};
 use std::future::{pending, poll_fn};
 use std::task::Poll;
 
-use pb_core::{PatchId, TerminalId};
+use pb_core::{PatchId, RunKey, TerminalId};
 use pb_proto::{
-    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, InitializeResult,
-    Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, PatchView,
-    Request, RequestId, Response, RpcError, Subscribe, Topic, check_version, code,
+    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, Handoff,
+    InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted,
+    PatchSummary, PatchView, Request, RequestId, Response, RpcError, Subscribe, Topic,
+    check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::asks::{Answer, via};
+use super::asks::{Answer, refused, via};
 use super::registry::{ConnectionId, Inbox, Subscriber};
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
@@ -310,6 +311,15 @@ async fn call(
             let view = receive.await.map_err(|_| internal())??;
             Response::new(id, &view).map_err(|_| internal())
         }
+        Method::PatchHandoff { patch, run } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Handoff(patch, run.clone(), send))
+                .map_err(|_| internal())?;
+            let paths = receive.await.map_err(|_| internal())??;
+            let text = read_handoff(&run, paths).await?;
+            Response::new(id, &Handoff { text }).map_err(|_| internal())
+        }
         Method::AskList => {
             let (send, receive) = oneshot::channel();
             inbox.send(Inbox::AskList(send)).map_err(|_| internal())?;
@@ -367,6 +377,32 @@ async fn call(
         other => Err(RpcError {
             code: code::METHOD_NOT_FOUND,
             message: format!("`{}` isn't served yet", method_name(&other)),
+            data: None,
+        }),
+    }
+}
+
+/// The text of the first of `paths` that exists. Read here, off the
+/// registry's task and on a blocking thread.
+async fn read_handoff(run: &RunKey, paths: Vec<std::path::PathBuf>) -> Result<String, RpcError> {
+    let read = tokio::task::spawn_blocking(move || {
+        for path in &paths {
+            match std::fs::read_to_string(path) {
+                Ok(text) => return Ok(Some(text)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|_| internal())?;
+    match read {
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => Err(refused(format!("run {run}'s handoff file is gone"))),
+        Err(error) => Err(RpcError {
+            code: code::INTERNAL_ERROR,
+            message: format!("run {run}'s handoff can't be read: {error}"),
             data: None,
         }),
     }

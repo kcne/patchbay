@@ -1,6 +1,11 @@
 //! What `pb-core` knows about a patch, as the RPC lists it.
 
-use pb_core::{EdgeId, PatchId, PatchState, PatchStatus, RunPhase, RunSummary, ValidWorkflow};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use pb_core::{
+    EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
+};
 use pb_proto::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};
 
 /// The Patches-list row for what the decider folded.
@@ -26,11 +31,26 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
 pub(super) struct Shape {
     steps: Vec<StepView>,
     edges_taken: Vec<EdgeId>,
+    /// Where each done run's valid handoff was when it ended.
+    pub(super) handoffs: BTreeMap<RunKey, PathBuf>,
+}
+
+impl Shape {
+    /// Whether the patch has a run with this key.
+    pub(super) fn has_run(&self, key: &RunKey) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.runs.iter().any(|run| run.key == *key))
+    }
 }
 
 /// The steps of the current sweep's workflow in order, each with the runs
 /// it had, and the edges the sweep took.
-pub(super) fn shape(workflow: &ValidWorkflow, state: &PatchState) -> Shape {
+pub(super) fn shape(
+    workflow: &ValidWorkflow,
+    state: &PatchState,
+    handoffs: &BTreeMap<RunKey, PathBuf>,
+) -> Shape {
     let runs = state.runs();
     let steps = workflow
         .workflow()
@@ -49,6 +69,7 @@ pub(super) fn shape(workflow: &ValidWorkflow, state: &PatchState) -> Shape {
     Shape {
         steps,
         edges_taken: state.edges_taken().to_vec(),
+        handoffs: handoffs.clone(),
     }
 }
 
