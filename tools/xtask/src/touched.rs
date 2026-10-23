@@ -289,4 +289,42 @@ mod tests {
         assert_eq!(selection, Selection::default());
         assert!(nextest_args(&selection).is_empty());
     }
+
+    fn members_with_xtask() -> Vec<Member> {
+        let mut members = members();
+        members.push(Member {
+            name: "xtask".into(),
+            dir: "tools/xtask".into(),
+            license: None,
+            internal_deps: Vec::new(),
+        });
+        members
+    }
+
+    #[test]
+    fn a_schema_change_selects_the_crate_whose_tests_read_it() {
+        let changed = paths(&["schema/workflow.json"]);
+
+        assert_eq!(
+            touched_crates(&members(), &changed),
+            ["pb-core", "pb-proto", "pb-git", "pb-harness", "pb-daemon"]
+        );
+    }
+
+    #[test]
+    fn a_justfile_change_selects_xtask() {
+        let changed = paths(&["justfile"]);
+
+        assert_eq!(touched_crates(&members_with_xtask(), &changed), ["xtask"]);
+    }
+
+    #[test]
+    fn a_member_manifest_change_selects_xtask_too() {
+        let changed = paths(&["crates/pb-git/Cargo.toml"]);
+
+        assert_eq!(
+            touched_crates(&members_with_xtask(), &changed),
+            ["pb-git", "pb-daemon", "xtask"]
+        );
+    }
 }
