@@ -150,3 +150,36 @@ fn the_mark_is_per_worktree() {
 
     assert_eq!(green::read_mark(&other_dir).unwrap(), None);
 }
+
+#[test]
+fn a_tests_file_deleted_on_the_branch_names_no_binary() {
+    let repo = repo();
+    let dir = repo.path();
+    write(dir, "crates/pb-git/tests/old.rs", "// 1\n");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "old test"]);
+    git(dir, &["checkout", "--quiet", "-b", "topic"]);
+
+    git(dir, &["rm", "--quiet", "crates/pb-git/tests/old.rs"]);
+    git(dir, &["commit", "--quiet", "-m", "drop old test"]);
+    write(dir, "crates/pb-git/tests/new.rs", "// 1\n");
+
+    let selection = select(&members(), &green::changed_since_main(dir).unwrap());
+    assert_eq!(selection.crates, ["pb-git"]);
+    assert!(selection.binaries.is_empty(), "{selection:?}");
+}
+
+#[test]
+fn a_non_ascii_file_name_on_the_branch_selects_its_crate() {
+    let repo = repo();
+    let dir = repo.path();
+    git(dir, &["checkout", "--quiet", "-b", "topic"]);
+
+    write(dir, "crates/pb-git/src/naïve.rs", "// 1\n");
+    write(dir, "crates/pb-proto/src/lib.rs", "// ü\n");
+    git(dir, &["mv", "crates/pb-proto/src/lib.rs", "crates/pb-proto/src/lïb.rs"]);
+    git(dir, &["commit", "--quiet", "-m", "rename"]);
+
+    let changed = green::changed_since_main(dir).unwrap();
+    assert_eq!(select(&members(), &changed).crates, ["pb-git", "pb-proto"]);
+}
