@@ -9,11 +9,12 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 11] = [
+pub(crate) const METHOD_NAMES: [&str; 12] = [
     "initialize",
     "patch.start",
     "patch.list",
     "patch.get",
+    "patch.handoff",
     "patch.pause",
     "patch.resume",
     "patch.close",
