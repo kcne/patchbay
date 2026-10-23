@@ -392,9 +392,10 @@ async fn read_handoff(run: &RunKey, paths: Vec<std::path::PathBuf>) -> Result<St
 }
 
 /// The text of the first of `paths` that exists, if it is a plain file in
-/// plain folders. A step can swap its handoff, or a folder above it, for a
-/// symlink once it is done; following one could serve a file from outside
-/// the workdir, which `keep_handoffs` refuses to copy for the same reason.
+/// plain folders. A step can swap its handoff, a folder above it or its whole
+/// workdir for a symlink once it is done; following one could serve a file
+/// from outside the workdir, which `keep_handoffs` refuses to copy for the
+/// same reason.
 fn read_first(run: &RunKey, paths: &[std::path::PathBuf]) -> Result<String, RpcError> {
     let unreadable = |error: std::io::Error| RpcError {
         code: code::INTERNAL_ERROR,
@@ -407,12 +408,13 @@ fn read_first(run: &RunKey, paths: &[std::path::PathBuf]) -> Result<String, RpcE
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(unreadable(error)),
         };
-        // The handoff's folder and the one above it: `.patchbay/handoffs`
-        // in the workdir, `<patch>/handoffs` in the kept copy.
+        // The three folders up to the workdir: `<workdir>/.patchbay/handoffs`,
+        // or `patches/<patch>/handoffs` in the kept copy. Higher ones
+        // are the user's and may be symlinks (macOS `/tmp`).
         let in_plain_folders = path
             .ancestors()
             .skip(1)
-            .take(2)
+            .take(3)
             .all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()));
         if !meta.is_file() || !in_plain_folders {
             return Err(refused(format!("run {run}'s handoff isn't a plain file")));
