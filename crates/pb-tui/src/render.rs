@@ -1834,4 +1834,77 @@ mod tests {
         let screen = output_screen(&view);
         assert!(screen.contains("line 100"), "{screen}");
     }
+
+    // qa #285, round 2
+
+    #[test]
+    fn a_pane_scrolled_to_the_top_stays_there_as_the_run_ends() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..500 {
+            view.key(Key::Char('k'));
+        }
+        let top = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::done_frame(
+                2,
+                json!({"duration_ms": 1000, "cost_usd": 0.1, "turns": 1}),
+            )],
+        );
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "one\ntwo".to_string(),
+            }),
+        );
+
+        assert_eq!(output_screen(&view), top);
+        view.key(Key::Char('j'));
+        assert_ne!(output_screen(&view), top, "one j moves at once");
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_as_output_first_passes_the_cap() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                1,
+                &lines_text(1, crate::output::CAP - 10),
+            )],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..50 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                2,
+                &lines_text(crate::output::CAP - 9, crate::output::CAP + 20),
+            )],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
 }

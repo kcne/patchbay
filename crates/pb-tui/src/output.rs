@@ -512,4 +512,25 @@ mod tests {
             ["first"]
         );
     }
+
+    // qa #285, round 2
+
+    #[test]
+    fn a_warning_between_halves_of_a_character_is_kept_whole() {
+        use base64::Engine;
+        let bytes = "é\n".as_bytes();
+        let mut outputs = Outputs::default();
+        let mut first = frame(1, "");
+        first.bytes_b64 = BASE64.encode(&bytes[..1]);
+        outputs.hear(terminal_id(1), &first);
+        outputs.hear(terminal_id(1), &warning_frame(2, "careful\n"));
+        let mut rest = frame(3, "");
+        rest.bytes_b64 = BASE64.encode(&bytes[1..]);
+        outputs.hear(terminal_id(1), &rest);
+
+        assert_eq!(
+            texts(outputs.get(terminal_id(1)).expect("heard")),
+            ["careful", "é"]
+        );
+    }
 }
