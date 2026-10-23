@@ -12,7 +12,30 @@ const SHARED: &[&str] = &[
     "rust-toolchain.toml",
     "clippy.toml",
     ".cargo/config.toml",
+    ".config/nextest.toml",
 ];
+
+/// What to run: whole crates, plus single integration-test binaries.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Selection {
+    /// Crates to test whole, dependents included.
+    pub crates: Vec<String>,
+    /// `(crate, test file name)` for changes confined to one `tests/<name>.rs`.
+    pub binaries: Vec<(String, String)>,
+}
+
+/// Selection for `changed` paths. A top-level `tests/<name>.rs` selects only
+/// that binary; anything else in a crate selects the whole crate and its
+/// dependents.
+pub fn select(_members: &[Member], _changed: &[PathBuf]) -> Selection {
+    todo!()
+}
+
+/// nextest arguments for a selection: `--package` per crate involved, and a
+/// space-free `-E` filterset when single binaries are involved.
+pub fn nextest_args(_selection: &Selection) -> Vec<String> {
+    todo!()
+}
 
 /// Names of the members to test, in `members` order.
 pub fn touched_crates<'a>(members: &'a [Member], changed: &[PathBuf]) -> Vec<&'a str> {
@@ -115,5 +138,97 @@ mod tests {
         let changed = paths(&["ARCHITECTURE.md", "CLAUDE.md"]);
 
         assert!(touched_crates(&members(), &changed).is_empty());
+    }
+
+    #[test]
+    fn a_tests_file_selects_only_its_binary() {
+        let changed = paths(&["crates/pb-git/tests/foo.rs"]);
+
+        let selection = select(&members(), &changed);
+
+        assert!(selection.crates.is_empty());
+        assert_eq!(selection.binaries, [("pb-git".to_string(), "foo".to_string())]);
+        assert_eq!(
+            nextest_args(&selection),
+            ["--package", "pb-git", "-E", "binary_id(=pb-git::foo)"]
+        );
+    }
+
+    #[test]
+    fn a_tests_helper_selects_the_whole_crate() {
+        for file in [
+            "crates/pb-git/tests/common/mod.rs",
+            "crates/pb-git/tests/snapshots/foo.snap",
+            "crates/pb-git/tests/fixtures/repo.txt",
+        ] {
+            let selection = select(&members(), &paths(&[file]));
+
+            assert_eq!(selection.crates, ["pb-git", "pb-daemon"], "{file}");
+            assert!(selection.binaries.is_empty(), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_src_change_wins_over_a_binary_of_the_same_crate() {
+        let changed = paths(&["crates/pb-git/tests/foo.rs", "crates/pb-git/src/lib.rs"]);
+
+        let selection = select(&members(), &changed);
+
+        assert_eq!(selection.crates, ["pb-git", "pb-daemon"]);
+        assert!(selection.binaries.is_empty());
+    }
+
+    #[test]
+    fn whole_crates_and_binaries_share_one_filterset() {
+        let changed = paths(&["crates/pb-proto/src/lib.rs", "crates/pb-git/tests/foo.rs"]);
+
+        let args = nextest_args(&select(&members(), &changed));
+
+        assert_eq!(
+            args,
+            [
+                "--package",
+                "pb-proto",
+                "--package",
+                "pb-harness",
+                "--package",
+                "pb-daemon",
+                "--package",
+                "pb-git",
+                "-E",
+                "package(=pb-proto)|package(=pb-harness)|package(=pb-daemon)|binary_id(=pb-git::foo)"
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_crates_alone_need_no_filterset() {
+        let args = nextest_args(&select(&members(), &paths(&["crates/pb-git/src/lib.rs"])));
+
+        assert_eq!(args, ["--package", "pb-git", "--package", "pb-daemon"]);
+    }
+
+    #[test]
+    fn shared_files_still_select_everything() {
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+        ] {
+            let selection = select(&members(), &paths(&[file, "crates/pb-git/tests/foo.rs"]));
+
+            assert_eq!(selection.crates.len(), members().len(), "{file}");
+            assert!(selection.binaries.is_empty(), "{file}");
+        }
+    }
+
+    #[test]
+    fn docs_only_change_since_green_selects_nothing_to_run() {
+        let selection = select(&members(), &paths(&["ARCHITECTURE.md"]));
+
+        assert_eq!(selection, Selection::default());
+        assert!(nextest_args(&selection).is_empty());
     }
 }
