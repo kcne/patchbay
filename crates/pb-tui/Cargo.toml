@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 pb-proto.workspace = true
 pb-client.workspace = true
 # `unstable-rendered-line-info` for `Paragraph::line_count`: a long note scrolls to its end.

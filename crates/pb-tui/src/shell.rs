@@ -4,6 +4,8 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use pb_client::Client;
 use pb_proto::Topic;
 use ratatui::DefaultTerminal;
@@ -115,8 +117,43 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             view.workflows(workflows::read(&repo));
             Flow::Go
         }
+        Flow::Subscribe(topics) => {
+            // A refused subscribe leaves the page without live updates.
+            if let Err(error) = client.subscribe(topics) {
+                view.fail(&error.to_string());
+            }
+            Flow::Go
+        }
+        Flow::Copy(text) => {
+            copy(view, &mut io::stdout(), &text, |name| {
+                std::env::var(name).ok()
+            });
+            Flow::Go
+        }
         other => other,
     }
+}
+
+/// Puts `text` on the terminal's clipboard; a failed write takes back the
+/// view's "copied". `env` reads the environment, to name the terminals that
+/// drop OSC 52.
+fn copy(view: &mut View, out: &mut impl Write, text: &str, env: impl Fn(&str) -> Option<String>) {
+    let written = out.write_all(&osc52(text)).and_then(|()| out.flush());
+    if let Err(error) = written {
+        view.fail(&format!("couldn't copy the workdir path: {error}"));
+    } else if env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
+        view.fail("Terminal.app can't take OSC 52 copies; select the path in the header");
+    } else if env("TMUX").is_some() {
+        view.tell(
+            "sent the workdir path; tmux passes it on with set-clipboard on, or select the path in the header",
+        );
+    }
+}
+
+/// The bytes that put `text` on the terminal's clipboard.
+fn osc52(text: &str) -> Vec<u8> {
+    let encoded = BASE64.encode(text);
+    format!("\x1b]52;c;{encoded}\x07").into_bytes()
 }
 
 /// The terminal's bell.
@@ -225,5 +262,89 @@ mod tests {
         }
         let shifted = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
         assert_eq!(key_from(shifted), Some(Key::Char('R')));
+    }
+
+    #[test]
+    fn y_copies_the_workdir_path() {
+        assert_eq!(osc52("/w"), b"\x1b]52;c;L3c=\x07");
+    }
+
+    /// A terminal whose writes fail.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("the terminal went away"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_says_so() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Broken, "/w", |_| None);
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.error);
+        assert!(
+            notice.text.contains("the terminal went away"),
+            "{}",
+            notice.text
+        );
+    }
+
+    #[test]
+    fn a_copy_writes_the_osc52_bytes() {
+        let mut view = View::new();
+        let mut out = Vec::new();
+
+        copy(&mut view, &mut out, "/w", |_| None);
+
+        assert_eq!(out, osc52("/w"));
+        assert!(view.notice.is_none());
+    }
+
+    #[test]
+    fn terminal_app_is_told_to_select_the_path() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Vec::new(), "/w", |name| {
+            (name == "TERM_PROGRAM").then(|| "Apple_Terminal".to_string())
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.error);
+        assert!(notice.text.contains("select the path"), "{}", notice.text);
+    }
+
+    #[test]
+    fn tmux_is_told_it_needs_set_clipboard() {
+        let mut view = View::new();
+
+        copy(&mut view, &mut Vec::new(), "/w", |name| {
+            (name == "TMUX").then(|| "/tmp/tmux-501/default,1,0".to_string())
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.text.contains("set-clipboard on"), "{}", notice.text);
+    }
+
+    #[test]
+    fn tmux_is_told_to_select_the_path_when_its_terminal_drops_osc52() {
+        let mut view = View::new();
+
+        // Inside tmux, TERM_PROGRAM names tmux, not the terminal around it.
+        copy(&mut view, &mut Vec::new(), "/w", |name| match name {
+            "TMUX" => Some("/tmp/tmux-501/default,1,0".to_string()),
+            "TERM_PROGRAM" => Some("tmux".to_string()),
+            _ => None,
+        });
+
+        let notice = view.notice.expect("a notice");
+        assert!(notice.text.contains("select the path"), "{}", notice.text);
     }
 }
