@@ -4,9 +4,9 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, licence, schema, tests_first, touched, workspace};
+use xtask::{deps, green, licence, schema, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | schema | tests-first <base> | touched | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -79,17 +79,38 @@ fn main() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some("touched") => {
-            // Prints `--package` flags for nextest; nothing when no crate changed.
-            let changed = changed_since_main(&root)?;
-            let flags: Vec<String> = touched::touched_crates(&members, &changed)
-                .into_iter()
-                .map(|name| format!("--package {name}"))
-                .collect();
-            println!("{}", flags.join(" "));
+            // Prints nextest arguments; nothing when there is nothing to run.
+            let changed = if args.get(1).map(String::as_str) == Some("--since-green") {
+                changed_since_green(&root)?
+            } else {
+                changed_since_main(&root)?
+            };
+            let selection = touched::select(&members, &changed);
+            println!("{}", touched::nextest_args(&selection).join(" "));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("tree") => {
+            println!("{}", green::tree_id(&root)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("green") => {
+            let tree = args.get(1).context(USAGE)?;
+            green::write_mark(&root, tree)?;
             Ok(ExitCode::SUCCESS)
         }
         _ => bail!(USAGE),
     }
+}
+
+/// Files that differ from the last green run in this worktree; without a
+/// usable mark, the same files as `changed_since_main`.
+fn changed_since_green(root: &Path) -> Result<Vec<PathBuf>> {
+    if let Some(mark) = green::read_mark(root)? {
+        if let Some(changed) = green::changed_since(root, &mark)? {
+            return Ok(changed);
+        }
+    }
+    changed_since_main(root)
 }
 
 /// Committed, uncommitted and untracked files that differ from where this
