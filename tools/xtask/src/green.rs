@@ -3,32 +3,86 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
 
 /// Git tree id of everything in the working directory except ignored files,
 /// computed through a temporary index so the real one is untouched.
-pub fn tree_id(_dir: &Path) -> Result<String> {
-    todo!()
+pub fn tree_id(dir: &Path) -> Result<String> {
+    let git_dir = git_dir(dir)?;
+    let index = git_dir.join("index");
+    let temp_index = git_dir.join(format!("patchbay-index-{}", std::process::id()));
+    if index.exists() {
+        std::fs::copy(&index, &temp_index).context("copying the git index")?;
+    }
+
+    let result = git_with_index(dir, &temp_index, &["add", "-A"])
+        .and_then(|_| git_with_index(dir, &temp_index, &["write-tree"]));
+
+    let _ = std::fs::remove_file(&temp_index);
+    Ok(result?.trim().to_string())
 }
 
 /// Where the mark lives: inside this worktree's own git directory.
-pub fn mark_path(_dir: &Path) -> Result<PathBuf> {
-    todo!()
+pub fn mark_path(dir: &Path) -> Result<PathBuf> {
+    Ok(git_dir(dir)?.join("patchbay-green"))
 }
 
 /// The tree id of the last green run, if there was one.
-pub fn read_mark(_dir: &Path) -> Result<Option<String>> {
-    todo!()
+pub fn read_mark(dir: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(mark_path(dir)?) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|tree| !tree.is_empty())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("reading the green mark"),
+    }
 }
 
 /// Records `tree` as green, atomically.
-pub fn write_mark(_dir: &Path, _tree: &str) -> Result<()> {
-    todo!()
+pub fn write_mark(dir: &Path, tree: &str) -> Result<()> {
+    let path = mark_path(dir)?;
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, format!("{tree}\n")).context("writing the green mark")?;
+    std::fs::rename(&temp, &path).context("replacing the green mark")
 }
 
 /// Files that differ between the `green` tree and the working directory now.
 /// `None` when the green tree no longer exists (pruned), so the caller falls
 /// back to the diff against `origin/main`.
-pub fn changed_since(_dir: &Path, _green: &str) -> Result<Option<Vec<PathBuf>>> {
-    todo!()
+pub fn changed_since(dir: &Path, green: &str) -> Result<Option<Vec<PathBuf>>> {
+    let green_tree = format!("{green}^{{tree}}");
+    if git(dir, &[], &["cat-file", "-e", &green_tree]).is_err() {
+        return Ok(None);
+    }
+    let now = tree_id(dir)?;
+    let names = git(dir, &[], &["diff-tree", "-r", "--name-only", green, &now])?;
+    Ok(Some(names.lines().map(PathBuf::from).collect()))
+}
+
+fn git_dir(dir: &Path) -> Result<PathBuf> {
+    let out = git(dir, &[], &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(out.trim()))
+}
+
+fn git_with_index(dir: &Path, index: &Path, args: &[&str]) -> Result<String> {
+    let index = index.to_string_lossy();
+    git(dir, &[("GIT_INDEX_FILE", index.as_ref())], args)
+}
+
+/// Runs `git` in `dir` and returns its stdout; fails on a non-zero exit.
+fn git(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .envs(env.iter().copied())
+        .args(args)
+        .output()
+        .with_context(|| format!("running git {}", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
