@@ -130,6 +130,7 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             });
             Flow::Go
         }
+        Flow::Handoff { .. } => todo!(),
         other => other,
     }
 }

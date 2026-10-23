@@ -1427,4 +1427,144 @@ mod tests {
 
         assert_eq!(screen(&view), before);
     }
+
+    // #285: the output pane.
+
+    fn output_screen(view: &View) -> String {
+        screen_of(view, 120, 30)
+    }
+
+    fn heard_by(view: &mut View, terminal: u32, frames: &[pb_proto::Frame]) {
+        for frame in frames {
+            view.apply(&crate::fixtures::frame_event(terminal, frame));
+        }
+    }
+
+    #[test]
+    fn an_earlier_run_renders_output_cost_and_handoff() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[
+                crate::fixtures::frame(1, "built it\n"),
+                crate::fixtures::done_frame(
+                    2,
+                    json!({"duration_ms": 252000, "cost_usd": 0.83, "turns": 31}),
+                ),
+            ],
+        );
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "all green".to_string(),
+            }),
+        );
+
+        let screen = output_screen(&view);
+
+        assert!(
+            screen.contains("done · 4m12s · $0.83 · 31 turns"),
+            "{screen}"
+        );
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn warning_frames_stand_out() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[
+                crate::fixtures::frame(1, "fine\n"),
+                crate::fixtures::warning_frame(2, "careful"),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|frame| render(&view, frame)).expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+
+        let style_of = |word: &str| {
+            (0..buffer.area.height)
+                .find_map(|y| {
+                    let row: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect();
+                    row.find(word).map(|at| (y, row[..at].chars().count()))
+                })
+                .map(|(y, x)| buffer[(x as u16, y)].fg)
+        };
+
+        assert_eq!(style_of("careful"), Some(Color::Yellow));
+        assert_ne!(style_of("fine"), Some(Color::Yellow));
+    }
+
+    #[test]
+    fn the_output_pane_shows_what_is_missing() {
+        let mut pending =
+            crate::fixtures::output_page_with(&[run("s1/build#1", "pending", None, 1)], &[]);
+        pending.wants();
+        let mut loose = crate::fixtures::output_page_with(
+            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[crate::fixtures::ask(1, 1, "question")],
+        );
+        loose.wants();
+
+        assert!(output_screen(&pending).contains("waiting for its terminal"));
+        assert!(output_screen(&loose).contains("no run"));
+    }
+
+    #[test]
+    fn a_refused_handoff_renders_inline() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+
+        view.handoff(
+            patch,
+            run,
+            Err(pb_client::CallError::Broken("the file is gone".to_string())),
+        );
+
+        assert!(output_screen(&view).contains("handoff unavailable: the file is gone"));
+    }
+
+    #[test]
+    fn output_past_the_cap_heads_with_the_dropped_line() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let text: String = (1..=crate::output::CAP + 3)
+            .map(|n| format!("line {n}\n"))
+            .collect();
+        heard_by(&mut view, 1, &[crate::fixtures::frame(1, &text)]);
+        view.key(Key::Tab);
+        for _ in 0..crate::output::CAP {
+            view.key(Key::Char('k'));
+        }
+
+        let screen = output_screen(&view);
+
+        assert!(screen.contains("earlier output dropped"), "{screen}");
+    }
+
+    #[test]
+    fn the_page_footer_names_tab_and_the_output_footer_names_its_keys() {
+        let mut view = crate::fixtures::output_page();
+        assert!(output_screen(&view).contains("Tab output"));
+
+        view.key(Key::Tab);
+
+        let screen = output_screen(&view);
+        assert!(
+            screen.contains("jk scroll") && screen.contains("G end"),
+            "{screen}"
+        );
+    }
 }

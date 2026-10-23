@@ -13,6 +13,12 @@ pub(crate) struct PatchPage {
     /// The picked row's id, so a newer view keeps the pick on the same run
     /// or ask when rows come or go above it.
     picked_id: Option<RowId>,
+    /// Whether the keys scroll the output pane instead of moving the pick.
+    pub(crate) output_focus: bool,
+    /// Whether the output pane shows the newest line.
+    pub(crate) following: bool,
+    /// Lines scrolled back from the newest.
+    pub(crate) offset: usize,
 }
 
 /// What a pickable row is, whatever its place on the page.
@@ -52,6 +58,9 @@ impl PatchPage {
             view: None,
             pick: 0,
             picked_id: None,
+            output_focus: false,
+            following: true,
+            offset: 0,
         }
     }
 
