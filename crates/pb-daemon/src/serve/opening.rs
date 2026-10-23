@@ -129,7 +129,7 @@ fn write(
     });
     let folded = state.summary().context("the log has no PatchOpened")?;
     // The steps are known now, before the actor's first report.
-    let shape = rows::shape(&checked.workflow, &state);
+    let shape = rows::shape(&checked.workflow, &state, &Default::default());
     Ok((rows::summary(patch, &folded), shape))
 }
 

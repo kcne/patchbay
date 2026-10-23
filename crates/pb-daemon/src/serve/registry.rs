@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
-use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, Via};
+use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, RunKey, Via};
 use pb_git::{Git, GitCli};
 use pb_proto::{
     AskView, Cleanup, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
@@ -52,6 +52,12 @@ pub(super) enum Inbox {
     ),
     /// A client wants one patch in full.
     Get(PatchId, oneshot::Sender<Result<PatchView, RpcError>>),
+    /// A client wants the paths a run's handoff may be at, best first.
+    Handoff(
+        PatchId,
+        RunKey,
+        oneshot::Sender<Result<Vec<PathBuf>, RpcError>>,
+    ),
     /// A client wants every open ask.
     AskList(oneshot::Sender<Vec<AskView>>),
     /// A client answers an ask.
@@ -182,7 +188,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .context("the log has no PatchOpened")?;
     let shape = carried
         .workflow()
-        .map(|workflow| rows::shape(workflow, carried.state()))
+        .map(|workflow| rows::shape(workflow, carried.state(), carried.handoffs()))
         .unwrap_or_default();
     Ok(Folded {
         summary: rows::summary(patch, &folded),
@@ -319,6 +325,9 @@ pub(super) async fn keep(
             }
             Inbox::Get(patch, reply) => {
                 let _ = reply.send(registry.view(patch));
+            }
+            Inbox::Handoff(patch, run, reply) => {
+                let _ = reply.send(registry.handoff_paths(patch, &run));
             }
             Inbox::AskList(reply) => {
                 let _ = reply.send(registry.ask_list());
@@ -637,6 +646,29 @@ impl Registry {
         let asks = self.asks.get(&patch).cloned().unwrap_or_default();
         let shape = self.shapes.get(&patch).cloned().unwrap_or_default();
         Ok(rows::view(summary, &shape, asks))
+    }
+
+    /// Where a done run's valid handoff may be: in the workdir, else in the
+    /// copy kept when the workdir was deleted (D24). Only paths: the caller
+    /// reads them, so this task never touches the disk.
+    fn handoff_paths(&self, patch: PatchId, run: &RunKey) -> Result<Vec<PathBuf>, RpcError> {
+        self.row(patch)?;
+        let Some(handoff) = self
+            .shapes
+            .get(&patch)
+            .and_then(|shape| shape.handoffs.get(run))
+        else {
+            return Err(refused(format!("patch {patch} has no run {run}")));
+        };
+        let Some(path) = handoff else {
+            return Err(refused(format!("run {run} has no handoff")));
+        };
+        let mut paths = vec![path.clone()];
+        if let Some(name) = path.file_name() {
+            let kept = self.tools.data.join("patches").join(patch.to_string());
+            paths.push(kept.join("handoffs").join(name));
+        }
+        Ok(paths)
     }
 
     /// Whether every `patch:<id>` topic `subscriber` names is a patch.
