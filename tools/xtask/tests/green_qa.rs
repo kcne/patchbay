@@ -212,3 +212,75 @@ fn qa_the_mark_survives_a_rewrite_and_leaves_no_tmp() {
             .exists()
     );
 }
+
+// qa round 2: the `--name-status -z` parsing in `changed_since_main`.
+
+#[test]
+fn qa_a_merge_conflict_on_the_branch_selects_the_conflicted_crate() {
+    let repo = repo();
+    let dir = repo.path();
+    git(dir, &["checkout", "--quiet", "-b", "topic"]);
+    write(dir, "crates/pb-proto/src/lib.rs", "// topic\n");
+    git(dir, &["commit", "--quiet", "-am", "topic"]);
+    git(dir, &["checkout", "--quiet", "main"]);
+    write(dir, "crates/pb-proto/src/lib.rs", "// main\n");
+    git(dir, &["commit", "--quiet", "-am", "main"]);
+    git(dir, &["checkout", "--quiet", "topic"]);
+    let merged = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["merge", "--quiet", "main"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "expected a conflict");
+
+    let changed = green::changed_since_main(dir).unwrap();
+    assert_eq!(select(&members(), &changed).crates, ["pb-proto"]);
+}
+
+#[test]
+fn qa_untracked_names_with_newlines_and_non_ascii_select_their_crate() {
+    let repo = repo();
+    let dir = repo.path();
+    git(dir, &["checkout", "--quiet", "-b", "topic"]);
+    write(dir, "crates/pb-git/src/a\nb.rs", "// 1\n");
+    write(dir, "crates/pb-proto/src/ü.rs", "// 1\n");
+
+    let changed = green::changed_since_main(dir).unwrap();
+    assert!(
+        changed.contains(&"crates/pb-git/src/a\nb.rs".into()),
+        "{changed:?}"
+    );
+    assert_eq!(select(&members(), &changed).crates, ["pb-git", "pb-proto"]);
+}
+
+#[test]
+fn qa_a_tests_file_deleted_and_another_edited_since_green_runs_the_crate_once() {
+    let repo = repo();
+    let dir = repo.path();
+    write(dir, "crates/pb-git/tests/kept.rs", "// 1\n");
+    let green_tree = green::tree_id(dir).unwrap();
+
+    std::fs::remove_file(dir.join("crates/pb-git/tests/old.rs")).unwrap();
+    write(dir, "crates/pb-git/tests/kept.rs", "// 2\n");
+
+    let selection = selection_since(dir, &green_tree);
+    assert_eq!(selection.crates, ["pb-git"]);
+    assert!(selection.binaries.is_empty(), "{selection:?}");
+    assert_eq!(nextest_args(&selection), ["--package", "pb-git"]);
+}
+
+#[test]
+fn qa_a_tests_file_only_removed_from_the_index_names_no_gone_binary() {
+    let repo = repo();
+    let dir = repo.path();
+    git(dir, &["checkout", "--quiet", "-b", "topic"]);
+    git(
+        dir,
+        &["rm", "--quiet", "--cached", "crates/pb-git/tests/old.rs"],
+    );
+
+    let changed = green::changed_since_main(dir).unwrap();
+    let args = nextest_args(&select(&members(), &changed)).join(" ");
+    assert!(!args.contains("binary_id"), "{args}");
+}
