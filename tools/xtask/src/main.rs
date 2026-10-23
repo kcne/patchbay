@@ -83,7 +83,7 @@ fn main() -> Result<ExitCode> {
             let changed = if args.get(1).map(String::as_str) == Some("--since-green") {
                 changed_since_green(&root)?
             } else {
-                changed_since_main(&root)?
+                green::changed_since_main(&root)?
             };
             let selection = touched::select(&members, &changed);
             println!("{}", touched::nextest_args(&selection).join(" "));
@@ -103,32 +103,14 @@ fn main() -> Result<ExitCode> {
 }
 
 /// Files that differ from the last green run in this worktree; without a
-/// usable mark, the same files as `changed_since_main`.
+/// usable mark, the same files as `green::changed_since_main`.
 fn changed_since_green(root: &Path) -> Result<Vec<PathBuf>> {
     if let Some(mark) = green::read_mark(root)?
         && let Some(changed) = green::changed_since(root, &mark)?
     {
         return Ok(changed);
     }
-    changed_since_main(root)
-}
-
-/// Committed, uncommitted and untracked files that differ from where this
-/// branch left `origin/main` (or `main` when there is no remote).
-fn changed_since_main(root: &Path) -> Result<Vec<PathBuf>> {
-    let base = if git(root, &["rev-parse", "--verify", "--quiet", "origin/main"]).is_ok() {
-        "origin/main"
-    } else {
-        "main"
-    };
-    let merge_base = git(root, &["merge-base", "HEAD", base])?;
-    let diffed = git(root, &["diff", "--name-only", merge_base.trim()])?;
-    let untracked = git(root, &["ls-files", "--others", "--exclude-standard"])?;
-    Ok(diffed
-        .lines()
-        .chain(untracked.lines())
-        .map(PathBuf::from)
-        .collect())
+    green::changed_since_main(root)
 }
 
 /// Runs `git` in `root` and returns its stdout; fails on a non-zero exit.

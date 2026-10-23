@@ -55,8 +55,80 @@ pub fn changed_since(dir: &Path, green: &str) -> Result<Option<Vec<PathBuf>>> {
         return Ok(None);
     }
     let now = tree_id(dir)?;
-    let names = git(dir, &[], &["diff-tree", "-r", "--name-only", green, &now])?;
-    Ok(Some(names.lines().map(PathBuf::from).collect()))
+    let status = git(
+        dir,
+        &[],
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            green,
+            &now,
+        ],
+    )?;
+    Ok(Some(changed_paths(&status)))
+}
+
+/// Committed, uncommitted and untracked files that differ from where this
+/// branch left `origin/main` (or `main` when there is no remote).
+pub fn changed_since_main(dir: &Path) -> Result<Vec<PathBuf>> {
+    let base = if git(
+        dir,
+        &[],
+        &["rev-parse", "--verify", "--quiet", "origin/main"],
+    )
+    .is_ok()
+    {
+        "origin/main"
+    } else {
+        "main"
+    };
+    let merge_base = git(dir, &[], &["merge-base", "HEAD", base])?;
+    let status = git(
+        dir,
+        &[],
+        &[
+            "diff",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            merge_base.trim(),
+        ],
+    )?;
+    let untracked = git(
+        dir,
+        &[],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let untracked = untracked.split('\0').filter(|path| !path.is_empty());
+    Ok(changed_paths(&status)
+        .into_iter()
+        .chain(untracked.map(PathBuf::from))
+        .collect())
+}
+
+/// Paths from `--name-status -z` output (`<status>\0<path>\0`…), unquoted
+/// whatever their characters. A deleted `tests/<name>.rs` comes back as its
+/// `tests` directory: its binary is gone, so it selects the whole crate
+/// instead of a binary nextest can't find.
+fn changed_paths(name_status: &str) -> Vec<PathBuf> {
+    let mut fields = name_status.split('\0');
+    let mut paths = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        let path = PathBuf::from(path);
+        let tests_dir = path
+            .parent()
+            .filter(|parent| parent.file_name() == Some("tests".as_ref()));
+        match tests_dir {
+            Some(dir) if status == "D" && path.extension() == Some("rs".as_ref()) => {
+                paths.push(dir.to_path_buf())
+            }
+            _ => paths.push(path),
+        }
+    }
+    paths
 }
 
 fn git_dir(dir: &Path) -> Result<PathBuf> {
