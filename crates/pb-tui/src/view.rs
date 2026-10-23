@@ -3141,7 +3141,7 @@ mod tests {
         assert!(wants.contains(&Flow::Subscribe(vec![topic.clone()])));
 
         view.subscribe_failed(
-            &[topic.clone()],
+            std::slice::from_ref(&topic),
             &CallError::Broken("connection reset".to_string()),
         );
 
