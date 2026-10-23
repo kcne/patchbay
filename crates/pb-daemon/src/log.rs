@@ -5,6 +5,8 @@ use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use pb_core::{PatchEvent, PatchId};
@@ -21,6 +23,9 @@ pub(crate) fn data_dir() -> anyhow::Result<PathBuf> {
         .join("Application Support")
         .join("Patchbay"))
 }
+
+/// How long `open_locked` waits on a held lock before it says `Locked`.
+const LOCK_GRACE: Duration = Duration::from_secs(2);
 
 /// A patch's event log, one JSON event per line; appended before anything acts on an event.
 pub(crate) struct PatchLog {
@@ -67,9 +72,22 @@ impl PatchLog {
     /// Opens the patch's existing log and holds it for one carrier: a second
     /// `open_locked` fails with `Locked` until this log is dropped or its
     /// process ends, however it ends (D11). Reads and appends go on as usual.
+    ///
+    /// A lock let go within [`LOCK_GRACE`] is taken: a child this process
+    /// forked while another handle on the log was open shares that handle's
+    /// lock until it execs, so a log just dropped here can stay locked for a
+    /// moment (#278).
     pub(crate) fn open_locked(data: &Path, patch: PatchId) -> Result<Self, LogError> {
-        let (file, path) = Self::open_file(data, patch)?;
-        Self::lock(file, path, patch)
+        let deadline = Instant::now() + LOCK_GRACE;
+        loop {
+            let (file, path) = Self::open_file(data, patch)?;
+            match Self::lock(file, path, patch) {
+                Err(LogError::Locked { .. }) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                locked => return locked,
+            }
+        }
     }
 
     /// Opens the patch's existing log to read it, taking no lock: whoever
@@ -296,6 +314,24 @@ mod tests {
         assert!(matches!(second, Err(LogError::Locked { .. })));
         drop(held);
         assert!(PatchLog::open_locked(tmp.path(), patch).is_ok());
+    }
+
+    #[test]
+    fn a_lock_let_go_moments_later_is_taken() {
+        // A child forked while the log was open holds the lock until it
+        // execs (#278); the carrier that comes next waits that moment out.
+        let tmp = TempDir::new().unwrap();
+        let patch = PatchId::from_uuid(Uuid::nil());
+        let held = PatchLog::create(tmp.path(), patch).unwrap();
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+
+        let next = PatchLog::open_locked(tmp.path(), patch);
+
+        letting_go.join().unwrap();
+        assert!(next.is_ok(), "{:?}", next.err());
     }
 
     #[test]
