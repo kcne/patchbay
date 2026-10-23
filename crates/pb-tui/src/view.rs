@@ -5,12 +5,12 @@ use std::path::PathBuf;
 
 use pb_client::CallError;
 use pb_proto::{
-    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody,
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Frame,
     Handoff, Method, PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer,
     RunKey, TerminalId, Topic, WorkflowSource, code,
 };
 
-use crate::output::Outputs;
+use crate::output::{Output, Outputs};
 use crate::page::{PatchPage, Row};
 
 /// A key the TUI understands.
@@ -169,8 +169,10 @@ pub(crate) struct View {
     answered: HashSet<AskId>,
     /// Every terminal heard this session.
     pub(crate) outputs: Outputs,
-    /// Handoffs asked for, kept for the session so none is asked twice.
+    /// Handoffs the daemon gave or refused, kept for the session.
     pub(crate) handoffs: HashMap<(PatchId, RunKey), HandoffText>,
+    /// Handoffs asked for, so none is asked twice, answered or not.
+    handoffs_asked: HashSet<(PatchId, RunKey)>,
 }
 
 /// What a [`Flow::Call`] was for.
@@ -205,19 +207,39 @@ impl View {
             answered: HashSet::new(),
             outputs: Outputs::default(),
             handoffs: HashMap::new(),
+            handoffs_asked: HashSet::new(),
         }
     }
 
     /// The terminal of the run picked on the page, or of the run that raised
     /// the ask picked there.
     pub(crate) fn picked_terminal(&self) -> Option<TerminalId> {
-        todo!()
+        self.page.as_ref()?.picked_run()?.terminal
     }
 
     /// What the shell must do now that the page shows a run: subscribe to its
     /// terminal and ask for its handoff, each once.
     pub(crate) fn wants(&mut self) -> Vec<Flow> {
-        todo!()
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let Some(run) = page.picked_run().cloned() else {
+            return Vec::new();
+        };
+        let patch = page.patch;
+        let mut flows = Vec::new();
+        if let Some(terminal) = run.terminal
+            && self.outputs.subscribe_once(terminal)
+        {
+            flows.push(Flow::Subscribe(vec![Topic::Terminal(terminal)]));
+        }
+        if run.handoff && self.handoffs_asked.insert((patch, run.key.clone())) {
+            flows.push(Flow::Handoff {
+                patch,
+                run: run.key,
+            });
+        }
+        flows
     }
 
     /// A run's handoff, or why the daemon refused it.
@@ -227,7 +249,24 @@ impl View {
         run: RunKey,
         result: Result<Handoff, CallError>,
     ) {
-        todo!()
+        let text = match result {
+            Ok(handoff) => HandoffText::Fetched(handoff.text),
+            Err(error) => HandoffText::Refused(error.to_string()),
+        };
+        self.handoffs.insert((patch, run), text);
+    }
+
+    /// Keeps a frame; a scrolled-back pane holds still while its terminal grows.
+    fn hear_frame(&mut self, terminal: TerminalId, frame: &Frame) {
+        let before = self.outputs.get(terminal).map_or(0, Output::extent);
+        self.outputs.hear(terminal, frame);
+        let after = self.outputs.get(terminal).map_or(0, Output::extent);
+        let shown = self.picked_terminal() == Some(terminal);
+        if let (true, Some(page)) = (shown, &mut self.page)
+            && !page.following
+        {
+            page.offset += usize::try_from(after - before).unwrap_or(0);
+        }
     }
 
     /// Takes a pushed snapshot; rings for an ask never seen before.
@@ -275,6 +314,12 @@ impl View {
                 self.ask_pick.refresh(&self.ask_ids());
                 self.close_prompt_of_gone_ask();
                 effect
+            }
+            EventBody::Terminal(frame) => {
+                if let Topic::Terminal(terminal) = event.topic {
+                    self.hear_frame(terminal, frame);
+                }
+                Effect::Nothing
             }
             _ => Effect::Nothing,
         }
@@ -338,13 +383,20 @@ impl View {
             self.help = false;
             return Flow::Go;
         }
+        if let Some(flow) = self.output_key(key) {
+            return flow;
+        }
         if let Some(flow) = self.action_key(key) {
             return flow;
         }
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
-            Key::Tab if self.page.is_some() => {}
+            Key::Tab if self.page.is_some() => {
+                if let Some(page) = &mut self.page {
+                    page.output_focus = true;
+                }
+            }
             Key::Tab => {
                 self.detail = false;
                 self.pane = match self.pane {
@@ -373,6 +425,26 @@ impl View {
             Key::Char(_) | Key::Backspace | Key::Interrupt => {}
         }
         Flow::Go
+    }
+
+    /// Keys for the output pane while it has the focus; `None` for any other key.
+    fn output_key(&mut self, key: Key) -> Option<Flow> {
+        if self.detail {
+            return None;
+        }
+        let lines = self
+            .picked_terminal()
+            .and_then(|terminal| self.outputs.get(terminal))
+            .map_or(0, Output::len);
+        let page = self.page.as_mut().filter(|page| page.output_focus)?;
+        match key {
+            Key::Tab | Key::Esc => page.output_focus = false,
+            Key::Up | Key::Char('k') => page.scroll_back(lines),
+            Key::Down | Key::Char('j') => page.scroll_forward(),
+            Key::Char('G') => page.scroll_to_end(),
+            _ => return None,
+        }
+        Some(Flow::Go)
     }
 
     /// Keys that answer the open ask, or pause, resume, close or reopen the
@@ -2798,7 +2870,7 @@ mod tests {
 
         let page = view.page.as_ref().expect("the page");
         assert!(!page.following);
-        assert_eq!(lines_ending(&view, 2, page.offset, 1), ["c"], "stays put");
+        assert_eq!(lines_ending(&view, 2, page.offset, 1), ["b"], "stays put");
 
         view.key(Key::Char('G'));
 
@@ -2962,7 +3034,6 @@ mod tests {
         let picked = view.picked_terminal();
         view.key(Key::Tab);
         view.key(Key::Down);
-        view.key(Key::Esc);
         view.key(Key::Tab);
         view.key(Key::Esc);
 

@@ -71,6 +71,7 @@ fn event_loop(
                         if act(view, client, flow) == Flow::Quit {
                             return Ok(());
                         }
+                        act_on_wants(view, client);
                     }
                 }
                 event::Event::Paste(text) => view.paste(&text),
@@ -83,6 +84,7 @@ fn event_loop(
                     if view.apply(&event) == Effect::Bell {
                         ring()?;
                     }
+                    act_on_wants(view, client);
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -101,6 +103,13 @@ fn event_loop(
         } else {
             std::thread::sleep(TICK);
         }
+    }
+}
+
+/// Subscribes to the picked run's terminal and fetches its handoff, once each.
+fn act_on_wants(view: &mut View, client: &mut Client) {
+    for flow in view.wants() {
+        act(view, client, flow);
     }
 }
 
@@ -130,7 +139,14 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             });
             Flow::Go
         }
-        Flow::Handoff { .. } => todo!(),
+        Flow::Handoff { patch, run } => {
+            let result = client.call::<pb_proto::Handoff>(pb_proto::Method::PatchHandoff {
+                patch,
+                run: run.clone(),
+            });
+            view.handoff(patch, run, result);
+            Flow::Go
+        }
         other => other,
     }
 }

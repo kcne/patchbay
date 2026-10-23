@@ -1,5 +1,7 @@
 //! A patch's page: its steps, runs and open asks, one row picked.
 
+use std::cell::Cell;
+
 use pb_proto::{
     AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey, RunView, StepView,
 };
@@ -19,6 +21,8 @@ pub(crate) struct PatchPage {
     pub(crate) following: bool,
     /// Lines scrolled back from the newest.
     pub(crate) offset: usize,
+    /// Rows the output pane had when last drawn, so scrolling stops at the top.
+    pub(crate) output_height: Cell<usize>,
 }
 
 /// What a pickable row is, whatever its place on the page.
@@ -61,6 +65,7 @@ impl PatchPage {
             output_focus: false,
             following: true,
             offset: 0,
+            output_height: Cell::new(0),
         }
     }
 
@@ -74,7 +79,11 @@ impl PatchPage {
             .as_ref()
             .and_then(|id| ids.iter().position(|other| other == id));
         self.pick = same.unwrap_or_else(|| self.pick.min(ids.len().saturating_sub(1)));
-        self.picked_id = ids.get(self.pick).cloned();
+        let picked_id = ids.get(self.pick).cloned();
+        if picked_id != self.picked_id {
+            self.follow();
+        }
+        self.picked_id = picked_id;
     }
 
     /// Drops an ask answered here before the next view says so.
@@ -161,6 +170,48 @@ impl PatchPage {
             self.pick.saturating_sub(1)
         };
         self.picked_id = ids.get(self.pick).cloned();
+        self.follow();
+    }
+
+    /// The run the pick is on, or the run that raised the ask picked.
+    pub(crate) fn picked_run(&self) -> Option<&RunView> {
+        let key = match self.picked()? {
+            Row::Run(run) => return Some(run),
+            Row::Ask(ask) => ask.run.clone()?,
+            Row::Step(_) => return None,
+        };
+        self.view
+            .as_ref()?
+            .steps
+            .iter()
+            .flat_map(|step| &step.runs)
+            .find(|run| run.key == key)
+    }
+
+    /// Shows the newest line again.
+    fn follow(&mut self) {
+        self.following = true;
+        self.offset = 0;
+    }
+
+    /// Scrolls the output one line back, to at most `lines` kept.
+    pub(crate) fn scroll_back(&mut self, lines: usize) {
+        let top = lines.saturating_sub(self.output_height.get().max(1));
+        if self.offset < top {
+            self.offset += 1;
+            self.following = false;
+        }
+    }
+
+    /// Scrolls one line toward the newest; reaching it follows again.
+    pub(crate) fn scroll_forward(&mut self) {
+        self.offset = self.offset.saturating_sub(1);
+        self.following = self.offset == 0;
+    }
+
+    /// Jumps to the newest line and follows.
+    pub(crate) fn scroll_to_end(&mut self) {
+        self.follow();
     }
 
     /// The workdir path to copy: the view's, else the list's.
