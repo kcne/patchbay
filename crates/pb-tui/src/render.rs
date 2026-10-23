@@ -1636,4 +1636,171 @@ mod tests {
             "{screen}"
         );
     }
+
+    // qa #285
+
+    fn lines_text(from: usize, to: usize) -> String {
+        (from..=to).map(|n| format!("line {n}\n")).collect()
+    }
+
+    #[test]
+    #[ignore = "qa: a scrolled-back pane shifts by one line when the run's done frame arrives"]
+    fn a_scrolled_back_pane_holds_still_when_the_run_ends() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::done_frame(
+                2,
+                json!({"duration_ms": 1000, "cost_usd": 0.1, "turns": 1}),
+            )],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    #[ignore = "qa: at the cap, output arriving while scrolled to the top makes j do nothing"]
+    fn scrolling_forward_moves_after_output_past_the_cap() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                1,
+                &lines_text(1, crate::output::CAP),
+            )],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..crate::output::CAP {
+            view.key(Key::Char('k'));
+        }
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                2,
+                &lines_text(crate::output::CAP + 1, crate::output::CAP + 50),
+            )],
+        );
+        let before = output_screen(&view);
+
+        view.key(Key::Char('j'));
+
+        assert_ne!(output_screen(&view), before, "j scrolls one line forward");
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_while_output_arrives() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[
+                crate::fixtures::frame(2, "partial"),
+                crate::fixtures::frame(3, " more\nnext\n"),
+                crate::fixtures::warning_frame(4, "careful\n"),
+            ],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn output_of_another_terminal_does_not_move_the_pane() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        view.key(Key::Char('k'));
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 10))],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn scrolling_back_stops_at_the_first_line() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..500 {
+            view.key(Key::Char('k'));
+        }
+        let top = output_screen(&view);
+        view.key(Key::Char('j'));
+
+        assert!(top.contains("line 1 "), "{top}");
+        assert_ne!(output_screen(&view), top, "one j moves at once");
+    }
+
+    #[test]
+    fn picking_another_run_follows_again() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        view.key(Key::Char('k'));
+        view.key(Key::Tab);
+        view.key(Key::Up);
+        view.key(Key::Down);
+
+        let screen = output_screen(&view);
+        assert!(screen.contains("line 100"), "{screen}");
+    }
 }

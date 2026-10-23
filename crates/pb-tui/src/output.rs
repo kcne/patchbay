@@ -419,4 +419,75 @@ mod tests {
             "done · 1h01m"
         );
     }
+
+    // qa #285
+
+    #[test]
+    fn a_character_split_between_frames_is_kept_whole() {
+        use base64::Engine;
+        let bytes = "é—\n".as_bytes();
+        let mut outputs = Outputs::default();
+        for (at, cut) in [&bytes[..1], &bytes[1..3], &bytes[3..]].iter().enumerate() {
+            let mut piece = frame(at as u64 + 1, "");
+            piece.bytes_b64 = BASE64.encode(cut);
+            outputs.hear(terminal_id(1), &piece);
+        }
+
+        assert_eq!(texts(outputs.get(terminal_id(1)).expect("heard")), ["é—"]);
+    }
+
+    #[test]
+    fn a_cr_then_an_erase_sequence_rewrites_the_line() {
+        let outputs = heard(&["50%\r\x1b[K", "100%\n"]);
+
+        assert_eq!(texts(outputs.get(terminal_id(1)).expect("heard")), ["100%"]);
+    }
+
+    #[test]
+    fn a_replay_after_reconnect_adds_nothing_twice() {
+        let mut outputs = heard(&["one\n", "two", " half\n"]);
+
+        for (seq, text) in [(2, "two"), (3, " half\n"), (4, "four\n")] {
+            outputs.hear(terminal_id(1), &frame(seq, text));
+        }
+
+        assert_eq!(
+            texts(outputs.get(terminal_id(1)).expect("heard")),
+            ["one", "two half", "four"]
+        );
+    }
+
+    #[test]
+    fn a_warning_after_a_lone_cr_keeps_the_earlier_line() {
+        let mut outputs = heard(&["progress\r"]);
+
+        outputs.hear(terminal_id(1), &warning_frame(2, "careful\n"));
+        outputs.hear(terminal_id(1), &frame(3, "after\n"));
+
+        let output = outputs.get(terminal_id(1)).expect("heard");
+        assert_eq!(texts(output), ["progress", "careful", "after"]);
+        assert!(!output.window(0, 1)[0].warning);
+    }
+
+    #[test]
+    fn the_extent_grows_once_per_line() {
+        let mut outputs = heard(&["a"]);
+        let first = outputs.get(terminal_id(1)).expect("heard").extent();
+
+        outputs.hear(terminal_id(1), &frame(2, "b\n"));
+        outputs.hear(terminal_id(1), &frame(3, "c\nd"));
+
+        assert_eq!(first, 1);
+        assert_eq!(outputs.get(terminal_id(1)).expect("heard").extent(), 3);
+    }
+
+    #[test]
+    fn a_frame_from_seq_one_is_kept() {
+        let outputs = heard(&["first\n"]);
+
+        assert_eq!(
+            texts(outputs.get(terminal_id(1)).expect("heard")),
+            ["first"]
+        );
+    }
 }
