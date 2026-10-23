@@ -129,7 +129,7 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
         Flow::Subscribe(topics) => {
             // A refused subscribe leaves the page without live updates.
             if let Err(error) = client.subscribe(topics.clone()) {
-                view.subscribe_failed(&topics, &error.to_string());
+                view.subscribe_failed(&topics, &error);
             }
             Flow::Go
         }

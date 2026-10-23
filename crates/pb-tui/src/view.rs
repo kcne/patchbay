@@ -265,9 +265,17 @@ impl View {
         flows
     }
 
-    /// A subscribe the daemon or the connection refused.
-    pub(crate) fn subscribe_failed(&mut self, _topics: &[Topic], why: &str) {
-        self.fail(why);
+    /// A subscribe that failed. pb-client only resubscribes topics it
+    /// took, so a terminal lost to a broken connection is asked again.
+    pub(crate) fn subscribe_failed(&mut self, topics: &[Topic], error: &CallError) {
+        if matches!(error, CallError::Broken(_)) {
+            for topic in topics {
+                if let Topic::Terminal(terminal) = topic {
+                    self.outputs.forget_subscribe(*terminal);
+                }
+            }
+        }
+        self.fail(&error.to_string());
     }
 
     /// A run's handoff, or why the daemon refused it.
@@ -3132,8 +3140,25 @@ mod tests {
         let topic = Topic::Terminal(terminal_id(1));
         assert!(wants.contains(&Flow::Subscribe(vec![topic.clone()])));
 
-        view.subscribe_failed(&[topic.clone()], "connection reset");
+        view.subscribe_failed(
+            &[topic.clone()],
+            &CallError::Broken("connection reset".to_string()),
+        );
 
         assert_eq!(view.wants(), [Flow::Subscribe(vec![topic])]);
+    }
+
+    #[test]
+    fn a_refused_terminal_subscribe_is_not_asked_again() {
+        let mut view = output_page();
+        view.wants();
+
+        view.subscribe_failed(
+            &[Topic::Terminal(terminal_id(1))],
+            &refused(-32602, None),
+        );
+
+        assert!(view.wants().is_empty());
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
     }
 }

@@ -31,6 +31,11 @@ impl Outputs {
         self.asked.insert(terminal)
     }
 
+    /// The subscribe didn't take: the next [`Outputs::subscribe_once`] is true again.
+    pub(crate) fn forget_subscribe(&mut self, terminal: TerminalId) {
+        self.asked.remove(&terminal);
+    }
+
     pub(crate) fn get(&self, terminal: TerminalId) -> Option<&Output> {
         self.terminals.get(&terminal)
     }
@@ -122,11 +127,17 @@ impl Output {
         match &frame.kind {
             Some(FrameKind::Done(summary)) => self.done = Some(summary.clone()),
             Some(FrameKind::Warning) => {
+                // The daemon's own text: the PTY's half-read escape sequence
+                // or character resumes after it.
+                let escape = std::mem::replace(&mut self.escape, Escape::Text);
+                let carry = std::mem::take(&mut self.carry);
                 self.finish_line();
                 self.warning = true;
                 self.write(frame);
                 self.finish_line();
                 self.warning = false;
+                self.escape = escape;
+                self.carry = carry;
             }
             _ => self.write(frame),
         }
