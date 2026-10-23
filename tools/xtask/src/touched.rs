@@ -15,6 +15,22 @@ const SHARED: &[&str] = &[
     ".config/nextest.toml",
 ];
 
+/// Files outside a crate that its tests read, and that crate: pb-core's tests
+/// include `schema/workflow.json`, xtask's run the `justfile`.
+const READ_BY_TESTS: &[(&str, &str)] = &[("schema", "pb-core"), ("justfile", "xtask")];
+
+/// The crate whose tests read `path` from outside its own folder. xtask's
+/// tests load every member's `Cargo.toml` to check the dependency rule.
+fn read_by_tests(path: &Path) -> Option<&'static str> {
+    if path.file_name()? == "Cargo.toml" {
+        return Some("xtask");
+    }
+    READ_BY_TESTS
+        .iter()
+        .find(|(input, _)| path.starts_with(input))
+        .map(|(_, name)| *name)
+}
+
 /// What to run: whole crates, plus single integration-test binaries.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Selection {
@@ -103,7 +119,11 @@ pub fn touched_crates<'a>(members: &'a [Member], changed: &[PathBuf]) -> Vec<&'a
 
     let mut selected: Vec<&str> = members
         .iter()
-        .filter(|m| changed.iter().any(|path| path.starts_with(&m.dir)))
+        .filter(|m| {
+            changed.iter().any(|path| {
+                path.starts_with(&m.dir) || read_by_tests(path) == Some(m.name.as_str())
+            })
+        })
         .map(|m| m.name.as_str())
         .collect();
 
