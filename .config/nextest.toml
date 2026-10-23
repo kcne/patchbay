@@ -1,6 +1,5 @@
 # Local and CI test runs. Every test always runs: no retries (a retry hides a
-# flake), and a hang fails after five minutes instead of eating the whole Stop hook (the slowest
-# tests, two pb-core qa replays, take about a minute on a quiet machine).
+# flake), and a hang fails after five minutes instead of eating the whole Stop hook.
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
@@ -13,3 +12,10 @@ max-threads = 4
 [[profile.default.overrides]]
 filter = "binary_id(=pb-cli::client) | package(pb-daemon) & kind(test)"
 test-group = "spawns-daemons"
+
+# The two slowest tests, pb-core qa replays, are CPU-bound: about a minute on a
+# quiet machine, over five under the load of parallel ship stages. They can't
+# hang (no I/O, no waits), so they are only flagged slow, never killed.
+[[profile.default.overrides]]
+filter = "binary_id(=pb-core::patch_answer_qa) & test(qa_answers_with_restore_points_replay_from_json_and_stay_bounded) | binary_id(=pb-core::patch_lifecycle_qa) & test(qa_stored_log_with_exits_and_continues_replays_to_the_live_state)"
+slow-timeout = { period = "60s" }
