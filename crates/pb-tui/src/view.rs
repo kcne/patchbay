@@ -3149,6 +3149,19 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_subscribe_lost_to_a_broken_connection_leaves_no_error_line() {
+        let mut view = output_page();
+        view.wants();
+
+        view.subscribe_failed(
+            &[Topic::Terminal(terminal_id(1))],
+            &CallError::Broken("connection reset".to_string()),
+        );
+
+        assert!(view.notice.is_none(), "{:?}", view.notice);
+    }
+
+    #[test]
     fn a_refused_terminal_subscribe_is_not_asked_again() {
         let mut view = output_page();
         view.wants();
