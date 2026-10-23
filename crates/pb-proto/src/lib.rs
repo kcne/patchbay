@@ -18,7 +18,7 @@ pub use line::{
     ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line,
 };
 pub use method::{
-    AnswerAction, AskAnswer, AskList, Cleanup, Empty, InitializeParams, InitializeResult, Method,
+    AnswerAction, AskAnswer, AskList, Cleanup, Empty, Handoff, InitializeParams, InitializeResult, Method,
     PatchClose, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, WorkflowSource,
 };
 pub use pb_core::{AskId, AskKind, PatchId, PatchStatus};

@@ -12,10 +12,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use pb_core::{AskId, PatchId, PatchStatus, TerminalId};
+use pb_core::{AskId, PatchId, PatchStatus, RunKey, TerminalId};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody,
-    InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
+    Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
     PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError, RunState,
     Subscribe, Topic, WorkflowSource, code,
 };
@@ -498,6 +498,18 @@ impl Client {
                 Line::Notification(pb_proto::Notification::Event(event)) => events.push(event),
                 other => return (other, events),
             }
+        }
+    }
+
+    fn handoff(&mut self, patch: &str, run: &str) -> Result<Handoff, RpcError> {
+        let run: RunKey = or_panic(run.parse(), "a run key");
+        match self.call(Method::PatchHandoff {
+            patch: patch_id(patch),
+            run,
+        }) {
+            Line::Response(response) => Ok(or_panic(response.result_as::<Handoff>(), "Handoff")),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.handoff: {other:?}"),
         }
     }
 
@@ -5041,4 +5053,153 @@ fn qa_a_delete_of_a_dirty_reopened_patch_needs_confirm() {
     assert_eq!(refused.expect_err("unfinished").code, code::UNFINISHED_WORK);
     assert_ne!(client.listed(&patch).status, PatchStatus::Closed);
     assert!(Path::new(&workdir).join("dirty.txt").exists());
+}
+
+/// The one handoff file in `dir`.
+fn only_file(dir: &Path) -> PathBuf {
+    let mut files: Vec<PathBuf> = or_panic(fs::read_dir(dir), "handoffs dir")
+        .map(|entry| or_panic(entry, "a dir entry").path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files.remove(0)
+}
+
+/// Starts a one-step shell patch and waits for its closing ask; returns the
+/// patch and its workdir.
+fn done_shell_patch(fixture: &Fixture, client: &mut Client) -> (String, PathBuf) {
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = fixture.log(&patch)[0]["workdir"]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    (patch, PathBuf::from(workdir))
+}
+
+#[test]
+fn patch_handoff_returns_the_runs_handoff_text() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let file = only_file(&workdir.join(".patchbay/handoffs"));
+
+    let handoff = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(handoff.text, or_panic(fs::read_to_string(file), "handoff"));
+    assert!(!handoff.text.is_empty());
+}
+
+#[test]
+fn patch_handoff_reads_the_copy_after_the_workdir_is_deleted() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let before = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Delete,
+    };
+    or_panic(client.answer(ask, close), "ask.answer");
+    eventually("the workdir is removed", || {
+        (!workdir.exists()).then_some(())
+    });
+    let kept = fixture.home.join("patches").join(&patch).join("handoffs");
+
+    let handoff = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(handoff, before);
+    assert_eq!(
+        handoff.text,
+        or_panic(fs::read_to_string(only_file(&kept)), "kept copy")
+    );
+}
+
+#[test]
+fn patch_handoff_refuses_a_run_without_one() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+    let command = format!("while [ ! -e {} ]; do sleep 0.05; done", release.display());
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow(&command), "wait")),
+        "patch.start",
+    );
+    eventually("the run is live", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        (view.steps[0].runs.first()?.state == RunState::Live).then_some(())
+    });
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("a live run has none");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("no handoff"), "{error:?}");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn patch_handoff_refuses_a_done_run_with_no_report() {
+    let fixture = Fixture::new();
+    fixture.fake(&Fixture::init_line());
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "no report")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("no valid handoff");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("no handoff"), "{error:?}");
+}
+
+#[test]
+fn patch_handoff_refuses_an_unknown_patch_or_run() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, _) = done_shell_patch(&fixture, &mut client);
+
+    let no_patch = client
+        .handoff(&Uuid::new_v4().to_string(), "s1/work#1")
+        .expect_err("no such patch");
+    let no_run = client
+        .handoff(&patch, "s1/other#1")
+        .expect_err("no such run");
+
+    assert_eq!(no_patch.code, code::INVALID_PARAMS, "{no_patch:?}");
+    assert!(no_patch.message.contains("patch"), "{no_patch:?}");
+    assert_eq!(no_run.code, code::INVALID_PARAMS, "{no_run:?}");
+    assert!(no_run.message.contains("s1/other#1"), "{no_run:?}");
+}
+
+#[test]
+fn patch_handoff_says_when_the_file_is_gone() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    or_panic(
+        fs::remove_file(only_file(&workdir.join(".patchbay/handoffs"))),
+        "remove the handoff",
+    );
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("the file is gone");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("gone"), "{error:?}");
 }

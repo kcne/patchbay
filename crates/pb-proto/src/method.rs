@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{AskId, Autonomy, PatchId, StepId};
+use pb_core::{AskId, Autonomy, PatchId, RunKey, StepId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,10 @@ pub enum Method {
     /// One patch with its steps, runs and asks. Result: `PatchView`.
     #[serde(rename = "patch.get")]
     PatchGet { patch: PatchId },
+    /// A run's handoff text, read by the daemon (D48): a read, so operators
+    /// and observers may call it (D47). Result: `Handoff`.
+    #[serde(rename = "patch.handoff")]
+    PatchHandoff { patch: PatchId, run: RunKey },
     /// Anyone may pause a patch. Result: `PatchSummary`.
     #[serde(rename = "patch.pause")]
     PatchPause { patch: PatchId },
@@ -92,6 +96,12 @@ pub struct InitializeResult {
 pub struct WorkflowSource {
     pub text: String,
     pub path: String,
+}
+
+/// `patch.handoff` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Handoff {
+    pub text: String,
 }
 
 /// `patch.start` params.
