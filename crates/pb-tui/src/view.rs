@@ -3153,10 +3153,7 @@ mod tests {
         let mut view = output_page();
         view.wants();
 
-        view.subscribe_failed(
-            &[Topic::Terminal(terminal_id(1))],
-            &refused(-32602, None),
-        );
+        view.subscribe_failed(&[Topic::Terminal(terminal_id(1))], &refused(-32602, None));
 
         assert!(view.wants().is_empty());
         assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
