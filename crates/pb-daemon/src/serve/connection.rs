@@ -4,17 +4,18 @@ use std::collections::{HashMap, VecDeque};
 use std::future::{pending, poll_fn};
 use std::task::Poll;
 
-use pb_core::{PatchId, TerminalId};
+use pb_core::{PatchId, RunKey, TerminalId};
 use pb_proto::{
-    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, InitializeResult,
-    Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted, PatchSummary, PatchView,
-    Request, RequestId, Response, RpcError, Subscribe, Topic, check_version, code,
+    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, Handoff,
+    InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted,
+    PatchSummary, PatchView, Request, RequestId, Response, RpcError, Subscribe, Topic,
+    check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::asks::{Answer, via};
+use super::asks::{Answer, refused, via};
 use super::registry::{ConnectionId, Inbox, Subscriber};
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
@@ -310,6 +311,15 @@ async fn call(
             let view = receive.await.map_err(|_| internal())??;
             Response::new(id, &view).map_err(|_| internal())
         }
+        Method::PatchHandoff { patch, run } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Handoff(patch, run.clone(), send))
+                .map_err(|_| internal())?;
+            let paths = receive.await.map_err(|_| internal())??;
+            let text = read_handoff(&run, paths).await?;
+            Response::new(id, &Handoff { text }).map_err(|_| internal())
+        }
         Method::AskList => {
             let (send, receive) = oneshot::channel();
             inbox.send(Inbox::AskList(send)).map_err(|_| internal())?;
@@ -370,6 +380,48 @@ async fn call(
             data: None,
         }),
     }
+}
+
+/// The text of the first of `paths` that exists. Read here, off the
+/// registry's task and on a blocking thread.
+async fn read_handoff(run: &RunKey, paths: Vec<std::path::PathBuf>) -> Result<String, RpcError> {
+    let run = run.clone();
+    tokio::task::spawn_blocking(move || read_first(&run, &paths))
+        .await
+        .map_err(|_| internal())?
+}
+
+/// The text of the first of `paths` that exists, if it is a plain file in
+/// plain folders. A step can swap its handoff, a folder above it or its whole
+/// workdir for a symlink once it is done; following one could serve a file
+/// from outside the workdir, which `keep_handoffs` refuses to copy for the
+/// same reason.
+fn read_first(run: &RunKey, paths: &[std::path::PathBuf]) -> Result<String, RpcError> {
+    let unreadable = |error: std::io::Error| RpcError {
+        code: code::INTERNAL_ERROR,
+        message: format!("run {run}'s handoff can't be read: {error}"),
+        data: None,
+    };
+    for path in paths {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unreadable(error)),
+        };
+        // The three folders up to the workdir: `<workdir>/.patchbay/handoffs`,
+        // or `patches/<patch>/handoffs` in the kept copy. Higher ones
+        // are the user's and may be symlinks (macOS `/tmp`).
+        let in_plain_folders = path
+            .ancestors()
+            .skip(1)
+            .take(3)
+            .all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()));
+        if !meta.is_file() || !in_plain_folders {
+            return Err(refused(format!("run {run}'s handoff isn't a plain file")));
+        }
+        return std::fs::read_to_string(path).map_err(unreadable);
+    }
+    Err(refused(format!("run {run}'s handoff file is gone")))
 }
 
 /// Subscribes to every topic or none: a topic that isn't served refuses the request.

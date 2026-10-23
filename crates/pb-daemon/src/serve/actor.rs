@@ -1,13 +1,14 @@
 //! A patch's actor: one blocking thread that owns the patch's log and
 //! `CarriedPatch`, carries it, and tells the registry what happened.
 
+use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
     Action, AskKind, By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, ValidWorkflow, Via,
+    PatchStatus, RunKey, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -205,6 +206,7 @@ fn carry(
         patch,
         state: carried.state().clone(),
         workflow: carried.workflow().cloned(),
+        handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
     };
     let mut world = World {
@@ -599,7 +601,10 @@ fn record_answer(
 fn report_asks(patch: PatchId, carried: &CarriedPatch, inbox: &mpsc::UnboundedSender<Inbox>) {
     let _ = inbox.send(Inbox::Asks(patch, carried.open_asks()));
     if let Some(workflow) = carried.workflow() {
-        let _ = inbox.send(Inbox::Shape(patch, rows::shape(workflow, carried.state())));
+        let _ = inbox.send(Inbox::Shape(
+            patch,
+            rows::shape(workflow, carried.state(), carried.handoffs()),
+        ));
     }
 }
 
@@ -618,6 +623,8 @@ struct Reporting {
     state: PatchState,
     /// The current sweep's workflow, which orders the view's steps.
     workflow: Option<ValidWorkflow>,
+    /// Every run the patch spawned, with where its valid handoff was.
+    handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
 }
 
@@ -627,13 +634,26 @@ impl EventSink for Reporting {
         if let PatchEvent::SweepStarted { workflow, .. } = event {
             self.workflow = Some(workflow.as_ref().clone());
         }
+        if let PatchEvent::RunSpawned { key, .. } = event {
+            self.handoffs.insert(key.clone(), None);
+        }
+        if let PatchEvent::RunDone {
+            key,
+            handoff: Some(handoff),
+            ..
+        } = event
+        {
+            self.handoffs
+                .insert(key.clone(), Some(handoff.path.clone()));
+        }
         if let PatchEvent::WorkdirReady { path, .. } = event {
             let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
         }
         if let Some(workflow) = &self.workflow {
-            let _ = self
-                .inbox
-                .send(Inbox::Shape(self.patch, rows::shape(workflow, &self.state)));
+            let _ = self.inbox.send(Inbox::Shape(
+                self.patch,
+                rows::shape(workflow, &self.state, &self.handoffs),
+            ));
         }
         if let Some(folded) = self.state.summary() {
             let _ = self

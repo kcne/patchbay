@@ -983,6 +983,35 @@ expression: protocol_schema()
           "type": "object"
         },
         {
+          "description": "A run's handoff text, read by the daemon (D48): a read, so operators\nand observers may call it (D47). Result: `Handoff`.",
+          "properties": {
+            "method": {
+              "const": "patch.handoff",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                },
+                "run": {
+                  "$ref": "#/$defs/RunKey"
+                }
+              },
+              "required": [
+                "patch",
+                "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Anyone may pause a patch. Result: `PatchSummary`.",
           "properties": {
             "method": {

@@ -216,7 +216,7 @@ fn version_mismatch_names_both_versions_on_the_wire() {
     assert_eq!(json["code"], code::VERSION_MISMATCH);
     assert_eq!(
         json["data"],
-        serde_json::json!({"name": "version_mismatch", "daemon": "0.3.0", "client": "1.0.0"})
+        serde_json::json!({"name": "version_mismatch", "daemon": "0.3.1", "client": "1.0.0"})
     );
 }
 
