@@ -1,9 +1,12 @@
 //! What terminals said: their frames as plain text lines, kept for the whole
 //! session so moving between runs is instant.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use pb_proto::{Frame, RunDoneSummary, TerminalId};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use pb_proto::{Frame, FrameKind, RunDoneSummary, RunEnded, TerminalId};
 
 /// The most lines kept per terminal; the oldest go first.
 pub(crate) const CAP: usize = 10_000;
@@ -12,63 +15,235 @@ pub(crate) const CAP: usize = 10_000;
 #[derive(Default)]
 pub(crate) struct Outputs {
     terminals: HashMap<TerminalId, Output>,
-    /// Terminals the TUI has subscribed to: never again, or the daemon replays from seq 0.
-    asked: std::collections::HashSet<TerminalId>,
+    /// Terminals the TUI has subscribed to: never again, or the daemon
+    /// replays from seq 0.
+    asked: HashSet<TerminalId>,
 }
 
 impl Outputs {
     /// Takes a frame; drops one already seen. Ok to call for any terminal.
     pub(crate) fn hear(&mut self, terminal: TerminalId, frame: &Frame) {
-        todo!()
+        self.terminals.entry(terminal).or_default().hear(frame);
     }
 
     /// Notes that this terminal is being subscribed; true the first time only.
     pub(crate) fn subscribe_once(&mut self, terminal: TerminalId) -> bool {
-        todo!()
+        self.asked.insert(terminal)
     }
 
     pub(crate) fn get(&self, terminal: TerminalId) -> Option<&Output> {
-        todo!()
+        self.terminals.get(&terminal)
     }
 }
 
 /// The closing line of a run: how it ended, how long it took, and its cost.
 pub(crate) fn ending(summary: &RunDoneSummary) -> String {
-    todo!()
+    let word = match (summary.ended, summary.signal, summary.exit) {
+        (Some(RunEnded::Paused), ..) => "paused".to_string(),
+        (Some(RunEnded::Closed), ..) => "closed".to_string(),
+        (Some(RunEnded::NotStarted), ..) => "never started".to_string(),
+        (Some(_), ..) => "lost".to_string(),
+        (None, Some(signal), _) => format!("signal {signal}"),
+        (None, None, Some(code)) if code != 0 => format!("exit {code}"),
+        _ => "done".to_string(),
+    };
+    let finished = word == "done";
+    let mut parts = vec![word, duration(summary.duration_ms)];
+    if finished {
+        if let Some(cost) = summary.cost_usd {
+            parts.push(format!("${cost:.2}"));
+        }
+        match summary.turns {
+            Some(1) => parts.push("1 turn".to_string()),
+            Some(turns) => parts.push(format!("{turns} turns")),
+            None => {}
+        }
+    }
+    parts.join(" · ")
+}
+
+fn duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        3600.. => format!("{}h{:02}m", secs / 3600, secs % 3600 / 60),
+        60.. => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{secs}s"),
+    }
 }
 
 /// One line of output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OutputLine {
     pub(crate) text: String,
     pub(crate) warning: bool,
 }
 
+/// Where the text stripper is inside a control sequence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Escape {
+    #[default]
+    Text,
+    /// After ESC.
+    Start,
+    /// Inside `ESC [`, until a final byte.
+    Csi,
+    /// Inside `ESC ]`, until BEL or `ESC \`.
+    Osc,
+    /// Inside an OSC, after an ESC.
+    OscEnd,
+}
+
 /// One terminal's kept output, at most [`CAP`] lines.
 #[derive(Default)]
 pub(crate) struct Output {
+    /// Finished lines.
     lines: VecDeque<OutputLine>,
+    /// The line being written; shown once it has text.
+    current: OutputLine,
     last_seq: u64,
     pub(crate) done: Option<RunDoneSummary>,
     pub(crate) dropped: bool,
     evicted: u64,
+    escape: Escape,
+    /// A `\r` came: the next text restarts the line, unless a `\n` follows.
+    carriage: bool,
+    /// The start of a multi-byte character cut by the end of a frame.
+    carry: Vec<u8>,
+    /// Text being written belongs to a warning frame.
+    warning: bool,
 }
 
 impl Output {
+    fn hear(&mut self, frame: &Frame) {
+        if frame.seq <= self.last_seq {
+            return;
+        }
+        self.last_seq = frame.seq;
+        match &frame.kind {
+            Some(FrameKind::Done(summary)) => self.done = Some(summary.clone()),
+            Some(FrameKind::Warning) => {
+                self.finish_line();
+                self.warning = true;
+                self.write(frame);
+                self.finish_line();
+                self.warning = false;
+            }
+            _ => self.write(frame),
+        }
+        self.trim();
+    }
+
+    fn write(&mut self, frame: &Frame) {
+        // Bad base64 is shown as nothing rather than breaking the pane.
+        let mut bytes = std::mem::take(&mut self.carry);
+        bytes.extend(BASE64.decode(&frame.bytes_b64).unwrap_or_default());
+        let mut rest: &[u8] = &bytes;
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(text) => {
+                    self.feed(text);
+                    break;
+                }
+                Err(error) => {
+                    let (good, bad) = rest.split_at(error.valid_up_to());
+                    self.feed(&String::from_utf8_lossy(good));
+                    match error.error_len() {
+                        Some(skip) => {
+                            self.feed("\u{fffd}");
+                            rest = &bad[skip..];
+                        }
+                        None => {
+                            self.carry = bad.to_vec();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn feed(&mut self, text: &str) {
+        for c in text.chars() {
+            match (self.escape, c) {
+                (Escape::Text, '\x1b') => self.escape = Escape::Start,
+                (Escape::Text, '\n') => {
+                    self.carriage = false;
+                    self.push_line();
+                }
+                (Escape::Text, '\r') => self.carriage = true,
+                (Escape::Text, '\t') => self.put(c),
+                (Escape::Text, c) if !c.is_control() => self.put(c),
+                (Escape::Text, _) => {}
+                (Escape::Start, '[') => self.escape = Escape::Csi,
+                (Escape::Start, ']') => self.escape = Escape::Osc,
+                // `ESC ( B` and the like: the intermediates, then one more.
+                (Escape::Start, '\u{20}'..='\u{2f}') => {}
+                (Escape::Start, _) => self.escape = Escape::Text,
+                (Escape::Csi, '\u{40}'..='\u{7e}') => self.escape = Escape::Text,
+                (Escape::Csi, _) => {}
+                (Escape::Osc, '\x07') => self.escape = Escape::Text,
+                (Escape::Osc, '\x1b') => self.escape = Escape::OscEnd,
+                (Escape::Osc, _) => {}
+                (Escape::OscEnd, '\\') => self.escape = Escape::Text,
+                (Escape::OscEnd, _) => self.escape = Escape::Osc,
+            }
+        }
+    }
+
+    fn put(&mut self, c: char) {
+        if self.carriage {
+            self.carriage = false;
+            self.current.text.clear();
+        }
+        self.current.warning = self.warning;
+        self.current.text.push(c);
+    }
+
+    fn push_line(&mut self) {
+        let line = std::mem::take(&mut self.current);
+        self.lines.push_back(OutputLine {
+            warning: line.warning || self.warning,
+            ..line
+        });
+    }
+
+    /// Ends a half-written line, so a warning starts on its own line.
+    fn finish_line(&mut self) {
+        if !self.current.text.is_empty() {
+            self.push_line();
+        }
+        self.carriage = false;
+    }
+
+    fn trim(&mut self) {
+        while self.len() > CAP && !self.lines.is_empty() {
+            self.lines.pop_front();
+            self.evicted += 1;
+            self.dropped = true;
+        }
+    }
+
     /// How many lines there are to show.
     pub(crate) fn len(&self) -> usize {
-        todo!()
+        self.lines.len() + usize::from(!self.current.text.is_empty())
     }
 
     /// Lines ever added, kept or dropped: grows by one per new line, so a
     /// scrolled-back window can hold still.
     pub(crate) fn extent(&self) -> u64 {
-        todo!()
+        self.evicted + self.len() as u64
     }
 
     /// `height` lines ending `from_end` lines before the last.
     pub(crate) fn window(&self, from_end: usize, height: usize) -> Vec<&OutputLine> {
-        todo!()
+        let end = self.len().saturating_sub(from_end);
+        let start = end.saturating_sub(height);
+        self.lines
+            .iter()
+            .chain((!self.current.text.is_empty()).then_some(&self.current))
+            .skip(start)
+            .take(end - start)
+            .collect()
     }
 }
 
