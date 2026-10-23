@@ -27,14 +27,67 @@ pub struct Selection {
 /// Selection for `changed` paths. A top-level `tests/<name>.rs` selects only
 /// that binary; anything else in a crate selects the whole crate and its
 /// dependents.
-pub fn select(_members: &[Member], _changed: &[PathBuf]) -> Selection {
-    todo!()
+pub fn select(members: &[Member], changed: &[PathBuf]) -> Selection {
+    let mut other: Vec<PathBuf> = Vec::new();
+    let mut binaries: Vec<(String, String)> = Vec::new();
+    for path in changed {
+        match test_binary(members, path) {
+            Some(binary) => binaries.push(binary),
+            None => other.push(path.clone()),
+        }
+    }
+
+    let crates: Vec<String> = touched_crates(members, &other)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    binaries.retain(|(name, _)| !crates.contains(name));
+    binaries.dedup();
+    Selection { crates, binaries }
+}
+
+/// `(crate, name)` when `path` is a top-level `tests/<name>.rs` of a member.
+fn test_binary(members: &[Member], path: &Path) -> Option<(String, String)> {
+    let member = members.iter().find(|m| path.starts_with(&m.dir))?;
+    let in_crate = path.strip_prefix(&member.dir).ok()?;
+    let file = in_crate.strip_prefix("tests").ok()?;
+    if file.components().count() != 1 || file.extension()? != "rs" {
+        return None;
+    }
+    Some((member.name.clone(), file.file_stem()?.to_str()?.to_string()))
 }
 
 /// nextest arguments for a selection: `--package` per crate involved, and a
 /// space-free `-E` filterset when single binaries are involved.
-pub fn nextest_args(_selection: &Selection) -> Vec<String> {
-    todo!()
+pub fn nextest_args(selection: &Selection) -> Vec<String> {
+    let mut packages: Vec<&str> = selection.crates.iter().map(String::as_str).collect();
+    for (name, _) in &selection.binaries {
+        if !packages.contains(&name.as_str()) {
+            packages.push(name);
+        }
+    }
+
+    let mut args: Vec<String> = Vec::new();
+    for package in &packages {
+        args.push("--package".into());
+        args.push(package.to_string());
+    }
+    if !selection.binaries.is_empty() {
+        let terms: Vec<String> = selection
+            .crates
+            .iter()
+            .map(|name| format!("package(={name})"))
+            .chain(
+                selection
+                    .binaries
+                    .iter()
+                    .map(|(name, file)| format!("binary_id(={name}::{file})")),
+            )
+            .collect();
+        args.push("-E".into());
+        args.push(terms.join("|"));
+    }
+    args
 }
 
 /// Names of the members to test, in `members` order.
