@@ -93,3 +93,85 @@ pub(crate) fn patch_view(n: u32, name: &str, status: &str, asks: &[AskView]) -> 
 pub(crate) fn patch_event(n: u32, view: Value) -> Event {
     event(&patch_topic(n), "patch", view)
 }
+
+/// Terminal `n`'s id.
+pub(crate) fn terminal_id(n: u32) -> pb_proto::TerminalId {
+    from(json!(uuid(200 + n)))
+}
+
+/// Terminal `n`'s topic.
+pub(crate) fn terminal_topic(n: u32) -> String {
+    format!("terminal:{}", uuid(200 + n))
+}
+
+/// A plain output frame saying `text`.
+pub(crate) fn frame(seq: u64, text: &str) -> pb_proto::Frame {
+    use base64::Engine;
+    from(json!({
+        "seq": seq, "t": seq * 10,
+        "bytes_b64": base64::engine::general_purpose::STANDARD.encode(text)
+    }))
+}
+
+/// A warning frame saying `text`.
+pub(crate) fn warning_frame(seq: u64, text: &str) -> pb_proto::Frame {
+    let mut warning = frame(seq, text);
+    warning.kind = Some(pb_proto::FrameKind::Warning);
+    warning
+}
+
+/// A `done` frame with these summary fields.
+pub(crate) fn done_frame(seq: u64, summary: Value) -> pb_proto::Frame {
+    let mut done = frame(seq, "");
+    done.kind = Some(pb_proto::FrameKind::Done(from(summary)));
+    done
+}
+
+/// The pushed event carrying `frame` for terminal `n`.
+pub(crate) fn frame_event(n: u32, frame: &pb_proto::Frame) -> Event {
+    event(
+        &terminal_topic(n),
+        "terminal",
+        serde_json::to_value(frame).expect("a frame is json"),
+    )
+}
+
+/// A run of a step with terminal `n` and a handoff or not.
+pub(crate) fn run_with_terminal(
+    key: &str,
+    state: &str,
+    outcome: Option<&str>,
+    n: u32,
+    handoff: bool,
+) -> Value {
+    let mut run = run(key, state, outcome, 1);
+    run["terminal"] = json!(uuid(200 + n));
+    run["handoff"] = json!(handoff);
+    run
+}
+
+/// Patch 1's page: a done run `s1/build#1` (terminal 1, with a handoff)
+/// and a live one `s1/build#2` (terminal 2), the first picked.
+pub(crate) fn output_page() -> crate::view::View {
+    output_page_with(
+        &[
+            run_with_terminal("s1/build#1", "done", Some("pass"), 1, true),
+            run_with_terminal("s1/build#2", "live", None, 2, false),
+        ],
+        &[],
+    )
+}
+
+pub(crate) fn output_page_with(runs: &[serde_json::Value], asks: &[AskView]) -> crate::view::View {
+    let mut view = crate::view::View::new();
+    view.apply(&event(
+        "patches",
+        "patches",
+        serde_json::json!([patch(1, "alpha", "running")]),
+    ));
+    view.key(crate::view::Key::Enter);
+    let mut seen = patch_view(1, "alpha", "running", asks);
+    seen["steps"] = serde_json::json!([step("build", "agent", runs)]);
+    view.apply(&patch_event(1, seen));
+    view
+}

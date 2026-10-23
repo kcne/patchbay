@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pb_client::Client;
-use pb_proto::Topic;
+use pb_client::{CallError, Client};
+use pb_proto::{Event, Topic};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyEventKind,
@@ -25,6 +25,10 @@ const TICK: Duration = Duration::from_millis(25);
 /// Reconnect tries start this far apart and double up to [`LONGEST`].
 const SHORTEST: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_secs(1);
+/// Most events heard between two draws. A recording replays as one frame
+/// per line, thousands of them; drawing after each makes the pane crawl,
+/// and the cap still lets keys in between batches.
+const EVENTS_PER_DRAW: usize = 1000;
 
 pub(crate) fn run() -> Result<(), TuiError> {
     let mut client = Client::connect("patchbay-tui")?;
@@ -71,6 +75,7 @@ fn event_loop(
                         if act(view, client, flow) == Flow::Quit {
                             return Ok(());
                         }
+                        act_on_wants(view, client);
                     }
                 }
                 event::Event::Paste(text) => view.paste(&text),
@@ -78,18 +83,16 @@ fn event_loop(
             }
         }
         if view.connected {
-            match client.next_event(TICK) {
-                Ok(Some(event)) => {
-                    if view.apply(&event) == Effect::Bell {
-                        ring()?;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    view.lost();
-                    wait = SHORTEST;
-                    next_try = Instant::now();
-                }
+            let (effect, result) = hear(view, |wait| client.next_event(wait));
+            if effect == Effect::Bell {
+                ring()?;
+            }
+            if result.is_ok() {
+                act_on_wants(view, client);
+            } else {
+                view.lost();
+                wait = SHORTEST;
+                next_try = Instant::now();
             }
         } else if Instant::now() >= next_try {
             if client.reconnect().is_ok() {
@@ -101,6 +104,37 @@ fn event_loop(
         } else {
             std::thread::sleep(TICK);
         }
+    }
+}
+
+/// Applies the next event within [`TICK`], then those already waiting, up to
+/// [`EVENTS_PER_DRAW`]. The bell of an event heard before the connection
+/// broke still rings.
+fn hear(
+    view: &mut View,
+    mut next: impl FnMut(Duration) -> Result<Option<Event>, CallError>,
+) -> (Effect, Result<(), CallError>) {
+    let mut effect = Effect::Nothing;
+    let mut wait = TICK;
+    for _ in 0..EVENTS_PER_DRAW {
+        match next(wait) {
+            Ok(Some(event)) => {
+                if view.apply(&event) == Effect::Bell {
+                    effect = Effect::Bell;
+                }
+                wait = Duration::ZERO;
+            }
+            Ok(None) => break,
+            Err(error) => return (effect, Err(error)),
+        }
+    }
+    (effect, Ok(()))
+}
+
+/// Subscribes to the picked run's terminal and fetches its handoff, once each.
+fn act_on_wants(view: &mut View, client: &mut Client) {
+    for flow in view.wants() {
+        act(view, client, flow);
     }
 }
 
@@ -119,8 +153,8 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
         }
         Flow::Subscribe(topics) => {
             // A refused subscribe leaves the page without live updates.
-            if let Err(error) = client.subscribe(topics) {
-                view.fail(&error.to_string());
+            if let Err(error) = client.subscribe(topics.clone()) {
+                view.subscribe_failed(&topics, &error);
             }
             Flow::Go
         }
@@ -128,6 +162,14 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             copy(view, &mut io::stdout(), &text, |name| {
                 std::env::var(name).ok()
             });
+            Flow::Go
+        }
+        Flow::Handoff { patch, run } => {
+            let result = client.call::<pb_proto::Handoff>(pb_proto::Method::PatchHandoff {
+                patch,
+                run: run.clone(),
+            });
+            view.handoff(patch, run, result);
             Flow::Go
         }
         other => other,
@@ -346,5 +388,84 @@ mod tests {
 
         let notice = view.notice.expect("a notice");
         assert!(notice.text.contains("select the path"), "{}", notice.text);
+    }
+
+    /// Hands out `queued` one by one, noting each wait it was asked for.
+    fn queue(
+        queued: Vec<Result<Option<pb_proto::Event>, CallError>>,
+        waits: &mut Vec<Duration>,
+    ) -> impl FnMut(Duration) -> Result<Option<pb_proto::Event>, CallError> + '_ {
+        let mut queued = std::collections::VecDeque::from(queued);
+        move |wait| {
+            waits.push(wait);
+            queued.pop_front().unwrap_or(Ok(None))
+        }
+    }
+
+    #[test]
+    fn events_already_waiting_are_heard_before_the_next_draw() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let frames = (1..=3).map(|seq| {
+            Ok(Some(crate::fixtures::frame_event(
+                1,
+                &crate::fixtures::frame(seq, &format!("line {seq}\n")),
+            )))
+        });
+        let mut waits = Vec::new();
+
+        let (effect, result) = hear(&mut view, queue(frames.collect(), &mut waits));
+
+        assert_eq!((effect, result.is_ok()), (Effect::Nothing, true));
+        let output = view
+            .outputs
+            .get(crate::fixtures::terminal_id(1))
+            .expect("heard");
+        assert_eq!(output.len(), 3);
+        assert_eq!(
+            waits,
+            [TICK, Duration::ZERO, Duration::ZERO, Duration::ZERO]
+        );
+    }
+
+    #[test]
+    fn a_batch_stops_at_its_cap_so_keys_are_read() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let frames = (1..=EVENTS_PER_DRAW as u64 + 5).map(|seq| {
+            Ok(Some(crate::fixtures::frame_event(
+                1,
+                &crate::fixtures::frame(seq, "x\n"),
+            )))
+        });
+        let mut waits = Vec::new();
+
+        let _ = hear(&mut view, queue(frames.collect(), &mut waits));
+
+        assert_eq!(waits.len(), EVENTS_PER_DRAW);
+    }
+
+    #[test]
+    fn a_bell_heard_before_the_connection_broke_still_rings() {
+        let (a, b) = (
+            crate::fixtures::ask(1, 1, "next"),
+            crate::fixtures::ask(2, 1, "next"),
+        );
+        let asks = |list: &[pb_proto::AskView]| {
+            crate::fixtures::event("asks", "asks", serde_json::json!(list))
+        };
+        let mut view = View::new();
+        view.found("1.0.0", "1.0.0");
+        let queued = vec![
+            Ok(Some(asks(std::slice::from_ref(&a)))),
+            Ok(Some(asks(&[a.clone(), b]))),
+            Err(CallError::Broken("connection reset".to_string())),
+        ];
+        let mut waits = Vec::new();
+
+        let (effect, result) = hear(&mut view, queue(queued, &mut waits));
+
+        assert_eq!(effect, Effect::Bell);
+        assert!(result.is_err());
     }
 }

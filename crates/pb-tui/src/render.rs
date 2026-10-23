@@ -7,6 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use crate::output::Output;
 use crate::page::{PatchPage, Row};
 use crate::view::{Pane, Prompt, View};
 
@@ -16,7 +17,8 @@ const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session ·
 const CHOICE_KEYS: &str = "1-9 choose · n note · Esc back";
 const NOTE_ONLY_KEYS: &str = "n note · Esc back";
 const PERMISSION_KEYS: &str = "1-9 choose · Esc back";
-const PAGE_KEYS: &str = "jk move · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back · q quit";
+const OUTPUT_KEYS: &str = "jk scroll · G end · Tab/Esc back to the list · q quit";
+const PAGE_KEYS: &str = "jk move · Tab output · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back · q quit";
 const CLI_HINT: &str =
     "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
 
@@ -41,11 +43,11 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
                 Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
                     .areas(body);
             frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
-            render_page(page, frame, top);
+            render_page(view, page, frame, top);
         } else if view.detail {
             frame.render_widget(detail_pane(view), body);
         } else {
-            render_page(page, frame, body);
+            render_page(view, page, frame, body);
         }
         return;
     }
@@ -136,6 +138,8 @@ fn footer_text(view: &View) -> String {
             Some(AskKind::Permission) => PERMISSION_KEYS.to_string(),
             _ => CLI_HINT.to_string(),
         }
+    } else if view.page.as_ref().is_some_and(|page| page.output_focus) {
+        OUTPUT_KEYS.to_string()
     } else if view.page.is_some() {
         PAGE_KEYS.to_string()
     } else if view.bell_on {
@@ -147,15 +151,15 @@ fn footer_text(view: &View) -> String {
 
 /// The patch's page: a header line, then steps with their runs and asks,
 /// scrolled so the picked row shows.
-fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
+fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     let block = pane("Patch".to_string(), true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let Some(view) = &page.view else {
+    let Some(seen) = &page.view else {
         frame.render_widget(Paragraph::new("loading…"), inner);
         return;
     };
-    let summary = &view.summary;
+    let summary = &seen.summary;
     let status = summary.status.to_string();
     let status_color = if summary.status == PatchStatus::Closed {
         Color::DarkGray
@@ -173,9 +177,17 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     ]))
     .wrap(Wrap { trim: false });
     let head_rows = u16::try_from(head.line_count(inner.width)).unwrap_or(1);
-    let [head_area, list_area] =
+    let [head_area, body_area] =
         Layout::vertical([Constraint::Length(head_rows), Constraint::Min(0)]).areas(inner);
     frame.render_widget(head, head_area);
+    // The list on the left, the output on the right; stacked when narrow.
+    let [list_area, output_area] = if inner.width < 80 {
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body_area)
+    } else {
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .areas(body_area)
+    };
+    render_output(view, page, frame, output_area);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut picked_line = 0;
@@ -188,7 +200,7 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     lines.push(Line::from(""));
     lines.push(Line::styled(
         edges_text(
-            &view
+            &seen
                 .edges_taken
                 .iter()
                 .map(ToString::to_string)
@@ -201,6 +213,62 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
         Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
         list_area,
     );
+}
+
+/// The picked run's output, scrolled by the page, with how the run ended and
+/// its handoff under the last line. Only the lines in view are built.
+fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
+    let block = pane("Output".to_string(), page.output_focus);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let height = usize::from(inner.height);
+    page.output_height.set(height);
+    let note = |text: &str| Paragraph::new(Line::styled(text.to_string(), dim()));
+    let Some(run) = page.picked_run() else {
+        frame.render_widget(note("no run"), inner);
+        return;
+    };
+    let Some(terminal) = run.terminal else {
+        frame.render_widget(note("waiting for its terminal"), inner);
+        return;
+    };
+    let silent = Output::default();
+    let output = view.outputs.get(terminal).unwrap_or(&silent);
+    let tail = view.output_tail();
+    if output.len() == 0 && tail.is_empty() {
+        frame.render_widget(note("waiting for output…"), inner);
+        return;
+    }
+    let total = output.len() + usize::from(output.dropped) + tail.len();
+    let offset = page.offset.min(total.saturating_sub(height));
+    let from_end = offset.saturating_sub(tail.len());
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if output.dropped && output.len().saturating_sub(from_end) <= height {
+        lines.push(Line::styled("earlier output dropped", dim()));
+    }
+    lines.extend(output.window(from_end, height).into_iter().map(|line| {
+        let style = if line.warning {
+            Style::new().fg(Color::Yellow)
+        } else {
+            Style::new()
+        };
+        Line::styled(line.text.replace('\t', "    "), style)
+    }));
+    let shown_tail = tail.len().saturating_sub(offset);
+    for (at, text) in tail.into_iter().take(shown_tail).enumerate() {
+        let style = if at == 0 && output.done.is_some() {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::styled(text, style));
+    }
+    let hidden = lines.len().saturating_sub(height);
+    frame.render_widget(Paragraph::new(lines.split_off(hidden)), inner);
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
 }
 
 fn edges_text(edges: &[String]) -> String {
@@ -587,6 +655,7 @@ fn help() -> Paragraph<'static> {
         "Tab         switch pane",
         "Enter       show the picked ask; open the picked patch's page",
         "y           copy the workdir path (on a patch page)",
+        "Tab         on a patch page: scroll the output with j k, G to the newest",
         "Esc         back, or cancel an answer",
         "p / u       pause / resume the picked patch",
         "x / o       close / reopen the picked patch (x also answers a next ask)",
@@ -1426,5 +1495,416 @@ mod tests {
         view.key(Key::Char('n'));
 
         assert_eq!(screen(&view), before);
+    }
+
+    // #285: the output pane.
+
+    fn output_screen(view: &View) -> String {
+        screen_of(view, 120, 30)
+    }
+
+    fn heard_by(view: &mut View, terminal: u32, frames: &[pb_proto::Frame]) {
+        for frame in frames {
+            view.apply(&crate::fixtures::frame_event(terminal, frame));
+        }
+    }
+
+    #[test]
+    fn an_earlier_run_renders_output_cost_and_handoff() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[
+                crate::fixtures::frame(1, "built it\n"),
+                crate::fixtures::done_frame(
+                    2,
+                    json!({"duration_ms": 252000, "cost_usd": 0.83, "turns": 31}),
+                ),
+            ],
+        );
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "all green".to_string(),
+            }),
+        );
+
+        let screen = output_screen(&view);
+
+        assert!(
+            screen.contains("done · 4m12s · $0.83 · 31 turns"),
+            "{screen}"
+        );
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn warning_frames_stand_out() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[
+                crate::fixtures::frame(1, "fine\n"),
+                crate::fixtures::warning_frame(2, "careful"),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|frame| render(&view, frame)).expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+
+        let style_of = |word: &str| {
+            (0..buffer.area.height)
+                .find_map(|y| {
+                    let row: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect();
+                    row.find(word).map(|at| (y, row[..at].chars().count()))
+                })
+                .map(|(y, x)| buffer[(x as u16, y)].fg)
+        };
+
+        assert_eq!(style_of("careful"), Some(Color::Yellow));
+        assert_ne!(style_of("fine"), Some(Color::Yellow));
+    }
+
+    #[test]
+    fn the_output_pane_shows_what_is_missing() {
+        let mut pending =
+            crate::fixtures::output_page_with(&[run("s1/build#1", "pending", None, 1)], &[]);
+        pending.wants();
+        let mut loose = crate::fixtures::output_page_with(
+            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[crate::fixtures::ask(1, 1, "question")],
+        );
+        loose.wants();
+
+        assert!(output_screen(&pending).contains("waiting for its terminal"));
+        assert!(output_screen(&loose).contains("no run"));
+    }
+
+    #[test]
+    fn a_refused_handoff_renders_inline() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+
+        view.handoff(
+            patch,
+            run,
+            Err(pb_client::CallError::Rpc(pb_proto::RpcError {
+                code: -32602,
+                message: "the file is gone".to_string(),
+                data: None,
+            })),
+        );
+
+        assert!(output_screen(&view).contains("handoff unavailable: the file is gone"));
+    }
+
+    #[test]
+    fn output_past_the_cap_heads_with_the_dropped_line() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        let text: String = (1..=crate::output::CAP + 3)
+            .map(|n| format!("line {n}\n"))
+            .collect();
+        heard_by(&mut view, 1, &[crate::fixtures::frame(1, &text)]);
+        view.key(Key::Tab);
+        for _ in 0..crate::output::CAP {
+            view.key(Key::Char('k'));
+        }
+
+        let screen = output_screen(&view);
+
+        assert!(screen.contains("earlier output dropped"), "{screen}");
+    }
+
+    #[test]
+    fn the_page_footer_names_tab_and_the_output_footer_names_its_keys() {
+        let mut view = crate::fixtures::output_page();
+        assert!(output_screen(&view).contains("Tab output"));
+
+        view.key(Key::Tab);
+
+        let screen = output_screen(&view);
+        assert!(
+            screen.contains("jk scroll") && screen.contains("G end"),
+            "{screen}"
+        );
+    }
+
+    // qa #285
+
+    fn lines_text(from: usize, to: usize) -> String {
+        (from..=to).map(|n| format!("line {n}\n")).collect()
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_when_the_run_ends() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::done_frame(
+                2,
+                json!({"duration_ms": 1000, "cost_usd": 0.1, "turns": 1}),
+            )],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_when_its_handoff_arrives() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "one\ntwo\nthree".to_string(),
+            }),
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn scrolling_forward_moves_after_output_past_the_cap() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                1,
+                &lines_text(1, crate::output::CAP),
+            )],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..crate::output::CAP {
+            view.key(Key::Char('k'));
+        }
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                2,
+                &lines_text(crate::output::CAP + 1, crate::output::CAP + 50),
+            )],
+        );
+        let before = output_screen(&view);
+
+        view.key(Key::Char('j'));
+
+        assert_ne!(output_screen(&view), before, "j scrolls one line forward");
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_while_output_arrives() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..5 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[
+                crate::fixtures::frame(2, "partial"),
+                crate::fixtures::frame(3, " more\nnext\n"),
+                crate::fixtures::warning_frame(4, "careful\n"),
+            ],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn output_of_another_terminal_does_not_move_the_pane() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        view.key(Key::Char('k'));
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 10))],
+        );
+
+        assert_eq!(output_screen(&view), before);
+    }
+
+    #[test]
+    fn scrolling_back_stops_at_the_first_line() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..500 {
+            view.key(Key::Char('k'));
+        }
+        let top = output_screen(&view);
+        view.key(Key::Char('j'));
+
+        assert!(top.contains("line 1 "), "{top}");
+        assert_ne!(output_screen(&view), top, "one j moves at once");
+    }
+
+    #[test]
+    fn picking_another_run_follows_again() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        view.key(Key::Char('k'));
+        view.key(Key::Tab);
+        view.key(Key::Up);
+        view.key(Key::Down);
+
+        let screen = output_screen(&view);
+        assert!(screen.contains("line 100"), "{screen}");
+    }
+
+    // qa #285, round 2
+
+    #[test]
+    fn a_pane_scrolled_to_the_top_stays_there_as_the_run_ends() {
+        let mut view = crate::fixtures::output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        view.wants();
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::frame(1, &lines_text(1, 100))],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..500 {
+            view.key(Key::Char('k'));
+        }
+        let top = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            1,
+            &[crate::fixtures::done_frame(
+                2,
+                json!({"duration_ms": 1000, "cost_usd": 0.1, "turns": 1}),
+            )],
+        );
+        view.handoff(
+            patch,
+            run,
+            Ok(pb_proto::Handoff {
+                text: "one\ntwo".to_string(),
+            }),
+        );
+
+        assert_eq!(output_screen(&view), top);
+        view.key(Key::Char('j'));
+        assert_ne!(output_screen(&view), top, "one j moves at once");
+    }
+
+    #[test]
+    fn a_scrolled_back_pane_holds_still_as_output_first_passes_the_cap() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Down);
+        view.wants();
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                1,
+                &lines_text(1, crate::output::CAP - 10),
+            )],
+        );
+        view.key(Key::Tab);
+        output_screen(&view);
+        for _ in 0..50 {
+            view.key(Key::Char('k'));
+        }
+        let before = output_screen(&view);
+
+        heard_by(
+            &mut view,
+            2,
+            &[crate::fixtures::frame(
+                2,
+                &lines_text(crate::output::CAP - 9, crate::output::CAP + 20),
+            )],
+        );
+
+        assert_eq!(output_screen(&view), before);
     }
 }

@@ -1,15 +1,16 @@
 //! What the screen shows and what a key or an event changes. Plain data; no I/O.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use pb_client::CallError;
 use pb_proto::{
-    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Method,
-    PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer, Topic,
-    WorkflowSource, code,
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Frame,
+    Handoff, Method, PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer,
+    RunKey, TerminalId, Topic, WorkflowSource, code,
 };
 
+use crate::output::{Outputs, ending};
 use crate::page::{PatchPage, Row};
 
 /// A key the TUI understands.
@@ -46,6 +47,18 @@ pub(crate) enum Flow {
     Subscribe(Vec<Topic>),
     /// Put this text on the terminal's clipboard (OSC 52).
     Copy(String),
+    /// Ask for this run's handoff, then hand the result to [`View::handoff`].
+    Handoff {
+        patch: PatchId,
+        run: RunKey,
+    },
+}
+
+/// A run's handoff, as the daemon gave it or refused it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HandoffText {
+    Fetched(String),
+    Refused(String),
 }
 
 /// A line under the panes: what a call gave, or why it was refused.
@@ -154,6 +167,12 @@ pub(crate) struct View {
     /// Asks answered here that a push may still list: one sent before the
     /// answer must not bring them back.
     answered: HashSet<AskId>,
+    /// Every terminal heard this session.
+    pub(crate) outputs: Outputs,
+    /// Handoffs the daemon gave or refused, kept for the session.
+    pub(crate) handoffs: HashMap<(PatchId, RunKey), HandoffText>,
+    /// Handoffs asked for, so none is asked twice, answered or not.
+    handoffs_asked: HashSet<(PatchId, RunKey)>,
 }
 
 /// What a [`Flow::Call`] was for.
@@ -186,7 +205,142 @@ impl View {
             notice: None,
             sent: None,
             answered: HashSet::new(),
+            outputs: Outputs::default(),
+            handoffs: HashMap::new(),
+            handoffs_asked: HashSet::new(),
         }
+    }
+
+    /// The terminal of the run picked on the page, or of the run that raised
+    /// the ask picked there.
+    pub(crate) fn picked_terminal(&self) -> Option<TerminalId> {
+        self.page.as_ref()?.picked_run()?.terminal
+    }
+
+    /// The lines under the picked run's output: how it ended, then its handoff.
+    pub(crate) fn output_tail(&self) -> Vec<String> {
+        let mut tail = Vec::new();
+        let Some(page) = &self.page else { return tail };
+        let Some(run) = page.picked_run() else {
+            return tail;
+        };
+        let done = run
+            .terminal
+            .and_then(|terminal| self.outputs.get(terminal))
+            .and_then(|output| output.done.as_ref());
+        tail.extend(done.map(ending));
+        match self.handoffs.get(&(page.patch, run.key.clone())) {
+            Some(HandoffText::Fetched(text)) => {
+                tail.push("handoff:".to_string());
+                tail.extend(text.lines().map(str::to_string));
+            }
+            Some(HandoffText::Refused(why)) => tail.push(format!("handoff unavailable: {why}")),
+            None => {}
+        }
+        tail
+    }
+
+    /// What the shell must do now that the page shows a run: subscribe to its
+    /// terminal and ask for its handoff, each once.
+    pub(crate) fn wants(&mut self) -> Vec<Flow> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let Some(run) = page.picked_run().cloned() else {
+            return Vec::new();
+        };
+        let patch = page.patch;
+        let mut flows = Vec::new();
+        if let Some(terminal) = run.terminal
+            && self.outputs.subscribe_once(terminal)
+        {
+            flows.push(Flow::Subscribe(vec![Topic::Terminal(terminal)]));
+        }
+        if run.handoff && self.handoffs_asked.insert((patch, run.key.clone())) {
+            flows.push(Flow::Handoff {
+                patch,
+                run: run.key,
+            });
+        }
+        flows
+    }
+
+    /// A subscribe that failed. pb-client only resubscribes topics it
+    /// took, so a terminal lost to a broken connection is asked again. The
+    /// header already says the connection is gone, and the terminal comes
+    /// back by itself, so that leaves no error line to outlive the reconnect.
+    pub(crate) fn subscribe_failed(&mut self, topics: &[Topic], error: &CallError) {
+        let terminals: Vec<TerminalId> = topics
+            .iter()
+            .filter_map(|topic| match topic {
+                Topic::Terminal(terminal) => Some(*terminal),
+                _ => None,
+            })
+            .collect();
+        if matches!(error, CallError::Broken(_)) && terminals.len() == topics.len() {
+            for terminal in terminals {
+                self.outputs.forget_subscribe(terminal);
+            }
+            return;
+        }
+        self.fail(&error.to_string());
+    }
+
+    /// A run's handoff, or why the daemon refused it.
+    pub(crate) fn handoff(
+        &mut self,
+        patch: PatchId,
+        run: RunKey,
+        result: Result<Handoff, CallError>,
+    ) {
+        let text = match result {
+            Ok(handoff) => HandoffText::Fetched(handoff.text),
+            Err(CallError::Rpc(error)) => HandoffText::Refused(error.message),
+            // The connection broke, not the daemon refusing: ask again.
+            Err(_) => {
+                self.handoffs_asked.remove(&(patch, run));
+                return;
+            }
+        };
+        self.holding_still(|view| {
+            view.handoffs.insert((patch, run), text);
+        });
+    }
+
+    /// Keeps a frame; a scrolled-back pane holds still while its terminal grows.
+    fn hear_frame(&mut self, terminal: TerminalId, frame: &Frame) {
+        self.holding_still(|view| view.outputs.hear(terminal, frame));
+    }
+
+    /// Makes `change`, growing a scrolled-back pane's offset by what it adds
+    /// below the window: output, the closing line or the handoff.
+    fn holding_still(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.below();
+        change(self);
+        let grown = usize::try_from(self.below().saturating_sub(before)).unwrap_or(0);
+        let lines = self.output_lines();
+        if let Some(page) = &mut self.page {
+            page.hold(grown, lines);
+        }
+    }
+
+    /// Lines ever added to the picked run's pane, kept or dropped.
+    fn below(&self) -> u64 {
+        let extent = self
+            .picked_terminal()
+            .and_then(|terminal| self.outputs.get(terminal))
+            .map_or(0, |output| output.extent());
+        extent + self.output_tail().len() as u64
+    }
+
+    /// The lines the picked run's pane can show: kept output, the dropped
+    /// heading, the closing line and the handoff.
+    fn output_lines(&self) -> usize {
+        let kept = self
+            .picked_terminal()
+            .and_then(|terminal| self.outputs.get(terminal));
+        kept.map_or(0, |output| output.len() + usize::from(output.dropped))
+            + self.output_tail().len()
     }
 
     /// Takes a pushed snapshot; rings for an ask never seen before.
@@ -234,6 +388,12 @@ impl View {
                 self.ask_pick.refresh(&self.ask_ids());
                 self.close_prompt_of_gone_ask();
                 effect
+            }
+            EventBody::Terminal(frame) => {
+                if let Topic::Terminal(terminal) = event.topic {
+                    self.hear_frame(terminal, frame);
+                }
+                Effect::Nothing
             }
             _ => Effect::Nothing,
         }
@@ -297,13 +457,20 @@ impl View {
             self.help = false;
             return Flow::Go;
         }
+        if let Some(flow) = self.output_key(key) {
+            return flow;
+        }
         if let Some(flow) = self.action_key(key) {
             return flow;
         }
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
-            Key::Tab if self.page.is_some() => {}
+            Key::Tab if self.page.is_some() => {
+                if let Some(page) = &mut self.page {
+                    page.output_focus = true;
+                }
+            }
             Key::Tab => {
                 self.detail = false;
                 self.pane = match self.pane {
@@ -332,6 +499,23 @@ impl View {
             Key::Char(_) | Key::Backspace | Key::Interrupt => {}
         }
         Flow::Go
+    }
+
+    /// Keys for the output pane while it has the focus; `None` for any other key.
+    fn output_key(&mut self, key: Key) -> Option<Flow> {
+        if self.detail {
+            return None;
+        }
+        let lines = self.output_lines();
+        let page = self.page.as_mut().filter(|page| page.output_focus)?;
+        match key {
+            Key::Tab | Key::Esc => page.output_focus = false,
+            Key::Up | Key::Char('k') => page.scroll_back(lines),
+            Key::Down | Key::Char('j') => page.scroll_forward(),
+            Key::Char('G') => page.scroll_to_end(),
+            _ => return None,
+        }
+        Some(Flow::Go)
     }
 
     /// Keys that answer the open ask, or pause, resume, close or reopen the
@@ -2725,5 +2909,287 @@ mod tests {
 
         let sent = choice_answer(a.id, None, Some("neither"));
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
+    }
+
+    // #285: the output pane.
+
+    fn hears(view: &mut View, terminal: u32, seq: u64, text: &str) {
+        view.apply(&frame_event(terminal, &frame(seq, text)));
+    }
+
+    fn lines_ending(view: &View, terminal: u32, from_end: usize, height: usize) -> Vec<String> {
+        let output = view.outputs.get(terminal_id(terminal)).expect("heard");
+        output
+            .window(from_end, height)
+            .iter()
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn output_pane_follows_until_scrolled_back() {
+        let mut view = output_page();
+        view.key(Key::Down);
+        view.wants();
+        hears(&mut view, 2, 1, "a\nb\nc\n");
+        view.key(Key::Tab);
+        let page = view.page.as_ref().expect("the page");
+        assert!(page.output_focus && page.following);
+
+        view.key(Key::Char('k'));
+        hears(&mut view, 2, 2, "d\ne\nf\n");
+
+        let page = view.page.as_ref().expect("the page");
+        assert!(!page.following);
+        assert_eq!(lines_ending(&view, 2, page.offset, 1), ["b"], "stays put");
+
+        view.key(Key::Char('G'));
+
+        let page = view.page.as_ref().expect("the page");
+        assert!(page.following && page.offset == 0);
+        hears(&mut view, 2, 3, "g\n");
+        assert_eq!(lines_ending(&view, 2, 0, 1), ["g"]);
+    }
+
+    #[test]
+    fn scrolling_to_the_end_follows_again() {
+        let mut view = output_page();
+        view.key(Key::Down);
+        view.wants();
+        hears(&mut view, 2, 1, "a\nb\nc\n");
+        view.key(Key::Tab);
+        view.key(Key::Char('k'));
+
+        view.key(Key::Char('j'));
+
+        let page = view.page.as_ref().expect("the page");
+        assert!(page.following && page.offset == 0);
+    }
+
+    #[test]
+    fn earlier_run_shows_its_recording_cost_and_handoff() {
+        let mut view = output_page();
+        let patch_id = view.page.as_ref().expect("the page").patch;
+
+        let wants = view.wants();
+
+        let topic = Topic::Terminal(terminal_id(1));
+        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+        assert_eq!(
+            wants,
+            [
+                Flow::Subscribe(vec![topic]),
+                Flow::Handoff {
+                    patch: patch_id,
+                    run: run.clone()
+                }
+            ]
+        );
+        hears(&mut view, 1, 1, "built it\n");
+        view.apply(&frame_event(
+            1,
+            &done_frame(
+                2,
+                serde_json::json!({"duration_ms": 252000, "cost_usd": 0.83, "turns": 31}),
+            ),
+        ));
+        view.handoff(
+            patch_id,
+            run.clone(),
+            Ok(pb_proto::Handoff {
+                text: "all green".to_string(),
+            }),
+        );
+        let output = view.outputs.get(terminal_id(1)).expect("heard");
+        assert_eq!(lines_ending(&view, 1, 0, 9), ["built it"]);
+        assert!(output.done.is_some());
+        assert_eq!(
+            view.handoffs.get(&(patch_id, run)),
+            Some(&HandoffText::Fetched("all green".to_string()))
+        );
+        assert_eq!(
+            view.output_tail(),
+            ["done · 4m12s · $0.83 · 31 turns", "handoff:", "all green"]
+        );
+    }
+
+    #[test]
+    fn moving_between_runs_subscribes_each_terminal_once() {
+        let mut view = output_page();
+        assert_eq!(view.wants().len(), 2);
+
+        view.key(Key::Down);
+        let second = view.wants();
+        view.key(Key::Up);
+        view.key(Key::Down);
+        let again = view.wants();
+
+        assert_eq!(
+            second,
+            [Flow::Subscribe(vec![Topic::Terminal(terminal_id(2))])]
+        );
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_picked_ask_shows_its_runs_output() {
+        let mut ask = ask(1, 1, "question");
+        ask.run = Some(from(serde_json::json!("s1/build#2")));
+        let mut view = output_page_with(
+            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[ask],
+        );
+        view.key(Key::Down);
+
+        let wants = view.wants();
+
+        assert_eq!(
+            wants,
+            [Flow::Subscribe(vec![Topic::Terminal(terminal_id(2))])]
+        );
+        assert_eq!(view.picked_terminal(), Some(terminal_id(2)));
+    }
+
+    #[test]
+    fn an_ask_with_no_run_has_no_output() {
+        let mut view = output_page_with(
+            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[ask(1, 1, "question")],
+        );
+
+        assert_eq!(view.picked_terminal(), None);
+        assert!(view.wants().is_empty());
+    }
+
+    #[test]
+    fn a_pending_run_subscribes_when_its_terminal_starts() {
+        let mut view = output_page_with(&[run("s1/build#1", "pending", None, 1)], &[]);
+        assert!(view.wants().is_empty());
+
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["steps"] = serde_json::json!([step(
+            "build",
+            "agent",
+            &[run_with_terminal("s1/build#1", "live", None, 1, false)]
+        )]);
+        view.apply(&patch_event(1, seen));
+
+        assert_eq!(
+            view.wants(),
+            [Flow::Subscribe(vec![Topic::Terminal(terminal_id(1))])]
+        );
+        assert!(view.wants().is_empty());
+    }
+
+    #[test]
+    fn a_refused_handoff_shows_inline() {
+        let mut view = output_page();
+        view.wants();
+        let patch_id = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+
+        view.handoff(patch_id, run.clone(), Err(refused(-32602, None)));
+        view.key(Key::Down);
+        view.key(Key::Up);
+
+        assert!(matches!(
+            view.handoffs.get(&(patch_id, run)),
+            Some(HandoffText::Refused(_))
+        ));
+        assert!(view.wants().is_empty(), "not retried");
+    }
+
+    #[test]
+    fn tab_focuses_the_output_and_back() {
+        let mut view = output_page();
+        view.key(Key::Tab);
+        assert!(view.page.as_ref().expect("the page").output_focus);
+
+        view.key(Key::Char('j'));
+        let picked = view.picked_terminal();
+        view.key(Key::Tab);
+        view.key(Key::Down);
+        view.key(Key::Tab);
+        view.key(Key::Esc);
+
+        assert!(view.page.is_some(), "Esc in the output only unfocuses");
+        assert!(!view.page.as_ref().expect("the page").output_focus);
+        assert_eq!(picked, Some(terminal_id(1)), "j scrolled, did not pick");
+        assert_eq!(view.picked_terminal(), Some(terminal_id(2)), "Down picked");
+    }
+
+    #[test]
+    fn a_handoff_lost_to_a_broken_connection_is_asked_again() {
+        let mut view = output_page();
+        view.wants();
+        let patch_id = view.page.as_ref().expect("the page").patch;
+        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+
+        view.handoff(
+            patch_id,
+            run.clone(),
+            Err(CallError::Broken("connection reset".to_string())),
+        );
+
+        assert_eq!(view.handoffs.get(&(patch_id, run.clone())), None);
+        assert_eq!(
+            view.wants(),
+            [Flow::Handoff {
+                patch: patch_id,
+                run
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_terminal_subscribe_is_asked_again() {
+        let mut view = output_page();
+        let wants = view.wants();
+        let topic = Topic::Terminal(terminal_id(1));
+        assert!(wants.contains(&Flow::Subscribe(vec![topic.clone()])));
+
+        view.subscribe_failed(
+            std::slice::from_ref(&topic),
+            &CallError::Broken("connection reset".to_string()),
+        );
+
+        assert_eq!(view.wants(), [Flow::Subscribe(vec![topic])]);
+    }
+
+    #[test]
+    fn a_terminal_subscribe_lost_to_a_broken_connection_leaves_no_error_line() {
+        let mut view = output_page();
+        view.wants();
+
+        view.subscribe_failed(
+            &[Topic::Terminal(terminal_id(1))],
+            &CallError::Broken("connection reset".to_string()),
+        );
+
+        assert!(view.notice.is_none(), "{:?}", view.notice);
+    }
+
+    #[test]
+    fn a_patch_subscribe_lost_to_a_broken_connection_still_says_so() {
+        let mut view = output_page();
+        let patch = view.page.as_ref().expect("the page").patch;
+
+        view.subscribe_failed(
+            &[Topic::Patch(patch)],
+            &CallError::Broken("connection reset".to_string()),
+        );
+
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+    }
+
+    #[test]
+    fn a_refused_terminal_subscribe_is_not_asked_again() {
+        let mut view = output_page();
+        view.wants();
+
+        view.subscribe_failed(&[Topic::Terminal(terminal_id(1))], &refused(-32602, None));
+
+        assert!(view.wants().is_empty());
+        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
     }
 }

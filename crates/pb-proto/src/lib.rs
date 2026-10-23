@@ -22,7 +22,7 @@ pub use method::{
     Method, PatchClose, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer,
     WorkflowSource,
 };
-pub use pb_core::{AskId, AskKind, PatchId, PatchStatus, RunKey};
+pub use pb_core::{AskId, AskKind, PatchId, PatchStatus, RunKey, TerminalId};
 pub use schema::protocol_schema;
 pub use subscribe::{
     Event, EventBody, Frame, FrameKind, RecordingLine, RunDoneSummary, RunEnded, Subscribe, Topic,
