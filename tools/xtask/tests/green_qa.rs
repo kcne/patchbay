@@ -284,3 +284,25 @@ fn qa_a_tests_file_only_removed_from_the_index_names_no_gone_binary() {
     let args = nextest_args(&select(&members(), &changed)).join(" ");
     assert!(!args.contains("binary_id"), "{args}");
 }
+
+/// `git gc` prunes an unreachable green tree's objects one by one, so a
+/// subtree can go while the root stays.
+#[test]
+fn qa_a_green_tree_missing_a_subtree_falls_back() {
+    let repo = repo();
+    let dir = repo.path();
+    write(dir, "crates/pb-git/src/new.rs", "// 1\n");
+    let green_tree = green::tree_id(dir).unwrap();
+    let subtree = Command::new("git")
+        .current_dir(dir)
+        .args(["rev-parse", &format!("{green_tree}:crates/pb-git/src")])
+        .output()
+        .unwrap();
+    let subtree = String::from_utf8(subtree.stdout).unwrap();
+    let (fanout, rest) = subtree.trim().split_at(2);
+    std::fs::remove_file(dir.join(".git/objects").join(fanout).join(rest)).unwrap();
+
+    write(dir, "crates/pb-git/src/new.rs", "// 2\n");
+
+    assert_eq!(green::changed_since(dir, &green_tree).unwrap(), None);
+}
