@@ -1599,7 +1599,11 @@ mod tests {
         view.handoff(
             patch,
             run,
-            Err(pb_client::CallError::Broken("the file is gone".to_string())),
+            Err(pb_client::CallError::Rpc(pb_proto::RpcError {
+                code: -32602,
+                message: "the file is gone".to_string(),
+                data: None,
+            })),
         );
 
         assert!(output_screen(&view).contains("handoff unavailable: the file is gone"));

@@ -194,10 +194,22 @@ impl PatchPage {
         self.offset = 0;
     }
 
+    /// How far back the window can go with `lines` to show.
+    fn top(&self, lines: usize) -> usize {
+        lines.saturating_sub(self.output_height.get().max(1))
+    }
+
+    /// Keeps a scrolled-back window on the same lines while `grown` lines
+    /// arrive below it, as far as the top of `lines` allows.
+    pub(crate) fn hold(&mut self, grown: usize, lines: usize) {
+        if !self.following {
+            self.offset = (self.offset + grown).min(self.top(lines));
+        }
+    }
+
     /// Scrolls the output one line back, to at most `lines` kept.
     pub(crate) fn scroll_back(&mut self, lines: usize) {
-        let top = lines.saturating_sub(self.output_height.get().max(1));
-        if self.offset < top {
+        if self.offset < self.top(lines) {
             self.offset += 1;
             self.following = false;
         }

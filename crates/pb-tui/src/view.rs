@@ -279,28 +279,52 @@ impl View {
     ) {
         let text = match result {
             Ok(handoff) => HandoffText::Fetched(handoff.text),
-            Err(error) => HandoffText::Refused(error.to_string()),
+            Err(CallError::Rpc(error)) => HandoffText::Refused(error.message),
+            // The connection broke, not the daemon refusing: ask again.
+            Err(_) => {
+                self.handoffs_asked.remove(&(patch, run));
+                return;
+            }
         };
-        self.handoffs.insert((patch, run), text);
+        self.holding_still(|view| {
+            view.handoffs.insert((patch, run), text);
+        });
     }
 
     /// Keeps a frame; a scrolled-back pane holds still while its terminal grows.
     fn hear_frame(&mut self, terminal: TerminalId, frame: &Frame) {
-        let before = self
-            .outputs
-            .get(terminal)
-            .map_or(0, |output| output.extent());
-        self.outputs.hear(terminal, frame);
-        let after = self
-            .outputs
-            .get(terminal)
-            .map_or(0, |output| output.extent());
-        let shown = self.picked_terminal() == Some(terminal);
-        if let (true, Some(page)) = (shown, &mut self.page)
-            && !page.following
-        {
-            page.offset += usize::try_from(after - before).unwrap_or(0);
+        self.holding_still(|view| view.outputs.hear(terminal, frame));
+    }
+
+    /// Makes `change`, growing a scrolled-back pane's offset by what it adds
+    /// below the window: output, the closing line or the handoff.
+    fn holding_still(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.below();
+        change(self);
+        let grown = usize::try_from(self.below().saturating_sub(before)).unwrap_or(0);
+        let lines = self.output_lines();
+        if let Some(page) = &mut self.page {
+            page.hold(grown, lines);
         }
+    }
+
+    /// Lines ever added to the picked run's pane, kept or dropped.
+    fn below(&self) -> u64 {
+        let extent = self
+            .picked_terminal()
+            .and_then(|terminal| self.outputs.get(terminal))
+            .map_or(0, |output| output.extent());
+        extent + self.output_tail().len() as u64
+    }
+
+    /// The lines the picked run's pane can show: kept output, the dropped
+    /// heading, the closing line and the handoff.
+    fn output_lines(&self) -> usize {
+        let kept = self
+            .picked_terminal()
+            .and_then(|terminal| self.outputs.get(terminal));
+        kept.map_or(0, |output| output.len() + usize::from(output.dropped))
+            + self.output_tail().len()
     }
 
     /// Takes a pushed snapshot; rings for an ask never seen before.
@@ -466,11 +490,7 @@ impl View {
         if self.detail {
             return None;
         }
-        let kept = self
-            .picked_terminal()
-            .and_then(|terminal| self.outputs.get(terminal));
-        let lines = kept.map_or(0, |output| output.len() + usize::from(output.dropped))
-            + self.output_tail().len();
+        let lines = self.output_lines();
         let page = self.page.as_mut().filter(|page| page.output_focus)?;
         match key {
             Key::Tab | Key::Esc => page.output_focus = false,
