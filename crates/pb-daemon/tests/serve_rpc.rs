@@ -5248,6 +5248,23 @@ fn patch_handoff_refuses_a_handoff_swapped_for_a_symlink() {
 }
 
 #[test]
+fn patch_handoff_refuses_a_handoff_swapped_for_a_folder() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let handoff = only_file(&workdir.join(".patchbay/handoffs"));
+    or_panic(fs::remove_file(&handoff), "remove the handoff");
+    or_panic(fs::create_dir(&handoff), "make a folder in its place");
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("a folder isn't served");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+}
+
+#[test]
 fn patch_handoff_refuses_a_handoffs_folder_swapped_for_a_symlink() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
