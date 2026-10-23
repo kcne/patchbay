@@ -5223,7 +5223,6 @@ fn patch_handoff_reads_after_a_daemon_restart() {
 
 // qa (#284): patch.handoff.
 
-/// The handoff file named `name` in `workdir`.
 #[test]
 fn patch_handoff_refuses_a_handoff_swapped_for_a_symlink() {
     let fixture = Fixture::new();
@@ -5294,6 +5293,26 @@ fn patch_handoff_refuses_a_handoffs_folder_swapped_for_a_symlink() {
     assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
 }
 
+#[test]
+fn patch_handoff_refuses_a_workdir_swapped_for_a_symlink() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let outside = fixture.root.join("outside");
+    or_panic(fs::rename(&workdir, &outside), "move the workdir out");
+    let handoff = only_file(&outside.join(".patchbay/handoffs"));
+    or_panic(fs::write(&handoff, "outside the workdir"), "rewrite");
+    or_panic(std::os::unix::fs::symlink(&outside, &workdir), "link");
+
+    let error = client
+        .handoff(&patch, "s1/work#1")
+        .expect_err("a symlinked workdir isn't served");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+}
+
+/// The handoff file named `name` in `workdir`.
 fn handoff_file(workdir: &Path, name: &str) -> String {
     or_panic(
         fs::read_to_string(workdir.join(".patchbay/handoffs").join(name)),
