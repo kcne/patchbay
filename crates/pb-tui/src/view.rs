@@ -10,7 +10,7 @@ use pb_proto::{
     RunKey, TerminalId, Topic, WorkflowSource, code,
 };
 
-use crate::output::{Output, Outputs};
+use crate::output::{Outputs, ending};
 use crate::page::{PatchPage, Row};
 
 /// A key the TUI understands.
@@ -217,6 +217,29 @@ impl View {
         self.page.as_ref()?.picked_run()?.terminal
     }
 
+    /// The lines under the picked run's output: how it ended, then its handoff.
+    pub(crate) fn output_tail(&self) -> Vec<String> {
+        let mut tail = Vec::new();
+        let Some(page) = &self.page else { return tail };
+        let Some(run) = page.picked_run() else {
+            return tail;
+        };
+        let done = run
+            .terminal
+            .and_then(|terminal| self.outputs.get(terminal))
+            .and_then(|output| output.done.as_ref());
+        tail.extend(done.map(ending));
+        match self.handoffs.get(&(page.patch, run.key.clone())) {
+            Some(HandoffText::Fetched(text)) => {
+                tail.push("handoff:".to_string());
+                tail.extend(text.lines().map(str::to_string));
+            }
+            Some(HandoffText::Refused(why)) => tail.push(format!("handoff unavailable: {why}")),
+            None => {}
+        }
+        tail
+    }
+
     /// What the shell must do now that the page shows a run: subscribe to its
     /// terminal and ask for its handoff, each once.
     pub(crate) fn wants(&mut self) -> Vec<Flow> {
@@ -258,9 +281,15 @@ impl View {
 
     /// Keeps a frame; a scrolled-back pane holds still while its terminal grows.
     fn hear_frame(&mut self, terminal: TerminalId, frame: &Frame) {
-        let before = self.outputs.get(terminal).map_or(0, Output::extent);
+        let before = self
+            .outputs
+            .get(terminal)
+            .map_or(0, |output| output.extent());
         self.outputs.hear(terminal, frame);
-        let after = self.outputs.get(terminal).map_or(0, Output::extent);
+        let after = self
+            .outputs
+            .get(terminal)
+            .map_or(0, |output| output.extent());
         let shown = self.picked_terminal() == Some(terminal);
         if let (true, Some(page)) = (shown, &mut self.page)
             && !page.following
@@ -432,10 +461,11 @@ impl View {
         if self.detail {
             return None;
         }
-        let lines = self
+        let kept = self
             .picked_terminal()
-            .and_then(|terminal| self.outputs.get(terminal))
-            .map_or(0, Output::len);
+            .and_then(|terminal| self.outputs.get(terminal));
+        let lines = kept.map_or(0, |output| output.len() + usize::from(output.dropped))
+            + self.output_tail().len();
         let page = self.page.as_mut().filter(|page| page.output_focus)?;
         match key {
             Key::Tab | Key::Esc => page.output_focus = false,

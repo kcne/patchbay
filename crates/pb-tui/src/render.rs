@@ -7,6 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use crate::output::Output;
 use crate::page::{PatchPage, Row};
 use crate::view::{Pane, Prompt, View};
 
@@ -16,7 +17,8 @@ const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session ·
 const CHOICE_KEYS: &str = "1-9 choose · n note · Esc back";
 const NOTE_ONLY_KEYS: &str = "n note · Esc back";
 const PERMISSION_KEYS: &str = "1-9 choose · Esc back";
-const PAGE_KEYS: &str = "jk move · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back · q quit";
+const OUTPUT_KEYS: &str = "jk scroll · G end · Tab/Esc back to the list · q quit";
+const PAGE_KEYS: &str = "jk move · Tab output · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back · q quit";
 const CLI_HINT: &str =
     "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
 
@@ -41,11 +43,11 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
                 Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
                     .areas(body);
             frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
-            render_page(page, frame, top);
+            render_page(view, page, frame, top);
         } else if view.detail {
             frame.render_widget(detail_pane(view), body);
         } else {
-            render_page(page, frame, body);
+            render_page(view, page, frame, body);
         }
         return;
     }
@@ -136,6 +138,8 @@ fn footer_text(view: &View) -> String {
             Some(AskKind::Permission) => PERMISSION_KEYS.to_string(),
             _ => CLI_HINT.to_string(),
         }
+    } else if view.page.as_ref().is_some_and(|page| page.output_focus) {
+        OUTPUT_KEYS.to_string()
     } else if view.page.is_some() {
         PAGE_KEYS.to_string()
     } else if view.bell_on {
@@ -147,15 +151,15 @@ fn footer_text(view: &View) -> String {
 
 /// The patch's page: a header line, then steps with their runs and asks,
 /// scrolled so the picked row shows.
-fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
+fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     let block = pane("Patch".to_string(), true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let Some(view) = &page.view else {
+    let Some(seen) = &page.view else {
         frame.render_widget(Paragraph::new("loading…"), inner);
         return;
     };
-    let summary = &view.summary;
+    let summary = &seen.summary;
     let status = summary.status.to_string();
     let status_color = if summary.status == PatchStatus::Closed {
         Color::DarkGray
@@ -173,9 +177,17 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     ]))
     .wrap(Wrap { trim: false });
     let head_rows = u16::try_from(head.line_count(inner.width)).unwrap_or(1);
-    let [head_area, list_area] =
+    let [head_area, body_area] =
         Layout::vertical([Constraint::Length(head_rows), Constraint::Min(0)]).areas(inner);
     frame.render_widget(head, head_area);
+    // The list on the left, the output on the right; stacked when narrow.
+    let [list_area, output_area] = if inner.width < 80 {
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body_area)
+    } else {
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .areas(body_area)
+    };
+    render_output(view, page, frame, output_area);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut picked_line = 0;
@@ -188,7 +200,7 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     lines.push(Line::from(""));
     lines.push(Line::styled(
         edges_text(
-            &view
+            &seen
                 .edges_taken
                 .iter()
                 .map(ToString::to_string)
@@ -201,6 +213,62 @@ fn render_page(page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
         Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
         list_area,
     );
+}
+
+/// The picked run's output, scrolled by the page, with how the run ended and
+/// its handoff under the last line. Only the lines in view are built.
+fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
+    let block = pane("Output".to_string(), page.output_focus);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let height = usize::from(inner.height);
+    page.output_height.set(height);
+    let note = |text: &str| Paragraph::new(Line::styled(text.to_string(), dim()));
+    let Some(run) = page.picked_run() else {
+        frame.render_widget(note("no run"), inner);
+        return;
+    };
+    let Some(terminal) = run.terminal else {
+        frame.render_widget(note("waiting for its terminal"), inner);
+        return;
+    };
+    let silent = Output::default();
+    let output = view.outputs.get(terminal).unwrap_or(&silent);
+    let tail = view.output_tail();
+    if output.len() == 0 && tail.is_empty() {
+        frame.render_widget(note("waiting for output…"), inner);
+        return;
+    }
+    let total = output.len() + usize::from(output.dropped) + tail.len();
+    let offset = page.offset.min(total.saturating_sub(height));
+    let from_end = offset.saturating_sub(tail.len());
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if output.dropped && output.len().saturating_sub(from_end) <= height {
+        lines.push(Line::styled("earlier output dropped", dim()));
+    }
+    lines.extend(output.window(from_end, height).into_iter().map(|line| {
+        let style = if line.warning {
+            Style::new().fg(Color::Yellow)
+        } else {
+            Style::new()
+        };
+        Line::styled(line.text.replace('\t', "    "), style)
+    }));
+    let shown_tail = tail.len().saturating_sub(offset);
+    for (at, text) in tail.into_iter().take(shown_tail).enumerate() {
+        let style = if at == 0 && output.done.is_some() {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::styled(text, style));
+    }
+    let hidden = lines.len().saturating_sub(height);
+    frame.render_widget(Paragraph::new(lines.split_off(hidden)), inner);
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
 }
 
 fn edges_text(edges: &[String]) -> String {
@@ -587,6 +655,7 @@ fn help() -> Paragraph<'static> {
         "Tab         switch pane",
         "Enter       show the picked ask; open the picked patch's page",
         "y           copy the workdir path (on a patch page)",
+        "Tab         on a patch page: scroll the output with j k, G to the newest",
         "Esc         back, or cancel an answer",
         "p / u       pause / resume the picked patch",
         "x / o       close / reopen the picked patch (x also answers a next ask)",
