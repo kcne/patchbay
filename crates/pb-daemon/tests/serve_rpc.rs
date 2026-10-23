@@ -5220,3 +5220,172 @@ fn patch_handoff_reads_after_a_daemon_restart() {
 
     assert_eq!(after, before);
 }
+
+// qa (#284): patch.handoff.
+
+/// The handoff file named `name` in `workdir`.
+fn handoff_file(workdir: &Path, name: &str) -> String {
+    or_panic(
+        fs::read_to_string(workdir.join(".patchbay/handoffs").join(name)),
+        name,
+    )
+}
+
+#[test]
+fn qa_patch_handoff_serves_each_run_of_a_step_its_own() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let ask = client.ask_of(&patch).id;
+    let step = or_panic(pb_core::StepId::new("work"), "step id");
+    or_panic(
+        client.answer(ask, AnswerAction::GoToStep { step }),
+        "ask.answer",
+    );
+    eventually("both runs handed off", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        (view.steps[0].runs.iter().filter(|run| run.handoff).count() == 2).then_some(())
+    });
+
+    let first = or_panic(client.handoff(&patch, "s1/work#1"), "first run");
+    let second = or_panic(client.handoff(&patch, "s1/work#2"), "second run");
+
+    assert_eq!(first.text, handoff_file(&workdir, "01-work-r1.md"));
+    assert_eq!(second.text, handoff_file(&workdir, "02-work-r2.md"));
+}
+
+#[test]
+#[ignore = "qa: a run of an earlier sweep reads as 'no run' though its handoff is kept"]
+fn qa_patch_handoff_serves_a_run_of_an_earlier_sweep() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo first"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let workdir = PathBuf::from(
+        fixture.log(&patch)[0]["workdir"]["path"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let follow_up = AnswerAction::FollowUp {
+        workflow: WorkflowSource {
+            text: shell_flow("echo second"),
+            path: "/nowhere/second.toml".to_string(),
+        },
+    };
+    or_panic(client.answer(ask, follow_up), "ask.answer");
+    eventually("the second sweep's run handed off", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        let run = view.steps[0].runs.first()?;
+        (run.key.to_string() == "s2/work#1" && run.handoff).then_some(())
+    });
+
+    let second = or_panic(client.handoff(&patch, "s2/work#1"), "this sweep's run");
+    let first = client.handoff(&patch, "s1/work#1");
+
+    assert_eq!(second.text, handoff_file(&workdir, "02-work-r1.md"));
+    assert_eq!(
+        first.map(|handoff| handoff.text),
+        Ok(handoff_file(&workdir, "01-work-r1.md")),
+        "the first sweep's run handed off; its file is still in the workdir"
+    );
+}
+
+#[test]
+fn qa_patch_handoff_reads_the_kept_copy_after_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let before = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Delete,
+    };
+    or_panic(client.answer(ask, close), "ask.answer");
+    eventually("the workdir is removed", || {
+        (!workdir.exists()).then_some(())
+    });
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let after = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(after, before);
+}
+
+#[test]
+fn qa_patch_handoff_serves_the_file_as_it_is_now() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let file = only_file(&workdir.join(".patchbay/handoffs"));
+    or_panic(
+        fs::write(&file, "## Summary\nEdited.\n"),
+        "edit the handoff",
+    );
+
+    let handoff = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(handoff.text, "## Summary\nEdited.\n");
+}
+
+#[test]
+fn qa_patch_handoff_of_a_closed_kept_patch_reads_the_workdir() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, workdir) = done_shell_patch(&fixture, &mut client);
+    let ask = client.ask_of(&patch).id;
+    let close = AnswerAction::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Keep,
+    };
+    or_panic(client.answer(ask, close), "ask.answer");
+    eventually("the patch is closed", || {
+        (client.listed(&patch).status == PatchStatus::Closed).then_some(())
+    });
+
+    let handoff = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+
+    assert_eq!(
+        handoff.text,
+        or_panic(
+            fs::read_to_string(only_file(&workdir.join(".patchbay/handoffs"))),
+            "handoff"
+        )
+    );
+}
+
+#[test]
+fn qa_patch_handoff_with_a_bad_run_key_is_invalid_params() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, _) = done_shell_patch(&fixture, &mut client);
+
+    for run in ["", "work#1", "s1/work", "s0/work#1", "s1/work#0"] {
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":99,"method":"patch.handoff","params":{{"patch":"{patch}","run":"{run}"}}}}"#
+        );
+        or_panic(writeln!(client.stream, "{line}"), "write request");
+        let mut text = String::new();
+        or_panic(client.reader.read_line(&mut text), "read response");
+        let reply: Value = or_panic(serde_json::from_str(text.trim_end()), "reply");
+        assert_eq!(
+            reply["error"]["code"],
+            code::INVALID_PARAMS,
+            "{run:?}: {reply}"
+        );
+    }
+    let still = or_panic(client.handoff(&patch, "s1/work#1"), "patch.handoff");
+    assert!(!still.text.is_empty());
+}
