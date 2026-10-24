@@ -2313,6 +2313,20 @@ mod tests {
     }
 
     #[test]
+    fn a_long_branch_on_the_page_header_ends_in_an_ellipsis() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
+        view.apply(&patch_event(1, seen));
+
+        let screen = screen_of(&view, 80, 24);
+        let head = screen.lines().nth(2).unwrap_or_default();
+
+        assert!(head.ends_with("…│"), "{head}");
+    }
+
+    #[test]
     fn long_names_truncate_with_an_ellipsis() {
         let long = "long-".repeat(12);
         let view = view_with(
