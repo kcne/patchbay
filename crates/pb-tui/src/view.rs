@@ -3655,4 +3655,49 @@ mod tests {
         }
         assert!(view.sent.is_none());
     }
+
+    #[test]
+    fn qa_a_patch_resubscribe_lost_again_offline_is_kept() {
+        let mut view = output_page();
+        view.wants();
+        let patch = view.page.as_ref().expect("the page").patch;
+        let topic = Topic::Patch(patch);
+        let broken = CallError::Broken("connection reset".to_string());
+        view.subscribe_failed(std::slice::from_ref(&topic), &broken);
+        view.lost();
+
+        // A key while still offline runs the wants; the retry breaks again.
+        let wants = view.wants();
+        assert!(
+            wants.contains(&Flow::Subscribe(vec![topic.clone()])),
+            "{wants:?}"
+        );
+        view.subscribe_failed(std::slice::from_ref(&topic), &broken);
+        view.found("1.0.0", "1.0.0");
+
+        assert!(view.wants().contains(&Flow::Subscribe(vec![topic])));
+        assert!(view.notice.is_none(), "{:?}", view.notice);
+    }
+
+    #[test]
+    fn qa_reopening_a_page_after_its_lost_subscribe_asks_once() {
+        let mut view = two_patches_and_asks();
+        view.key(Key::Enter);
+        let patch = view.picked_patch().expect("a patch");
+        view.subscribe_failed(
+            &[Topic::Patch(patch)],
+            &CallError::Broken("connection reset".to_string()),
+        );
+        view.key(Key::Esc);
+
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(flow, Flow::Subscribe(vec![Topic::Patch(patch)]));
+        assert!(
+            !view
+                .wants()
+                .contains(&Flow::Subscribe(vec![Topic::Patch(patch)])),
+            "subscribed once"
+        );
+    }
 }
