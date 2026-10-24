@@ -1,5 +1,6 @@
 ---
 source: crates/pb-tui/src/render.rs
+assertion_line: 2228
 expression: screen
 ---
 "patchbay  1 patch · 1 running  reconnecting…                                    "
@@ -25,4 +26,4 @@ expression: screen
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
 "↑↓/jk move · Tab pane · Enter open patch · p pause · u resume · x close         "
-"o reopen · a closed · b bell · ? help · q quit                                  "
+"o reopen · a show closed · b bell · ? help · q quit                             "

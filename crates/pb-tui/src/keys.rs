@@ -39,7 +39,10 @@ pub(crate) fn keys(view: &View) -> Vec<KeyRow> {
     let bell = if view.bell_on { "bell" } else { "bell (off)" };
     if view.detail {
         let mut rows = detail_keys(view);
-        rows.push(help_only("Tab", "back to the list, other pane"));
+        // On a page, Tab would move the hidden page's focus; it does nothing.
+        if view.page.is_none() {
+            rows.push(help_only("Tab", "back to the list, other pane"));
+        }
         rows.push(help_only("b", bell));
         rows.push(row("?", "help"));
         rows.push(row("Esc", "back"));
@@ -54,17 +57,34 @@ pub(crate) fn keys(view: &View) -> Vec<KeyRow> {
         rows.push(help_only("q", "quit"));
         return rows;
     }
-    let mut rows = vec![row("↑↓/jk", "move"), row("Tab", "pane")];
+    // Keys that act on the picked row are left out while nothing is picked.
+    let picked = match view.pane {
+        Pane::Patches => view.picked_patch().is_some(),
+        Pane::Asks => view.picked_ask().is_some(),
+    };
+    let mut rows = Vec::new();
+    if picked {
+        rows.push(row("↑↓/jk", "move"));
+    }
+    rows.push(row("Tab", "pane"));
     match view.pane {
-        Pane::Patches => rows.extend([
+        Pane::Patches if picked => rows.extend([
             row("Enter", "open patch"),
             row("p", "pause"),
             row("u", "resume"),
             row("x", "close"),
             row("o", "reopen"),
-            row("a", "closed"),
         ]),
-        Pane::Asks => rows.push(row("Enter", "open ask")),
+        Pane::Asks if picked => rows.push(row("Enter", "open ask")),
+        _ => {}
+    }
+    if view.pane == Pane::Patches {
+        let closed = if view.show_closed {
+            "hide closed"
+        } else {
+            "show closed"
+        };
+        rows.push(row("a", closed));
     }
     rows.push(row("b", bell));
     rows.push(row("?", "help"));
