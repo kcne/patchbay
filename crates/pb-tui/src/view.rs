@@ -243,17 +243,21 @@ impl View {
         tail
     }
 
-    /// What the shell must do now that the page shows a run: subscribe to its
-    /// terminal and ask for its handoff, each once.
+    /// What the shell must do now that the page is connected: subscribe to
+    /// the patch again if that was lost, and to the picked run's terminal and
+    /// ask for its handoff, each once.
     pub(crate) fn wants(&mut self) -> Vec<Flow> {
-        let Some(page) = &self.page else {
-            return Vec::new();
-        };
-        let Some(run) = page.picked_run().cloned() else {
-            return Vec::new();
+        let mut flows = Vec::new();
+        let Some(page) = &mut self.page else {
+            return flows;
         };
         let patch = page.patch;
-        let mut flows = Vec::new();
+        if std::mem::take(&mut page.resubscribe) {
+            flows.push(Flow::Subscribe(vec![Topic::Patch(patch)]));
+        }
+        let Some(run) = page.picked_run().cloned() else {
+            return flows;
+        };
         if let Some(terminal) = run.terminal
             && self.outputs.subscribe_once(terminal)
         {
@@ -269,9 +273,9 @@ impl View {
     }
 
     /// A subscribe that failed. pb-client only resubscribes topics it
-    /// took, so a terminal lost to a broken connection is asked again. The
-    /// header already says the connection is gone, and the terminal comes
-    /// back by itself, so that leaves no error line to outlive the reconnect.
+    /// took, so a page or terminal lost to a broken connection is asked
+    /// again once it is back. The header already says the connection is
+    /// gone, so that leaves no error line to outlive the reconnect.
     pub(crate) fn subscribe_failed(&mut self, topics: &[Topic], error: &CallError) {
         let terminals: Vec<TerminalId> = topics
             .iter()
@@ -280,9 +284,15 @@ impl View {
                 _ => None,
             })
             .collect();
-        if matches!(error, CallError::Broken(_)) && terminals.len() == topics.len() {
-            for terminal in terminals {
-                self.outputs.forget_subscribe(terminal);
+        if matches!(error, CallError::Broken(_)) {
+            for topic in topics {
+                match (topic, &mut self.page) {
+                    (Topic::Terminal(terminal), _) => self.outputs.forget_subscribe(*terminal),
+                    (Topic::Patch(patch), Some(page)) if page.patch == *patch => {
+                        page.resubscribe = true;
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -573,6 +583,9 @@ impl View {
         let Some(patch) = self.picked_patch() else {
             return Flow::Go;
         };
+        if self.offline() {
+            return Flow::Go;
+        }
         self.page = Some(PatchPage::new(patch));
         Flow::Subscribe(vec![Topic::Patch(patch)])
     }
@@ -3217,8 +3230,9 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_subscribe_lost_to_a_broken_connection_still_says_so() {
+    fn a_patch_subscribe_lost_to_a_broken_connection_is_asked_again() {
         let mut view = output_page();
+        view.wants();
         let patch = view.page.as_ref().expect("the page").patch;
 
         view.subscribe_failed(
@@ -3226,7 +3240,9 @@ mod tests {
             &CallError::Broken("connection reset".to_string()),
         );
 
-        assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        // The page would otherwise wait for its snapshot forever; the header
+        // says reconnecting meanwhile.
+        assert_eq!(view.wants(), vec![Flow::Subscribe(vec![Topic::Patch(patch)])]);
     }
 
     #[test]
@@ -3467,7 +3483,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: Enter on a patch while reconnecting subscribes and fails"]
     fn qa_opening_a_patch_while_reconnecting_sends_nothing_and_says_so() {
         let mut view = two_patches_and_asks();
         view.lost();
@@ -3483,7 +3498,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a broken patch subscribe shows the raw socket error"]
     fn qa_a_patch_subscribe_lost_to_the_connection_shows_no_socket_error() {
         let mut view = two_patches_and_asks();
         view.key(Key::Enter);
