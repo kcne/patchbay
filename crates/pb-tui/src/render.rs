@@ -2298,6 +2298,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_patch_name_on_the_page_header_ends_in_an_ellipsis() {
+        let long = "long-".repeat(12);
+        let mut view = view_with(json!([patch(1, &long, "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, &long, "running", &[]);
+        seen["summary"]["branch"] = json!("pb/the-branch");
+        view.apply(&patch_event(1, seen));
+
+        let screen = screen_of(&view, 80, 24);
+        let head = screen.lines().nth(2).unwrap_or_default();
+
+        assert!(!head.contains(&long), "{head}");
+        assert!(head.contains("pb/the-branch"), "the branch stays whole: {head}");
+    }
+
+    #[test]
     fn long_names_truncate_with_an_ellipsis() {
         let long = "long-".repeat(12);
         let view = view_with(
