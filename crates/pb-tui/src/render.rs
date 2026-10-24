@@ -2657,4 +2657,21 @@ mod tests {
 
         assert!(row.ends_with("…│") || row.ends_with("… │"), "{screen}");
     }
+
+    #[test]
+    fn a_page_header_narrower_than_its_parts_ends_in_an_ellipsis() {
+        let long = "long-".repeat(12);
+        let mut view = view_with(json!([patch(1, &long, "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, &long, "running", &[]);
+        seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
+        seen["summary"]["workdir"] = json!(format!("/w/{}/alpha-end", "d".repeat(90)));
+        view.apply(&patch_event(1, seen));
+
+        let screen = screen_of(&view, 50, 24);
+        let rows: Vec<&str> = screen.lines().collect();
+
+        assert!(rows[2].ends_with("…│"), "the header is cut: {screen}");
+        assert!(rows[2].contains("running"), "the state stays: {screen}");
+    }
 }
