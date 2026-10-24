@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen
+---
+patchbay  2 patches · 1 running · 1 needs you                                                                                               
+┌Patches (2)───────────────────┐┌[Patch]  Output───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
+│▶ alpha                       ││alpha · ◆ needs-you · /w · pb/alpha                                       ││▶ alpha · next                │
+│  ◆ needs-you (live) · work   ││plan · route → small                                                      ││                              │
+│  beta                        ││▶   s1/plan#1  ✓ done · small · runs used 1                               ││                              │
+│  ● running (live) · work     ││build · agent                                                             ││                              │
+│                              ││    s1/build#1  ✓ done · fail · runs used 1                               ││                              │
+│                              ││    s1/build#2  ● live · runs used 2                                      ││                              │
+│                              ││ship · shell                                                              ││                              │
+│                              ││                                                                          ││                              │
+│                              ││edges taken: 0                                                            ││                              │
+│                              │└──────────────────────────────────────────────────────────────────────────┘│                              │
+│                              │┌New patch: what should it do?─────────────────────────────────────────────┐│                              │
+│                              ││in /Users/me/repo                                                         ││                              │
+│                              ││                                                                          ││                              │
+│                              ││fix the flaky test█                                                       ││                              │
+│                              ││                                                                          ││                              │
+│                              ││one Claude Code session works on this in a new workdir · Enter starts ·   ││                              │
+│                              ││Esc cancels                                                               ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘
+Enter start · Esc cancel

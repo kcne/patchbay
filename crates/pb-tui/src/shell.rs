@@ -10,8 +10,8 @@ use pb_client::{CallError, Client};
 use pb_proto::{Event, Topic};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 
@@ -37,24 +37,29 @@ pub(crate) fn run() -> Result<(), TuiError> {
     // https://no-color.org: set and not empty.
     view.plain = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
+    // A patch started here works on the repo the TUI runs in, as `patchbay start`'s.
+    view.repo = std::env::current_dir()
+        .and_then(|dir| dir.canonicalize())
+        .ok()
+        .map(|dir| dir.display().to_string());
     // `init` also installs the panic hook that restores the terminal.
     let mut terminal = ratatui::init();
     hook_paste_off(io::stdout);
     // A paste comes as one event, so its newlines don't send a half-typed note.
-    let result = execute!(io::stdout(), EnableBracketedPaste)
+    let result = execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)
         .map_err(TuiError::from)
         .and_then(|()| event_loop(&mut terminal, &mut client, &mut view));
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture);
     ratatui::restore();
     result
 }
 
-/// Wraps the panic hook so a crash turns bracketed paste off before the
-/// hook `ratatui::init` installed restores the rest of the terminal.
+/// Wraps the panic hook so a crash turns bracketed paste and the mouse off
+/// before the hook `ratatui::init` installed restores the rest of the terminal.
 fn hook_paste_off<W: Write>(out: impl Fn() -> W + Send + Sync + 'static) {
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(out(), DisableBracketedPaste);
+        let _ = execute!(out(), DisableBracketedPaste, DisableMouseCapture);
         restore(info);
     }));
 }
@@ -81,6 +86,14 @@ fn event_loop(
                     }
                 }
                 event::Event::Paste(text) => view.paste(&text),
+                event::Event::Mouse(mouse) => {
+                    if let Some(flow) = mouse_flow(view, mouse) {
+                        if act(view, client, flow) == Flow::Quit {
+                            return Ok(());
+                        }
+                        act_on_wants(view, client);
+                    }
+                }
                 _ => {}
             }
         }
@@ -166,6 +179,11 @@ fn act(view: &mut View, client: &mut Client, flow: Flow) -> Flow {
             });
             Flow::Go
         }
+        Flow::Start(start) => {
+            let result = client.call::<pb_proto::PatchStarted>(pb_proto::Method::PatchStart(start));
+            view.started(result.map(|started| started.patch));
+            Flow::Go
+        }
         Flow::Handoff { patch, run } => {
             let result = client.call::<pb_proto::Handoff>(pb_proto::Method::PatchHandoff {
                 patch,
@@ -211,6 +229,17 @@ fn longer(wait: Duration) -> Duration {
     (wait * 2).min(LONGEST)
 }
 
+/// A click or the wheel, as the view takes it; moves and releases do nothing.
+fn mouse_flow(view: &mut View, mouse: MouseEvent) -> Option<Flow> {
+    let (column, row) = (mouse.column, mouse.row);
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => Some(view.click(column, row)),
+        MouseEventKind::ScrollDown => Some(view.wheel(column, row, true)),
+        MouseEventKind::ScrollUp => Some(view.wheel(column, row, false)),
+        _ => None,
+    }
+}
+
 fn key_from(key: KeyEvent) -> Option<Key> {
     if key.kind != KeyEventKind::Press {
         return None;
@@ -223,6 +252,7 @@ fn key_from(key: KeyEvent) -> Option<Key> {
         KeyCode::Esc => Some(Key::Esc),
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Interrupt),
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Palette),
         // Other Ctrl-chords (Ctrl-W, Ctrl-U…) would otherwise type their letter into a note.
         KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => None,
         KeyCode::Char(c) => Some(Key::Char(c)),
@@ -296,6 +326,29 @@ mod tests {
             key_from(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
             Some(Key::Down)
         );
+    }
+
+    #[test]
+    fn ctrl_k_opens_the_palette() {
+        let ctrl_k = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+
+        assert_eq!(key_from(ctrl_k), Some(Key::Palette));
+    }
+
+    #[test]
+    fn a_click_and_the_wheel_reach_the_view_and_moves_do_not() {
+        let mut view = View::new();
+        let at = |kind| MouseEvent {
+            kind,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert!(mouse_flow(&mut view, at(MouseEventKind::Down(MouseButton::Left))).is_some());
+        assert!(mouse_flow(&mut view, at(MouseEventKind::ScrollDown)).is_some());
+        assert!(mouse_flow(&mut view, at(MouseEventKind::Moved)).is_none());
+        assert!(mouse_flow(&mut view, at(MouseEventKind::Up(MouseButton::Left))).is_none());
     }
 
     #[test]

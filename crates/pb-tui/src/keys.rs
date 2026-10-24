@@ -33,12 +33,18 @@ fn help_only(keys: &'static str, does: &'static str) -> KeyRow {
 /// The footer shows the rows marked `footer`; the help shows all of them. A
 /// screen's last two rows are `? help` and its way out.
 pub(crate) fn keys(view: &View) -> Vec<KeyRow> {
-    if let Some(prompt) = &view.prompt {
-        return prompt_keys(prompt);
+    match &view.prompt {
+        Some(prompt) => prompt_keys(prompt),
+        None => screen_keys(view),
     }
+}
+
+/// The keys of the screen under any prompt: what the palette lists.
+pub(crate) fn screen_keys(view: &View) -> Vec<KeyRow> {
     let bell = if view.bell_on { "bell" } else { "bell (off)" };
     if view.detail {
         let mut rows = detail_keys(view);
+        rows.push(row("Ctrl+K", "commands"));
         rows.push(help_only("Tab", "next column"));
         rows.push(help_only("b", bell));
         rows.push(row("?", "help"));
@@ -54,6 +60,12 @@ pub(crate) fn keys(view: &View) -> Vec<KeyRow> {
         }
         Pane::Asks => Vec::new(),
     };
+    rows.push(if view.pane == Pane::Patches {
+        row("n", "new patch")
+    } else {
+        help_only("n", "new patch")
+    });
+    rows.push(row("Ctrl+K", "commands"));
     rows.push(row("Tab", "next column"));
     // The middle's footer is long with its tab and patch keys.
     rows.push(if view.pane == Pane::Main {
@@ -97,6 +109,13 @@ fn patches_keys(view: &View) -> Vec<KeyRow> {
 fn prompt_keys(prompt: &Prompt) -> Vec<KeyRow> {
     match prompt {
         Prompt::Note { .. } => vec![row("Enter", "send"), row("Esc", "cancel")],
+        Prompt::Start { .. } => vec![row("Enter", "start"), row("Esc", "cancel")],
+        Prompt::Palette { .. } => vec![
+            row("type", "search"),
+            row("↑↓", "move"),
+            row("Enter", "run"),
+            row("Esc", "cancel"),
+        ],
         Prompt::Confirm { .. } => vec![row("y", "delete anyway"), row("any other key", "cancels")],
         _ => vec![
             row("↑↓/jk", "move"),
@@ -107,7 +126,7 @@ fn prompt_keys(prompt: &Prompt) -> Vec<KeyRow> {
 }
 
 /// The keys that answer the picked ask, by its kind.
-fn detail_keys(view: &View) -> Vec<KeyRow> {
+pub(crate) fn detail_keys(view: &View) -> Vec<KeyRow> {
     let Some(ask) = view.picked_ask() else {
         return Vec::new();
     };

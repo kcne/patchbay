@@ -5,12 +5,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-use crate::keys::keys;
+use crate::keys::{detail_keys, keys};
 use crate::output::Output;
 use crate::page::{PatchPage, Row, Tab};
-use crate::view::{Pane, Prompt, View};
+use crate::palette;
+use crate::view::{Hit, Pane, Prompt, View};
 
 /// Below this many columns the patch page shows one pane at a time.
 const NARROW: u16 = 100;
@@ -78,6 +79,7 @@ impl Styles {
 }
 
 pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
+    view.hits.borrow_mut().clear();
     let footer_lines = footer_lines(view, frame.area().width);
     let rows = u16::try_from(footer_lines.len()).unwrap_or(1);
     let [header, body, footer] = Layout::vertical([
@@ -92,6 +94,9 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     );
     frame.render_widget(Paragraph::new(footer_lines), footer);
     render_body(view, frame, body);
+    if let Some(Prompt::Palette { query, at }) = &view.prompt {
+        render_palette(view, query, *at, frame, body);
+    }
     // What is on screen is the last the daemon said: dim until it is back.
     if !view.connected {
         frame.buffer_mut().set_style(body, Styles::of(view).dim());
@@ -106,6 +111,7 @@ fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
         return;
     }
     if body.width < NARROW {
+        hit(view, body, Hit::Pane(view.pane));
         match view.pane {
             Pane::Patches => frame.render_widget(patches_pane(view, body), body),
             Pane::Main => render_main(view, frame, body),
@@ -120,6 +126,9 @@ fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
         Constraint::Length(side),
     ])
     .areas(body);
+    hit(view, left, Hit::Pane(Pane::Patches));
+    hit(view, middle, Hit::Pane(Pane::Main));
+    hit(view, right, Hit::Pane(Pane::Asks));
     frame.render_widget(patches_pane(view, left), left);
     render_main(view, frame, middle);
     frame.render_widget(asks_pane(view, right), right);
@@ -129,13 +138,13 @@ fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
 /// patch's tab.
 fn render_main(view: &View, frame: &mut Frame<'_>, area: Rect) {
     let (top, bottom) = match &view.prompt {
-        Some(_) => {
+        Some(prompt) if !matches!(prompt, Prompt::Palette { .. }) => {
             let [top, bottom] =
                 Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
                     .areas(area);
             (top, Some(bottom))
         }
-        None => (area, None),
+        _ => (area, None),
     };
     if let (Some(prompt), Some(bottom)) = (&view.prompt, bottom) {
         frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
@@ -151,10 +160,106 @@ fn render_main(view: &View, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Paragraph::new(note).block(block), top);
         return;
     };
+    // The tab names on the title: `[Patch]  Output` or `Patch  [Output]`.
+    hit(
+        view,
+        Rect::new(top.x + 1, top.y, 7, 1),
+        Hit::Tab(Tab::Patch),
+    );
+    hit(
+        view,
+        Rect::new(top.x + 8, top.y, 9, 1),
+        Hit::Tab(Tab::Output),
+    );
     match page.tab {
         Tab::Patch => render_page(view, page, frame, top),
         Tab::Output => render_output(view, page, frame, top),
     }
+}
+
+/// Marks `area` as showing `what`, for clicks and the wheel; clipped to the
+/// screen, so a row past a pane's end is never hit.
+fn hit(view: &View, area: Rect, what: Hit) {
+    if area.width > 0 && area.height > 0 {
+        view.hits.borrow_mut().push((area, what));
+    }
+}
+
+/// Marks each shown line of a list, `skip` lines scrolled off its top.
+fn hit_lines<T: Clone>(
+    view: &View,
+    area: Rect,
+    skip: usize,
+    owners: &[Option<T>],
+    what: impl Fn(T) -> Hit,
+) {
+    let inner = area.inner(ratatui::layout::Margin::new(1, 1));
+    for (n, owner) in owners.iter().skip(skip).enumerate() {
+        let Ok(n) = u16::try_from(n) else { break };
+        if n >= inner.height {
+            break;
+        }
+        if let Some(owner) = owner {
+            hit(
+                view,
+                Rect::new(inner.x, inner.y + n, inner.width, 1),
+                what(owner.clone()),
+            );
+        }
+    }
+}
+
+/// The command palette, over the middle of the body.
+fn render_palette(view: &View, query: &str, at: usize, frame: &mut Frame<'_>, body: Rect) {
+    let styles = Styles::of(view);
+    let commands = palette::commands(view, query);
+    let width = body.width.saturating_sub(4).min(60);
+    let height = u16::try_from(commands.len() + 4)
+        .unwrap_or(u16::MAX)
+        .min(body.height.saturating_sub(2))
+        .max(5);
+    let area = Rect::new(
+        body.x + (body.width.saturating_sub(width)) / 2,
+        body.y + 1,
+        width,
+        height.min(body.height),
+    );
+    let on = view
+        .page
+        .as_ref()
+        .and_then(|page| view.patches.iter().find(|patch| patch.id == page.patch))
+        .map_or_else(String::new, |patch| format!(" · {}", patch.name));
+    let inner_width = usize::from(width.saturating_sub(2));
+    let mut lines = vec![Line::from(format!("> {query}█")), Line::from("")];
+    if commands.is_empty() {
+        lines.push(Line::styled("  no command matches", styles.dim()));
+    }
+    for (n, command) in commands.iter().enumerate() {
+        let keys = format!("  {}", command.keys);
+        let does = ellipsize(&command.does, inner_width.saturating_sub(2 + cells(&keys)));
+        let pad = inner_width.saturating_sub(2 + cells(&does) + cells(&keys));
+        let text = format!("{}{does}{}{keys}", marker(n == at), " ".repeat(pad));
+        lines.push(if n == at {
+            Line::styled(text, styles.selection())
+        } else {
+            Line::from(text)
+        });
+    }
+    let scroll = (at + 3).saturating_sub(usize::from(area.height.saturating_sub(2)));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((u16::try_from(scroll).unwrap_or(0), 0))
+            .block(pane(format!("Commands{on}"), true, styles)),
+        area,
+    );
+    // The palette covers the columns: only its rows take clicks.
+    hit(view, area, Hit::Pane(view.pane));
+    let owners: Vec<Option<usize>> = [None, None]
+        .into_iter()
+        .chain((0..commands.len()).map(Some))
+        .collect();
+    hit_lines(view, area, scroll, &owners, Hit::PromptRow);
 }
 
 /// The middle column's title: the patch's tabs, the shown one in brackets.
@@ -327,6 +432,15 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
         styles.dim(),
     ));
     let scroll = (picked_line + 1).saturating_sub(usize::from(list_area.height));
+    let rows = page.rows().len();
+    for (n, row) in (scroll..rows).enumerate() {
+        let Ok(n) = u16::try_from(n) else { break };
+        if n >= list_area.height {
+            break;
+        }
+        let spot = Rect::new(list_area.x, list_area.y + n, list_area.width, 1);
+        hit(view, spot, Hit::PageRow(row));
+    }
     frame.render_widget(
         Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
         list_area,
@@ -576,6 +690,7 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
     let stacked = area.width < ROW_WIDTH;
     let inner_width = usize::from(area.width.saturating_sub(2));
     let mut lines = Vec::new();
+    let mut owners = Vec::new();
     for patch in &patches {
         let picked = view.picked_patch() == Some(patch.id);
         if stacked {
@@ -589,6 +704,7 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
                 styles.error(),
             ));
         }
+        owners.resize(lines.len(), Some(patch.id));
     }
     if lines.is_empty() {
         lines.push(Line::from("  no patches yet"));
@@ -607,6 +723,7 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .unwrap_or(0);
     let rows = if stacked { 2 } else { 1 };
     let skip = (picked_row + rows).saturating_sub(inner);
+    hit_lines(view, area, skip, &owners, Hit::Patch);
     let shown: Vec<Line<'static>> = lines.into_iter().skip(skip).collect();
     Paragraph::new(shown).block(pane(
         format!("Patches ({})", patches.len()),
@@ -769,6 +886,12 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .unwrap_or(0);
     let rows = if area.width < ROW_WIDTH { 2 } else { 1 };
     let skip = (at * rows + rows).saturating_sub(inner);
+    let owners: Vec<Option<pb_proto::AskId>> = view
+        .asks
+        .iter()
+        .flat_map(|ask| std::iter::repeat_n(Some(ask.id), rows))
+        .collect();
+    hit_lines(view, area, skip, &owners, Hit::Ask);
     Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()).block(pane(
         format!("Asks ({})", view.asks.len()),
         view.pane == Pane::Asks,
@@ -829,7 +952,21 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
             lines.push(Line::from(format!("steps: {}", steps.join(", "))));
         }
         lines.push(Line::from(""));
-        lines.push(Line::styled(answer_hint(ask), styles.dim()));
+        let answers = detail_keys(view);
+        if answers.is_empty() {
+            lines.push(Line::styled(answer_hint(ask), styles.dim()));
+        } else {
+            lines.push(Line::from("To answer, press:"));
+            lines.extend(
+                answers
+                    .iter()
+                    .map(|row| Line::from(format!("  {:<5} {}", row.keys, row.does))),
+            );
+            lines.push(Line::styled(
+                "then type a note for the agent if you like, and Enter sends it",
+                styles.dim(),
+            ));
+        }
     }
     Paragraph::new(lines)
         .wrap(Wrap { trim: false })
@@ -901,6 +1038,10 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
         Prompt::Note { answer, text } => {
             let lines = vec![
                 Line::from(format!("{}: {}", ask_name(answer.ask), words(answer))),
+                Line::styled(
+                    "type a note for the agent (optional) · Enter sends · Esc cancels",
+                    styles.dim(),
+                ),
                 Line::from(""),
                 Line::from(format!("note: {text}█")),
             ];
@@ -914,6 +1055,28 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
                 .scroll((hidden, 0))
                 .block(pane("Answer".to_string(), true, styles));
         }
+        Prompt::Start { text } => {
+            let repo = view
+                .repo
+                .as_deref()
+                .unwrap_or("(no repo: start the TUI in one)");
+            let lines = vec![
+                Line::styled(format!("in {repo}"), styles.dim()),
+                Line::from(""),
+                Line::from(format!("{text}█")),
+                Line::from(""),
+                Line::styled(
+                    "one Claude Code session works on this in a new workdir · Enter starts · Esc cancels",
+                    styles.dim(),
+                ),
+            ];
+            return Paragraph::new(lines).wrap(Wrap { trim: false }).block(pane(
+                "New patch: what should it do?".to_string(),
+                true,
+                styles,
+            ));
+        }
+        Prompt::Palette { .. } => return Paragraph::new(""),
         Prompt::Confirm { lost, .. } => {
             return Paragraph::new(
                 lost.lines()
@@ -924,6 +1087,8 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
             .block(pane("Delete anyway? [y/N]".to_string(), true, styles));
         }
     };
+    let owners: Vec<Option<usize>> = (0..rows.len()).map(Some).collect();
+    hit_lines(view, area, 0, &owners, Hit::PromptRow);
     let lines: Vec<Line<'static>> = rows
         .into_iter()
         .enumerate()
@@ -2352,6 +2517,178 @@ mod tests {
             seen[2]
         );
         insta::assert_snapshot!(seen.join("\n---\n"));
+    }
+
+    // #298: the mouse, the palette and a new patch.
+
+    /// Where `word` is first drawn on the screen, as (column, row).
+    fn spot(screen: &str, word: &str) -> (u16, u16) {
+        screen
+            .lines()
+            .enumerate()
+            .find_map(|(y, line)| {
+                line.find(word).map(|byte| {
+                    let x = line[..byte].chars().count();
+                    (u16::try_from(x).unwrap_or(0), u16::try_from(y).unwrap_or(0))
+                })
+            })
+            .unwrap_or_else(|| panic!("no {word} on screen:\n{screen}"))
+    }
+
+    fn click_on(view: &mut View, word: &str) -> crate::view::Flow {
+        let (x, y) = spot(&screen_of(view, 140, 24), word);
+        view.click(x, y)
+    }
+
+    #[test]
+    fn clicking_a_patch_picks_it_and_the_middle_follows() {
+        let mut view = three_column_view();
+
+        click_on(&mut view, "beta");
+
+        assert_eq!(view.picked_patch(), view.patches.get(1).map(|p| p.id));
+        assert_eq!(
+            view.page.as_ref().map(|page| page.patch),
+            view.patches.get(1).map(|p| p.id)
+        );
+        assert_eq!(view.pane, Pane::Patches);
+    }
+
+    #[test]
+    fn clicking_a_patchs_second_line_picks_it_too() {
+        let mut view = three_column_view();
+        let screen = screen_of(&view, 140, 24);
+        let (x, y) = spot(&screen, "beta");
+
+        view.click(x, y + 1);
+
+        assert_eq!(view.picked_patch(), view.patches.get(1).map(|p| p.id));
+    }
+
+    #[test]
+    fn clicking_an_ask_opens_it_in_the_middle() {
+        let mut view = three_column_view();
+
+        click_on(&mut view, "alpha · next");
+
+        assert!(view.detail);
+        assert_eq!(view.pane, Pane::Main);
+        assert!(screen_of(&view, 140, 24).contains("To answer, press:"));
+    }
+
+    #[test]
+    fn clicking_a_tab_name_shows_that_tab() {
+        let mut view = three_column_view();
+
+        click_on(&mut view, "Output─");
+        assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Output));
+        click_on(&mut view, "Patch ");
+        assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Patch));
+        assert_eq!(view.pane, Pane::Main);
+    }
+
+    #[test]
+    fn clicking_an_empty_spot_of_a_column_focuses_it() {
+        let mut view = three_column_view();
+        let screen = screen_of(&view, 140, 24);
+        let (x, _) = spot(&screen, "Asks (1)");
+
+        view.click(x, 15);
+
+        assert_eq!(view.pane, Pane::Asks);
+        assert!(!view.detail);
+    }
+
+    #[test]
+    fn clicking_the_header_or_footer_does_nothing() {
+        let mut view = three_column_view();
+        let before = (view.pane, view.picked_patch());
+        screen_of(&view, 140, 24);
+
+        view.click(5, 0);
+        view.click(5, 23);
+
+        assert_eq!((view.pane, view.picked_patch()), before);
+    }
+
+    #[test]
+    fn a_page_row_clicked_is_picked_and_an_ask_clicked_again_opens() {
+        let mut view = crate::fixtures::output_page_with(
+            &[crate::fixtures::run("s1/build#1", "done", Some("pass"), 1)],
+            &[next_ask(1, 1, &["a"])],
+        );
+        let screen = screen_of(&view, 140, 24);
+        let (x, y) = spot(&screen, "next");
+        let row = screen.lines().nth(usize::from(y)).unwrap_or_default();
+        assert!(row.contains("││"), "the page's ask row: {row}");
+
+        let (run_x, run_y) = spot(&screen, "s1/build#1");
+        view.click(run_x, run_y);
+        assert!(matches!(
+            view.page.as_ref().and_then(|page| page.picked()),
+            Some(crate::page::Row::Run(_))
+        ));
+        view.click(x, y);
+        assert!(!view.detail);
+        assert!(matches!(
+            view.page.as_ref().and_then(|page| page.picked()),
+            Some(crate::page::Row::Ask(_))
+        ));
+        view.click(x, y);
+        assert!(view.detail);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_list_under_the_pointer() {
+        let mut view = three_column_view();
+        view.key(Key::Tab);
+        let screen = screen_of(&view, 140, 24);
+        let (x, y) = spot(&screen, "alpha");
+
+        view.wheel(x, y, true);
+
+        assert_eq!(view.pane, Pane::Patches);
+        assert_eq!(view.picked_patch(), view.patches.get(1).map(|p| p.id));
+    }
+
+    #[test]
+    fn clicking_a_palette_row_runs_it() {
+        let mut view = three_column_view();
+        view.key(Key::Palette);
+
+        click_on(&mut view, "new patch");
+
+        assert!(matches!(view.prompt, Some(Prompt::Start { .. })));
+    }
+
+    #[test]
+    fn the_palette_draws_over_the_columns() {
+        let mut view = three_column_view();
+        view.key(Key::Palette);
+        view.key(Key::Char('p'));
+
+        let screen = screen_of(&view, 140, 24);
+
+        assert!(screen.contains("Commands · alpha"), "{screen}");
+        assert!(screen.contains("> p█"), "{screen}");
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn the_new_patch_prompt_says_where_and_what() {
+        let mut view = three_column_view();
+        view.repo = Some("/Users/me/repo".to_string());
+        view.key(Key::Char('n'));
+        for c in "fix the flaky test".chars() {
+            view.key(Key::Char(c));
+        }
+
+        let screen = screen_of(&view, 140, 24);
+
+        assert!(screen.contains("New patch: what should it do?"), "{screen}");
+        assert!(screen.contains("in /Users/me/repo"), "{screen}");
+        assert!(screen.contains("fix the flaky test█"), "{screen}");
+        insta::assert_snapshot!(screen);
     }
 
     /// The patches column, then the asks column, each drawn alone at 80x24

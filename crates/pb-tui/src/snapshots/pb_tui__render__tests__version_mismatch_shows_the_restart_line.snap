@@ -25,4 +25,4 @@ expression: screen(&view)
 "│                              ││                                                                          ││                              │"
 "│                              ││                                                                          ││                              │"
 "└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘"
-"a show closed · Tab next column · b bell · ? help · q quit                                                                                  "
+"a show closed · n new patch · Ctrl+K commands · Tab next column · b bell · ? help · q quit                                                  "

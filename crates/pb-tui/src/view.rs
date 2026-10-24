@@ -1,17 +1,26 @@
 //! What the screen shows and what a key or an event changes. Plain data; no I/O.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use pb_client::CallError;
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Frame,
-    Handoff, Method, PatchClose, PatchId, PatchStatus, PatchSummary, Resolution, ReviewAnswer,
-    RunKey, TerminalId, Topic, WorkflowSource, code,
+    Handoff, Method, PatchClose, PatchId, PatchStart, PatchStatus, PatchSummary, Resolution,
+    ReviewAnswer, RunKey, TerminalId, Topic, WorkflowSource, code,
 };
+use ratatui::layout::{Position, Rect};
 
 use crate::output::{Outputs, ending};
 use crate::page::{PatchPage, Row, Tab};
+use crate::palette::{self, Command};
+
+/// The workflow a patch started with one prompt runs: one headless Claude
+/// Code session whose task is the prompt.
+const PROMPT_WORKFLOW: &str = include_str!("prompt.toml");
+/// Names [`PROMPT_WORKFLOW`] in the daemon's errors; its stem is the id.
+const PROMPT_WORKFLOW_PATH: &str = "built-in/prompt.toml";
 
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +33,22 @@ pub(crate) enum Key {
     Backspace,
     /// Ctrl-C: quits even while a note is being typed.
     Interrupt,
+    /// Ctrl-K: opens the command palette, or closes it.
+    Palette,
     Char(char),
+}
+
+/// What a click or the wheel landed on, as the last draw laid it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Hit {
+    Pane(Pane),
+    Patch(PatchId),
+    Ask(AskId),
+    Tab(Tab),
+    /// The page's row at this index of [`PatchPage::rows`].
+    PageRow(usize),
+    /// A picker's or the palette's row.
+    PromptRow(usize),
 }
 
 /// What the shell must do after an event.
@@ -52,6 +76,8 @@ pub(crate) enum Flow {
         patch: PatchId,
         run: RunKey,
     },
+    /// Start this patch, then hand its id to [`View::started`].
+    Start(PatchStart),
 }
 
 /// A run's handoff, as the daemon gave it or refused it.
@@ -99,6 +125,10 @@ pub(crate) enum Prompt {
     Note { answer: AskAnswer, text: String },
     /// Closing would lose work: `y` sends the refused call again, confirmed.
     Confirm { resend: Method, lost: String },
+    /// A new patch's prompt, being typed.
+    Start { text: String },
+    /// The command palette: what's typed narrows the commands.
+    Palette { query: String, at: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +211,13 @@ pub(crate) struct View {
     pub(crate) handoffs: HashMap<(PatchId, RunKey), HandoffText>,
     /// Handoffs asked for, so none is asked twice, answered or not.
     handoffs_asked: HashSet<(PatchId, RunKey)>,
+    /// The repo a new patch starts in: where the TUI was started.
+    pub(crate) repo: Option<String>,
+    /// A patch started here, picked once a push lists it.
+    started: Option<PatchId>,
+    /// What each spot of the last draw shows, drawn order: the last hit
+    /// containing a point is on top. Clicks and the wheel look here.
+    pub(crate) hits: RefCell<Vec<(Rect, Hit)>>,
 }
 
 /// What a [`Flow::Call`] was for.
@@ -218,6 +255,9 @@ impl View {
             outputs: Outputs::default(),
             handoffs: HashMap::new(),
             handoffs_asked: HashSet::new(),
+            repo: None,
+            started: None,
+            hits: RefCell::new(Vec::new()),
         }
     }
 
@@ -384,6 +424,12 @@ impl View {
             EventBody::Patches(patches) => {
                 self.patches = patches.clone();
                 self.patch_pick.refresh(&self.visible_patch_ids());
+                if let Some(started) = self.started
+                    && self.pick_patch(started)
+                {
+                    self.started = None;
+                    self.pane = Pane::Main;
+                }
                 // Nothing swaps the middle while it is being read: a patch
                 // that closes keeps its page until the person moves on.
                 if self.pane != Pane::Main || self.page.is_none() {
@@ -493,6 +539,14 @@ impl View {
         if key == Key::Char('q') {
             return Flow::Quit;
         }
+        if key == Key::Palette {
+            self.help = false;
+            self.prompt = Some(Prompt::Palette {
+                query: String::new(),
+                at: 0,
+            });
+            return Flow::Go;
+        }
         if self.help {
             self.help = false;
             return Flow::Go;
@@ -535,9 +589,14 @@ impl View {
                 self.patch_pick.refresh(&self.visible_patch_ids());
                 self.follow_pick();
             }
+            Key::Char('n') if !self.detail => {
+                self.prompt = Some(Prompt::Start {
+                    text: String::new(),
+                });
+            }
             Key::Char('b') => self.bell_on = !self.bell_on,
             Key::Char('?') => self.help = true,
-            Key::Esc | Key::Char(_) | Key::Backspace | Key::Interrupt => {}
+            Key::Esc | Key::Char(_) | Key::Backspace | Key::Interrupt | Key::Palette => {}
         }
         Flow::Go
     }
@@ -795,7 +854,7 @@ impl View {
         };
         let sends = matches!(
             (&prompt, key),
-            (Prompt::Note { .. }, Key::Enter)
+            (Prompt::Note { .. } | Prompt::Start { .. }, Key::Enter)
                 | (Prompt::Confirm { .. }, Key::Char('y'))
                 | (
                     Prompt::Cleanup {
@@ -812,6 +871,8 @@ impl View {
         }
         match prompt {
             Prompt::Note { answer, text } => self.note_key(key, answer, text),
+            Prompt::Start { text } => self.start_key(key, text),
+            Prompt::Palette { query, at } => self.palette_key(key, query, at),
             Prompt::Confirm { resend, .. } => match key {
                 Key::Char('y') => self.confirmed(resend),
                 // Any other key cancels, as the footer says.
@@ -842,10 +903,212 @@ impl View {
                 text.pop();
             }
             Key::Char(c) => text.push(c),
-            Key::Up | Key::Down | Key::Tab | Key::Interrupt => {}
+            Key::Up | Key::Down | Key::Tab | Key::Interrupt | Key::Palette => {}
         }
         self.prompt = Some(Prompt::Note { answer, text });
         Flow::Go
+    }
+
+    /// A key in the new patch's prompt: Enter starts it in [`View::repo`].
+    fn start_key(&mut self, key: Key, mut text: String) -> Flow {
+        match key {
+            Key::Enter => {
+                let brief = text.trim().to_string();
+                if brief.is_empty() {
+                    self.fail("type what the patch should do first, or Esc to cancel");
+                    self.prompt = Some(Prompt::Start { text });
+                    return Flow::Go;
+                }
+                let Some(repo) = self.repo.clone() else {
+                    self.fail("start the TUI in a repo to start a patch there");
+                    return Flow::Go;
+                };
+                return Flow::Start(PatchStart {
+                    repo,
+                    workflow: WorkflowSource {
+                        text: PROMPT_WORKFLOW.to_string(),
+                        path: PROMPT_WORKFLOW_PATH.to_string(),
+                    },
+                    brief,
+                    name: None,
+                    branch: None,
+                    autonomy: None,
+                });
+            }
+            Key::Esc => return Flow::Go,
+            Key::Backspace => {
+                text.pop();
+            }
+            Key::Char(c) => text.push(c),
+            Key::Up | Key::Down | Key::Tab | Key::Interrupt | Key::Palette => {}
+        }
+        self.prompt = Some(Prompt::Start { text });
+        Flow::Go
+    }
+
+    /// The daemon's reply to a [`Flow::Start`]: the new patch is picked once
+    /// a push lists it.
+    pub(crate) fn started(&mut self, result: Result<PatchId, CallError>) {
+        match result {
+            Ok(patch) => {
+                self.tell("started");
+                if self.pick_patch(patch) {
+                    self.pane = Pane::Main;
+                } else {
+                    self.started = Some(patch);
+                }
+            }
+            Err(error) => self.fail(&error.to_string()),
+        }
+    }
+
+    /// A key in the palette: typing narrows, Enter runs the picked command
+    /// as its key, Esc or Ctrl-K closes it.
+    fn palette_key(&mut self, key: Key, mut query: String, mut at: usize) -> Flow {
+        let len = palette::commands(self, &query).len();
+        match key {
+            Key::Enter => {
+                let command = palette::commands(self, &query).into_iter().nth(at);
+                return match command {
+                    Some(Command { key, .. }) => self.key(key),
+                    None => Flow::Go,
+                };
+            }
+            Key::Esc | Key::Palette => return Flow::Go,
+            Key::Up => at = at.saturating_sub(1),
+            Key::Down | Key::Tab => at = (at + 1).min(len.saturating_sub(1)),
+            Key::Backspace => {
+                query.pop();
+                at = 0;
+            }
+            Key::Char(c) => {
+                query.push(c);
+                at = 0;
+            }
+            Key::Interrupt => {}
+        }
+        self.prompt = Some(Prompt::Palette { query, at });
+        Flow::Go
+    }
+
+    /// Picks this patch on the left and shows it in the middle; false when
+    /// no list shows it yet.
+    fn pick_patch(&mut self, patch: PatchId) -> bool {
+        let Some(at) = self.visible_patch_ids().iter().position(|id| *id == patch) else {
+            return false;
+        };
+        self.patch_pick.at = at;
+        self.patch_pick.id = Some(patch);
+        self.follow_pick();
+        true
+    }
+
+    /// What the last draw shows at this cell, topmost first.
+    fn hit_at(&self, column: u16, row: u16) -> Option<Hit> {
+        let at = Position::new(column, row);
+        self.hits
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(area, _)| area.contains(at))
+            .map(|(_, hit)| hit.clone())
+    }
+
+    /// A left click: picks what is under it, and opens an ask, a picker's
+    /// row or a page's already-picked ask.
+    pub(crate) fn click(&mut self, column: u16, row: u16) -> Flow {
+        self.notice = None;
+        self.help = false;
+        let Some(hit) = self.hit_at(column, row) else {
+            return Flow::Go;
+        };
+        if self.prompt.is_some() {
+            return match hit {
+                Hit::PromptRow(row) => {
+                    self.set_prompt_row(row);
+                    self.key(Key::Enter)
+                }
+                _ => Flow::Go,
+            };
+        }
+        match hit {
+            Hit::Pane(pane) => {
+                if pane != Pane::Main {
+                    self.detail = false;
+                }
+                self.pane = pane;
+            }
+            Hit::Patch(patch) => {
+                self.detail = false;
+                self.pane = Pane::Patches;
+                self.pick_patch(patch);
+            }
+            Hit::Ask(ask) => {
+                self.pane = Pane::Asks;
+                if let Some(at) = self.ask_ids().iter().position(|id| *id == ask) {
+                    self.ask_pick.at = at;
+                    self.ask_pick.id = Some(ask);
+                    self.open_ask();
+                }
+            }
+            Hit::Tab(tab) => {
+                self.detail = false;
+                self.pane = Pane::Main;
+                if let Some(page) = &mut self.page {
+                    page.tab = tab;
+                }
+            }
+            Hit::PageRow(at) => {
+                self.pane = Pane::Main;
+                let again = self.page.as_mut().and_then(|page| page.pick_row(at));
+                if again == Some(true) {
+                    self.open_row();
+                }
+            }
+            Hit::PromptRow(_) => {}
+        }
+        Flow::Go
+    }
+
+    /// The wheel: moves the list or scrolls the output under the pointer,
+    /// or a picker's row, as `j`/`k` would.
+    pub(crate) fn wheel(&mut self, column: u16, row: u16, down: bool) -> Flow {
+        let key = if down { Key::Down } else { Key::Up };
+        if matches!(
+            self.prompt,
+            Some(Prompt::Palette { .. } | Prompt::Steps { .. } | Prompt::Workflows { .. })
+                | Some(Prompt::Resolution { .. } | Prompt::Cleanup { .. })
+        ) {
+            return self.key(key);
+        }
+        if self.prompt.is_some() || self.help {
+            return Flow::Go;
+        }
+        let pane = match self.hit_at(column, row) {
+            Some(Hit::Pane(pane)) => pane,
+            Some(Hit::Patch(_)) => Pane::Patches,
+            Some(Hit::Ask(_)) => Pane::Asks,
+            Some(Hit::Tab(_) | Hit::PageRow(_)) => Pane::Main,
+            _ => return Flow::Go,
+        };
+        if self.detail && pane != Pane::Main {
+            self.detail = false;
+        }
+        self.pane = pane;
+        self.key(key)
+    }
+
+    fn set_prompt_row(&mut self, row: usize) {
+        if let Some(
+            Prompt::Steps { at, .. }
+            | Prompt::Workflows { at, .. }
+            | Prompt::Resolution { at, .. }
+            | Prompt::Cleanup { at, .. }
+            | Prompt::Palette { at, .. },
+        ) = &mut self.prompt
+        {
+            *at = row;
+        }
     }
 
     /// Sends the call a refusal stopped, now confirmed.
@@ -958,14 +1221,22 @@ impl View {
                     }),
                 }
             }
-            Prompt::Note { .. } | Prompt::Confirm { .. } => Flow::Go,
+            Prompt::Note { .. }
+            | Prompt::Confirm { .. }
+            | Prompt::Start { .. }
+            | Prompt::Palette { .. } => Flow::Go,
         }
     }
 
     /// Pasted text: typed into an open note on one line, so a newline in it
     /// never sends the answer; ignored anywhere else.
     pub(crate) fn paste(&mut self, pasted: &str) {
-        if let Some(Prompt::Note { text, .. }) = &mut self.prompt {
+        if let Some(
+            Prompt::Note { text, .. }
+            | Prompt::Start { text }
+            | Prompt::Palette { query: text, .. },
+        ) = &mut self.prompt
+        {
             // The note is one line: a pasted newline (`\r`, `\n` or both)
             // or tab becomes one space, so the words on either side stay
             // apart; other control characters would only garble the screen.
@@ -3325,6 +3596,7 @@ mod tests {
         row_keys.split([' ', '/']).any(|token| match (token, key) {
             ("any", _) => true,
             ("Enter", Key::Enter) | ("Tab", Key::Tab) | ("Esc", Key::Esc) => true,
+            ("Ctrl+K", Key::Palette) => true,
             ("↑↓", Key::Up | Key::Down) => true,
             ("1-9", Key::Char('1'..='9')) => true,
             (token, Key::Char(c)) => token.chars().count() <= 2 && token.contains(c),
@@ -3368,7 +3640,14 @@ mod tests {
     }
 
     fn all_keys() -> Vec<Key> {
-        let mut keys = vec![Key::Up, Key::Down, Key::Tab, Key::Enter, Key::Esc];
+        let mut keys = vec![
+            Key::Up,
+            Key::Down,
+            Key::Tab,
+            Key::Enter,
+            Key::Esc,
+            Key::Palette,
+        ];
         keys.extend(('a'..='z').chain('A'..='Z').chain('0'..='9').map(Key::Char));
         keys.extend([Key::Char('?'), Key::Char('['), Key::Char(']')]);
         keys
@@ -3851,6 +4130,289 @@ mod tests {
             view.key(Key::Esc);
             assert_eq!(view.pane, Pane::Patches);
             assert!(view.page.is_some(), "the middle keeps the picked patch");
+        }
+    }
+
+    // #298: starting a patch with one prompt.
+    mod start {
+        use super::*;
+
+        fn in_repo() -> View {
+            let mut view = two_patches_and_asks();
+            view.repo = Some("/Users/me/repo".to_string());
+            view
+        }
+
+        #[test]
+        fn n_starts_a_patch_from_one_prompt_with_the_prompt_workflow() {
+            let mut view = in_repo();
+
+            assert_eq!(view.key(Key::Char('n')), Flow::Go);
+            type_in(&mut view, "fix the flaky test");
+            let flow = view.key(Key::Enter);
+
+            let Flow::Start(start) = flow else {
+                panic!("a start, not {flow:?}");
+            };
+            assert_eq!(start.repo, "/Users/me/repo");
+            assert_eq!(start.brief, "fix the flaky test");
+            assert_eq!(start.workflow.text, PROMPT_WORKFLOW);
+            assert_eq!(start.workflow.path, "built-in/prompt.toml");
+            assert_eq!(
+                (start.name, start.branch, start.autonomy),
+                (None, None, None)
+            );
+            assert_eq!(view.prompt, None);
+        }
+
+        #[test]
+        fn the_new_patch_prompt_takes_q_and_keys_as_text() {
+            let mut view = in_repo();
+            view.key(Key::Char('n'));
+
+            type_in(&mut view, "quit p x");
+
+            assert_eq!(
+                view.prompt,
+                Some(Prompt::Start {
+                    text: "quit p x".to_string()
+                })
+            );
+        }
+
+        #[test]
+        fn an_empty_prompt_starts_nothing_and_says_so() {
+            let mut view = in_repo();
+            view.key(Key::Char('n'));
+            type_in(&mut view, "   ");
+
+            assert_eq!(view.key(Key::Enter), Flow::Go);
+
+            assert!(matches!(view.prompt, Some(Prompt::Start { .. })));
+            assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        }
+
+        #[test]
+        fn without_a_repo_the_prompt_says_where_to_start() {
+            let mut view = two_patches_and_asks();
+            view.key(Key::Char('n'));
+            type_in(&mut view, "do it");
+
+            assert_eq!(view.key(Key::Enter), Flow::Go);
+
+            let notice = view.notice.clone().map(|notice| notice.text);
+            assert_eq!(
+                notice.as_deref(),
+                Some("start the TUI in a repo to start a patch there")
+            );
+        }
+
+        #[test]
+        fn a_pasted_prompt_stays_on_one_line() {
+            let mut view = in_repo();
+            view.key(Key::Char('n'));
+
+            view.paste("fix it\nthen test");
+
+            assert_eq!(
+                view.prompt,
+                Some(Prompt::Start {
+                    text: "fix it then test".to_string()
+                })
+            );
+        }
+
+        #[test]
+        fn a_started_patch_is_picked_once_a_push_lists_it() {
+            let mut view = in_repo();
+            let new: PatchId = from(serde_json::json!(crate::fixtures::uuid(3)));
+
+            view.started(Ok(new));
+            assert_ne!(view.picked_patch(), Some(new));
+            view.apply(&event(
+                "patches",
+                "patches",
+                serde_json::json!([
+                    patch(1, "alpha", "running"),
+                    patch(2, "beta", "running"),
+                    patch(3, "gamma", "running")
+                ]),
+            ));
+
+            assert_eq!(view.picked_patch(), Some(new));
+            assert_eq!(view.page.as_ref().map(|page| page.patch), Some(new));
+            assert_eq!(view.pane, Pane::Main);
+        }
+
+        #[test]
+        fn a_refused_start_says_why() {
+            let mut view = in_repo();
+
+            view.started(Err(refused(-32602, None)));
+
+            assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        }
+
+        #[test]
+        fn n_on_a_questions_detail_is_still_its_note() {
+            let (mut view, _) = choice_detail("question", &["yes"]);
+
+            view.key(Key::Char('n'));
+
+            assert!(matches!(view.prompt, Some(Prompt::Note { .. })));
+        }
+    }
+
+    // #298: the command palette.
+    mod palette {
+        use super::*;
+        use crate::palette::commands;
+
+        fn does(view: &View, query: &str) -> Vec<String> {
+            commands(view, query)
+                .into_iter()
+                .map(|command| command.does)
+                .collect()
+        }
+
+        #[test]
+        fn ctrl_k_opens_the_palette_on_the_screens_commands() {
+            let mut view = two_patches_and_asks();
+
+            view.key(Key::Palette);
+
+            assert!(matches!(view.prompt, Some(Prompt::Palette { .. })));
+            let all = does(&view, "");
+            for command in [
+                "new patch",
+                "pause",
+                "resume",
+                "close",
+                "show closed",
+                "quit",
+            ] {
+                assert!(all.iter().any(|does| does == command), "{command}: {all:?}");
+            }
+            assert!(!all.iter().any(|does| does == "move"), "{all:?}");
+            assert!(!all.iter().any(|does| does == "commands"), "{all:?}");
+        }
+
+        #[test]
+        fn typing_narrows_the_commands() {
+            let mut view = two_patches_and_asks();
+            view.key(Key::Palette);
+
+            type_in(&mut view, "PATCH");
+
+            assert_eq!(
+                view.prompt,
+                Some(Prompt::Palette {
+                    query: "PATCH".to_string(),
+                    at: 0
+                })
+            );
+            assert_eq!(does(&view, "PATCH"), ["new patch"]);
+            assert_eq!(does(&view, "the path"), ["copy the workdir path"]);
+            assert_eq!(does(&view, "nothing like it"), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_word_starting_as_typed_comes_first() {
+            let view = two_patches_and_asks();
+
+            let found = does(&view, "p");
+
+            assert_eq!(
+                found.first().map(String::as_str),
+                Some("pause"),
+                "{found:?}"
+            );
+        }
+
+        #[test]
+        fn enter_runs_the_picked_command_as_its_key() {
+            let mut view = two_patches_and_asks();
+            view.key(Key::Palette);
+            type_in(&mut view, "pause");
+
+            let flow = view.key(Key::Enter);
+
+            let patch = view.picked_patch().expect("a pick");
+            assert_eq!(flow, Flow::Call(Method::PatchPause { patch }));
+            assert_eq!(view.prompt, None);
+        }
+
+        #[test]
+        fn new_patch_from_the_palette_opens_its_prompt() {
+            let mut view = two_patches_and_asks();
+            view.key(Key::Palette);
+            type_in(&mut view, "new");
+
+            view.key(Key::Enter);
+
+            assert_eq!(
+                view.prompt,
+                Some(Prompt::Start {
+                    text: String::new()
+                })
+            );
+        }
+
+        #[test]
+        fn arrows_move_the_pick_and_esc_closes_it() {
+            let mut view = two_patches_and_asks();
+            view.key(Key::Palette);
+            view.key(Key::Down);
+            view.key(Key::Down);
+            view.key(Key::Up);
+
+            assert!(matches!(view.prompt, Some(Prompt::Palette { at: 1, .. })));
+            assert_eq!(view.key(Key::Esc), Flow::Go);
+            assert_eq!(view.prompt, None);
+            view.key(Key::Palette);
+            view.key(Key::Palette);
+            assert_eq!(view.prompt, None, "Ctrl-K closes it too");
+        }
+
+        #[test]
+        fn an_open_asks_answers_are_commands_and_a_questions_choices_one_by_one() {
+            let next = detail_with(next_ask(1, 1, &["plan"]));
+            let (question, _) = choice_detail("question", &["yes", "no"]);
+
+            let next = does(&next, "");
+            let question = does(&question, "");
+
+            for command in ["continue", "rerun", "follow up", "go to step"] {
+                assert!(
+                    next.iter().any(|does| does == command),
+                    "{command}: {next:?}"
+                );
+            }
+            assert!(
+                question.iter().any(|does| does == "choose yes"),
+                "{question:?}"
+            );
+            assert!(
+                question.iter().any(|does| does == "choose no"),
+                "{question:?}"
+            );
+        }
+
+        #[test]
+        fn choosing_a_choice_from_the_palette_opens_its_note() {
+            let (mut view, ask) = choice_detail("question", &["yes", "no"]);
+            view.key(Key::Palette);
+            type_in(&mut view, "choose no");
+
+            view.key(Key::Enter);
+
+            assert_eq!(
+                view.prompt,
+                Some(Prompt::Note {
+                    answer: choice_answer(ask.id, Some("no"), None),
+                    text: String::new()
+                })
+            );
         }
     }
 }

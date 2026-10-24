@@ -39,6 +39,6 @@ patchbay  2 patches · 1 running · 1 needs you
 │                              ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
-│                              ││                                                                          ││                              │
 └──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘
-↑↓/jk move · [ ] output tab · y copy the workdir path · p pause · u resume · x close · o reopen · Tab next column · ? help · Esc back
+↑↓/jk move · [ ] output tab · y copy the workdir path · p pause · u resume · x close · o reopen · Ctrl+K commands · Tab next column · ? help
+Esc back

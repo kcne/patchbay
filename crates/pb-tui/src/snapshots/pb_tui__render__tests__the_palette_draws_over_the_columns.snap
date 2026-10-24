@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen
+---
+patchbay  2 patches · 1 running · 1 needs you                                                                                               
+┌Patches (2)───────────────────┐┌[Patch]  Output───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
+│▶ alpha                       ││alpha ·┌Commands · alpha──────────────────────────────────────────┐       ││▶ alpha · next                │
+│  ◆ needs-you (live) · work   ││plan · │> p█                                                      │       ││                              │
+│  beta                        ││▶   s1/│                                                          │       ││                              │
+│  ● running (live) · work     ││build ·│▶ pause                                                  p│       ││                              │
+│                              ││    s1/│  copy the workdir path                                  y│       ││                              │
+│                              ││    s1/│  new patch                                              n│       ││                              │
+│                              ││ship · │  output tab                                           [ ]│       ││                              │
+│                              ││       │  reopen                                                 o│       ││                              │
+│                              ││edges t│  help                                                   ?│       ││                              │
+│                              ││       └──────────────────────────────────────────────────────────┘       ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘
+type search · ↑↓ move · Enter run · Esc cancel

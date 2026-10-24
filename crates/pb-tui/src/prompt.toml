@@ -1,0 +1,10 @@
+# The workflow a patch started from the TUI with one prompt runs: one headless
+# Claude Code session, whose task is the prompt (the patch's brief).
+name = "Prompt"
+start = "agent"
+
+[[step]]
+id = "agent"
+kind = "agent"
+label = "Claude Code"
+harness = "claude-code"
