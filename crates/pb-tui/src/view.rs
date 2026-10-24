@@ -747,17 +747,18 @@ impl View {
         let Some(prompt) = self.prompt.take() else {
             return Flow::Go;
         };
-        let sends = match (&prompt, key) {
-            (Prompt::Note { .. }, Key::Enter) | (Prompt::Confirm { .. }, Key::Char('y')) => true,
-            (
-                Prompt::Cleanup {
-                    target: Target::Patch(_),
-                    ..
-                },
-                Key::Enter,
-            ) => true,
-            _ => false,
-        };
+        let sends = matches!(
+            (&prompt, key),
+            (Prompt::Note { .. }, Key::Enter)
+                | (Prompt::Confirm { .. }, Key::Char('y'))
+                | (
+                    Prompt::Cleanup {
+                        target: Target::Patch(_),
+                        ..
+                    },
+                    Key::Enter
+                )
+        );
         if sends && self.offline() {
             // The prompt, and a half-typed note, wait for the daemon.
             self.prompt = Some(prompt);
@@ -3318,7 +3319,8 @@ mod tests {
             });
             view
         };
-        let states: Vec<(&str, Box<dyn Fn() -> View>, Vec<Key>)> = vec![
+        type State = (&'static str, Box<dyn Fn() -> View>, Vec<Key>);
+        let states: Vec<State> = vec![
             ("patches", Box::new(two_patches_and_asks), all_keys()),
             ("asks", Box::new(in_asks_pane), all_keys()),
             (
