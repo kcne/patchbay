@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: wide
+---
+patchbay                                                                                                                
+┌Patch─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│alpha · ● running · /w · pb/alpha                                                                                     │
+│build · agent                                        ┌Output─────────────────────────────────────────────────────────┐│
+│▶   s1/build#1  ✓ done · pass · runs used 1          │waiting for output…                                            ││
+│    s1/build#2  ● live · runs used 1                 │                                                               ││
+│                                                     │                                                               ││
+│edges taken: 0                                       │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     │                                                               ││
+│                                                     └───────────────────────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+↑↓/jk move · Tab output · y copy the workdir path · p pause · u resume · x close · o reopen · ? help · Esc back

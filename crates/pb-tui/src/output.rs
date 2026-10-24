@@ -18,6 +18,8 @@ pub(crate) struct Outputs {
     /// Terminals the TUI has subscribed to: never again, or the daemon
     /// replays from seq 0.
     asked: HashSet<TerminalId>,
+    /// Terminals the daemon has no recording of.
+    gone: HashSet<TerminalId>,
 }
 
 impl Outputs {
@@ -34,6 +36,15 @@ impl Outputs {
     /// The subscribe didn't take: the next [`Outputs::subscribe_once`] is true again.
     pub(crate) fn forget_subscribe(&mut self, terminal: TerminalId) {
         self.asked.remove(&terminal);
+    }
+
+    /// The daemon doesn't know this terminal: its run ended before it recorded, or the recording was removed.
+    pub(crate) fn mark_gone(&mut self, terminal: TerminalId) {
+        self.gone.insert(terminal);
+    }
+
+    pub(crate) fn is_gone(&self, terminal: TerminalId) -> bool {
+        self.gone.contains(&terminal)
     }
 
     pub(crate) fn get(&self, terminal: TerminalId) -> Option<&Output> {

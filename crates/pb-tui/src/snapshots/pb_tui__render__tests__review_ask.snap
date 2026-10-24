@@ -4,7 +4,7 @@ expression: second
 ---
 "patchbay                                                                        "
 "┌Patches (1)───────────────────────────────────────────────────────────────────┐"
-"│▶ alpha  work        needs-you (live)                                         │"
+"│▶ alpha  work        ◆ needs-you (live)                                       │"
 "│                                                                              │"
 "│                                                                              │"
 "│                                                                              │"
@@ -25,4 +25,4 @@ expression: second
 "│                                                                              │"
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"a approve · C changes · F changes, fresh session · Esc back                     "
+"a approve · C changes · F changes, fresh session · ? help · Esc back            "

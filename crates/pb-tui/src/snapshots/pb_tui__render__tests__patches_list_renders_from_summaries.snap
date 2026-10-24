@@ -2,10 +2,10 @@
 source: crates/pb-tui/src/render.rs
 expression: screen(&view)
 ---
-"patchbay                                                                        "
+"patchbay  2 patches · 1 running                                                 "
 "┌Patches (2)───────────────────────────────────────────────────────────────────┐"
-"│▶ alpha  work        running (live)                                           │"
-"│  beta   work        stuck               1 ask                                │"
+"│▶ alpha  work        ● running (live)                                         │"
+"│  beta   work        × stuck               1 ask                              │"
 "│    stuck: the workdir is gone                                                │"
 "│                                                                              │"
 "│                                                                              │"
@@ -15,7 +15,7 @@ expression: screen(&view)
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
 "┌Asks (0)──────────────────────────────────────────────────────────────────────┐"
-"│  no open asks                                                                │"
+"│  nothing needs you                                                           │"
 "│                                                                              │"
 "│                                                                              │"
 "│                                                                              │"
@@ -24,5 +24,5 @@ expression: screen(&view)
 "│                                                                              │"
 "│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell"
-"? keys · q quit                                                                 "
+"↑↓/jk move · Tab pane · Enter open patch · p pause · u resume · x close         "
+"o reopen · a closed · b bell · ? help · q quit                                  "
