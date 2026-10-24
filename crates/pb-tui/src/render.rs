@@ -2386,6 +2386,21 @@ mod tests {
     }
 
     #[test]
+    fn a_long_step_keeps_the_state_column_aligned() {
+        let mut long = patch(1, "alpha", "running");
+        long["step"] = json!("implement-the-feature-and-its-tests");
+        let view = view_with(json!([long, patch(2, "beta", "running")]), json!([]));
+
+        let screen = screen(&view);
+
+        assert_eq!(
+            column_of(&screen, "alpha", "running"),
+            column_of(&screen, "beta", "running"),
+            "{screen}"
+        );
+    }
+
+    #[test]
     fn a_stuck_patch_counts_as_stuck_not_running() {
         let mut stuck = patch(2, "beta", "running");
         stuck["stuck"] = json!({"error": "the workdir is gone"});
