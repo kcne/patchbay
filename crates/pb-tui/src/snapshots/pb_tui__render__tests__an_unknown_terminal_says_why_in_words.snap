@@ -2,33 +2,33 @@
 source: crates/pb-tui/src/render.rs
 expression: screen
 ---
-patchbay                                                                                                                
-┌Patch─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│alpha · ● running · /w · pb/alpha                                                                                     │
-│build · agent                                        ┌Output─────────────────────────────────────────────────────────┐│
-│▶   s1/build#1  ✓ done · pass · runs used 1          │its terminal is gone: nothing was recorded for this run        ││
-│    s1/build#2  ● live · runs used 1                 │                                                               ││
-│                                                     │                                                               ││
-│edges taken: 0                                       │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     └───────────────────────────────────────────────────────────────┘│
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-↑↓/jk scroll · G newest · Tab/Esc back to the steps · y copy the workdir path · p pause · u resume · x close · o reopen 
-? help · Esc back
+patchbay  1 patch · 1 running                                                                                           
+┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
+│▶ alpha                       ││its terminal is gone: nothing was recorded for this   ││  nothing needs you           │
+│  ● running (live) · work     ││run                                                   ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+└──────────────────────────────┘└──────────────────────────────────────────────────────┘└──────────────────────────────┘
+↑↓/jk scroll · G newest · [ ] patch tab · y copy the workdir path · p pause · u resume · x close · o reopen             
+Tab next column · ? help · Esc back

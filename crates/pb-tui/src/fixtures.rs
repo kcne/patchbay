@@ -5,7 +5,7 @@ use pb_proto::{AskView, Event};
 use serde_json::{Value, json};
 
 /// A uuid whose last digits are `n`.
-fn uuid(n: u32) -> String {
+pub(crate) fn uuid(n: u32) -> String {
     format!("00000000-0000-0000-0000-{n:012}")
 }
 
@@ -169,6 +169,8 @@ pub(crate) fn output_page_with(runs: &[serde_json::Value], asks: &[AskView]) -> 
         "patches",
         serde_json::json!([patch(1, "alpha", "running")]),
     ));
+    // The page's own subscribe; tests look at what comes after it.
+    view.wants();
     view.key(crate::view::Key::Enter);
     let mut seen = patch_view(1, "alpha", "running", asks);
     seen["steps"] = serde_json::json!([step("build", "agent", runs)]);

@@ -11,7 +11,7 @@ use pb_proto::{
 };
 
 use crate::output::{Outputs, ending};
-use crate::page::{PatchPage, Row};
+use crate::page::{PatchPage, Row, Tab};
 
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,11 @@ pub(crate) enum Prompt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pane {
+    /// The left column: every patch.
     Patches,
+    /// The middle column: the picked patch's tabs, or an open ask's detail.
+    Main,
+    /// The right column: the ask queue.
     Asks,
 }
 
@@ -146,9 +150,11 @@ pub(crate) struct View {
     pub(crate) show_closed: bool,
     pub(crate) bell_on: bool,
     pub(crate) help: bool,
-    /// The picked ask's detail replaces the queue.
+    /// The picked ask's detail covers the middle column's tabs.
     pub(crate) detail: bool,
-    /// The open patch's page replaces the panes.
+    /// The column the detail was opened from, where its closing goes back to.
+    detail_from: Pane,
+    /// The picked patch's page, in the middle column.
     pub(crate) page: Option<PatchPage>,
     /// False while the connection is broken and being retried.
     pub(crate) connected: bool,
@@ -198,6 +204,7 @@ impl View {
             bell_on: true,
             help: false,
             detail: false,
+            detail_from: Pane::Asks,
             page: None,
             connected: true,
             plain: false,
@@ -248,6 +255,10 @@ impl View {
     /// ask for its handoff, each once.
     pub(crate) fn wants(&mut self) -> Vec<Flow> {
         let mut flows = Vec::new();
+        // A subscribe sent now would fail; these go out once reconnected.
+        if !self.connected {
+            return flows;
+        }
         let Some(page) = &mut self.page else {
             return flows;
         };
@@ -373,6 +384,11 @@ impl View {
             EventBody::Patches(patches) => {
                 self.patches = patches.clone();
                 self.patch_pick.refresh(&self.visible_patch_ids());
+                // Nothing swaps the middle while it is being read: a patch
+                // that closes keeps its page until the person moves on.
+                if self.pane != Pane::Main || self.page.is_none() {
+                    self.follow_pick();
+                }
                 if let Some(page) = &mut self.page {
                     page.hear_summary(&self.patches);
                 }
@@ -405,7 +421,7 @@ impl View {
                 // goes, close it before the pick clamps onto a neighbour.
                 let opened = self.ask_pick.id;
                 if self.detail && !asks.iter().any(|ask| Some(ask.id) == opened) {
-                    self.detail = false;
+                    self.close_detail();
                 }
                 let effect = self.hear_of(&asks);
                 self.asks = asks;
@@ -490,52 +506,50 @@ impl View {
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
-            // An ask's detail covers the page, so Tab there has nothing to move.
-            Key::Tab if self.page.is_some() && self.detail => {}
-            Key::Tab if self.page.is_some() => {
-                if let Some(page) = &mut self.page {
-                    page.output_focus = true;
-                }
-            }
             Key::Tab => {
                 self.detail = false;
                 self.pane = match self.pane {
-                    Pane::Patches => Pane::Asks,
+                    Pane::Patches => Pane::Main,
+                    Pane::Main => Pane::Asks,
                     Pane::Asks => Pane::Patches,
                 };
             }
-            Key::Enter if self.page.is_some() => {
-                if !self.detail {
-                    self.open_row();
+            Key::Enter => match self.pane {
+                Pane::Patches if self.page.is_some() => self.pane = Pane::Main,
+                Pane::Main if !self.detail => self.open_row(),
+                Pane::Asks => self.open_ask(),
+                _ => {}
+            },
+            Key::Esc if self.detail => self.close_detail(),
+            Key::Esc if self.pane == Pane::Main => self.pane = Pane::Patches,
+            Key::Char('[' | ']') if self.pane == Pane::Main && !self.detail => {
+                if let Some(page) = &mut self.page {
+                    page.tab = page.tab.other();
                 }
             }
-            Key::Enter if self.pane == Pane::Patches && self.picked_patch().is_some() => {
-                return self.open_page();
+            Key::Char('y') if self.pane != Pane::Asks && self.page.is_some() && !self.detail => {
+                return self.copy_workdir();
             }
-            Key::Enter => self.detail = self.pane == Pane::Asks && self.picked_ask().is_some(),
-            Key::Esc if self.detail => self.detail = false,
-            Key::Esc => self.page = None,
-            Key::Char('y') if self.page.is_some() && !self.detail => return self.copy_workdir(),
-            Key::Char('a') if self.page.is_none() && !self.detail && self.pane == Pane::Patches => {
+            Key::Char('a') if !self.detail && self.pane == Pane::Patches => {
                 self.show_closed = !self.show_closed;
                 self.patch_pick.refresh(&self.visible_patch_ids());
+                self.follow_pick();
             }
             Key::Char('b') => self.bell_on = !self.bell_on,
             Key::Char('?') => self.help = true,
-            Key::Char(_) | Key::Backspace | Key::Interrupt => {}
+            Key::Esc | Key::Char(_) | Key::Backspace | Key::Interrupt => {}
         }
         Flow::Go
     }
 
     /// Keys for the output pane while it has the focus; `None` for any other key.
     fn output_key(&mut self, key: Key) -> Option<Flow> {
-        if self.detail {
+        if self.detail || self.pane != Pane::Main {
             return None;
         }
         let lines = self.output_lines();
-        let page = self.page.as_mut().filter(|page| page.output_focus)?;
+        let page = self.page.as_mut().filter(|page| page.tab == Tab::Output)?;
         match key {
-            Key::Tab | Key::Esc => page.output_focus = false,
             Key::Up | Key::Char('k') => page.scroll_back(lines),
             Key::Down | Key::Char('j') => page.scroll_forward(),
             Key::Char('G') => page.scroll_to_end(),
@@ -557,10 +571,9 @@ impl View {
                 _ => "crRgfxaCF".contains(c).then_some(Flow::Go),
             };
         }
-        let patch = match &self.page {
-            Some(page) => Some(page.patch),
-            None if self.pane == Pane::Patches => self.patch_pick.id,
-            None => return None,
+        let patch = match self.pane {
+            Pane::Patches | Pane::Main => self.page.as_ref().map(|page| page.patch),
+            Pane::Asks => return None,
         };
         let (method, sent) = match c {
             'p' | 'u' | 'o' if self.offline() => return Some(Flow::Go),
@@ -578,18 +591,35 @@ impl View {
         Some(Flow::Call(method))
     }
 
-    /// Opens the picked patch's page and subscribes to it again: the daemon
-    /// sends a `patch:<id>` snapshot only on subscribe and on change, so an
-    /// idle patch's page would otherwise wait for one forever.
-    fn open_page(&mut self) -> Flow {
-        let Some(patch) = self.picked_patch() else {
-            return Flow::Go;
-        };
-        if self.offline() {
-            return Flow::Go;
+    /// Keeps the middle column on the patch picked on the left: a newly
+    /// picked patch gets a new page, whose subscribe [`View::wants`] sends.
+    /// The tab stays the one the person was on.
+    fn follow_pick(&mut self) {
+        let picked = self.patch_pick.id;
+        if self.page.as_ref().map(|page| page.patch) == picked {
+            return;
         }
-        self.page = Some(PatchPage::new(patch));
-        Flow::Subscribe(vec![Topic::Patch(patch)])
+        let tab = self.page.as_ref().map_or(Tab::Patch, |page| page.tab);
+        self.page = picked.map(|patch| {
+            let mut page = PatchPage::new(patch);
+            page.tab = tab;
+            page
+        });
+    }
+
+    /// Enter in the ask queue: the picked ask's detail opens in the middle,
+    /// and the left picks its patch.
+    fn open_ask(&mut self) {
+        let Some(ask) = self.picked_ask() else { return };
+        let patch = ask.patch;
+        if let Some(at) = self.visible_patch_ids().iter().position(|id| *id == patch) {
+            self.patch_pick.at = at;
+            self.patch_pick.id = Some(patch);
+            self.follow_pick();
+        }
+        self.detail = true;
+        self.detail_from = Pane::Asks;
+        self.pane = Pane::Main;
     }
 
     /// Enter on the page: an ask opens its detail; a run has nothing to open yet.
@@ -610,6 +640,7 @@ impl View {
         self.ask_pick.at = at;
         self.ask_pick.id = Some(id);
         self.detail = true;
+        self.detail_from = Pane::Main;
     }
 
     fn copy_workdir(&mut self) -> Flow {
@@ -1016,8 +1047,17 @@ impl View {
             page.forget_ask(ask);
         }
         self.ask_pick.refresh(&self.ask_ids());
-        self.detail = false;
+        self.close_detail();
         self.prompt = None;
+    }
+
+    /// The detail closes, and the focus goes back to the column it was
+    /// opened from: the queue, to pick the next ask, or the patch's tab.
+    fn close_detail(&mut self) {
+        if self.detail {
+            self.detail = false;
+            self.pane = self.detail_from;
+        }
     }
 
     fn close_prompt_of_gone_ask(&mut self) {
@@ -1052,14 +1092,16 @@ impl View {
         if self.detail {
             return;
         }
-        if let Some(page) = &mut self.page {
-            page.step(down);
-            return;
-        }
         match self.pane {
             Pane::Patches => {
                 let ids = self.visible_patch_ids();
                 self.patch_pick.step(&ids, down);
+                self.follow_pick();
+            }
+            Pane::Main => {
+                if let Some(page) = &mut self.page {
+                    page.step(down);
+                }
             }
             Pane::Asks => {
                 let ids = self.ask_ids();
@@ -1173,6 +1215,7 @@ mod tests {
         let mut view = View::new();
         view.apply(&asks_event(&[a.clone(), b.clone(), c.clone()]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Down);
         view.key(Key::Down);
         assert_eq!(view.picked_ask().map(|ask| ask.id), Some(c.id));
@@ -1189,6 +1232,8 @@ mod tests {
         let mut view = View::new();
 
         assert_eq!(view.key(Key::Tab), Flow::Go);
+        assert_eq!(view.pane, Pane::Main);
+        assert_eq!(view.key(Key::Tab), Flow::Go);
         assert_eq!(view.pane, Pane::Asks);
         assert_eq!(view.key(Key::Char('q')), Flow::Quit);
     }
@@ -1198,6 +1243,7 @@ mod tests {
         let (a, b) = (ask(1, 1, "next"), ask(2, 2, "review"));
         let mut view = View::new();
         view.apply(&asks_event(&[a.clone(), b.clone()]));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         assert!(view.detail);
@@ -1216,6 +1262,7 @@ mod tests {
         let (a, b, c) = (ask(1, 1, "next"), ask(2, 2, "review"), ask(3, 3, "next"));
         let mut view = View::new();
         view.apply(&asks_event(&[a.clone(), b.clone()]));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Down);
         view.key(Key::Enter);
@@ -1236,6 +1283,7 @@ mod tests {
         let mut view = View::new();
         view.apply(&asks_event(&[a.clone(), b.clone()]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
 
         view.apply(&asks_event(std::slice::from_ref(&b)));
@@ -1250,6 +1298,7 @@ mod tests {
         let a = ask(1, 1, "next");
         let mut view = View::new();
         view.apply(&asks_event(std::slice::from_ref(&a)));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
 
@@ -1340,6 +1389,7 @@ mod tests {
             serde_json::json!([patch(1, "alpha", "running")]),
         ));
         view.apply(&asks_event(asks));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         view
@@ -2059,7 +2109,8 @@ mod tests {
 
         assert!(view.prompt.is_none());
         assert!(!view.detail);
-        assert_eq!(view.key(Key::Char('y')), Flow::Go);
+        // `y` is the middle column's copy key now; it must not resend the close.
+        assert!(!matches!(view.key(Key::Char('y')), Flow::Call(_)));
     }
 
     #[test]
@@ -2129,6 +2180,7 @@ mod tests {
         let a = ask(1, 1, "next");
         let mut view = detail_of(std::slice::from_ref(&a));
         view.key(Key::Esc);
+        assert_eq!(view.pane, Pane::Asks);
         assert_eq!(view.key(Key::Char('p')), Flow::Go);
         assert_eq!(view.key(Key::Char('u')), Flow::Go);
     }
@@ -2509,22 +2561,22 @@ mod tests {
             serde_json::json!([patch(1, "alpha", "running")]),
         ));
         let id = view.picked_patch().expect("a patch is picked");
+        assert_eq!(view.wants(), vec![Flow::Subscribe(vec![Topic::Patch(id)])]);
 
-        let flow = view.key(Key::Enter);
-
-        assert_eq!(flow, Flow::Subscribe(vec![Topic::Patch(id)]));
+        assert_eq!(view.key(Key::Enter), Flow::Go);
+        assert_eq!(view.pane, Pane::Main);
         assert_eq!(view.page.as_ref().map(|page| page.patch), Some(id));
 
         view.key(Key::Esc);
 
-        assert!(view.page.is_none());
+        assert_eq!(view.pane, Pane::Patches);
         assert_eq!(view.picked_patch(), Some(id));
-        assert_eq!(
-            view.key(Key::Enter),
-            Flow::Subscribe(vec![Topic::Patch(id)]),
-            "subscribes again for a fresh snapshot"
+        assert!(view.page.is_some(), "the middle keeps the patch");
+        view.key(Key::Enter);
+        assert!(
+            view.wants().is_empty(),
+            "the same page needs no new subscribe"
         );
-        assert!(view.page.is_some());
     }
 
     #[test]
@@ -2669,27 +2721,26 @@ mod tests {
             "patches",
             serde_json::json!([patch(1, "alpha", "running"), patch(2, "beta", "running")]),
         ));
-        view.key(Key::Enter);
+        view.wants();
         view.apply(&patch_event(1, patch_view(1, "alpha", "running", &[])));
-        view.key(Key::Esc);
         view.key(Key::Char('j'));
+        let beta = view.picked_patch().expect("beta");
         assert_eq!(
-            view.key(Key::Enter),
-            Flow::Subscribe(vec![Topic::Patch(view.picked_patch().expect("beta"))])
+            view.wants(),
+            vec![Flow::Subscribe(vec![Topic::Patch(beta)])]
         );
-        // alpha changes while beta's page is open.
+        // alpha changes while beta is in the middle.
         view.apply(&patch_event(1, patch_view(1, "alpha", "paused", &[])));
-        view.key(Key::Esc);
         view.key(Key::Char('k'));
+        let alpha = view.picked_patch().expect("alpha");
 
-        let flow = view.key(Key::Enter);
-
-        let page = view.page.as_ref().expect("alpha's page");
-        let seen = page.view.as_ref().map(|seen| seen.summary.status);
-        assert!(
-            seen == Some(PatchStatus::Paused) || matches!(flow, Flow::Subscribe(_)),
-            "{seen:?} {flow:?}"
+        // A fresh snapshot (subscribing again sends one); not a page that
+        // waits for a change that may never come.
+        assert_eq!(
+            view.wants(),
+            vec![Flow::Subscribe(vec![Topic::Patch(alpha)])]
         );
+        assert!(view.page.as_ref().is_some_and(|page| page.view.is_none()));
     }
 
     #[test]
@@ -2861,27 +2912,20 @@ mod tests {
         view.apply(&asks_event(std::slice::from_ref(&ask)));
         let id = view.picked_patch().expect("alpha");
         view.key(Key::Enter);
-
-        assert_eq!(view.key(Key::Tab), Flow::Go);
-        assert_eq!(view.pane, Pane::Patches, "Tab does nothing on the page");
         assert_eq!(
             view.key(Key::Char('o')),
-            Flow::Call(Method::PatchReopen { patch: id })
+            Flow::Call(Method::PatchReopen { patch: id }),
+            "the middle's patch keys act"
         );
-        view.key(Key::Char('?'));
-        assert!(view.help);
-        view.key(Key::Esc);
-        assert!(
-            view.page.is_some(),
-            "a key that closes help leaves the page"
-        );
-        view.key(Key::Char('x'));
-        view.key(Key::Esc);
-        assert!(view.prompt.is_none());
-        assert!(view.page.is_some(), "Esc cancels the close, not the page");
-    }
+        view.called(Ok(()));
 
-    // qa recheck: the pick by id, and an ask the page opened before the queue heard it.
+        view.key(Key::Tab);
+        assert_eq!(view.pane, Pane::Asks);
+        for c in "puoxy".chars() {
+            assert_eq!(view.key(Key::Char(c)), Flow::Go, "key {c}");
+            assert!(view.prompt.is_none(), "key {c}");
+        }
+    }
 
     #[test]
     fn a_picked_ask_stays_picked_when_a_run_comes_above_it() {
@@ -2994,9 +3038,9 @@ mod tests {
         view.key(Key::Down);
         view.wants();
         hears(&mut view, 2, 1, "a\nb\nc\n");
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         let page = view.page.as_ref().expect("the page");
-        assert!(page.output_focus && page.following);
+        assert!(page.tab == Tab::Output && page.following);
 
         view.key(Key::Char('k'));
         hears(&mut view, 2, 2, "d\ne\nf\n");
@@ -3162,20 +3206,21 @@ mod tests {
     }
 
     #[test]
-    fn tab_focuses_the_output_and_back() {
+    fn brackets_switch_to_the_output_and_back() {
         let mut view = output_page();
-        view.key(Key::Tab);
-        assert!(view.page.as_ref().expect("the page").output_focus);
+        let tab = |view: &View| view.page.as_ref().expect("the page").tab;
+        view.key(Key::Char(']'));
+        assert_eq!(tab(&view), Tab::Output);
 
         view.key(Key::Char('j'));
         let picked = view.picked_terminal();
-        view.key(Key::Tab);
+        view.key(Key::Char('['));
         view.key(Key::Down);
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         view.key(Key::Esc);
 
-        assert!(view.page.is_some(), "Esc in the output only unfocuses");
-        assert!(!view.page.as_ref().expect("the page").output_focus);
+        assert_eq!(view.pane, Pane::Patches, "Esc leaves the middle");
+        assert_eq!(tab(&view), Tab::Output, "and keeps its tab");
         assert_eq!(picked, Some(terminal_id(1)), "j scrolled, did not pick");
         assert_eq!(view.picked_terminal(), Some(terminal_id(2)), "Down picked");
     }
@@ -3305,6 +3350,7 @@ mod tests {
     fn in_asks_pane() -> View {
         let mut view = two_patches_and_asks();
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view
     }
 
@@ -3324,7 +3370,7 @@ mod tests {
     fn all_keys() -> Vec<Key> {
         let mut keys = vec![Key::Up, Key::Down, Key::Tab, Key::Enter, Key::Esc];
         keys.extend(('a'..='z').chain('A'..='Z').chain('0'..='9').map(Key::Char));
-        keys.push(Key::Char('?'));
+        keys.extend([Key::Char('?'), Key::Char('['), Key::Char(']')]);
         keys
     }
 
@@ -3450,7 +3496,14 @@ mod tests {
             ("patches", Box::new(two_patches_and_asks)),
             ("asks", Box::new(in_asks_pane)),
             ("no patches", Box::new(empty)),
-            ("no asks", Box::new(move || after(empty(), &[Key::Tab]))),
+            (
+                "no asks",
+                Box::new(move || after(empty(), &[Key::Tab, Key::Tab])),
+            ),
+            (
+                "middle",
+                Box::new(|| after(two_patches_and_asks(), &[Key::Tab])),
+            ),
             (
                 "next",
                 Box::new(|| detail_with(next_ask(1, 1, &["plan", "build"]))),
@@ -3553,16 +3606,20 @@ mod tests {
     #[test]
     fn qa_opening_a_patch_while_reconnecting_sends_nothing_and_says_so() {
         let mut view = two_patches_and_asks();
+        view.wants();
         view.lost();
 
-        let flow = view.key(Key::Enter);
+        view.key(Key::Down);
 
         // A subscribe now fails with a socket error, and pb-client keeps
-        // only topics it took, so the page would wait for its snapshot
-        // forever after the reconnect.
-        assert!(!matches!(flow, Flow::Subscribe(_)), "{flow:?}");
-        let notice = view.notice.as_ref().expect("a line says why");
-        assert!(notice.text.contains("not connected"), "{}", notice.text);
+        // only topics it took, so it waits for the reconnect.
+        assert!(view.wants().is_empty());
+        view.found("1.0.0", "1.0.0");
+        let patch = view.picked_patch().expect("beta");
+        assert_eq!(
+            view.wants(),
+            vec![Flow::Subscribe(vec![Topic::Patch(patch)])]
+        );
     }
 
     #[test]
@@ -3666,13 +3723,9 @@ mod tests {
         view.subscribe_failed(std::slice::from_ref(&topic), &broken);
         view.lost();
 
-        // A key while still offline runs the wants; the retry breaks again.
-        let wants = view.wants();
-        assert!(
-            wants.contains(&Flow::Subscribe(vec![topic.clone()])),
-            "{wants:?}"
-        );
-        view.subscribe_failed(std::slice::from_ref(&topic), &broken);
+        // A key while still offline runs the wants: nothing goes out, and
+        // the retry is kept for the reconnect.
+        assert!(view.wants().is_empty());
         view.found("1.0.0", "1.0.0");
 
         assert!(view.wants().contains(&Flow::Subscribe(vec![topic])));
@@ -3682,22 +3735,122 @@ mod tests {
     #[test]
     fn qa_reopening_a_page_after_its_lost_subscribe_asks_once() {
         let mut view = two_patches_and_asks();
-        view.key(Key::Enter);
+        view.wants();
         let patch = view.picked_patch().expect("a patch");
         view.subscribe_failed(
             &[Topic::Patch(patch)],
             &CallError::Broken("connection reset".to_string()),
         );
-        view.key(Key::Esc);
 
-        let flow = view.key(Key::Enter);
-
-        assert_eq!(flow, Flow::Subscribe(vec![Topic::Patch(patch)]));
-        assert!(
-            !view
-                .wants()
-                .contains(&Flow::Subscribe(vec![Topic::Patch(patch)])),
-            "subscribed once"
+        assert_eq!(
+            view.wants(),
+            vec![Flow::Subscribe(vec![Topic::Patch(patch)])]
         );
+        assert!(view.wants().is_empty(), "subscribed once");
+    }
+
+    mod columns {
+        use super::*;
+
+        fn two_patches() -> View {
+            let mut view = View::new();
+            view.found("1.0.0", "1.0.0");
+            view.apply(&event(
+                "patches",
+                "patches",
+                serde_json::json!([patch(1, "alpha", "running"), patch(2, "beta", "running")]),
+            ));
+            view
+        }
+
+        fn page_patch(view: &View) -> Option<PatchId> {
+            view.page.as_ref().map(|page| page.patch)
+        }
+
+        #[test]
+        fn picking_a_patch_switches_the_middle() {
+            let mut view = two_patches();
+            let first = view.picked_patch();
+
+            assert_eq!(page_patch(&view), first, "the middle shows the first patch");
+            let wants = view.wants();
+            assert!(wants.contains(&Flow::Subscribe(vec![Topic::Patch(first.unwrap())])));
+
+            view.key(Key::Down);
+            let second = view.picked_patch();
+            assert_ne!(second, first);
+            assert_eq!(page_patch(&view), second, "no Enter needed");
+            assert!(
+                view.wants()
+                    .contains(&Flow::Subscribe(vec![Topic::Patch(second.unwrap())]))
+            );
+        }
+
+        #[test]
+        fn tab_cycles_patches_middle_asks() {
+            let mut view = two_patches();
+            assert_eq!(view.pane, Pane::Patches);
+            view.key(Key::Tab);
+            assert_eq!(view.pane, Pane::Main);
+            view.key(Key::Tab);
+            assert_eq!(view.pane, Pane::Asks);
+            view.key(Key::Tab);
+            assert_eq!(view.pane, Pane::Patches);
+        }
+
+        #[test]
+        fn an_opened_ask_shows_in_the_middle_and_esc_returns_to_the_tab() {
+            let mut view = two_patches();
+            view.apply(&asks_event(&[ask(1, 2, "next")]));
+            view.key(Key::Tab);
+            view.key(Key::Char(']'));
+            view.key(Key::Tab);
+            assert_eq!(view.pane, Pane::Asks);
+
+            view.key(Key::Enter);
+
+            assert!(view.detail, "the detail opens");
+            assert_eq!(view.pane, Pane::Main, "in the middle");
+            assert_eq!(page_patch(&view), Some(from(serde_json::json!(uuid(2)))));
+            assert_eq!(
+                view.picked_patch(),
+                page_patch(&view),
+                "the left picks its patch"
+            );
+
+            view.key(Key::Esc);
+
+            assert!(!view.detail);
+            assert_eq!(view.pane, Pane::Asks, "the focus goes back to the queue");
+            assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Output));
+        }
+
+        #[test]
+        fn the_middle_tabs_switch_between_patch_and_output() {
+            let mut view = two_patches();
+            let tab = |view: &View| view.page.as_ref().map(|page| page.tab);
+            assert_eq!(tab(&view), Some(Tab::Patch));
+
+            view.key(Key::Char(']'));
+            assert_eq!(tab(&view), Some(Tab::Patch), "only in the middle");
+
+            view.key(Key::Tab);
+            view.key(Key::Char(']'));
+            assert_eq!(tab(&view), Some(Tab::Output));
+            view.key(Key::Char(']'));
+            assert_eq!(tab(&view), Some(Tab::Patch), "wraps");
+            view.key(Key::Char('['));
+            assert_eq!(tab(&view), Some(Tab::Output));
+        }
+
+        #[test]
+        fn enter_on_a_patch_focuses_the_middle_and_esc_comes_back() {
+            let mut view = two_patches();
+            view.key(Key::Enter);
+            assert_eq!(view.pane, Pane::Main);
+            view.key(Key::Esc);
+            assert_eq!(view.pane, Pane::Patches);
+            assert!(view.page.is_some(), "the middle keeps the picked patch");
+        }
     }
 }

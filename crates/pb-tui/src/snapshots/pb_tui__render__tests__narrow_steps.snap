@@ -2,8 +2,8 @@
 source: crates/pb-tui/src/render.rs
 expression: steps
 ---
-patchbay                                                                        
-┌Patch─────────────────────────────────────────────────────────────────────────┐
+patchbay  Patches [Patch] Asks 0  1 patch · 1 running                           
+┌[Patch]  Output───────────────────────────────────────────────────────────────┐
 │alpha · ● running · /w · pb/alpha                                             │
 │build · agent                                                                 │
 │▶   s1/build#1  ✓ done · pass · runs used 1                                   │
@@ -24,5 +24,5 @@ patchbay
 │                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
-↑↓/jk move · Tab output · y copy the workdir path · p pause · u resume · x close
-o reopen · ? help · Esc back
+↑↓/jk move · [ ] output tab · y copy the workdir path · p pause · u resume      
+x close · o reopen · Tab next column · ? help · Esc back
