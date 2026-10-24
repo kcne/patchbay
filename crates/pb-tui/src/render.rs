@@ -282,7 +282,13 @@ fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static
     let state = format!("{glyph} {word}");
     // The name is cut as in the lists, so the branch keeps its place.
     let name = ellipsize(&summary.name, NAME_MAX);
-    let fixed = cells(&name) + cells(&state) + cells(&summary.branch) + 9;
+    // The workdir keeps up to 8 cells; the branch gets what's left after.
+    let before_branch = cells(&name) + cells(&state) + 9 + cells(&summary.workdir).min(8);
+    let branch = ellipsize(
+        &summary.branch,
+        usize::from(width).saturating_sub(before_branch),
+    );
+    let fixed = cells(&name) + cells(&state) + cells(&branch) + 9;
     let room = usize::from(width).saturating_sub(fixed).max(8);
     Line::from(vec![
         Span::styled(name, Style::new().add_modifier(Modifier::BOLD)),
@@ -291,7 +297,7 @@ fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static
         Span::raw(format!(
             " · {} · {}",
             ellipsize_start(&summary.workdir, room),
-            summary.branch
+            branch
         )),
     ])
 }
@@ -2309,7 +2315,10 @@ mod tests {
         let head = screen.lines().nth(2).unwrap_or_default();
 
         assert!(!head.contains(&long), "{head}");
-        assert!(head.contains("pb/the-branch"), "the branch stays whole: {head}");
+        assert!(
+            head.contains("pb/the-branch"),
+            "the branch stays whole: {head}"
+        );
     }
 
     #[test]
