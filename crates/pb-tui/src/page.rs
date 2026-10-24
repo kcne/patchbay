@@ -23,6 +23,9 @@ pub(crate) struct PatchPage {
     pub(crate) offset: usize,
     /// Rows the output pane had when last drawn, so scrolling stops at the top.
     pub(crate) output_height: Cell<usize>,
+    /// Whether the `patch:<id>` subscribe was lost to a broken connection,
+    /// so it goes out again once the connection is back.
+    pub(crate) resubscribe: bool,
 }
 
 /// What a pickable row is, whatever its place on the page.
@@ -66,6 +69,7 @@ impl PatchPage {
             following: true,
             offset: 0,
             output_height: Cell::new(0),
+            resubscribe: false,
         }
     }
 
