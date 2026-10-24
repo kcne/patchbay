@@ -290,15 +290,20 @@ fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static
     );
     let fixed = cells(&name) + cells(&state) + cells(&branch) + 9;
     let room = usize::from(width).saturating_sub(fixed).max(8);
+    // Too narrow for the parts' least widths: the line's end is cut instead.
+    let tail = ellipsize(
+        &format!(
+            " · {} · {}",
+            ellipsize_start(&summary.workdir, room),
+            branch
+        ),
+        usize::from(width).saturating_sub(cells(&name) + cells(&state) + 3),
+    );
     Line::from(vec![
         Span::styled(name, Style::new().add_modifier(Modifier::BOLD)),
         Span::raw(" · "),
         Span::styled(state, style),
-        Span::raw(format!(
-            " · {} · {}",
-            ellipsize_start(&summary.workdir, room),
-            branch
-        )),
+        Span::raw(tail),
     ])
 }
 
