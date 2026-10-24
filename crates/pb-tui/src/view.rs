@@ -490,6 +490,8 @@ impl View {
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
+            // An ask's detail covers the page, so Tab there has nothing to move.
+            Key::Tab if self.page.is_some() && self.detail => {}
             Key::Tab if self.page.is_some() => {
                 if let Some(page) = &mut self.page {
                     page.output_focus = true;
@@ -3242,7 +3244,10 @@ mod tests {
 
         // The page would otherwise wait for its snapshot forever; the header
         // says reconnecting meanwhile.
-        assert_eq!(view.wants(), vec![Flow::Subscribe(vec![Topic::Patch(patch)])]);
+        assert_eq!(
+            view.wants(),
+            vec![Flow::Subscribe(vec![Topic::Patch(patch)])]
+        );
     }
 
     #[test]
@@ -3410,6 +3415,69 @@ mod tests {
                 assert!(
                     !acted || table.iter().any(|row| covers(row.keys, key)),
                     "{name}: {key:?} acts but no row of its key table names it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_a_screen_offers_acts() {
+        let empty = || {
+            let mut view = View::new();
+            view.found("1.0.0", "1.0.0");
+            view.apply(&event("patches", "patches", serde_json::json!([])));
+            view.apply(&asks_event(&[]));
+            view
+        };
+        let detail_from_page = || {
+            let mut inline = next_ask(1, 1, &["fix"]);
+            inline.run = Some(from(serde_json::json!("s1/build#2")));
+            let (view, _) = page_of(std::slice::from_ref(&inline));
+            let mut keys = vec![Key::Char('j'); 10];
+            keys.push(Key::Enter);
+            after(view, &keys)
+        };
+        let long_output = || {
+            let mut view = after(output_page(), &[Key::Down]);
+            view.wants();
+            let text: String = (0..60).map(|n| format!("line {n}\n")).collect();
+            hears(&mut view, 2, 1, &text);
+            // Scrolled back one line, so `G` has somewhere to go.
+            after(view, &[Key::Tab, Key::Up])
+        };
+        type State = (&'static str, Box<dyn Fn() -> View>);
+        let states: Vec<State> = vec![
+            ("patches", Box::new(two_patches_and_asks)),
+            ("asks", Box::new(in_asks_pane)),
+            ("no patches", Box::new(empty)),
+            ("no asks", Box::new(move || after(empty(), &[Key::Tab]))),
+            (
+                "next",
+                Box::new(|| detail_with(next_ask(1, 1, &["plan", "build"]))),
+            ),
+            ("review", Box::new(|| detail_with(ask(1, 1, "review")))),
+            ("page", Box::new(output_page)),
+            ("output scrolled back", Box::new(long_output)),
+            ("detail from a page", Box::new(detail_from_page)),
+        ];
+
+        for (name, build) in states {
+            for row in crate::keys::keys(&build()) {
+                let acts = all_keys().into_iter().any(|key| {
+                    if !covers(row.keys, key) {
+                        return false;
+                    }
+                    let mut view = build();
+                    let before = (drawn(&view), view.bell_on);
+                    let flow = view.key(key);
+                    flow != Flow::Go
+                        || view.notice.is_some()
+                        || (drawn(&view), view.bell_on) != before
+                });
+                assert!(
+                    acts,
+                    "{name}: `{} {}` is offered but does nothing",
+                    row.keys, row.does
                 );
             }
         }

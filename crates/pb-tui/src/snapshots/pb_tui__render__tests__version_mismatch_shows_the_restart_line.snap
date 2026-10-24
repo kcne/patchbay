@@ -1,5 +1,6 @@
 ---
 source: crates/pb-tui/src/render.rs
+assertion_line: 907
 expression: screen(&view)
 ---
 "patchbay  the daemon is 0.9.0, this is 1.0.0; run `patchbay daemon restart`     "
@@ -23,6 +24,6 @@ expression: screen(&view)
 "│                                                                              │"
 "│                                                                              │"
 "│                                                                              │"
+"│                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"↑↓/jk move · Tab pane · Enter open patch · p pause · u resume · x close         "
-"o reopen · a closed · b bell · ? help · q quit                                  "
+"Tab pane · a show closed · b bell · ? help · q quit                             "
