@@ -1,9 +1,9 @@
 ---
 source: crates/pb-tui/src/render.rs
-assertion_line: 877
+assertion_line: 882
 expression: screen(&view)
 ---
-"patchbay  2 patches · 1 running                                                 "
+"patchbay  2 patches · 1 running · 1 stuck                                       "
 "┌Patches (2)───────────────────────────────────────────────────────────────────┐"
 "│▶ alpha  work        ● running (live)                                         │"
 "│  beta   work        × stuck               1 ask                              │"
