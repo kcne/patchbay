@@ -3465,4 +3465,94 @@ mod tests {
         assert!(view.notice.is_none(), "{:?}", view.notice);
         assert!(view.wants().is_empty());
     }
+
+    #[test]
+    #[ignore = "qa: Enter on a patch while reconnecting subscribes and fails"]
+    fn qa_opening_a_patch_while_reconnecting_sends_nothing_and_says_so() {
+        let mut view = two_patches_and_asks();
+        view.lost();
+
+        let flow = view.key(Key::Enter);
+
+        // A subscribe now fails with a socket error, and pb-client keeps
+        // only topics it took, so the page would wait for its snapshot
+        // forever after the reconnect.
+        assert!(!matches!(flow, Flow::Subscribe(_)), "{flow:?}");
+        let notice = view.notice.as_ref().expect("a line says why");
+        assert!(notice.text.contains("not connected"), "{}", notice.text);
+    }
+
+    #[test]
+    #[ignore = "qa: a broken patch subscribe shows the raw socket error"]
+    fn qa_a_patch_subscribe_lost_to_the_connection_shows_no_socket_error() {
+        let mut view = two_patches_and_asks();
+        view.key(Key::Enter);
+        let id = view.picked_patch().expect("a patch");
+
+        view.subscribe_failed(
+            &[Topic::Patch(id)],
+            &CallError::Broken("the daemon hung up".to_string()),
+        );
+
+        assert!(view.notice.is_none(), "{:?}", view.notice);
+    }
+
+    #[test]
+    fn qa_closing_a_patch_while_reconnecting_keeps_the_picker() {
+        let mut view = two_patches_and_asks();
+        view.key(Key::Char('x'));
+        view.key(Key::Enter);
+        view.lost();
+
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(flow, Flow::Go);
+        assert!(
+            matches!(view.prompt, Some(Prompt::Cleanup { .. })),
+            "{:?}",
+            view.prompt
+        );
+        assert!(view.sent.is_none());
+    }
+
+    #[test]
+    fn qa_allow_while_reconnecting_sends_nothing() {
+        let mut view = detail_with(choice_ask(1, 1, "permission", &["allow", "deny"]));
+        view.lost();
+
+        let flow = view.key(Key::Char('1'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(view.sent.is_none());
+        let notice = view.notice.as_ref().expect("a line says why");
+        assert!(notice.text.contains("not connected"), "{}", notice.text);
+    }
+
+    #[test]
+    fn qa_confirm_while_reconnecting_keeps_the_box() {
+        let mut view = two_patches_and_asks();
+        let patch = view.picked_patch().expect("a patch");
+        view.prompt = Some(Prompt::Confirm {
+            resend: Method::PatchResume { patch },
+            lost: "x".to_string(),
+        });
+        view.lost();
+
+        let flow = view.key(Key::Char('y'));
+
+        assert_eq!(flow, Flow::Go);
+        assert!(matches!(view.prompt, Some(Prompt::Confirm { .. })));
+    }
+
+    #[test]
+    fn qa_page_keys_while_reconnecting_send_nothing() {
+        let mut view = output_page();
+        view.lost();
+
+        for c in ['p', 'u', 'o'] {
+            let flow = view.key(Key::Char(c));
+            assert_eq!(flow, Flow::Go, "key {c}");
+        }
+        assert!(view.sent.is_none());
+    }
 }
