@@ -120,7 +120,10 @@ fn header_line(view: &View) -> Line<'static> {
         "patchbay",
         Style::new().add_modifier(Modifier::BOLD),
     )];
-    if view.page.is_none() && !view.detail {
+    // The warning's fix command matters more than the counts, and both
+    // don't fit one 80-column line.
+    let warning = view.version_warning.as_ref().filter(|_| view.connected);
+    if view.page.is_none() && !view.detail && warning.is_none() {
         let counts = counts_text(&view.visible_patches());
         if !counts.is_empty() {
             spans.push(Span::styled(format!("  {counts}"), styles.dim()));
@@ -128,7 +131,7 @@ fn header_line(view: &View) -> Line<'static> {
     }
     if !view.connected {
         spans.push(Span::styled("  reconnecting…", styles.attention()));
-    } else if let Some(warning) = &view.version_warning {
+    } else if let Some(warning) = warning {
         spans.push(Span::styled(format!("  {warning}"), styles.attention()));
     }
     Line::from(spans)
@@ -2370,7 +2373,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: the counts line pushes the version warning past 80 columns"]
     fn qa_the_restart_line_stays_whole_beside_the_counts() {
         let mut view = view_with(
             json!([
