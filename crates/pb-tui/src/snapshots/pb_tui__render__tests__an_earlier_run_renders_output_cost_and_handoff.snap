@@ -4,10 +4,10 @@ expression: screen
 ---
 patchbay                                                                                                                
 ┌Patch─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│alpha · running · /w · pb/alpha                                                                                       │
+│alpha · ● running · /w · pb/alpha                                                                                     │
 │build · agent                                        ┌Output─────────────────────────────────────────────────────────┐│
-│▶   s1/build#1  done · pass · runs used 1            │built it                                                       ││
-│    s1/build#2  live · runs used 1                   │done · 4m12s · $0.83 · 31 turns                                ││
+│▶   s1/build#1  ✓ done · pass · runs used 1          │built it                                                       ││
+│    s1/build#2  ● live · runs used 1                 │done · 4m12s · $0.83 · 31 turns                                ││
 │                                                     │handoff:                                                       ││
 │edges taken: 0                                       │all green                                                      ││
 │                                                     │                                                               ││
@@ -28,7 +28,7 @@ patchbay
 │                                                     │                                                               ││
 │                                                     │                                                               ││
 │                                                     │                                                               ││
+│                                                     │                                                               ││
 │                                                     └───────────────────────────────────────────────────────────────┘│
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-jk move · Tab output · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back       
-q quit
+↑↓/jk move · Tab output · y copy the workdir path · p pause · u resume · x close · o reopen · ? help · Esc back

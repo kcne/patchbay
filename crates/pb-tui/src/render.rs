@@ -7,20 +7,63 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use crate::keys::keys;
 use crate::output::Output;
 use crate::page::{PatchPage, Row};
 use crate::view::{Pane, Prompt, View};
 
-const MAIN_KEYS: &str = "jk move · Tab pane · p pause · u resume · x close · o reopen · a closed · b bell · ? keys · q quit";
-const NEXT_KEYS: &str = "c continue · r rerun · R rerun from restore point · g go to step · f follow up · x close · Esc back";
-const REVIEW_KEYS: &str = "a approve · C changes · F changes, fresh session · Esc back";
-const CHOICE_KEYS: &str = "1-9 choose · n note · Esc back";
-const NOTE_ONLY_KEYS: &str = "n note · Esc back";
-const PERMISSION_KEYS: &str = "1-9 choose · Esc back";
-const OUTPUT_KEYS: &str = "jk scroll · G end · Tab/Esc back to the list · q quit";
-const PAGE_KEYS: &str = "jk move · Tab output · Enter open ask · y copy path · p pause · u resume · x close · o reopen · ? keys · Esc back · q quit";
-const CLI_HINT: &str =
-    "answer in the run's terminal, or with `patchbay answer` (Esc back · q quit)";
+/// Below this many columns the patch page shows one pane at a time.
+const NARROW: u16 = 100;
+/// The widest a patch name is drawn in a list; longer ones end in `…`.
+const NAME_MAX: usize = 30;
+
+/// The named styles every draw uses. `plain` (`NO_COLOR`) drops the colours
+/// and keeps bold, dim and reverse, so states still read.
+#[derive(Clone, Copy)]
+struct Styles {
+    plain: bool,
+}
+
+impl Styles {
+    fn of(view: &View) -> Self {
+        Self { plain: view.plain }
+    }
+
+    fn colored(self, color: Color) -> Style {
+        if self.plain {
+            Style::new()
+        } else {
+            Style::new().fg(color)
+        }
+    }
+
+    /// Going well: a running patch, a message that worked.
+    fn ok(self) -> Style {
+        self.colored(Color::Green)
+    }
+
+    /// Wants a person, or is not what it should be.
+    fn attention(self) -> Style {
+        self.colored(Color::Yellow)
+    }
+
+    fn error(self) -> Style {
+        self.colored(Color::Red)
+    }
+
+    fn dim(self) -> Style {
+        self.colored(Color::DarkGray).add_modifier(Modifier::DIM)
+    }
+
+    /// The focused pane's border.
+    fn accent(self) -> Style {
+        self.colored(Color::Cyan)
+    }
+
+    fn selection(self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+}
 
 pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     let footer_lines = footer_lines(view, frame.area().width);
@@ -33,8 +76,16 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     .areas(frame.area());
     frame.render_widget(Paragraph::new(header_line(view)), header);
     frame.render_widget(Paragraph::new(footer_lines), footer);
+    render_body(view, frame, body);
+    // What is on screen is the last the daemon said: dim until it is back.
+    if !view.connected {
+        frame.buffer_mut().set_style(body, Styles::of(view).dim());
+    }
+}
+
+fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
     if view.help {
-        frame.render_widget(help(), body);
+        frame.render_widget(help(view), body);
         return;
     }
     if let Some(page) = &view.page {
@@ -64,37 +115,59 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
 }
 
 fn header_line(view: &View) -> Line<'static> {
+    let styles = Styles::of(view);
     let mut spans = vec![Span::styled(
         "patchbay",
         Style::new().add_modifier(Modifier::BOLD),
     )];
+    if view.page.is_none() && !view.detail {
+        let counts = counts_text(&view.visible_patches());
+        if !counts.is_empty() {
+            spans.push(Span::styled(format!("  {counts}"), styles.dim()));
+        }
+    }
     if !view.connected {
-        spans.push(Span::styled(
-            "  reconnecting…",
-            Style::new().fg(Color::Yellow),
-        ));
+        spans.push(Span::styled("  reconnecting…", styles.attention()));
     } else if let Some(warning) = &view.version_warning {
-        spans.push(Span::styled(
-            format!("  {warning}"),
-            Style::new().fg(Color::Yellow),
-        ));
+        spans.push(Span::styled(format!("  {warning}"), styles.attention()));
     }
     Line::from(spans)
 }
 
+/// `3 patches · 1 running · 1 needs you`; empty when there are none.
+fn counts_text(patches: &[&PatchSummary]) -> String {
+    if patches.is_empty() {
+        return String::new();
+    }
+    let with = |status| {
+        patches
+            .iter()
+            .filter(|patch| patch.status == status)
+            .count()
+    };
+    let mut parts = vec![match patches.len() {
+        1 => "1 patch".to_string(),
+        many => format!("{many} patches"),
+    }];
+    for (count, word) in [
+        (with(PatchStatus::Running), "running"),
+        (with(PatchStatus::NeedsYou), "needs you"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {word}"));
+        }
+    }
+    parts.join(" · ")
+}
+
 /// A notice if there is one, else the keys that work now.
 fn footer_lines(view: &View, width: u16) -> Vec<Line<'static>> {
+    let styles = Styles::of(view);
     match &view.notice {
         Some(notice) if notice.error => {
-            vec![Line::styled(
-                notice.text.clone(),
-                Style::new().fg(Color::Red),
-            )]
+            vec![Line::styled(notice.text.clone(), styles.error())]
         }
-        Some(notice) => vec![Line::styled(
-            notice.text.clone(),
-            Style::new().fg(Color::Green),
-        )],
+        Some(notice) => vec![Line::styled(notice.text.clone(), styles.ok())],
         None => fit(&footer_text(view), usize::from(width))
             .into_iter()
             .map(Line::from)
@@ -119,40 +192,23 @@ fn fit(keys: &str, width: usize) -> Vec<String> {
 }
 
 fn footer_text(view: &View) -> String {
-    if let Some(prompt) = &view.prompt {
-        match prompt {
-            Prompt::Note { .. } => "Enter send · Esc cancel".to_string(),
-            Prompt::Confirm { .. } => "y delete anyway · any other key cancels".to_string(),
-            _ => "↑↓/jk move · Enter pick · Esc cancel".to_string(),
-        }
-    } else if view.help {
-        "any key closes · q quit".to_string()
-    } else if view.detail {
-        match view.picked_ask().map(|ask| ask.kind) {
-            Some(AskKind::Next) => NEXT_KEYS.to_string(),
-            Some(AskKind::Review) => REVIEW_KEYS.to_string(),
-            Some(AskKind::Question) => {
-                let choices = view.picked_ask().is_some_and(|ask| !ask.choices.is_empty());
-                (if choices { CHOICE_KEYS } else { NOTE_ONLY_KEYS }).to_string()
-            }
-            Some(AskKind::Permission) => PERMISSION_KEYS.to_string(),
-            _ => CLI_HINT.to_string(),
-        }
-    } else if view.page.as_ref().is_some_and(|page| page.output_focus) {
-        OUTPUT_KEYS.to_string()
-    } else if view.page.is_some() {
-        PAGE_KEYS.to_string()
-    } else if view.bell_on {
-        MAIN_KEYS.to_string()
-    } else {
-        MAIN_KEYS.replace("b bell", "b bell (off)")
+    if view.help {
+        return "any key closes · q quit".to_string();
     }
+    keys(view)
+        .iter()
+        .filter(|row| row.footer)
+        .map(|row| format!("{} {}", row.keys, row.does))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// The patch's page: a header line, then steps with their runs and asks,
-/// scrolled so the picked row shows.
+/// scrolled so the picked row shows. Wide, the output sits beside the steps;
+/// narrow, one of them fills the page and Tab swaps.
 fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
-    let block = pane("Patch".to_string(), true);
+    let styles = Styles::of(view);
+    let block = pane("Patch".to_string(), true, styles);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let Some(seen) = &page.view else {
@@ -160,34 +216,28 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
         return;
     };
     let summary = &seen.summary;
-    let status = summary.status.to_string();
-    let status_color = if summary.status == PatchStatus::Closed {
-        Color::DarkGray
-    } else {
-        Color::Reset
-    };
-    let head = Paragraph::new(Line::from(vec![
-        Span::styled(
-            summary.name.clone(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" · "),
-        Span::styled(status, Style::new().fg(status_color)),
-        Span::raw(format!(" · {} · {}", summary.workdir, summary.branch)),
-    ]))
-    .wrap(Wrap { trim: false });
-    let head_rows = u16::try_from(head.line_count(inner.width)).unwrap_or(1);
     let [head_area, body_area] =
-        Layout::vertical([Constraint::Length(head_rows), Constraint::Min(0)]).areas(inner);
-    frame.render_widget(head, head_area);
-    // The list on the left, the output on the right; stacked when narrow.
-    let [list_area, output_area] = if inner.width < 80 {
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body_area)
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(page_head(summary, inner.width, styles)),
+        head_area,
+    );
+    let (list_area, output_area) = if area.width < NARROW {
+        if page.output_focus {
+            (None, Some(body_area))
+        } else {
+            (Some(body_area), None)
+        }
     } else {
-        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-            .areas(body_area)
+        let [list, output] =
+            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                .areas(body_area);
+        (Some(list), Some(output))
     };
-    render_output(view, page, frame, output_area);
+    if let Some(output_area) = output_area {
+        render_output(view, page, frame, output_area);
+    }
+    let Some(list_area) = list_area else { return };
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut picked_line = 0;
@@ -195,7 +245,7 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
         if picked {
             picked_line = lines.len();
         }
-        lines.push(row_line(&row, picked));
+        lines.push(row_line(&row, picked, styles));
     }
     lines.push(Line::from(""));
     lines.push(Line::styled(
@@ -206,7 +256,7 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
         ),
-        Style::new().fg(Color::DarkGray),
+        styles.dim(),
     ));
     let scroll = (picked_line + 1).saturating_sub(usize::from(list_area.height));
     frame.render_widget(
@@ -215,15 +265,38 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
     );
 }
 
+/// One line: name, status, workdir, branch. A long workdir loses its start,
+/// since its end says which one it is (`y` copies the whole path).
+fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static> {
+    let (glyph, word, style) = status_label(summary, styles);
+    let state = format!("{glyph} {word}");
+    let fixed = cells(&summary.name) + cells(&state) + cells(&summary.branch) + 9;
+    let room = usize::from(width).saturating_sub(fixed).max(8);
+    Line::from(vec![
+        Span::styled(
+            summary.name.clone(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" · "),
+        Span::styled(state, style),
+        Span::raw(format!(
+            " · {} · {}",
+            ellipsize_start(&summary.workdir, room),
+            summary.branch
+        )),
+    ])
+}
+
 /// The picked run's output, scrolled by the page, with how the run ended and
 /// its handoff under the last line. Only the lines in view are built.
 fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
-    let block = pane("Output".to_string(), page.output_focus);
+    let styles = Styles::of(view);
+    let block = pane("Output".to_string(), page.output_focus, styles);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     page.output_height.set(height);
-    let note = |text: &str| Paragraph::new(Line::styled(text.to_string(), dim()));
+    let note = |text: &str| Paragraph::new(Line::styled(text.to_string(), styles.dim()));
     let Some(run) = page.picked_run() else {
         frame.render_widget(note("no run"), inner);
         return;
@@ -236,7 +309,14 @@ fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rec
     let output = view.outputs.get(terminal).unwrap_or(&silent);
     let tail = view.output_tail();
     if output.len() == 0 && tail.is_empty() {
-        frame.render_widget(note("waiting for output…"), inner);
+        if view.outputs.is_gone(terminal) {
+            frame.render_widget(
+                note("its terminal is gone: nothing was recorded for this run"),
+                inner,
+            );
+        } else {
+            frame.render_widget(note("waiting for output…"), inner);
+        }
         return;
     }
     let total = output.len() + usize::from(output.dropped) + tail.len();
@@ -244,11 +324,11 @@ fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rec
     let from_end = offset.saturating_sub(tail.len());
     let mut lines: Vec<Line<'static>> = Vec::new();
     if output.dropped && output.len().saturating_sub(from_end) <= height {
-        lines.push(Line::styled("earlier output dropped", dim()));
+        lines.push(Line::styled("earlier output dropped", styles.dim()));
     }
     lines.extend(output.window(from_end, height).into_iter().map(|line| {
         let style = if line.warning {
-            Style::new().fg(Color::Yellow)
+            styles.attention()
         } else {
             Style::new()
         };
@@ -267,8 +347,51 @@ fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rec
     frame.render_widget(Paragraph::new(lines.split_off(hidden)), inner);
 }
 
-fn dim() -> Style {
-    Style::new().fg(Color::DarkGray)
+/// Terminal cells a text takes (a wide character takes two).
+fn cells(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// The text cut to `width` cells, ending in `…` when it was cut.
+fn ellipsize(text: &str, width: usize) -> String {
+    if cells(text) <= width {
+        return text.to_string();
+    }
+    let mut kept = String::new();
+    for c in text.chars() {
+        if cells(&kept) + cells(&c.to_string()) + 1 > width {
+            break;
+        }
+        kept.push(c);
+    }
+    kept.push('…');
+    kept
+}
+
+/// The text cut to its last `width` cells, starting with `…` when it was cut.
+fn ellipsize_start(text: &str, width: usize) -> String {
+    if cells(text) <= width {
+        return text.to_string();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in text.chars().rev() {
+        let next = cells(&c.to_string());
+        if used + next > width {
+            break;
+        }
+        used += next;
+        kept.push(c);
+    }
+    kept.push('…');
+    kept.into_iter().rev().collect()
+}
+
+/// The text cut to `width` cells, then padded with spaces to exactly that.
+fn column(text: &str, width: usize) -> String {
+    let cut = ellipsize(text, width);
+    let pad = width.saturating_sub(cells(&cut));
+    format!("{cut}{}", " ".repeat(pad))
 }
 
 fn edges_text(edges: &[String]) -> String {
@@ -278,7 +401,36 @@ fn edges_text(edges: &[String]) -> String {
     format!("edges taken: {}", edges.join(", "))
 }
 
-fn row_line(row: &Row<'_>, picked: bool) -> Line<'static> {
+/// A patch's state as a glyph and a word, so it reads without colour.
+fn status_label(patch: &PatchSummary, styles: Styles) -> (&'static str, String, Style) {
+    if patch.stuck.is_some() {
+        return ("×", "stuck".to_string(), styles.error());
+    }
+    let word = patch.status.to_string();
+    match patch.status {
+        PatchStatus::Running => ("●", word, styles.ok()),
+        PatchStatus::NeedsYou => ("◆", word, styles.attention()),
+        PatchStatus::Waiting => ("◌", word, styles.dim()),
+        PatchStatus::Paused => ("○", word, styles.dim()),
+        PatchStatus::Closed => ("✓", word, styles.dim()),
+        _ => ("?", word, Style::new()),
+    }
+}
+
+/// A run's state as a glyph and its word.
+fn run_label(run: pb_proto::RunState, styles: Styles) -> (String, Style) {
+    use pb_proto::RunState;
+    let (glyph, style) = match run {
+        RunState::Pending => ("◌", styles.dim()),
+        RunState::Live => ("●", styles.ok()),
+        RunState::Exited => ("○", styles.dim()),
+        RunState::Done => ("✓", styles.dim()),
+        _ => ("?", Style::new()),
+    };
+    (format!("{glyph} {}", run_word(run)), style)
+}
+
+fn row_line(row: &Row<'_>, picked: bool, styles: Styles) -> Line<'static> {
     match row {
         Row::Step(step) => {
             let mut text = format!("{} · {}", step.id, step.kind);
@@ -293,13 +445,12 @@ fn row_line(row: &Row<'_>, picked: bool) -> Line<'static> {
                 .outcome
                 .as_ref()
                 .map_or(String::new(), |outcome| format!(" · {outcome}"));
-            Line::from(format!(
-                "{}  {}  {}{outcome} · runs used {}",
-                marker(picked),
-                run.key,
-                run_word(run.state),
-                run.runs_used
-            ))
+            let (state, style) = run_label(run.state, styles);
+            Line::from(vec![
+                Span::raw(format!("{}  {}  ", marker(picked), run.key)),
+                Span::styled(state, style),
+                Span::raw(format!("{outcome} · runs used {}", run.runs_used)),
+            ])
         }
         Row::Ask(ask) => {
             let why = ask
@@ -308,16 +459,16 @@ fn row_line(row: &Row<'_>, picked: bool) -> Line<'static> {
                 .map_or(String::new(), |why| format!(" · {why}"));
             Line::styled(
                 format!("    {}ask {}{why}", marker(picked), ask.kind),
-                Style::new().fg(Color::Yellow),
+                styles.attention(),
             )
         }
     }
 }
 
-fn pane(title: String, focused: bool) -> Block<'static> {
+fn pane(title: String, focused: bool, styles: Styles) -> Block<'static> {
     let block = Block::default().borders(Borders::ALL).title(title);
     if focused {
-        block.border_style(Style::new().fg(Color::Cyan))
+        block.border_style(styles.accent())
     } else {
         block
     }
@@ -328,25 +479,31 @@ fn marker(picked: bool) -> &'static str {
 }
 
 fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
+    let styles = Styles::of(view);
     let patches = view.visible_patches();
     let name_width = patches
         .iter()
-        .map(|patch| patch.name.chars().count())
+        .map(|patch| cells(&patch.name))
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(NAME_MAX);
     let mut lines = Vec::new();
     for patch in &patches {
         let picked = view.picked_patch() == Some(patch.id);
-        lines.push(patch_line(patch, name_width, picked));
+        lines.push(patch_line(patch, name_width, picked, styles));
         if let Some(stuck) = &patch.stuck {
             lines.push(Line::styled(
                 format!("    stuck: {}", stuck.error),
-                Style::new().fg(Color::Red),
+                styles.error(),
             ));
         }
     }
     if lines.is_empty() {
-        lines.push(Line::from("  no patches"));
+        lines.push(Line::from("  no patches yet"));
+        lines.push(Line::styled(
+            "  run `patchbay start` in a repo to begin one",
+            styles.dim(),
+        ));
     }
     // Keep the pick on screen: drop rows above it when the pane is short.
     let inner = usize::from(area.height.saturating_sub(2));
@@ -359,36 +516,43 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
     Paragraph::new(shown).block(pane(
         format!("Patches ({})", patches.len()),
         view.pane == Pane::Patches,
+        styles,
     ))
 }
 
-fn patch_line(patch: &PatchSummary, name_width: usize, picked: bool) -> Line<'static> {
+fn patch_line(
+    patch: &PatchSummary,
+    name_width: usize,
+    picked: bool,
+    styles: Styles,
+) -> Line<'static> {
     let step = patch
         .step
         .as_ref()
         .map_or_else(|| "-".to_string(), ToString::to_string);
-    let state = if patch.stuck.is_some() {
-        "stuck".to_string()
-    } else {
-        match &patch.run_state {
-            Some(run) => format!("{} ({})", patch.status, run_word(*run)),
-            None => patch.status.to_string(),
-        }
+    let (glyph, word, style) = status_label(patch, styles);
+    let state = match (&patch.run_state, patch.stuck.is_some()) {
+        (Some(run), false) => format!("{glyph} {word} ({})", run_word(*run)),
+        _ => format!("{glyph} {word}"),
     };
     let asks = match patch.open_asks {
         0 => String::new(),
         1 => "1 ask".to_string(),
         many => format!("{many} asks"),
     };
-    let text = format!(
-        "{}{:name_width$}  {step:<10}  {state:<18}  {asks}",
-        marker(picked),
-        patch.name
-    );
+    let line = Line::from(vec![
+        Span::raw(format!(
+            "{}{}  {step:<10}  ",
+            marker(picked),
+            column(&patch.name, name_width)
+        )),
+        Span::styled(format!("{state:<20}"), style),
+        Span::raw(format!("  {asks}")),
+    ]);
     if picked {
-        Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+        line.style(styles.selection())
     } else {
-        Line::from(text)
+        line
     }
 }
 
@@ -404,17 +568,19 @@ fn patch_name(view: &View, ask: &AskView) -> String {
 }
 
 fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
+    let styles = Styles::of(view);
     let picked = view.picked_ask().map(|ask| ask.id);
     let lines: Vec<Line<'static>> = if view.asks.is_empty() {
-        vec![Line::from("  no open asks")]
+        vec![Line::from("  nothing needs you")]
     } else {
         let names: Vec<String> = view.asks.iter().map(|ask| patch_name(view, ask)).collect();
         // Pad by terminal cells, not chars: a double-width name takes two cells a char.
         let name_width = names
             .iter()
-            .map(|name| Line::from(name.as_str()).width())
+            .map(|name| cells(name))
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .min(NAME_MAX);
         let kind_width = view
             .asks
             .iter()
@@ -426,10 +592,10 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
             .zip(names)
             .map(|(ask, name)| {
                 let kind = ask.kind.to_string();
-                let pad = " ".repeat(name_width - Line::from(name.as_str()).width());
                 let mut text = format!(
-                    "{}{name}{pad}  {kind:kind_width$}",
+                    "{}{}  {kind:kind_width$}",
                     marker(picked == Some(ask.id)),
+                    column(&name, name_width),
                 );
                 let what = ask.why.clone().or_else(|| ask.text.clone());
                 if let Some(what) = what {
@@ -437,7 +603,7 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
                     text.push_str(what.lines().next().unwrap_or_default());
                 }
                 if picked == Some(ask.id) {
-                    Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+                    Line::styled(text, styles.selection())
                 } else {
                     Line::from(text)
                 }
@@ -454,10 +620,12 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
     Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()).block(pane(
         format!("Asks ({})", view.asks.len()),
         view.pane == Pane::Asks,
+        styles,
     ))
 }
 
 fn detail_pane(view: &View) -> Paragraph<'static> {
+    let styles = Styles::of(view);
     let mut lines = Vec::new();
     if let Some(ask) = view.picked_ask() {
         let mut head = format!("{} · {}", patch_name(view, ask), ask.kind);
@@ -484,14 +652,11 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
             lines.push(Line::from(format!("steps: {}", steps.join(", "))));
         }
         lines.push(Line::from(""));
-        lines.push(Line::styled(
-            answer_hint(ask),
-            Style::new().fg(Color::DarkGray),
-        ));
+        lines.push(Line::styled(answer_hint(ask), styles.dim()));
     }
     Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .block(pane("Ask".to_string(), true))
+        .block(pane("Ask".to_string(), true, styles))
 }
 
 /// A run's state in the protocol's words.
@@ -524,6 +689,7 @@ fn answer_hint(ask: &AskView) -> String {
 
 /// The picker or prompt that replaces the ask's detail.
 fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
+    let styles = Styles::of(view);
     let ask_name = |id| {
         view.asks
             .iter()
@@ -569,7 +735,7 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
             let hidden = u16::try_from(rows.saturating_sub(shown)).unwrap_or(u16::MAX);
             return note
                 .scroll((hidden, 0))
-                .block(pane("Answer".to_string(), true));
+                .block(pane("Answer".to_string(), true, styles));
         }
         Prompt::Confirm { lost, .. } => {
             return Paragraph::new(
@@ -577,8 +743,8 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
                     .map(|line| Line::from(line.to_string()))
                     .collect::<Vec<_>>(),
             )
-            .style(Style::new().fg(Color::Red))
-            .block(pane("Delete anyway? [y/N]".to_string(), true));
+            .style(styles.error())
+            .block(pane("Delete anyway? [y/N]".to_string(), true, styles));
         }
     };
     let lines: Vec<Line<'static>> = rows
@@ -587,13 +753,13 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
         .map(|(n, row)| {
             let text = format!("{}{row}", marker(n == at));
             if n == at {
-                Line::styled(text, Style::new().add_modifier(Modifier::REVERSED))
+                Line::styled(text, styles.selection())
             } else {
                 Line::from(text)
             }
         })
         .collect();
-    Paragraph::new(lines).block(pane(title.to_string(), true))
+    Paragraph::new(lines).block(pane(title.to_string(), true, styles))
 }
 
 /// The answer being built, in words.
@@ -649,27 +815,18 @@ fn workflow_name(path: &str) -> String {
     )
 }
 
-fn help() -> Paragraph<'static> {
-    let keys = [
-        "↑ ↓ / j k   move in the pane",
-        "Tab         switch pane",
-        "Enter       show the picked ask; open the picked patch's page",
-        "y           copy the workdir path (on a patch page)",
-        "Tab         on a patch page: scroll the output with j k, G to the newest",
-        "Esc         back, or cancel an answer",
-        "p / u       pause / resume the picked patch",
-        "x / o       close / reopen the picked patch (x also answers a next ask)",
-        "c r R g f x answer a next ask: continue, rerun, rerun from the restore point,",
-        "            go to step, follow up, close",
-        "1-9 n       answer a question or permission ask: pick a choice,",
-        "            or (question only) a note alone",
-        "a C F       answer a review ask: approve, changes, changes in a fresh session",
-        "a           show or hide closed patches (in the patches list)",
-        "b           bell on or off",
-        "?           this list",
-        "q           quit",
-    ];
-    Paragraph::new(keys.map(Line::from).to_vec()).block(pane("Keys".to_string(), true))
+/// Every key of the screen the help was opened on, from the same table as its footer.
+fn help(view: &View) -> Paragraph<'static> {
+    let mut lines: Vec<Line<'static>> = keys(view)
+        .iter()
+        .map(|row| Line::from(format!("{:<14}{}", row.keys, row.does)))
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "any key closes this list",
+        Styles::of(view).dim(),
+    ));
+    Paragraph::new(lines).block(pane("Keys".to_string(), true, Styles::of(view)))
 }
 
 #[cfg(test)]
@@ -1135,13 +1292,13 @@ mod tests {
 
         assert!(footer.contains("x close"), "{footer}");
         assert!(footer.contains("o reopen"), "{footer}");
-        assert!(help.contains("x / o"), "{help}");
+        assert!(help.contains("close") && help.contains("reopen"), "{help}");
     }
 
     #[test]
     fn rerun_from_the_restore_point_is_named_so() {
         let mut view = next_detail();
-        assert!(screen(&view).contains("R rerun from restore point"));
+        assert!(screen(&view).contains("R rerun from the restore point"));
         view.key(Key::Char('?'));
         assert!(!screen(&view).contains("from start"), "{}", screen(&view));
     }
@@ -1319,22 +1476,18 @@ mod tests {
 
     #[test]
     fn the_help_words_line_up() {
-        let mut view = view_with(json!([]), json!([]));
+        let mut view = next_detail();
         view.key(Key::Char('?'));
 
         let screen = screen(&view);
 
-        let column = |key: &str| {
-            screen
-                .lines()
-                .find(|line| line.contains(key))
-                .and_then(|line| {
-                    let rest = line.split_once(key)?.1;
-                    Some(rest.len() - rest.trim_start().len() + key.chars().count())
-                })
+        let column = |words: &str| {
+            let line = screen.lines().find(|line| line.contains(words));
+            line.and_then(|line| line.find(words).map(|byte| line[..byte].chars().count()))
         };
-        assert!(column("1-9 n").is_some(), "{screen}");
-        assert_eq!(column("1-9 n"), column("a C F"), "{screen}");
+        assert!(column("continue").is_some(), "{screen}");
+        assert_eq!(column("continue"), column("go to step"), "{screen}");
+        assert_eq!(column("continue"), column("follow up"), "{screen}");
     }
 
     fn page_screen(view: &View) -> String {
@@ -1421,13 +1574,13 @@ mod tests {
             .unwrap_or_else(|| panic!("the pick shows: {screen}"));
         assert!(picked.contains("s1/build#40 "), "{screen}");
         assert!(
-            screen.contains("alpha · running"),
+            screen.contains("alpha · ● running"),
             "the header stays: {screen}"
         );
     }
 
     #[test]
-    fn a_long_workdir_shows_whole_at_80_columns() {
+    fn a_long_workdir_is_cut_on_the_page_but_y_copies_it_whole() {
         let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
         view.key(Key::Enter);
         let path =
@@ -1435,21 +1588,14 @@ mod tests {
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["summary"]["workdir"] = json!(path);
         view.apply(&patch_event(1, seen));
-        let mut terminal = match Terminal::new(TestBackend::new(80, 24)) {
-            Ok(terminal) => terminal,
-            Err(error) => panic!("terminal: {error}"),
-        };
-        if let Err(error) = terminal.draw(|frame| render(&view, frame)) {
-            panic!("draw: {error}");
-        }
-        let screen = terminal.backend().to_string();
 
-        let joined: String = screen
-            .lines()
-            .map(|line| line.trim_matches('"').trim_matches('│').trim_end())
-            .collect();
-        assert!(joined.contains(path), "{screen}");
+        let screen = screen(&view);
+        let flow = view.key(Key::Char('y'));
+
+        assert!(screen.contains("alpha-with-a-long-name"), "{screen}");
+        assert!(!screen.contains(path), "{screen}");
         assert!(screen.contains("s1/plan#1"), "{screen}");
+        assert_eq!(flow, crate::view::Flow::Copy(path.to_string()));
     }
 
     // qa #271 recheck.
@@ -1636,7 +1782,7 @@ mod tests {
 
         let screen = output_screen(&view);
         assert!(
-            screen.contains("jk scroll") && screen.contains("G end"),
+            screen.contains("jk scroll") && screen.contains("G newest"),
             "{screen}"
         );
     }
@@ -2045,6 +2191,7 @@ mod tests {
 
         assert!(!screen.contains("unknown terminal"), "{screen}");
         assert!(screen.contains("its terminal is gone"), "{screen}");
+        insta::assert_snapshot!(screen);
     }
 
     #[test]
@@ -2075,6 +2222,7 @@ mod tests {
         assert!(screen.contains("reconnecting…"), "{screen}");
         assert!(dimmed(&view, "alpha"), "the patches dim");
         assert!(dimmed(&view, "next"), "the asks dim");
+        insta::assert_snapshot!(screen);
     }
 
     #[test]
@@ -2100,6 +2248,9 @@ mod tests {
             wide.contains("runs used") && wide.contains("Output"),
             "{wide}"
         );
+        insta::assert_snapshot!("narrow_steps", steps);
+        insta::assert_snapshot!("narrow_output", output);
+        insta::assert_snapshot!("wide_page", wide);
     }
 
     #[test]
@@ -2136,15 +2287,12 @@ mod tests {
         assert!(!screen.contains(&long), "{screen}");
         let patches = column_of(&screen, "long-", "work");
         assert_eq!(patches, column_of(&screen, " b ", "work"), "{screen}");
-        let asks_long = column_of(&screen, "…  next", "next");
-        let asks_short = screen
+        let kinds: Vec<usize> = screen
             .lines()
-            .filter(|line| line.contains("next"))
-            .map(|line| line.chars().take_while(|c| *c != 'n').count())
-            .collect::<Vec<_>>();
-        assert!(asks_short.contains(&asks_long), "{screen}");
-        assert_eq!(asks_short.len(), 2, "{screen}");
-        assert_eq!(asks_short[0], asks_short[1], "{screen}");
+            .filter_map(|line| line.find("next").map(|byte| line[..byte].chars().count()))
+            .collect();
+        assert_eq!(kinds.len(), 2, "{screen}");
+        assert_eq!(kinds[0], kinds[1], "{screen}");
     }
 
     #[test]

@@ -286,6 +286,17 @@ impl View {
             }
             return;
         }
+        // A run whose recording the daemon lacks: the output pane says so in words.
+        if let CallError::Rpc(refused) = error
+            && refused.code == code::INVALID_PARAMS
+            && refused.message.starts_with("unknown terminal")
+            && terminals.len() == topics.len()
+        {
+            for terminal in terminals {
+                self.outputs.mark_gone(terminal);
+            }
+            return;
+        }
         self.fail(&error.to_string());
     }
 
@@ -493,7 +504,7 @@ impl View {
             Key::Esc if self.detail => self.detail = false,
             Key::Esc => self.page = None,
             Key::Char('y') if self.page.is_some() && !self.detail => return self.copy_workdir(),
-            Key::Char('a') => {
+            Key::Char('a') if self.page.is_none() && !self.detail && self.pane == Pane::Patches => {
                 self.show_closed = !self.show_closed;
                 self.patch_pick.refresh(&self.visible_patch_ids());
             }
@@ -540,6 +551,7 @@ impl View {
             None => return None,
         };
         let (method, sent) = match c {
+            'p' | 'u' | 'o' if self.offline() => return Some(Flow::Go),
             'p' => (Method::PatchPause { patch: patch? }, Sent::Pause),
             'u' => (Method::PatchResume { patch: patch? }, Sent::Resume),
             'o' => (Method::PatchReopen { patch: patch? }, Sent::Reopen),
@@ -642,6 +654,8 @@ impl View {
     fn harness_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
         let answer = match c {
             'n' if ask.kind == AskKind::Question => self.answer_of(ask.id, None, None, None),
+            // A question with no choices takes a note alone.
+            '1'..='9' if ask.choices.is_empty() => return None,
             '1'..='9' => {
                 let at = c as usize - '1' as usize;
                 let Some(choice) = ask.choices.get(at) else {
@@ -650,6 +664,9 @@ impl View {
                 };
                 // A permission's `allow` takes no reason, so it goes at once.
                 if ask.kind == AskKind::Permission && choice == "allow" {
+                    if self.offline() {
+                        return Some(Flow::Go);
+                    }
                     let answer = self.answer_of(ask.id, Some(choice.clone()), None, None);
                     return Some(self.send(answer));
                 }
@@ -715,11 +732,37 @@ impl View {
         });
     }
 
+    /// Whether the daemon is out of reach; says so when it is. A call made now
+    /// would only fail with a socket error, and one kept for later could
+    /// answer an ask that was answered elsewhere in the meantime.
+    fn offline(&mut self) -> bool {
+        if !self.connected {
+            self.fail("not connected, try again once reconnected");
+        }
+        !self.connected
+    }
+
     /// A key while a picker, the note or the confirm box is open.
     fn prompt_key(&mut self, key: Key) -> Flow {
         let Some(prompt) = self.prompt.take() else {
             return Flow::Go;
         };
+        let sends = match (&prompt, key) {
+            (Prompt::Note { .. }, Key::Enter) | (Prompt::Confirm { .. }, Key::Char('y')) => true,
+            (
+                Prompt::Cleanup {
+                    target: Target::Patch(_),
+                    ..
+                },
+                Key::Enter,
+            ) => true,
+            _ => false,
+        };
+        if sends && self.offline() {
+            // The prompt, and a half-typed note, wait for the daemon.
+            self.prompt = Some(prompt);
+            return Flow::Go;
+        }
         match prompt {
             Prompt::Note { answer, text } => self.note_key(key, answer, text),
             Prompt::Confirm { resend, .. } => match key {

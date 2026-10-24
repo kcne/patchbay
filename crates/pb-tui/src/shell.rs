@@ -34,6 +34,8 @@ pub(crate) fn run() -> Result<(), TuiError> {
     let mut client = Client::connect("patchbay-tui")?;
     client.subscribe(vec![Topic::Patches, Topic::Asks])?;
     let mut view = View::new();
+    // https://no-color.org: set and not empty.
+    view.plain = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
     // `init` also installs the panic hook that restores the terminal.
     let mut terminal = ratatui::init();
