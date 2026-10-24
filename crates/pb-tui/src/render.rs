@@ -9,11 +9,19 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::keys::keys;
 use crate::output::Output;
-use crate::page::{PatchPage, Row};
+use crate::page::{PatchPage, Row, Tab};
 use crate::view::{Pane, Prompt, View};
 
 /// Below this many columns the patch page shows one pane at a time.
 const NARROW: u16 = 100;
+/// From this width the side columns get room for their whole lines.
+const WIDE: u16 = 120;
+/// The side columns' width from [`WIDE`] columns on.
+const SIDE: u16 = 32;
+/// The side columns' width between [`NARROW`] and [`WIDE`]: names and counts.
+const SLIM_SIDE: u16 = 20;
+/// A list narrower than this draws each row on two lines: a side column's.
+const ROW_WIDTH: u16 = 60;
 /// The widest a patch name is drawn in a list; longer ones end in `…`.
 const NAME_MAX: usize = 30;
 /// The step column's width in the patches list: at least this…
@@ -78,7 +86,10 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
         Constraint::Length(rows),
     ])
     .areas(frame.area());
-    frame.render_widget(Paragraph::new(header_line(view)), header);
+    frame.render_widget(
+        Paragraph::new(header_line(view, frame.area().width)),
+        header,
+    );
     frame.render_widget(Paragraph::new(footer_lines), footer);
     render_body(view, frame, body);
     // What is on screen is the last the daemon said: dim until it is back.
@@ -87,38 +98,74 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     }
 }
 
+/// Three columns: patches, the picked patch's tabs, asks. The side columns
+/// slim down under [`WIDE`] columns; under [`NARROW`] only the focused one shows.
 fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
     if view.help {
         frame.render_widget(help(view), body);
         return;
     }
-    if let Some(page) = &view.page {
-        if let Some(prompt) = &view.prompt {
-            let [top, bottom] =
-                Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(body);
-            frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
-            render_page(view, page, frame, top);
-        } else if view.detail {
-            frame.render_widget(detail_pane(view), body);
-        } else {
-            render_page(view, page, frame, body);
+    if body.width < NARROW {
+        match view.pane {
+            Pane::Patches => frame.render_widget(patches_pane(view, body), body),
+            Pane::Main => render_main(view, frame, body),
+            Pane::Asks => frame.render_widget(asks_pane(view, body), body),
         }
         return;
     }
-    let [top, bottom] =
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
-    frame.render_widget(patches_pane(view, top), top);
-    if let Some(prompt) = &view.prompt {
+    let side = if body.width < WIDE { SLIM_SIDE } else { SIDE };
+    let [left, middle, right] = Layout::horizontal([
+        Constraint::Length(side),
+        Constraint::Min(0),
+        Constraint::Length(side),
+    ])
+    .areas(body);
+    frame.render_widget(patches_pane(view, left), left);
+    render_main(view, frame, middle);
+    frame.render_widget(asks_pane(view, right), right);
+}
+
+/// The middle column: an open ask's detail and its prompt, else the picked
+/// patch's tab.
+fn render_main(view: &View, frame: &mut Frame<'_>, area: Rect) {
+    let (top, bottom) = match &view.prompt {
+        Some(_) => {
+            let [top, bottom] =
+                Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .areas(area);
+            (top, Some(bottom))
+        }
+        None => (area, None),
+    };
+    if let (Some(prompt), Some(bottom)) = (&view.prompt, bottom) {
         frame.render_widget(prompt_pane(view, prompt, bottom), bottom);
-    } else if view.detail {
-        frame.render_widget(detail_pane(view), bottom);
-    } else {
-        frame.render_widget(asks_pane(view, bottom), bottom);
+    }
+    if view.detail {
+        frame.render_widget(detail_pane(view), top);
+        return;
+    }
+    let Some(page) = &view.page else {
+        let styles = Styles::of(view);
+        let block = pane("Patch".to_string(), view.pane == Pane::Main, styles);
+        let note = Line::styled("  pick a patch on the left", styles.dim());
+        frame.render_widget(Paragraph::new(note).block(block), top);
+        return;
+    };
+    match page.tab {
+        Tab::Patch => render_page(view, page, frame, top),
+        Tab::Output => render_output(view, page, frame, top),
     }
 }
 
-fn header_line(view: &View) -> Line<'static> {
+/// The middle column's title: the patch's tabs, the shown one in brackets.
+fn tabs_title(page: &PatchPage) -> String {
+    match page.tab {
+        Tab::Patch => "[Patch]  Output".to_string(),
+        Tab::Output => "Patch  [Output]".to_string(),
+    }
+}
+
+fn header_line(view: &View, width: u16) -> Line<'static> {
     let styles = Styles::of(view);
     let mut spans = vec![Span::styled(
         "patchbay",
@@ -127,7 +174,10 @@ fn header_line(view: &View) -> Line<'static> {
     // The warning's fix command matters more than the counts, and both
     // don't fit one 80-column line.
     let warning = view.version_warning.as_ref().filter(|_| view.connected);
-    if view.page.is_none() && !view.detail && warning.is_none() {
+    if width < NARROW {
+        spans.push(Span::raw(format!("  {}", columns_text(view))));
+    }
+    if warning.is_none() {
         let counts = counts_text(&view.visible_patches());
         if !counts.is_empty() {
             spans.push(Span::styled(format!("  {counts}"), styles.dim()));
@@ -139,6 +189,29 @@ fn header_line(view: &View) -> Line<'static> {
         spans.push(Span::styled(format!("  {warning}"), styles.attention()));
     }
     Line::from(spans)
+}
+
+/// Under [`NARROW`] only one column shows: which, and what Tab reaches.
+fn columns_text(view: &View) -> String {
+    let asks = format!("Asks {}", view.asks.len());
+    let names = ["Patches".to_string(), "Patch".to_string(), asks];
+    let at = match view.pane {
+        Pane::Patches => 0,
+        Pane::Main => 1,
+        Pane::Asks => 2,
+    };
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            if i == at {
+                format!("[{name}]")
+            } else {
+                name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `3 patches · 1 running · 1 needs you`; empty when there are none.
@@ -218,7 +291,7 @@ fn footer_text(view: &View) -> String {
 /// narrow, one of them fills the page and Tab swaps.
 fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     let styles = Styles::of(view);
-    let block = pane("Patch".to_string(), true, styles);
+    let block = pane(tabs_title(page), view.pane == Pane::Main, styles);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let Some(seen) = &page.view else {
@@ -232,22 +305,7 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
         Paragraph::new(page_head(summary, inner.width, styles)),
         head_area,
     );
-    let (list_area, output_area) = if area.width < NARROW {
-        if page.output_focus {
-            (None, Some(body_area))
-        } else {
-            (Some(body_area), None)
-        }
-    } else {
-        let [list, output] =
-            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-                .areas(body_area);
-        (Some(list), Some(output))
-    };
-    if let Some(output_area) = output_area {
-        render_output(view, page, frame, output_area);
-    }
-    let Some(list_area) = list_area else { return };
+    let list_area = body_area;
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut picked_line = 0;
@@ -311,12 +369,14 @@ fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static
 /// its handoff under the last line. Only the lines in view are built.
 fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     let styles = Styles::of(view);
-    let block = pane("Output".to_string(), page.output_focus, styles);
+    let block = pane(tabs_title(page), view.pane == Pane::Main, styles);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     page.output_height.set(height);
-    let note = |text: &str| Paragraph::new(Line::styled(text.to_string(), styles.dim()));
+    let note = |text: &str| {
+        Paragraph::new(Line::styled(text.to_string(), styles.dim())).wrap(Wrap { trim: true })
+    };
     let Some(run) = page.picked_run() else {
         frame.render_widget(note("no run"), inner);
         return;
@@ -513,23 +573,31 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .max()
         .unwrap_or(0)
         .clamp(STEP_MIN, STEP_MAX);
+    let stacked = area.width < ROW_WIDTH;
+    let inner_width = usize::from(area.width.saturating_sub(2));
     let mut lines = Vec::new();
     for patch in &patches {
         let picked = view.picked_patch() == Some(patch.id);
-        lines.push(patch_line(patch, (name_width, step_width), picked, styles));
+        if stacked {
+            lines.extend(patch_lines(patch, inner_width, picked, styles));
+        } else {
+            lines.push(patch_line(patch, (name_width, step_width), picked, styles));
+        }
         if let Some(stuck) = &patch.stuck {
             lines.push(Line::styled(
-                format!("    stuck: {}", stuck.error),
+                ellipsize(&format!("    stuck: {}", stuck.error), inner_width),
                 styles.error(),
             ));
         }
     }
     if lines.is_empty() {
         lines.push(Line::from("  no patches yet"));
-        lines.push(Line::styled(
-            "  run `patchbay start` in a repo to begin one",
-            styles.dim(),
-        ));
+        let hint: &[&str] = if stacked {
+            &["  run `patchbay start`", "  in a repo to begin one"]
+        } else {
+            &["  run `patchbay start` in a repo to begin one"]
+        };
+        lines.extend(hint.iter().map(|text| Line::styled(*text, styles.dim())));
     }
     // Keep the pick on screen: drop rows above it when the pane is short.
     let inner = usize::from(area.height.saturating_sub(2));
@@ -537,7 +605,8 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .iter()
         .position(|line| line.to_string().starts_with('▶'))
         .unwrap_or(0);
-    let skip = (picked_row + 1).saturating_sub(inner);
+    let rows = if stacked { 2 } else { 1 };
+    let skip = (picked_row + rows).saturating_sub(inner);
     let shown: Vec<Line<'static>> = lines.into_iter().skip(skip).collect();
     Paragraph::new(shown).block(pane(
         format!("Patches ({})", patches.len()),
@@ -552,6 +621,49 @@ fn step_of(patch: &PatchSummary) -> String {
         .step
         .as_ref()
         .map_or_else(|| "-".to_string(), ToString::to_string)
+}
+
+/// A patch's row in a side column: its name and asks, then its state and step.
+fn patch_lines(
+    patch: &PatchSummary,
+    width: usize,
+    picked: bool,
+    styles: Styles,
+) -> [Line<'static>; 2] {
+    let (glyph, word, style) = status_label(patch, styles);
+    let state = match (&patch.run_state, patch.stuck.is_some()) {
+        (Some(run), false) => format!("{glyph} {word} ({})", run_word(*run)),
+        _ => format!("{glyph} {word}"),
+    };
+    let asks = match patch.open_asks {
+        0 => String::new(),
+        1 => "  1 ask".to_string(),
+        many => format!("  {many} asks"),
+    };
+    let name_room = width.saturating_sub(2 + cells(&asks));
+    let first = Line::from(format!(
+        "{}{}{asks}",
+        marker(picked),
+        ellipsize(&patch.name, name_room)
+    ));
+    let state = ellipsize(&state, width.saturating_sub(2));
+    let step = ellipsize(
+        &format!(" · {}", step_of(patch)),
+        width.saturating_sub(2 + cells(&state)),
+    );
+    let second = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(state, style),
+        Span::styled(step, styles.dim()),
+    ]);
+    if picked {
+        [
+            first.style(styles.selection()),
+            second.style(styles.selection()),
+        ]
+    } else {
+        [first, second]
+    }
 }
 
 fn patch_line(
@@ -601,8 +713,14 @@ fn patch_name(view: &View, ask: &AskView) -> String {
 fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
     let styles = Styles::of(view);
     let picked = view.picked_ask().map(|ask| ask.id);
+    let inner_width = usize::from(area.width.saturating_sub(2));
     let lines: Vec<Line<'static>> = if view.asks.is_empty() {
-        vec![Line::from("  nothing needs you")]
+        vec![Line::from(ellipsize("  nothing needs you", inner_width))]
+    } else if area.width < ROW_WIDTH {
+        view.asks
+            .iter()
+            .flat_map(|ask| ask_lines(view, ask, inner_width, picked == Some(ask.id)))
+            .collect()
     } else {
         let names: Vec<String> = view.asks.iter().map(|ask| patch_name(view, ask)).collect();
         // Pad by terminal cells, not chars: a double-width name takes two cells a char.
@@ -649,12 +767,38 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .iter()
         .position(|ask| Some(ask.id) == picked)
         .unwrap_or(0);
-    let skip = (at + 1).saturating_sub(inner);
+    let rows = if area.width < ROW_WIDTH { 2 } else { 1 };
+    let skip = (at * rows + rows).saturating_sub(inner);
     Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()).block(pane(
         format!("Asks ({})", view.asks.len()),
         view.pane == Pane::Asks,
         styles,
     ))
+}
+
+/// An ask's row in a side column: its patch and kind, then why it asks.
+fn ask_lines(view: &View, ask: &AskView, width: usize, picked: bool) -> Vec<Line<'static>> {
+    let styles = Styles::of(view);
+    let head = format!("{}{} · {}", marker(picked), patch_name(view, ask), ask.kind);
+    let mut lines = vec![Line::from(ellipsize(&head, width))];
+    let what = ask
+        .why
+        .clone()
+        .or_else(|| ask.text.clone())
+        .unwrap_or_default();
+    let what = what.lines().next().unwrap_or_default().to_string();
+    lines.push(Line::from(format!(
+        "  {}",
+        ellipsize(&what, width.saturating_sub(2))
+    )));
+    if picked {
+        lines
+            .into_iter()
+            .map(|line| line.style(styles.selection()))
+            .collect()
+    } else {
+        lines
+    }
 }
 
 fn detail_pane(view: &View) -> Paragraph<'static> {
@@ -871,8 +1015,9 @@ mod tests {
     use crate::fixtures::*;
     use crate::view::Key;
 
+    /// The screen at 140x24: all three columns. [`screen_of`] tries other sizes.
     fn screen(view: &View) -> String {
-        let mut terminal = match Terminal::new(TestBackend::new(80, 24)) {
+        let mut terminal = match Terminal::new(TestBackend::new(140, 24)) {
             Ok(terminal) => terminal,
             Err(error) => panic!("terminal: {error}"),
         };
@@ -960,6 +1105,7 @@ mod tests {
             json!([next, review]),
         );
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
         let first = screen(&view);
         view.key(Key::Esc);
@@ -996,6 +1142,7 @@ mod tests {
         second.why = Some("second-why".to_string());
         let mut view = view_with(json!([patch(1, "a", "needs-you")]), json!([first, second]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Down);
 
         let screen = screen(&view);
@@ -1011,7 +1158,7 @@ mod tests {
 
     #[test]
     fn ask_rows_line_up_with_double_width_patch_names() {
-        let view = view_with(
+        let mut view = view_with(
             json!([
                 patch(1, "日本語", "needs-you"),
                 patch(2, "abc", "needs-you")
@@ -1019,12 +1166,14 @@ mod tests {
             json!([ask(1, 1, "next"), ask(2, 2, "review")]),
         );
 
-        let screen = screen(&view);
+        let screen = lists(&mut view);
 
         let column = |kind: &str| {
             screen
                 .lines()
-                .find_map(|line| line.find(kind).map(|at| Line::from(&line[..at]).width()))
+                .filter(|line| line.starts_with('│'))
+                // A wide character is drawn as it and a blank cell: one char a cell.
+                .find_map(|line| line.find(kind).map(|at| line[..at].chars().count()))
         };
         assert!(column("  next").is_some(), "{screen}");
         assert_eq!(column("  next"), column("  review"), "{screen}");
@@ -1061,6 +1210,7 @@ mod tests {
             json!([patch(1, "alpha", "needs-you")]),
             json!([permission, question]),
         );
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         let first = screen(&view);
@@ -1127,6 +1277,7 @@ mod tests {
                 Err(error) => panic!("terminal: {error}"),
             };
             view.key(Key::Tab);
+            view.key(Key::Tab);
             view.key(Key::Enter);
             if let Err(error) = terminal.draw(|frame| render(&view, frame)) {
                 panic!("draw: {error}");
@@ -1150,6 +1301,7 @@ mod tests {
         for _ in 0..29 {
             view.key(Key::Down);
         }
+        view.key(Key::Tab);
         view.key(Key::Tab);
         for _ in 0..29 {
             view.key(Key::Down);
@@ -1176,6 +1328,7 @@ mod tests {
             json!([ask(1, 1, "pick")]),
         );
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
 
         let flows: Vec<_> = "crRgfxaCF"
@@ -1193,6 +1346,7 @@ mod tests {
             json!([patch(1, "alpha", "needs-you")]),
             json!([next_ask(1, 1, &["plan", "work", "review"])]),
         );
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         view
@@ -1298,6 +1452,7 @@ mod tests {
             json!([patch(1, "alpha", "needs-you")]),
             json!([ask(1, 1, "review")]),
         );
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         assert!(screen(&view).contains("a approve"));
@@ -1466,6 +1621,7 @@ mod tests {
         permission.choices = vec!["allow".to_string(), "deny".to_string()];
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
 
         let screen = screen(&view);
@@ -1479,6 +1635,7 @@ mod tests {
         let mut question = ask(1, 1, "question");
         question.choices = vec!["sqlite".to_string(), "postgres".to_string()];
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
         view.key(Key::Char('2'));
@@ -1498,6 +1655,7 @@ mod tests {
         let mut question = ask(1, 1, "question");
         question.choices = (1..=10).map(|n| format!("c{n}")).collect();
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
+        view.key(Key::Tab);
         view.key(Key::Tab);
         view.key(Key::Enter);
 
@@ -1523,8 +1681,9 @@ mod tests {
         assert_eq!(column("continue"), column("follow up"), "{screen}");
     }
 
+    /// The screen at 164x30: a middle column as wide as a 100-cell screen.
     fn page_screen(view: &View) -> String {
-        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+        let mut terminal = match Terminal::new(TestBackend::new(164, 30)) {
             Ok(terminal) => terminal,
             Err(error) => panic!("terminal: {error}"),
         };
@@ -1603,7 +1762,7 @@ mod tests {
 
         let picked = screen
             .lines()
-            .find(|line| line.contains('▶'))
+            .find(|line| line.contains("▶   s1/"))
             .unwrap_or_else(|| panic!("the pick shows: {screen}"));
         assert!(picked.contains("s1/build#40 "), "{screen}");
         assert!(
@@ -1639,6 +1798,7 @@ mod tests {
         permission.choices = vec!["allow".to_string(), "deny".to_string()];
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
         view.key(Key::Char('2'));
 
@@ -1654,6 +1814,7 @@ mod tests {
         question.choices = vec!["sqlite".to_string()];
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([question]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
         view.key(Key::Char('n'));
 
@@ -1668,6 +1829,7 @@ mod tests {
         permission.choices = vec!["allow".to_string(), "deny".to_string()];
         let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([permission]));
         view.key(Key::Tab);
+        view.key(Key::Tab);
         view.key(Key::Enter);
         let before = screen(&view);
 
@@ -1678,8 +1840,15 @@ mod tests {
 
     // #285: the output pane.
 
-    fn output_screen(view: &View) -> String {
-        screen_of(view, 120, 30)
+    /// The screen with the middle column on the Output tab, its tab kept.
+    fn output_screen(view: &mut View) -> String {
+        let page = view.page.as_mut().expect("a page");
+        let tab = std::mem::replace(&mut page.tab, crate::page::Tab::Output);
+        let screen = screen_of(view, 120, 30);
+        if let Some(page) = view.page.as_mut() {
+            page.tab = tab;
+        }
+        screen
     }
 
     fn heard_by(view: &mut View, terminal: u32, frames: &[pb_proto::Frame]) {
@@ -1713,7 +1882,7 @@ mod tests {
             }),
         );
 
-        let screen = output_screen(&view);
+        let screen = output_screen(&mut view);
 
         assert!(
             screen.contains("done · 4m12s · $0.83 · 31 turns"),
@@ -1734,6 +1903,7 @@ mod tests {
                 crate::fixtures::warning_frame(2, "careful"),
             ],
         );
+        view.key(Key::Char(']'));
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
         terminal.draw(|frame| render(&view, frame)).expect("draw");
         let buffer = terminal.backend().buffer().clone();
@@ -1764,8 +1934,8 @@ mod tests {
         );
         loose.wants();
 
-        assert!(output_screen(&pending).contains("waiting for its terminal"));
-        assert!(output_screen(&loose).contains("no run"));
+        assert!(output_screen(&mut pending).contains("waiting for its terminal"));
+        assert!(output_screen(&mut loose).contains("no run"));
     }
 
     #[test]
@@ -1785,7 +1955,7 @@ mod tests {
             })),
         );
 
-        assert!(output_screen(&view).contains("handoff unavailable: the file is gone"));
+        assert!(output_screen(&mut view).contains("handoff unavailable: the file is gone"));
     }
 
     #[test]
@@ -1796,12 +1966,12 @@ mod tests {
             .map(|n| format!("line {n}\n"))
             .collect();
         heard_by(&mut view, 1, &[crate::fixtures::frame(1, &text)]);
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         for _ in 0..crate::output::CAP {
             view.key(Key::Char('k'));
         }
 
-        let screen = output_screen(&view);
+        let screen = output_screen(&mut view);
 
         assert!(screen.contains("earlier output dropped"), "{screen}");
     }
@@ -1809,11 +1979,11 @@ mod tests {
     #[test]
     fn the_page_footer_names_tab_and_the_output_footer_names_its_keys() {
         let mut view = crate::fixtures::output_page();
-        assert!(output_screen(&view).contains("Tab output"));
+        assert!(screen_of(&view, 120, 30).contains("[ ] output tab"));
 
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
 
-        let screen = output_screen(&view);
+        let screen = output_screen(&mut view);
         assert!(
             screen.contains("jk scroll") && screen.contains("G newest"),
             "{screen}"
@@ -1836,12 +2006,12 @@ mod tests {
             2,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..5 {
             view.key(Key::Char('k'));
         }
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         heard_by(
             &mut view,
@@ -1852,7 +2022,7 @@ mod tests {
             )],
         );
 
-        assert_eq!(output_screen(&view), before);
+        assert_eq!(output_screen(&mut view), before);
     }
 
     #[test]
@@ -1866,12 +2036,12 @@ mod tests {
             1,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..5 {
             view.key(Key::Char('k'));
         }
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         view.handoff(
             patch,
@@ -1881,7 +2051,7 @@ mod tests {
             }),
         );
 
-        assert_eq!(output_screen(&view), before);
+        assert_eq!(output_screen(&mut view), before);
     }
 
     #[test]
@@ -1897,8 +2067,8 @@ mod tests {
                 &lines_text(1, crate::output::CAP),
             )],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..crate::output::CAP {
             view.key(Key::Char('k'));
         }
@@ -1910,11 +2080,15 @@ mod tests {
                 &lines_text(crate::output::CAP + 1, crate::output::CAP + 50),
             )],
         );
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         view.key(Key::Char('j'));
 
-        assert_ne!(output_screen(&view), before, "j scrolls one line forward");
+        assert_ne!(
+            output_screen(&mut view),
+            before,
+            "j scrolls one line forward"
+        );
     }
 
     #[test]
@@ -1927,12 +2101,12 @@ mod tests {
             2,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..5 {
             view.key(Key::Char('k'));
         }
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         heard_by(
             &mut view,
@@ -1944,7 +2118,7 @@ mod tests {
             ],
         );
 
-        assert_eq!(output_screen(&view), before);
+        assert_eq!(output_screen(&mut view), before);
     }
 
     #[test]
@@ -1957,10 +2131,10 @@ mod tests {
             2,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         view.key(Key::Char('k'));
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         heard_by(
             &mut view,
@@ -1968,7 +2142,7 @@ mod tests {
             &[crate::fixtures::frame(1, &lines_text(1, 10))],
         );
 
-        assert_eq!(output_screen(&view), before);
+        assert_eq!(output_screen(&mut view), before);
     }
 
     #[test]
@@ -1981,16 +2155,16 @@ mod tests {
             2,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..500 {
             view.key(Key::Char('k'));
         }
-        let top = output_screen(&view);
+        let top = output_screen(&mut view);
         view.key(Key::Char('j'));
 
         assert!(top.contains("line 1 "), "{top}");
-        assert_ne!(output_screen(&view), top, "one j moves at once");
+        assert_ne!(output_screen(&mut view), top, "one j moves at once");
     }
 
     #[test]
@@ -2003,14 +2177,14 @@ mod tests {
             2,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         view.key(Key::Char('k'));
-        view.key(Key::Tab);
+        view.key(Key::Char('['));
         view.key(Key::Up);
         view.key(Key::Down);
 
-        let screen = output_screen(&view);
+        let screen = output_screen(&mut view);
         assert!(screen.contains("line 100"), "{screen}");
     }
 
@@ -2027,12 +2201,12 @@ mod tests {
             1,
             &[crate::fixtures::frame(1, &lines_text(1, 100))],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..500 {
             view.key(Key::Char('k'));
         }
-        let top = output_screen(&view);
+        let top = output_screen(&mut view);
 
         heard_by(
             &mut view,
@@ -2050,9 +2224,9 @@ mod tests {
             }),
         );
 
-        assert_eq!(output_screen(&view), top);
+        assert_eq!(output_screen(&mut view), top);
         view.key(Key::Char('j'));
-        assert_ne!(output_screen(&view), top, "one j moves at once");
+        assert_ne!(output_screen(&mut view), top, "one j moves at once");
     }
 
     #[test]
@@ -2068,12 +2242,12 @@ mod tests {
                 &lines_text(1, crate::output::CAP - 10),
             )],
         );
-        view.key(Key::Tab);
-        output_screen(&view);
+        view.key(Key::Char(']'));
+        output_screen(&mut view);
         for _ in 0..50 {
             view.key(Key::Char('k'));
         }
-        let before = output_screen(&view);
+        let before = output_screen(&mut view);
 
         heard_by(
             &mut view,
@@ -2084,7 +2258,7 @@ mod tests {
             )],
         );
 
-        assert_eq!(output_screen(&view), before);
+        assert_eq!(output_screen(&mut view), before);
     }
 
     // #252: a stable, good-to-drive TUI.
@@ -2109,6 +2283,85 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    // #298: three columns.
+
+    fn three_column_view() -> View {
+        let mut view = view_with(
+            json!([patch(1, "alpha", "needs-you"), patch(2, "beta", "running")]),
+            json!([next_ask(1, 1, &["a"])]),
+        );
+        view.key(Key::Enter);
+        view.apply(&patch_event(1, patch_view(1, "alpha", "needs-you", &[])));
+        view
+    }
+
+    #[test]
+    fn three_columns_at_wide_widths() {
+        let view = three_column_view();
+
+        let screen = screen_of(&view, 140, 40);
+
+        let titles = screen.lines().nth(1).unwrap_or_default();
+        assert!(titles.contains("Patches (2)"), "{screen}");
+        assert!(titles.contains("[Patch]  Output"), "{screen}");
+        assert!(titles.contains("Asks (1)"), "{screen}");
+        assert!(screen.contains("● running (live) · work"), "{screen}");
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn side_bars_slim_between_100_and_120() {
+        let view = three_column_view();
+
+        let screen = screen_of(&view, 110, 30);
+
+        let titles = screen.lines().nth(1).unwrap_or_default();
+        let left = titles.find("┐┌").map(|byte| titles[..byte].chars().count());
+        assert_eq!(left, Some(usize::from(SLIM_SIDE) - 1), "{screen}");
+        assert!(titles.contains("Asks (1)"), "{screen}");
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn one_column_below_100_and_tab_cycles() {
+        let mut view = three_column_view();
+        view.key(Key::Esc);
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let screen = screen_of(&view, 80, 24);
+            seen.push(screen.lines().take(2).collect::<Vec<_>>().join("\n"));
+            view.key(Key::Tab);
+        }
+
+        assert!(
+            seen[0].contains("[Patches]") && seen[0].contains("┌Patches (2)"),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].contains("[Patch]") && seen[1].contains("┌[Patch]  Output"),
+            "{}",
+            seen[1]
+        );
+        assert!(
+            seen[2].contains("[Asks 1]") && seen[2].contains("┌Asks (1)"),
+            "{}",
+            seen[2]
+        );
+        insta::assert_snapshot!(seen.join("\n---\n"));
+    }
+
+    /// The patches column, then the asks column, each drawn alone at 80x24
+    /// so their rows have the whole width.
+    fn lists(view: &mut View) -> String {
+        let patches = screen_of(view, 80, 24);
+        view.key(Key::Tab);
+        view.key(Key::Tab);
+        let asks = screen_of(view, 80, 24);
+        format!("{patches}\n{asks}")
     }
 
     fn column_of(screen: &str, row_with: &str, word: &str) -> usize {
@@ -2155,10 +2408,12 @@ mod tests {
                 json!([next_ask(1, 1, &["a"])]),
             );
             view.key(Key::Tab);
+            view.key(Key::Tab);
             view
         };
         let detail = |ask: pb_proto::AskView| {
             let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([ask]));
+            view.key(Key::Tab);
             view.key(Key::Tab);
             view.key(Key::Enter);
             view
@@ -2166,7 +2421,7 @@ mod tests {
         let mut off = on_main();
         off.key(Key::Char('b'));
         let mut output = page_view("running");
-        output.key(Key::Tab);
+        output.key(Key::Char(']'));
         let views = [
             ("patches", on_main()),
             ("patches, bell off", off),
@@ -2218,7 +2473,7 @@ mod tests {
                 data: None,
             }),
         );
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
 
         let screen = screen_of(&view, 120, 30);
 
@@ -2234,7 +2489,7 @@ mod tests {
             json!([next_ask(1, 1, &["a"])]),
         );
         let dimmed = |view: &View, word: &str| {
-            let buffer = buffer_of(view, 80, 24);
+            let buffer = buffer_of(view, 140, 24);
             let area = buffer.area;
             for y in 0..area.height {
                 let row: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
@@ -2262,23 +2517,23 @@ mod tests {
     fn the_narrow_patch_page_shows_one_pane_at_a_time() {
         let mut view = crate::fixtures::output_page();
         let steps = screen_of(&view, 80, 24);
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         let output = screen_of(&view, 80, 24);
-        view.key(Key::Esc);
+        view.key(Key::Char('['));
         let back = screen_of(&view, 80, 24);
         let wide = screen_of(&view, 120, 24);
 
         assert!(
-            steps.contains("runs used") && !steps.contains("Output"),
+            steps.contains("runs used") && !steps.contains("Patches ("),
             "{steps}"
         );
         assert!(
-            output.contains("Output") && !output.contains("runs used"),
+            output.contains("[Output]") && !output.contains("runs used"),
             "{output}"
         );
         assert_eq!(back, steps);
         assert!(
-            wide.contains("runs used") && wide.contains("Output"),
+            wide.contains("runs used") && wide.contains("Patches (") && wide.contains("Asks ("),
             "{wide}"
         );
         insta::assert_snapshot!("narrow_steps", steps);
@@ -2343,16 +2598,17 @@ mod tests {
     #[test]
     fn long_names_truncate_with_an_ellipsis() {
         let long = "long-".repeat(12);
-        let view = view_with(
+        let mut view = view_with(
             json!([patch(1, &long, "running"), patch(2, "b", "running")]),
             json!([next_ask(1, 1, &["a"]), next_ask(2, 2, &["a"])]),
         );
 
-        let screen = screen_of(&view, 80, 24);
+        let screen = lists(&mut view);
 
         assert!(!screen.contains(&long), "{screen}");
         let cut = screen
             .lines()
+            .filter(|line| line.starts_with('│'))
             .filter(|line| line.contains("long-") && line.contains('…'))
             .count();
         assert_eq!(
@@ -2363,6 +2619,7 @@ mod tests {
         assert_eq!(patches, column_of(&screen, " b ", "work"), "{screen}");
         let kinds: Vec<usize> = screen
             .lines()
+            .filter(|line| line.starts_with('│'))
             .filter_map(|line| line.find("next").map(|byte| line[..byte].chars().count()))
             .collect();
         assert_eq!(kinds.len(), 2, "{screen}");
@@ -2447,9 +2704,9 @@ mod tests {
     fn a_long_step_keeps_the_state_column_aligned() {
         let mut long = patch(1, "alpha", "running");
         long["step"] = json!("implement-the-feature-and-its-tests");
-        let view = view_with(json!([long, patch(2, "beta", "running")]), json!([]));
+        let mut view = view_with(json!([long, patch(2, "beta", "running")]), json!([]));
 
-        let screen = screen(&view);
+        let screen = lists(&mut view);
 
         assert_eq!(
             column_of(&screen, "alpha", "running"),
@@ -2553,21 +2810,23 @@ mod tests {
     #[test]
     fn qa_a_long_wide_name_keeps_the_columns_aligned() {
         let long = "日本語".repeat(10);
-        let view = view_with(
+        let mut view = view_with(
             json!([patch(1, &long, "running"), patch(2, "b", "running")]),
             json!([next_ask(1, 1, &["a"]), next_ask(2, 2, &["a"])]),
         );
 
-        let screen = screen_of(&view, 80, 24);
+        let screen = lists(&mut view);
         // The test backend draws a wide character as it and a blank cell.
         let cells_before =
             |line: &str, needle: &str| line.find(needle).map(|byte| line[..byte].chars().count());
         let works: Vec<usize> = screen
             .lines()
+            .filter(|line| line.starts_with('│'))
             .filter_map(|line| cells_before(line, "work"))
             .collect();
         let kinds: Vec<usize> = screen
             .lines()
+            .filter(|line| line.starts_with('│'))
             .filter_map(|line| cells_before(line, "next"))
             .collect();
 
@@ -2581,22 +2840,22 @@ mod tests {
     #[test]
     fn qa_a_page_resized_narrow_with_the_output_focused_shows_the_output() {
         let mut view = crate::fixtures::output_page();
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         let wide = screen_of(&view, 120, 24);
         let narrow = screen_of(&view, 80, 24);
-        view.key(Key::Tab);
+        view.key(Key::Char('['));
         let back = screen_of(&view, 80, 24);
 
         assert!(
-            wide.contains("runs used") && wide.contains("Output"),
+            wide.contains("[Output]") && !wide.contains("runs used"),
             "{wide}"
         );
         assert!(
-            narrow.contains("Output") && !narrow.contains("runs used"),
+            narrow.contains("[Output]") && !narrow.contains("runs used"),
             "{narrow}"
         );
         assert!(
-            back.contains("runs used") && !back.contains("Output"),
+            back.contains("runs used") && !back.contains("[Output]"),
             "{back}"
         );
     }
@@ -2609,13 +2868,13 @@ mod tests {
         let screen = screen_of(&view, 80, 24);
 
         assert!(screen.contains("runs used"), "{screen}");
-        assert!(!screen.contains("Output"), "{screen}");
+        assert!(!screen.contains("[Output]"), "{screen}");
     }
 
     #[test]
     fn qa_help_on_the_output_pane_lists_the_scroll_keys() {
         let mut view = crate::fixtures::output_page();
-        view.key(Key::Tab);
+        view.key(Key::Char(']'));
         view.key(Key::Char('?'));
 
         let screen = screen_of(&view, 80, 24);
@@ -2652,9 +2911,9 @@ mod tests {
     fn qa_a_long_wide_ask_line_stays_inside_its_pane() {
         let mut first = next_ask(1, 1, &["a"]);
         first.why = Some("界".repeat(60));
-        let view = view_with(json!([patch(1, "alpha", "running")]), json!([first]));
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([first]));
 
-        let screen = screen_of(&view, 80, 24);
+        let screen = lists(&mut view);
         let row = screen
             .lines()
             .find(|line| line.contains('界'))

@@ -2,33 +2,33 @@
 source: crates/pb-tui/src/render.rs
 expression: screen
 ---
-patchbay                                                                                                                
-┌Patch─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│alpha · ● running · /w · pb/alpha                                                                                     │
-│build · agent                                        ┌Output─────────────────────────────────────────────────────────┐│
-│▶   s1/build#1  ✓ done · pass · runs used 1          │built it                                                       ││
-│    s1/build#2  ● live · runs used 1                 │done · 4m12s · $0.83 · 31 turns                                ││
-│                                                     │handoff:                                                       ││
-│edges taken: 0                                       │all green                                                      ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     │                                                               ││
-│                                                     └───────────────────────────────────────────────────────────────┘│
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-↑↓/jk move · Tab output · y copy the workdir path · p pause · u resume · x close · o reopen · ? help · Esc back
+patchbay  1 patch · 1 running                                                                                           
+┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
+│▶ alpha                       ││built it                                              ││  nothing needs you           │
+│  ● running (live) · work     ││done · 4m12s · $0.83 · 31 turns                       ││                              │
+│                              ││handoff:                                              ││                              │
+│                              ││all green                                             ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+└──────────────────────────────┘└──────────────────────────────────────────────────────┘└──────────────────────────────┘
+↑↓/jk scroll · G newest · [ ] patch tab · y copy the workdir path · p pause · u resume · x close · o reopen             
+Tab next column · ? help · Esc back

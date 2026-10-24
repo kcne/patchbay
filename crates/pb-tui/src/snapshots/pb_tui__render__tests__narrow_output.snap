@@ -2,27 +2,27 @@
 source: crates/pb-tui/src/render.rs
 expression: output
 ---
-patchbay                                                                        
-┌Patch─────────────────────────────────────────────────────────────────────────┐
-│alpha · ● running · /w · pb/alpha                                             │
-│┌Output──────────────────────────────────────────────────────────────────────┐│
-││waiting for output…                                                         ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-││                                                                            ││
-│└────────────────────────────────────────────────────────────────────────────┘│
+patchbay  Patches [Patch] Asks 0  1 patch · 1 running                           
+┌Patch  [Output]───────────────────────────────────────────────────────────────┐
+│waiting for output…                                                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
-↑↓/jk scroll · G newest · Tab/Esc back to the steps · y copy the workdir path   
-p pause · u resume · x close · o reopen · ? help · Esc back
+↑↓/jk scroll · G newest · [ ] patch tab · y copy the workdir path · p pause     
+u resume · x close · o reopen · Tab next column · ? help · Esc back

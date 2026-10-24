@@ -2,7 +2,7 @@
 
 use pb_proto::AskKind;
 
-use crate::page::{PatchPage, Row};
+use crate::page::{PatchPage, Row, Tab};
 use crate::view::{Pane, Prompt, View};
 
 /// One key a screen or pane acts on, as the footer and help show it.
@@ -39,56 +39,58 @@ pub(crate) fn keys(view: &View) -> Vec<KeyRow> {
     let bell = if view.bell_on { "bell" } else { "bell (off)" };
     if view.detail {
         let mut rows = detail_keys(view);
-        // On a page, Tab would move the hidden page's focus; it does nothing.
-        if view.page.is_none() {
-            rows.push(help_only("Tab", "back to the list, other pane"));
+        rows.push(help_only("Tab", "next column"));
+        rows.push(help_only("b", bell));
+        rows.push(row("?", "help"));
+        rows.push(row("Esc", "back"));
+        rows.push(help_only("q", "quit"));
+        return rows;
+    }
+    let mut rows = match view.pane {
+        Pane::Patches => patches_keys(view),
+        Pane::Main => view.page.as_ref().map(page_keys).unwrap_or_default(),
+        Pane::Asks if view.picked_ask().is_some() => {
+            vec![row("↑↓/jk", "move"), row("Enter", "open ask")]
         }
-        rows.push(help_only("b", bell));
-        rows.push(row("?", "help"));
-        rows.push(row("Esc", "back"));
-        rows.push(help_only("q", "quit"));
-        return rows;
-    }
-    if let Some(page) = &view.page {
-        let mut rows = page_keys(page);
-        rows.push(help_only("b", bell));
-        rows.push(row("?", "help"));
-        rows.push(row("Esc", "back"));
-        rows.push(help_only("q", "quit"));
-        return rows;
-    }
-    // Keys that act on the picked row are left out while nothing is picked.
-    let picked = match view.pane {
-        Pane::Patches => view.picked_patch().is_some(),
-        Pane::Asks => view.picked_ask().is_some(),
+        Pane::Asks => Vec::new(),
     };
-    let mut rows = Vec::new();
-    if picked {
-        rows.push(row("↑↓/jk", "move"));
+    rows.push(row("Tab", "next column"));
+    // The middle's footer is long with its tab and patch keys.
+    rows.push(if view.pane == Pane::Main {
+        help_only("b", bell)
+    } else {
+        row("b", bell)
+    });
+    rows.push(row("?", "help"));
+    if view.pane == Pane::Main {
+        rows.push(row("Esc", "back"));
+        rows.push(help_only("q", "quit"));
+    } else {
+        rows.push(row("q", "quit"));
     }
-    rows.push(row("Tab", "pane"));
-    match view.pane {
-        Pane::Patches if picked => rows.extend([
-            row("Enter", "open patch"),
+    rows
+}
+
+/// The patch list's keys; those that act on the picked patch only while one is.
+fn patches_keys(view: &View) -> Vec<KeyRow> {
+    let mut rows = Vec::new();
+    if view.picked_patch().is_some() {
+        rows.extend([
+            row("↑↓/jk", "move"),
+            row("Enter", "open"),
             row("p", "pause"),
             row("u", "resume"),
             row("x", "close"),
             row("o", "reopen"),
-        ]),
-        Pane::Asks if picked => rows.push(row("Enter", "open ask")),
-        _ => {}
+            help_only("y", "copy the workdir path"),
+        ]);
     }
-    if view.pane == Pane::Patches {
-        let closed = if view.show_closed {
-            "hide closed"
-        } else {
-            "show closed"
-        };
-        rows.push(row("a", closed));
-    }
-    rows.push(row("b", bell));
-    rows.push(row("?", "help"));
-    rows.push(row("q", "quit"));
+    let closed = if view.show_closed {
+        "hide closed"
+    } else {
+        "show closed"
+    };
+    rows.push(row("a", closed));
     rows
 }
 
@@ -132,19 +134,20 @@ fn detail_keys(view: &View) -> Vec<KeyRow> {
 }
 
 fn page_keys(page: &PatchPage) -> Vec<KeyRow> {
-    let mut rows = if page.output_focus {
-        vec![
-            row("↑↓/jk", "scroll"),
-            row("G", "newest"),
-            row("Tab/Esc", "back to the steps"),
-        ]
-    } else {
-        vec![row("↑↓/jk", "move"), row("Tab", "output")]
+    let mut rows = match page.tab {
+        Tab::Output => vec![row("↑↓/jk", "scroll"), row("G", "newest")],
+        Tab::Patch if page.picked().is_some() => vec![row("↑↓/jk", "move")],
+        Tab::Patch => Vec::new(),
     };
-    if matches!(page.picked(), Some(Row::Ask(_))) {
+    if page.tab == Tab::Patch && matches!(page.picked(), Some(Row::Ask(_))) {
         rows.push(row("Enter", "open ask"));
     }
+    let other = match page.tab {
+        Tab::Patch => "output tab",
+        Tab::Output => "patch tab",
+    };
     rows.extend([
+        row("[ ]", other),
         row("y", "copy the workdir path"),
         row("p", "pause"),
         row("u", "resume"),

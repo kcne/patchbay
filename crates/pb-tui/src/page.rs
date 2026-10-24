@@ -15,17 +15,35 @@ pub(crate) struct PatchPage {
     /// The picked row's id, so a newer view keeps the pick on the same run
     /// or ask when rows come or go above it.
     picked_id: Option<RowId>,
-    /// Whether the keys scroll the output pane instead of moving the pick.
-    pub(crate) output_focus: bool,
+    /// Which tab the middle column shows.
+    pub(crate) tab: Tab,
     /// Whether the output pane shows the newest line.
     pub(crate) following: bool,
     /// Lines scrolled back from the newest.
     pub(crate) offset: usize,
     /// Rows the output pane had when last drawn, so scrolling stops at the top.
     pub(crate) output_height: Cell<usize>,
-    /// Whether the `patch:<id>` subscribe was lost to a broken connection,
-    /// so it goes out again once the connection is back.
+    /// Whether the `patch:<id>` subscribe is still to go out: the page is
+    /// new, or the subscribe was lost to a broken connection.
     pub(crate) resubscribe: bool,
+}
+
+/// What the middle column shows of the picked patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    /// Its steps, runs, edges and asks; the keys move the pick.
+    Patch,
+    /// The picked run's output; the keys scroll it.
+    Output,
+}
+
+impl Tab {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Tab::Patch => Tab::Output,
+            Tab::Output => Tab::Patch,
+        }
+    }
 }
 
 /// What a pickable row is, whatever its place on the page.
@@ -65,11 +83,11 @@ impl PatchPage {
             view: None,
             pick: 0,
             picked_id: None,
-            output_focus: false,
+            tab: Tab::Patch,
             following: true,
             offset: 0,
             output_height: Cell::new(0),
-            resubscribe: false,
+            resubscribe: true,
         }
     }
 
