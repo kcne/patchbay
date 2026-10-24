@@ -16,6 +16,10 @@ use crate::view::{Pane, Prompt, View};
 const NARROW: u16 = 100;
 /// The widest a patch name is drawn in a list; longer ones end in `…`.
 const NAME_MAX: usize = 30;
+/// The step column's width in the patches list: at least this…
+const STEP_MIN: usize = 10;
+/// …and at most this; longer step ids end in `…`.
+const STEP_MAX: usize = 20;
 
 /// The named styles every draw uses. `plain` (`NO_COLOR`) drops the colours
 /// and keeps bold, dim and reverse, so states still read.
@@ -493,10 +497,16 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
         .max()
         .unwrap_or(0)
         .min(NAME_MAX);
+    let step_width = patches
+        .iter()
+        .map(|patch| cells(&step_of(patch)))
+        .max()
+        .unwrap_or(0)
+        .clamp(STEP_MIN, STEP_MAX);
     let mut lines = Vec::new();
     for patch in &patches {
         let picked = view.picked_patch() == Some(patch.id);
-        lines.push(patch_line(patch, name_width, picked, styles));
+        lines.push(patch_line(patch, (name_width, step_width), picked, styles));
         if let Some(stuck) = &patch.stuck {
             lines.push(Line::styled(
                 format!("    stuck: {}", stuck.error),
@@ -526,16 +536,20 @@ fn patches_pane(view: &View, area: Rect) -> Paragraph<'static> {
     ))
 }
 
+/// The patch's current step id, or `-` between steps.
+fn step_of(patch: &PatchSummary) -> String {
+    patch
+        .step
+        .as_ref()
+        .map_or_else(|| "-".to_string(), ToString::to_string)
+}
+
 fn patch_line(
     patch: &PatchSummary,
-    name_width: usize,
+    (name_width, step_width): (usize, usize),
     picked: bool,
     styles: Styles,
 ) -> Line<'static> {
-    let step = patch
-        .step
-        .as_ref()
-        .map_or_else(|| "-".to_string(), ToString::to_string);
     let (glyph, word, style) = status_label(patch, styles);
     let state = match (&patch.run_state, patch.stuck.is_some()) {
         (Some(run), false) => format!("{glyph} {word} ({})", run_word(*run)),
@@ -548,9 +562,10 @@ fn patch_line(
     };
     let line = Line::from(vec![
         Span::raw(format!(
-            "{}{}  {step:<10}  ",
+            "{}{}  {}  ",
             marker(picked),
-            column(&patch.name, name_width)
+            column(&patch.name, name_width),
+            column(&step_of(patch), step_width),
         )),
         Span::styled(format!("{state:<20}"), style),
         Span::raw(format!("  {asks}")),
