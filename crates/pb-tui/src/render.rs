@@ -2621,4 +2621,40 @@ mod tests {
         );
         assert!(!screen.contains("continue"), "{screen}");
     }
+
+    #[test]
+    fn qa_a_long_name_branch_and_workdir_share_one_header_line() {
+        let long = "long-".repeat(12);
+        let mut view = view_with(json!([patch(1, &long, "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, &long, "running", &[]);
+        seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
+        seen["summary"]["workdir"] = json!(format!("/w/{}/alpha-end", "d".repeat(90)));
+        view.apply(&patch_event(1, seen));
+
+        let screen = screen_of(&view, 80, 24);
+        let rows: Vec<&str> = screen.lines().collect();
+
+        assert!(rows[2].ends_with("…│"), "the branch is cut: {screen}");
+        assert!(
+            rows[2].contains("…pha-end ·"),
+            "the workdir keeps its end: {screen}"
+        );
+        assert!(rows[3].contains("plan"), "still one line: {screen}");
+    }
+
+    #[test]
+    fn qa_a_long_wide_ask_line_stays_inside_its_pane() {
+        let mut first = next_ask(1, 1, &["a"]);
+        first.why = Some("界".repeat(60));
+        let view = view_with(json!([patch(1, "alpha", "running")]), json!([first]));
+
+        let screen = screen_of(&view, 80, 24);
+        let row = screen
+            .lines()
+            .find(|line| line.contains('界'))
+            .unwrap_or_default();
+
+        assert!(row.ends_with("…│") || row.ends_with("… │"), "{screen}");
+    }
 }
