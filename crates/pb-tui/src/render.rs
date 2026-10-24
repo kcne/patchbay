@@ -1907,4 +1907,317 @@ mod tests {
 
         assert_eq!(output_screen(&view), before);
     }
+
+    // #252: a stable, good-to-drive TUI.
+
+    fn buffer_of(view: &View, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
+            Ok(terminal) => terminal,
+            Err(error) => panic!("terminal: {error}"),
+        };
+        if let Err(error) = terminal.draw(|frame| render(view, frame)) {
+            panic!("draw: {error}");
+        }
+        terminal.backend().buffer().clone()
+    }
+
+    /// The last rows of the screen as one line, separators and padding gone.
+    fn footer_words(view: &View) -> String {
+        let screen = screen_of(view, 80, 24);
+        let rows: Vec<&str> = screen.lines().collect();
+        let tail = rows[rows.len().saturating_sub(3)..].join(" ");
+        tail.replace('·', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn column_of(screen: &str, row_with: &str, word: &str) -> usize {
+        let row = screen
+            .lines()
+            .find(|line| line.contains(row_with))
+            .unwrap_or_else(|| panic!("no row with {row_with}:\n{screen}"));
+        row.find(word)
+            .map(|byte| row[..byte].chars().count())
+            .unwrap_or_else(|| panic!("no {word} in {row}"))
+    }
+
+    #[test]
+    fn help_lists_the_keys_of_the_screen_it_was_opened_on() {
+        let mut page = page_view("running");
+        page.key(Key::Char('?'));
+        let mut next = next_detail();
+        next.key(Key::Char('?'));
+
+        let on_page = screen_of(&page, 100, 30);
+        let on_next = screen_of(&next, 100, 30);
+
+        assert!(on_page.contains("copy the workdir path"), "{on_page}");
+        assert!(!on_page.contains("approve"), "{on_page}");
+        for key in [
+            "continue",
+            "rerun",
+            "restore point",
+            "go to step",
+            "follow up",
+            "close",
+        ] {
+            assert!(on_next.contains(key), "{key}: {on_next}");
+        }
+        assert!(!on_next.contains("copy"), "{on_next}");
+    }
+
+    #[test]
+    fn every_footer_ends_with_help_and_quit_or_back() {
+        let on_main = || view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        let in_asks = || {
+            let mut view = view_with(
+                json!([patch(1, "alpha", "running")]),
+                json!([next_ask(1, 1, &["a"])]),
+            );
+            view.key(Key::Tab);
+            view
+        };
+        let detail = |ask: pb_proto::AskView| {
+            let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([ask]));
+            view.key(Key::Tab);
+            view.key(Key::Enter);
+            view
+        };
+        let mut off = on_main();
+        off.key(Key::Char('b'));
+        let mut output = page_view("running");
+        output.key(Key::Tab);
+        let views = [
+            ("patches", on_main()),
+            ("patches, bell off", off),
+            ("asks", in_asks()),
+            ("next", detail(next_ask(1, 1, &["a"]))),
+            ("review", detail(ask(1, 1, "review"))),
+            ("question", detail(choice_ask(1, 1, "question", &["x"]))),
+            (
+                "permission",
+                detail(choice_ask(1, 1, "permission", &["allow", "deny"])),
+            ),
+            ("pick", detail(ask(1, 1, "pick"))),
+            ("page", page_view("running")),
+            ("output", output),
+        ];
+
+        for (name, view) in views {
+            let words = footer_words(&view);
+            assert!(
+                words.ends_with("? help q quit") || words.ends_with("? help Esc back"),
+                "{name}: {words}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_patches_says_how_to_start_one() {
+        let screen = screen(&view_with(json!([]), json!([])));
+
+        assert!(screen.contains("patchbay start"), "{screen}");
+    }
+
+    #[test]
+    fn no_asks_says_nothing_needs_you() {
+        let screen = screen(&view_with(json!([patch(1, "alpha", "running")]), json!([])));
+
+        assert!(screen.contains("nothing needs you"), "{screen}");
+    }
+
+    #[test]
+    fn an_unknown_terminal_says_why_in_words() {
+        let mut view = crate::fixtures::output_page();
+        view.wants();
+        view.subscribe_failed(
+            &[pb_proto::Topic::Terminal(terminal_id(1))],
+            &pb_client::CallError::Rpc(pb_proto::RpcError {
+                code: pb_proto::code::INVALID_PARAMS,
+                message: "unknown terminal 00000000-0000-0000-0000-000000000201".to_string(),
+                data: None,
+            }),
+        );
+        view.key(Key::Tab);
+
+        let screen = screen_of(&view, 120, 30);
+
+        assert!(!screen.contains("unknown terminal"), "{screen}");
+        assert!(screen.contains("its terminal is gone"), "{screen}");
+    }
+
+    #[test]
+    fn while_reconnecting_the_last_data_stays_dimmed() {
+        let mut view = view_with(
+            json!([patch(1, "alpha", "running")]),
+            json!([next_ask(1, 1, &["a"])]),
+        );
+        let dimmed = |view: &View, word: &str| {
+            let buffer = buffer_of(view, 80, 24);
+            let area = buffer.area;
+            for y in 0..area.height {
+                let row: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+                if let Some(byte) = row.find(word) {
+                    let x = u16::try_from(row[..byte].chars().count()).unwrap_or(0);
+                    return buffer[(x, y)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::DIM);
+                }
+            }
+            panic!("no {word} on screen");
+        };
+        assert!(!dimmed(&view, "alpha"));
+
+        view.lost();
+
+        let screen = screen(&view);
+        assert!(screen.contains("reconnecting…"), "{screen}");
+        assert!(dimmed(&view, "alpha"), "the patches dim");
+        assert!(dimmed(&view, "next"), "the asks dim");
+    }
+
+    #[test]
+    fn the_narrow_patch_page_shows_one_pane_at_a_time() {
+        let mut view = crate::fixtures::output_page();
+        let steps = screen_of(&view, 80, 24);
+        view.key(Key::Tab);
+        let output = screen_of(&view, 80, 24);
+        view.key(Key::Esc);
+        let back = screen_of(&view, 80, 24);
+        let wide = screen_of(&view, 120, 24);
+
+        assert!(
+            steps.contains("runs used") && !steps.contains("Output"),
+            "{steps}"
+        );
+        assert!(
+            output.contains("Output") && !output.contains("runs used"),
+            "{output}"
+        );
+        assert_eq!(back, steps);
+        assert!(
+            wide.contains("runs used") && wide.contains("Output"),
+            "{wide}"
+        );
+    }
+
+    #[test]
+    fn the_page_header_keeps_one_line_at_80_columns() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["summary"]["workdir"] = json!(format!(
+            "/Users/me/.patchbay/workdirs/{}/alpha-end",
+            "d".repeat(60)
+        ));
+        view.apply(&patch_event(1, seen));
+
+        let screen = screen_of(&view, 80, 24);
+        let rows: Vec<&str> = screen.lines().collect();
+
+        assert!(
+            rows[2].contains("alpha-end") && rows[2].contains('…'),
+            "{screen}"
+        );
+        assert!(rows[3].contains("plan"), "{screen}");
+    }
+
+    #[test]
+    fn long_names_truncate_with_an_ellipsis() {
+        let long = "long-".repeat(12);
+        let view = view_with(
+            json!([patch(1, &long, "running"), patch(2, "b", "running")]),
+            json!([next_ask(1, 1, &["a"]), next_ask(2, 2, &["a"])]),
+        );
+
+        let screen = screen_of(&view, 80, 24);
+
+        assert!(!screen.contains(&long), "{screen}");
+        let patches = column_of(&screen, "long-", "work");
+        assert_eq!(patches, column_of(&screen, " b ", "work"), "{screen}");
+        let asks_long = column_of(&screen, "…  next", "next");
+        let asks_short = screen
+            .lines()
+            .filter(|line| line.contains("next"))
+            .map(|line| line.chars().take_while(|c| *c != 'n').count())
+            .collect::<Vec<_>>();
+        assert!(asks_short.contains(&asks_long), "{screen}");
+        assert_eq!(asks_short.len(), 2, "{screen}");
+        assert_eq!(asks_short[0], asks_short[1], "{screen}");
+    }
+
+    #[test]
+    fn states_read_without_colour() {
+        let mut stuck = patch(5, "stuck", "waiting");
+        stuck["stuck"] = json!({"error": "the workdir is gone"});
+        let mut view = view_with(
+            json!([
+                patch(1, "a", "running"),
+                patch(2, "b", "needs-you"),
+                patch(3, "c", "waiting"),
+                patch(4, "d", "paused"),
+                stuck,
+                patch(6, "e", "closed"),
+            ]),
+            json!([]),
+        );
+        view.key(Key::Char('a'));
+
+        let patches = screen_of(&view, 100, 40);
+
+        for state in [
+            "● running",
+            "◆ needs-you",
+            "◌ waiting",
+            "○ paused",
+            "× stuck",
+            "✓ closed",
+        ] {
+            assert!(patches.contains(state), "{state}: {patches}");
+        }
+
+        let runs = [
+            run("s1/build#1", "pending", None, 1),
+            run("s1/build#2", "live", None, 1),
+            run("s1/build#3", "exited", None, 1),
+            run("s1/build#4", "done", Some("pass"), 1),
+        ];
+        let page = screen_of(&output_page_with(&runs, &[]), 100, 30);
+        for state in ["◌ pending", "● live", "○ exited", "✓ done"] {
+            assert!(page.contains(state), "{state}: {page}");
+        }
+    }
+
+    #[test]
+    fn the_patches_list_has_a_counts_line() {
+        let view = view_with(
+            json!([
+                patch(1, "a", "running"),
+                patch(2, "b", "needs-you"),
+                patch(3, "c", "waiting")
+            ]),
+            json!([]),
+        );
+
+        let screen = screen(&view);
+
+        assert!(
+            screen.contains("3 patches · 1 running · 1 needs you"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn no_color_keeps_the_text_and_drops_the_colours() {
+        let mut view = view_with(json!([patch(1, "alpha", "needs-you")]), json!([]));
+        view.plain = true;
+        view.lost();
+
+        let buffer = buffer_of(&view, 80, 24);
+
+        for cell in &buffer.content {
+            assert_eq!(cell.fg, ratatui::style::Color::Reset, "{:?}", cell.symbol());
+        }
+    }
 }

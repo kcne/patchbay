@@ -152,6 +152,8 @@ pub(crate) struct View {
     pub(crate) page: Option<PatchPage>,
     /// False while the connection is broken and being retried.
     pub(crate) connected: bool,
+    /// `NO_COLOR` is set: draw with no colours.
+    pub(crate) plain: bool,
     /// Set when the daemon is another build: the line to show.
     pub(crate) version_warning: Option<String>,
     /// Every ask this run has heard of, so none rings twice.
@@ -198,6 +200,7 @@ impl View {
             detail: false,
             page: None,
             connected: true,
+            plain: false,
             version_warning: None,
             seen: HashSet::new(),
             seeded: false,
@@ -3191,5 +3194,230 @@ mod tests {
 
         assert!(view.wants().is_empty());
         assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+    }
+
+    // #252: one key table for the footer and the help; reconnecting.
+
+    fn drawn(view: &View) -> String {
+        let mut terminal = match ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))
+        {
+            Ok(terminal) => terminal,
+            Err(error) => panic!("terminal: {error}"),
+        };
+        if let Err(error) = terminal.draw(|frame| crate::render::render(view, frame)) {
+            panic!("draw: {error}");
+        }
+        terminal.backend().to_string()
+    }
+
+    /// Whether a table row's `keys` text names `key`.
+    fn covers(row_keys: &str, key: Key) -> bool {
+        row_keys.split([' ', '/']).any(|token| match (token, key) {
+            ("any", _) => true,
+            ("Enter", Key::Enter) | ("Tab", Key::Tab) | ("Esc", Key::Esc) => true,
+            ("↑↓", Key::Up | Key::Down) => true,
+            ("1-9", Key::Char('1'..='9')) => true,
+            (token, Key::Char(c)) => token.chars().count() <= 2 && token.contains(c),
+            _ => false,
+        })
+    }
+
+    fn two_patches_and_asks() -> View {
+        let mut view = View::new();
+        view.found("1.0.0", "1.0.0");
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running"), patch(2, "beta", "running")]),
+        ));
+        view.apply(&asks_event(&[
+            next_ask(1, 1, &["plan", "build"]),
+            next_ask(2, 2, &["plan"]),
+        ]));
+        view
+    }
+
+    fn in_asks_pane() -> View {
+        let mut view = two_patches_and_asks();
+        view.key(Key::Tab);
+        view
+    }
+
+    fn detail_with(ask: AskView) -> View {
+        let mut view = detail_of(&[ask]);
+        view.found("1.0.0", "1.0.0");
+        view
+    }
+
+    fn after(mut view: View, keys: &[Key]) -> View {
+        for key in keys {
+            view.key(*key);
+        }
+        view
+    }
+
+    fn all_keys() -> Vec<Key> {
+        let mut keys = vec![Key::Up, Key::Down, Key::Tab, Key::Enter, Key::Esc];
+        keys.extend(('a'..='z').chain('A'..='Z').chain('0'..='9').map(Key::Char));
+        keys.push(Key::Char('?'));
+        keys
+    }
+
+    #[test]
+    fn every_handled_key_is_in_the_footer_or_help() {
+        let confirm = || {
+            let mut view = two_patches_and_asks();
+            view.prompt = Some(Prompt::Confirm {
+                resend: Method::PatchResume {
+                    patch: view.picked_patch().expect("a patch"),
+                },
+                lost: "x".to_string(),
+            });
+            view
+        };
+        let states: Vec<(&str, Box<dyn Fn() -> View>, Vec<Key>)> = vec![
+            ("patches", Box::new(two_patches_and_asks), all_keys()),
+            ("asks", Box::new(in_asks_pane), all_keys()),
+            (
+                "next",
+                Box::new(|| detail_with(next_ask(1, 1, &["plan", "build"]))),
+                all_keys(),
+            ),
+            (
+                "review",
+                Box::new(|| detail_with(ask(1, 1, "review"))),
+                all_keys(),
+            ),
+            (
+                "question",
+                Box::new(|| detail_with(choice_ask(1, 1, "question", &["x", "y"]))),
+                all_keys(),
+            ),
+            (
+                "question without choices",
+                Box::new(|| detail_with(choice_ask(1, 1, "question", &[]))),
+                all_keys(),
+            ),
+            (
+                "permission",
+                Box::new(|| detail_with(choice_ask(1, 1, "permission", &["allow", "deny"]))),
+                all_keys(),
+            ),
+            (
+                "pick",
+                Box::new(|| detail_with(ask(1, 1, "pick"))),
+                all_keys(),
+            ),
+            ("page", Box::new(output_page), all_keys()),
+            (
+                "output",
+                Box::new(|| after(output_page(), &[Key::Tab])),
+                all_keys(),
+            ),
+            (
+                "resolution picker",
+                Box::new(|| after(two_patches_and_asks(), &[Key::Char('x')])),
+                all_keys(),
+            ),
+            (
+                "steps picker",
+                Box::new(|| {
+                    after(
+                        detail_with(next_ask(1, 1, &["plan", "build"])),
+                        &[Key::Char('g')],
+                    )
+                }),
+                all_keys(),
+            ),
+            (
+                "note",
+                Box::new(|| after(detail_with(next_ask(1, 1, &[])), &[Key::Char('c')])),
+                vec![Key::Enter, Key::Esc],
+            ),
+            ("confirm", Box::new(confirm), vec![Key::Char('y'), Key::Esc]),
+        ];
+
+        for (name, build, candidates) in states {
+            let table = crate::keys::keys(&build());
+            for key in candidates {
+                let mut view = build();
+                let before = drawn(&view);
+
+                let flow = view.key(key);
+
+                let acted = flow != Flow::Go || drawn(&view) != before;
+                assert!(
+                    !acted || table.iter().any(|row| covers(row.keys, key)),
+                    "{name}: {key:?} acts but no row of its key table names it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_while_reconnecting_keeps_the_prompt_and_its_note() {
+        let mut view = detail_with(next_ask(1, 1, &["plan"]));
+        view.key(Key::Char('c'));
+        type_in(&mut view, "keep going");
+        view.lost();
+
+        let flow = view.key(Key::Enter);
+
+        assert_eq!(flow, Flow::Go);
+        match &view.prompt {
+            Some(Prompt::Note { text, .. }) => assert_eq!(text, "keep going"),
+            other => panic!("the note stays: {other:?}"),
+        }
+        let notice = view.notice.as_ref().expect("a line says why");
+        assert!(
+            notice.error && notice.text.contains("not connected"),
+            "{}",
+            notice.text
+        );
+    }
+
+    #[test]
+    fn once_reconnected_enter_sends_the_kept_note() {
+        let mut view = detail_with(next_ask(1, 1, &["plan"]));
+        view.key(Key::Char('c'));
+        type_in(&mut view, "keep going");
+        view.lost();
+        view.key(Key::Enter);
+        view.found("1.0.0", "1.0.0");
+
+        let flow = view.key(Key::Enter);
+
+        assert!(matches!(flow, Flow::Call(Method::AskAnswer(_))), "{flow:?}");
+    }
+
+    #[test]
+    fn pausing_while_reconnecting_sends_nothing_and_says_so() {
+        let mut view = two_patches_and_asks();
+        view.lost();
+
+        let flow = view.key(Key::Char('p'));
+
+        assert_eq!(flow, Flow::Go);
+        let notice = view.notice.as_ref().expect("a line says why");
+        assert!(notice.text.contains("not connected"), "{}", notice.text);
+    }
+
+    #[test]
+    fn an_unknown_terminal_is_marked_gone_not_shown_raw() {
+        let mut view = output_page();
+        view.wants();
+        let error = CallError::Rpc(RpcError {
+            code: code::INVALID_PARAMS,
+            message: format!(
+                "unknown terminal {}",
+                "00000000-0000-0000-0000-000000000201"
+            ),
+            data: None,
+        });
+
+        view.subscribe_failed(&[Topic::Terminal(terminal_id(1))], &error);
+
+        assert!(view.notice.is_none(), "{:?}", view.notice);
+        assert!(view.wants().is_empty());
     }
 }
