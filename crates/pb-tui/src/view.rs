@@ -3498,6 +3498,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_whose_subscribe_was_lost_subscribes_again_once_reconnected() {
+        let mut view = two_patches_and_asks();
+        view.key(Key::Enter);
+        let id = view.picked_patch().expect("a patch");
+        view.subscribe_failed(
+            &[Topic::Patch(id)],
+            &CallError::Broken("the daemon hung up".to_string()),
+        );
+        view.lost();
+        view.found("1.0.0", "1.0.0");
+
+        let wants = view.wants();
+
+        assert_eq!(wants, vec![Flow::Subscribe(vec![Topic::Patch(id)])]);
+        assert!(view.wants().is_empty(), "once");
+    }
+
+    #[test]
     fn qa_closing_a_patch_while_reconnecting_keeps_the_picker() {
         let mut view = two_patches_and_asks();
         view.key(Key::Char('x'));
