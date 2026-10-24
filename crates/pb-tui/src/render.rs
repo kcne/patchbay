@@ -2368,4 +2368,144 @@ mod tests {
             assert_eq!(cell.fg, ratatui::style::Color::Reset, "{:?}", cell.symbol());
         }
     }
+
+    #[test]
+    #[ignore = "qa: the counts line pushes the version warning past 80 columns"]
+    fn qa_the_restart_line_stays_whole_beside_the_counts() {
+        let mut view = view_with(
+            json!([
+                patch(1, "alpha", "running"),
+                patch(2, "beta", "needs-you"),
+                patch(3, "gamma", "paused")
+            ]),
+            json!([]),
+        );
+        view.found("0.9.0", "1.0.0");
+
+        let screen = screen(&view);
+
+        assert!(
+            screen.contains("patchbay daemon restart"),
+            "the warning says what to run at 80 columns: {screen}"
+        );
+    }
+
+    #[test]
+    fn qa_reconnecting_stays_on_the_header_beside_the_counts_and_a_warning() {
+        let mut view = view_with(
+            json!([
+                patch(1, "alpha", "running"),
+                patch(2, "beta", "needs-you"),
+                patch(3, "gamma", "paused")
+            ]),
+            json!([]),
+        );
+        view.lost();
+
+        let screen = screen(&view);
+
+        assert!(screen.contains("reconnecting…"), "{screen}");
+        assert!(screen.contains("3 patches"), "{screen}");
+    }
+
+    #[test]
+    fn qa_ellipsis_never_overruns_its_width_with_wide_characters() {
+        for text in [
+            "日本語のパッチの名前",
+            "a日b本c語d",
+            "plain-ascii-name-here",
+            "ab",
+        ] {
+            for width in 1..=12 {
+                let cut = ellipsize(text, width);
+                assert!(cells(&cut) <= width, "{text:?} at {width}: {cut:?}");
+                let start = ellipsize_start(text, width);
+                assert!(cells(&start) <= width, "{text:?} at {width}: {start:?}");
+                assert_eq!(cells(&column(text, width)), width, "{text:?} at {width}");
+                if cells(text) > width {
+                    assert!(cut.ends_with('…') && start.starts_with('…'));
+                } else {
+                    assert_eq!(cut, text);
+                    assert_eq!(start, text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qa_a_long_wide_name_keeps_the_columns_aligned() {
+        let long = "日本語".repeat(10);
+        let view = view_with(
+            json!([patch(1, &long, "running"), patch(2, "b", "running")]),
+            json!([next_ask(1, 1, &["a"]), next_ask(2, 2, &["a"])]),
+        );
+
+        let screen = screen_of(&view, 80, 24);
+        // The test backend draws a wide character as it and a blank cell.
+        let cells_before =
+            |line: &str, needle: &str| line.find(needle).map(|byte| line[..byte].chars().count());
+        let works: Vec<usize> = screen
+            .lines()
+            .filter_map(|line| cells_before(line, "work"))
+            .collect();
+        let kinds: Vec<usize> = screen
+            .lines()
+            .filter_map(|line| cells_before(line, "next"))
+            .collect();
+
+        assert!(screen.contains('…'), "{screen}");
+        assert_eq!(works.len(), 2, "{screen}");
+        assert_eq!(works[0], works[1], "{screen}");
+        assert_eq!(kinds.len(), 2, "{screen}");
+        assert_eq!(kinds[0], kinds[1], "{screen}");
+    }
+
+    #[test]
+    fn qa_a_page_resized_narrow_with_the_output_focused_shows_the_output() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Tab);
+        let wide = screen_of(&view, 120, 24);
+        let narrow = screen_of(&view, 80, 24);
+        view.key(Key::Tab);
+        let back = screen_of(&view, 80, 24);
+
+        assert!(
+            wide.contains("runs used") && wide.contains("Output"),
+            "{wide}"
+        );
+        assert!(
+            narrow.contains("Output") && !narrow.contains("runs used"),
+            "{narrow}"
+        );
+        assert!(
+            back.contains("runs used") && !back.contains("Output"),
+            "{back}"
+        );
+    }
+
+    #[test]
+    fn qa_the_narrow_page_with_a_prompt_still_draws_one_pane() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Char('x'));
+
+        let screen = screen_of(&view, 80, 24);
+
+        assert!(screen.contains("runs used"), "{screen}");
+        assert!(!screen.contains("Output"), "{screen}");
+    }
+
+    #[test]
+    fn qa_help_on_the_output_pane_lists_the_scroll_keys() {
+        let mut view = crate::fixtures::output_page();
+        view.key(Key::Tab);
+        view.key(Key::Char('?'));
+
+        let screen = screen_of(&view, 80, 24);
+
+        assert!(
+            screen.contains("newest") && screen.contains("scroll"),
+            "{screen}"
+        );
+        assert!(!screen.contains("continue"), "{screen}");
+    }
 }
