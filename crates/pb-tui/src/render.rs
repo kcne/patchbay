@@ -142,19 +142,22 @@ fn counts_text(patches: &[&PatchSummary]) -> String {
     if patches.is_empty() {
         return String::new();
     }
-    let with = |status| {
-        patches
-            .iter()
-            .filter(|patch| patch.status == status)
-            .count()
-    };
     let mut parts = vec![match patches.len() {
         1 => "1 patch".to_string(),
         many => format!("{many} patches"),
     }];
+    // A stuck patch reads `× stuck` whatever its status, so it counts as that.
+    let with = |status| {
+        patches
+            .iter()
+            .filter(|patch| patch.stuck.is_none() && patch.status == status)
+            .count()
+    };
+    let stuck = patches.iter().filter(|patch| patch.stuck.is_some()).count();
     for (count, word) in [
         (with(PatchStatus::Running), "running"),
         (with(PatchStatus::NeedsYou), "needs you"),
+        (stuck, "stuck"),
     ] {
         if count > 0 {
             parts.push(format!("{count} {word}"));
@@ -603,7 +606,9 @@ fn asks_pane(view: &View, area: Rect) -> Paragraph<'static> {
                 let what = ask.why.clone().or_else(|| ask.text.clone());
                 if let Some(what) = what {
                     text.push_str("  ");
-                    text.push_str(what.lines().next().unwrap_or_default());
+                    let room =
+                        usize::from(area.width.saturating_sub(2)).saturating_sub(cells(&text));
+                    text.push_str(&ellipsize(what.lines().next().unwrap_or_default(), room));
                 }
                 if picked == Some(ask.id) {
                     Line::styled(text, styles.selection())
@@ -2292,7 +2297,10 @@ mod tests {
             .lines()
             .filter(|line| line.contains("long-") && line.contains('…'))
             .count();
-        assert_eq!(cut, 2, "the patches and asks rows end the name in …: {screen}");
+        assert_eq!(
+            cut, 2,
+            "the patches and asks rows end the name in …: {screen}"
+        );
         let patches = column_of(&screen, "long-", "work");
         assert_eq!(patches, column_of(&screen, " b ", "work"), "{screen}");
         let kinds: Vec<usize> = screen
@@ -2386,7 +2394,10 @@ mod tests {
         let screen = screen(&view);
         let header = screen.lines().next().unwrap_or_default();
 
-        assert!(header.contains("2 patches · 1 running · 1 stuck"), "{header}");
+        assert!(
+            header.contains("2 patches · 1 running · 1 stuck"),
+            "{header}"
+        );
     }
 
     #[test]
