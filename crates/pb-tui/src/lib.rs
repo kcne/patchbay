@@ -4,6 +4,7 @@
 mod keys;
 mod output;
 mod page;
+mod palette;
 mod render;
 mod shell;
 mod view;

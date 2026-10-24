@@ -184,6 +184,21 @@ impl PatchPage {
             .collect()
     }
 
+    /// Picks the row at this index of [`PatchPage::rows`]: `Some(true)` when
+    /// it was picked already, `None` when it can't be picked.
+    pub(crate) fn pick_row(&mut self, row: usize) -> Option<bool> {
+        let rows = self.rows();
+        if !rows.get(row)?.pickable() {
+            return None;
+        }
+        let pick = rows[..row].iter().filter(|row| row.pickable()).count();
+        let again = pick == self.pick;
+        self.pick = pick;
+        self.picked_id = self.pickable_ids().get(pick).cloned();
+        self.follow();
+        Some(again)
+    }
+
     pub(crate) fn step(&mut self, down: bool) {
         let ids = self.pickable_ids();
         self.pick = if down {

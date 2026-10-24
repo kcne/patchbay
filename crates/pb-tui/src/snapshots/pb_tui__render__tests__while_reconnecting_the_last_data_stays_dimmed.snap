@@ -23,6 +23,6 @@ expression: screen
 "│                              ││                                                                          ││                              │"
 "│                              ││                                                                          ││                              │"
 "│                              ││                                                                          ││                              │"
-"│                              ││                                                                          ││                              │"
 "└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘"
-"↑↓/jk move · Enter open · p pause · u resume · x close · o reopen · a show closed · Tab next column · b bell · ? help · q quit              "
+"↑↓/jk move · Enter open · p pause · u resume · x close · o reopen · a show closed · n new patch · Ctrl+K commands · Tab next column · b bell"
+"? help · q quit                                                                                                                             "

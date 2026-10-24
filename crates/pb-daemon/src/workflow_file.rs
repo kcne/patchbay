@@ -90,3 +90,18 @@ fn diagnostic_line(diagnostic: &Diagnostic) -> String {
         diagnostic.id, diagnostic.message
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tuis_one_prompt_workflow_validates_without_warnings() {
+        let text = include_str!("../../pb-tui/src/prompt.toml");
+
+        let workflow = parse(text, "built-in/prompt.toml").expect("it validates");
+
+        assert!(runs_claude(&workflow));
+        assert_eq!(warnings(&workflow), Vec::<String>::new());
+    }
+}
