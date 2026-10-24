@@ -280,13 +280,12 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
 fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static> {
     let (glyph, word, style) = status_label(summary, styles);
     let state = format!("{glyph} {word}");
-    let fixed = cells(&summary.name) + cells(&state) + cells(&summary.branch) + 9;
+    // The name is cut as in the lists, so the branch keeps its place.
+    let name = ellipsize(&summary.name, NAME_MAX);
+    let fixed = cells(&name) + cells(&state) + cells(&summary.branch) + 9;
     let room = usize::from(width).saturating_sub(fixed).max(8);
     Line::from(vec![
-        Span::styled(
-            summary.name.clone(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(name, Style::new().add_modifier(Modifier::BOLD)),
         Span::raw(" · "),
         Span::styled(state, style),
         Span::raw(format!(
