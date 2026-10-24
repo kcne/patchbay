@@ -2288,6 +2288,11 @@ mod tests {
         let screen = screen_of(&view, 80, 24);
 
         assert!(!screen.contains(&long), "{screen}");
+        let cut = screen
+            .lines()
+            .filter(|line| line.contains("long-") && line.contains('…'))
+            .count();
+        assert_eq!(cut, 2, "the patches and asks rows end the name in …: {screen}");
         let patches = column_of(&screen, "long-", "work");
         assert_eq!(patches, column_of(&screen, " b ", "work"), "{screen}");
         let kinds: Vec<usize> = screen
@@ -2370,6 +2375,33 @@ mod tests {
         for cell in &buffer.content {
             assert_eq!(cell.fg, ratatui::style::Color::Reset, "{:?}", cell.symbol());
         }
+    }
+
+    #[test]
+    fn a_stuck_patch_counts_as_stuck_not_running() {
+        let mut stuck = patch(2, "beta", "running");
+        stuck["stuck"] = json!({"error": "the workdir is gone"});
+        let view = view_with(json!([patch(1, "alpha", "running"), stuck]), json!([]));
+
+        let screen = screen(&view);
+        let header = screen.lines().next().unwrap_or_default();
+
+        assert!(header.contains("2 patches · 1 running · 1 stuck"), "{header}");
+    }
+
+    #[test]
+    fn a_long_ask_line_ends_in_an_ellipsis_inside_its_pane() {
+        let mut long = next_ask(1, 1, &["a"]);
+        long.why = Some("the build step failed because ".repeat(6));
+        let view = view_with(json!([patch(1, "alpha", "running")]), json!([long]));
+
+        let screen = screen(&view);
+        let row = screen
+            .lines()
+            .find(|line| line.contains("the build step failed"))
+            .unwrap_or_default();
+
+        assert!(row.contains("…│"), "{row}");
     }
 
     #[test]
