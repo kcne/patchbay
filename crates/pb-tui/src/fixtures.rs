@@ -150,8 +150,8 @@ pub(crate) fn run_with_terminal(
     run
 }
 
-/// Patch 1's page: a done run `s1/build#1` (terminal 1, with a handoff)
-/// and a live one `s1/build#2` (terminal 2), the first picked.
+/// Patch 1's page on its Patch tab: a done run `s1/build#1` (terminal 1,
+/// with a handoff) and a live one `s1/build#2` (terminal 2), the first picked.
 pub(crate) fn output_page() -> crate::view::View {
     output_page_with(
         &[
@@ -175,5 +175,16 @@ pub(crate) fn output_page_with(runs: &[serde_json::Value], asks: &[AskView]) -> 
     let mut seen = patch_view(1, "alpha", "running", asks);
     seen["steps"] = serde_json::json!([step("build", "agent", runs)]);
     view.apply(&patch_event(1, seen));
+    on_the_first_row(&mut view);
     view
+}
+
+/// The open page on its Patch tab with its first row picked by hand, where
+/// tests of the page's rows start.
+pub(crate) fn on_the_first_row(view: &mut crate::view::View) {
+    view.key(crate::view::Key::Char('['));
+    let rows = view.page.as_ref().map_or(0, |page| page.rows().len());
+    for _ in 0..rows {
+        view.key(crate::view::Key::Up);
+    }
 }

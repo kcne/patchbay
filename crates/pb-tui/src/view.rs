@@ -8,7 +8,7 @@ use pb_client::CallError;
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, ErrorData, Event, EventBody, Frame,
     Handoff, Method, PatchClose, PatchId, PatchStart, PatchStatus, PatchSummary, Resolution,
-    ReviewAnswer, RunKey, TerminalId, Topic, WorkflowSource, code,
+    ReviewAnswer, RunKey, RunState, TerminalId, Topic, WorkflowSource, code,
 };
 use ratatui::layout::{Position, Rect};
 
@@ -49,6 +49,8 @@ pub(crate) enum Hit {
     PageRow(usize),
     /// A picker's or the palette's row.
     PromptRow(usize),
+    /// The session's message box.
+    Message,
 }
 
 /// What the shell must do after an event.
@@ -129,6 +131,17 @@ pub(crate) enum Prompt {
     Start { text: String },
     /// The command palette: what's typed narrows the commands.
     Palette { query: String, at: usize },
+    /// A message to the picked run's agent, typed in the session's box.
+    Message { text: String },
+}
+
+/// A message typed while its run still works: it goes as Continue on the
+/// run's `next` ask once the run stops and that ask opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Queued {
+    pub(crate) patch: PatchId,
+    pub(crate) run: RunKey,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +228,8 @@ pub(crate) struct View {
     pub(crate) repo: Option<String>,
     /// A patch started here, picked once a push lists it.
     started: Option<PatchId>,
+    /// A message waiting for its run to stop.
+    pub(crate) queued: Option<Queued>,
     /// What each spot of the last draw shows, drawn order: the last hit
     /// containing a point is on top. Clicks and the wheel look here.
     pub(crate) hits: RefCell<Vec<(Rect, Hit)>>,
@@ -257,6 +272,7 @@ impl View {
             handoffs_asked: HashSet::new(),
             repo: None,
             started: None,
+            queued: None,
             hits: RefCell::new(Vec::new()),
         }
     }
@@ -298,6 +314,13 @@ impl View {
         // A subscribe sent now would fail; these go out once reconnected.
         if !self.connected {
             return flows;
+        }
+        if let Some(queued) = &self.queued
+            && let Some(ask) = self.waiting_ask(queued.patch, &queued.run)
+        {
+            let text = queued.text.clone();
+            self.queued = None;
+            flows.push(self.carry_on(ask, text));
         }
         let Some(page) = &mut self.page else {
             return flows;
@@ -410,7 +433,7 @@ impl View {
 
     /// The lines the picked run's pane can show: kept output, the dropped
     /// heading, the closing line and the handoff.
-    fn output_lines(&self) -> usize {
+    pub(crate) fn output_lines(&self) -> usize {
         let kept = self
             .picked_terminal()
             .and_then(|terminal| self.outputs.get(terminal));
@@ -594,6 +617,11 @@ impl View {
                     text: String::new(),
                 });
             }
+            Key::Char('m') if self.on_the_session() => {
+                self.prompt = Some(Prompt::Message {
+                    text: String::new(),
+                });
+            }
             Key::Char('b') => self.bell_on = !self.bell_on,
             Key::Char('?') => self.help = true,
             Key::Esc | Key::Char(_) | Key::Backspace | Key::Interrupt | Key::Palette => {}
@@ -652,18 +680,13 @@ impl View {
 
     /// Keeps the middle column on the patch picked on the left: a newly
     /// picked patch gets a new page, whose subscribe [`View::wants`] sends.
-    /// The tab stays the one the person was on.
+    /// It opens on the output of the run working now.
     fn follow_pick(&mut self) {
         let picked = self.patch_pick.id;
         if self.page.as_ref().map(|page| page.patch) == picked {
             return;
         }
-        let tab = self.page.as_ref().map_or(Tab::Patch, |page| page.tab);
-        self.page = picked.map(|patch| {
-            let mut page = PatchPage::new(patch);
-            page.tab = tab;
-            page
-        });
+        self.page = picked.map(PatchPage::new);
     }
 
     /// Enter in the ask queue: the picked ask's detail opens in the middle,
@@ -700,6 +723,99 @@ impl View {
         self.ask_pick.id = Some(id);
         self.detail = true;
         self.detail_from = Pane::Main;
+    }
+
+    /// Whether the middle has the focus and shows the picked run's session.
+    pub(crate) fn on_the_session(&self) -> bool {
+        self.pane == Pane::Main
+            && !self.detail
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|page| page.tab == Tab::Output)
+    }
+
+    /// A key in the session's message box: Enter sends it to the picked run.
+    fn message_key(&mut self, key: Key, mut text: String) -> Flow {
+        match key {
+            Key::Enter => return self.message(text),
+            Key::Esc => return Flow::Go,
+            Key::Backspace => {
+                text.pop();
+            }
+            Key::Char(c) => text.push(c),
+            Key::Up | Key::Down | Key::Tab | Key::Interrupt | Key::Palette => {}
+        }
+        self.prompt = Some(Prompt::Message { text });
+        Flow::Go
+    }
+
+    /// Sends a message to the picked run's agent: at once as Continue on the
+    /// run's open `next` ask, or once it opens while the run still works.
+    fn message(&mut self, text: String) -> Flow {
+        let typed = text.trim().to_string();
+        if typed.is_empty() {
+            self.fail("type a message first, or Esc to cancel");
+            self.prompt = Some(Prompt::Message { text });
+            return Flow::Go;
+        }
+        let Some((patch, run)) = self
+            .page
+            .as_ref()
+            .and_then(|page| Some((page.patch, page.picked_run()?.clone())))
+        else {
+            self.fail("this patch has no run to message yet");
+            return Flow::Go;
+        };
+        if let Some(ask) = self.waiting_ask(patch, &run.key) {
+            return self.carry_on(ask, typed);
+        }
+        if matches!(run.state, RunState::Pending | RunState::Live) {
+            self.queued = Some(Queued {
+                patch,
+                run: run.key,
+                text: typed,
+            });
+            self.tell("the message goes to the agent when it stops");
+            return Flow::Go;
+        }
+        self.fail("this run is neither working nor waiting for you");
+        Flow::Go
+    }
+
+    /// Whether the picked run takes a message: it works, or it stopped and
+    /// waits for the person.
+    pub(crate) fn takes_a_message(&self) -> bool {
+        let Some(page) = &self.page else { return false };
+        page.picked_run().is_some_and(|run| {
+            matches!(run.state, RunState::Pending | RunState::Live)
+                || self.waiting_ask(page.patch, &run.key).is_some()
+        })
+    }
+
+    /// The open `next` ask run `run` of `patch` raised when it stopped, as the
+    /// queue or the patch's page lists it.
+    pub(crate) fn waiting_ask(&self, patch: PatchId, run: &RunKey) -> Option<AskId> {
+        let on_the_page = self
+            .page
+            .iter()
+            .filter(|page| page.patch == patch)
+            .filter_map(|page| page.view.as_ref())
+            .flat_map(|view| &view.asks);
+        self.asks
+            .iter()
+            .chain(on_the_page)
+            .find(|ask| {
+                ask.patch == patch && ask.kind == AskKind::Next && ask.run.as_ref() == Some(run)
+            })
+            .map(|ask| ask.id)
+    }
+
+    /// Continue on `ask` with `text` as the agent's next message.
+    fn carry_on(&mut self, ask: AskId, text: String) -> Flow {
+        let mut answer = self.answer_of(ask, None, Some(AnswerAction::Continue), None);
+        answer.text = Some(text);
+        self.send(answer)
     }
 
     fn copy_workdir(&mut self) -> Flow {
@@ -854,8 +970,10 @@ impl View {
         };
         let sends = matches!(
             (&prompt, key),
-            (Prompt::Note { .. } | Prompt::Start { .. }, Key::Enter)
-                | (Prompt::Confirm { .. }, Key::Char('y'))
+            (
+                Prompt::Note { .. } | Prompt::Start { .. } | Prompt::Message { .. },
+                Key::Enter
+            ) | (Prompt::Confirm { .. }, Key::Char('y'))
                 | (
                     Prompt::Cleanup {
                         target: Target::Patch(_),
@@ -872,6 +990,7 @@ impl View {
         match prompt {
             Prompt::Note { answer, text } => self.note_key(key, answer, text),
             Prompt::Start { text } => self.start_key(key, text),
+            Prompt::Message { text } => self.message_key(key, text),
             Prompt::Palette { query, at } => self.palette_key(key, query, at),
             Prompt::Confirm { resend, .. } => match key {
                 Key::Char('y') => self.confirmed(resend),
@@ -1065,6 +1184,12 @@ impl View {
                     self.open_row();
                 }
             }
+            Hit::Message => {
+                self.pane = Pane::Main;
+                self.prompt = Some(Prompt::Message {
+                    text: String::new(),
+                });
+            }
             Hit::PromptRow(_) => {}
         }
         Flow::Go
@@ -1224,6 +1349,7 @@ impl View {
             Prompt::Note { .. }
             | Prompt::Confirm { .. }
             | Prompt::Start { .. }
+            | Prompt::Message { .. }
             | Prompt::Palette { .. } => Flow::Go,
         }
     }
@@ -1234,6 +1360,7 @@ impl View {
         if let Some(
             Prompt::Note { text, .. }
             | Prompt::Start { text }
+            | Prompt::Message { text }
             | Prompt::Palette { query: text, .. },
         ) = &mut self.prompt
         {
@@ -2820,6 +2947,7 @@ mod tests {
         let id = view.picked_patch().expect("a patch is picked");
         view.key(Key::Enter);
         view.apply(&patch_event(1, patch_view(1, "alpha", "running", asks)));
+        on_the_first_row(&mut view);
         (view, id)
     }
 
@@ -4108,18 +4236,18 @@ mod tests {
         fn the_middle_tabs_switch_between_patch_and_output() {
             let mut view = two_patches();
             let tab = |view: &View| view.page.as_ref().map(|page| page.tab);
-            assert_eq!(tab(&view), Some(Tab::Patch));
+            assert_eq!(tab(&view), Some(Tab::Output));
 
             view.key(Key::Char(']'));
-            assert_eq!(tab(&view), Some(Tab::Patch), "only in the middle");
+            assert_eq!(tab(&view), Some(Tab::Output), "only in the middle");
 
             view.key(Key::Tab);
             view.key(Key::Char(']'));
-            assert_eq!(tab(&view), Some(Tab::Output));
+            assert_eq!(tab(&view), Some(Tab::Patch));
             view.key(Key::Char(']'));
-            assert_eq!(tab(&view), Some(Tab::Patch), "wraps");
+            assert_eq!(tab(&view), Some(Tab::Output), "wraps");
             view.key(Key::Char('['));
-            assert_eq!(tab(&view), Some(Tab::Output));
+            assert_eq!(tab(&view), Some(Tab::Patch));
         }
 
         #[test]
@@ -4130,6 +4258,281 @@ mod tests {
             view.key(Key::Esc);
             assert_eq!(view.pane, Pane::Patches);
             assert!(view.page.is_some(), "the middle keeps the picked patch");
+        }
+    }
+
+    // #298: a picked patch opens on the output of the run working now.
+    mod live_output {
+        use super::*;
+
+        fn one_patch() -> View {
+            let mut view = View::new();
+            view.found("1.0.0", "1.0.0");
+            view.apply(&event(
+                "patches",
+                "patches",
+                serde_json::json!([patch(1, "alpha", "running"), patch(2, "beta", "running")]),
+            ));
+            view
+        }
+
+        fn hear(view: &mut View, steps: serde_json::Value) {
+            let mut seen = patch_view(1, "alpha", "running", &[]);
+            seen["steps"] = steps;
+            view.apply(&patch_event(1, seen));
+        }
+
+        fn picked_run(view: &View) -> Option<String> {
+            let page = view.page.as_ref()?;
+            Some(page.picked_run()?.key.to_string())
+        }
+
+        fn tab(view: &View) -> Option<Tab> {
+            view.page.as_ref().map(|page| page.tab)
+        }
+
+        #[test]
+        fn a_picked_patch_opens_on_its_output() {
+            let mut view = one_patch();
+            assert_eq!(tab(&view), Some(Tab::Output));
+
+            view.key(Key::Tab);
+            view.key(Key::Char('['));
+            assert_eq!(tab(&view), Some(Tab::Patch));
+            view.key(Key::Esc);
+            view.key(Key::Down);
+
+            assert_eq!(
+                tab(&view),
+                Some(Tab::Output),
+                "each patch picked opens on it"
+            );
+        }
+
+        #[test]
+        fn the_output_shows_the_live_run() {
+            let mut view = one_patch();
+            hear(
+                &mut view,
+                serde_json::json!([
+                    step(
+                        "plan",
+                        "route",
+                        &[run("s1/plan#1", "done", Some("small"), 1)]
+                    ),
+                    step("build", "agent", &[run("s1/build#1", "live", None, 1)]),
+                    step("ship", "shell", &[]),
+                ]),
+            );
+
+            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+        }
+
+        #[test]
+        fn with_no_live_run_the_newest_run_shows() {
+            let mut view = one_patch();
+            hear(
+                &mut view,
+                serde_json::json!([
+                    step(
+                        "plan",
+                        "route",
+                        &[run("s1/plan#1", "done", Some("small"), 1)]
+                    ),
+                    step(
+                        "build",
+                        "agent",
+                        &[run("s1/build#1", "done", Some("fail"), 1)]
+                    ),
+                ]),
+            );
+
+            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+        }
+
+        #[test]
+        fn the_output_moves_on_to_the_next_live_run() {
+            let mut view = one_patch();
+            hear(
+                &mut view,
+                serde_json::json!([step(
+                    "build",
+                    "agent",
+                    &[run("s1/build#1", "live", None, 1)]
+                )]),
+            );
+            hear(
+                &mut view,
+                serde_json::json!([
+                    step(
+                        "build",
+                        "agent",
+                        &[run("s1/build#1", "done", Some("pass"), 1)]
+                    ),
+                    step("ship", "agent", &[run("s1/ship#1", "live", None, 1)]),
+                ]),
+            );
+
+            assert_eq!(picked_run(&view).as_deref(), Some("s1/ship#1"));
+        }
+
+        #[test]
+        fn a_run_picked_by_hand_stays_picked() {
+            let mut view = one_patch();
+            hear(
+                &mut view,
+                serde_json::json!([step(
+                    "build",
+                    "agent",
+                    &[
+                        run("s1/build#1", "done", Some("fail"), 1),
+                        run("s1/build#2", "live", None, 2)
+                    ]
+                )]),
+            );
+            view.key(Key::Tab);
+            view.key(Key::Char('['));
+            view.key(Key::Up);
+            hear(
+                &mut view,
+                serde_json::json!([
+                    step(
+                        "build",
+                        "agent",
+                        &[
+                            run("s1/build#1", "done", Some("fail"), 1),
+                            run("s1/build#2", "done", Some("pass"), 2)
+                        ]
+                    ),
+                    step("ship", "agent", &[run("s1/ship#1", "live", None, 1)]),
+                ]),
+            );
+
+            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+        }
+    }
+
+    // #298: the session's message box talks to the picked run's agent.
+    mod message {
+        use super::*;
+
+        /// Patch 1 open on its session, its one run `s1/agent#1` in `state`,
+        /// and these asks in the queue and on the page.
+        fn session(state: &str, asks: &[AskView]) -> View {
+            let mut view = View::new();
+            view.found("1.0.0", "1.0.0");
+            view.apply(&event(
+                "patches",
+                "patches",
+                serde_json::json!([patch(1, "alpha", "running")]),
+            ));
+            hear(&mut view, state, asks);
+            view.key(Key::Tab);
+            view
+        }
+
+        fn hear(view: &mut View, state: &str, asks: &[AskView]) {
+            let outcome = (state == "done").then_some("pass");
+            let mut seen = patch_view(1, "alpha", "running", asks);
+            seen["steps"] = serde_json::json!([step(
+                "agent",
+                "agent",
+                &[run("s1/agent#1", state, outcome, 1)]
+            )]);
+            view.apply(&patch_event(1, seen));
+            view.apply(&asks_event(asks));
+        }
+
+        /// The `next` ask the run opened when it stopped.
+        fn stopped() -> AskView {
+            let mut ask = next_ask(1, 1, &[]);
+            ask.run = Some(from(serde_json::json!("s1/agent#1")));
+            ask
+        }
+
+        fn typed(view: &mut View, text: &str) -> Flow {
+            view.key(Key::Char('m'));
+            view.paste(text);
+            view.key(Key::Enter)
+        }
+
+        fn carry_on(ask: &AskView, text: &str) -> Flow {
+            Flow::Call(Method::AskAnswer(AskAnswer {
+                ask: ask.id,
+                choice: None,
+                text: Some(text.to_string()),
+                action: Some(AnswerAction::Continue),
+                review: None,
+                confirm: false,
+            }))
+        }
+
+        #[test]
+        fn m_on_the_session_opens_the_message_box() {
+            let mut view = session("live", &[]);
+
+            view.key(Key::Char('m'));
+
+            assert!(matches!(view.prompt, Some(Prompt::Message { .. })));
+        }
+
+        #[test]
+        fn a_message_to_a_stopped_run_continues_its_session() {
+            let mut view = session("done", &[stopped()]);
+
+            let flow = typed(&mut view, "now add tests");
+
+            assert_eq!(flow, carry_on(&stopped(), "now add tests"));
+        }
+
+        #[test]
+        fn a_message_to_a_working_run_goes_when_it_stops() {
+            let mut view = session("live", &[]);
+            view.wants();
+
+            assert_eq!(typed(&mut view, "also update the docs"), Flow::Go);
+            assert!(view.prompt.is_none());
+            assert!(view.wants().is_empty(), "not while it works");
+
+            hear(&mut view, "done", &[stopped()]);
+            assert_eq!(
+                view.wants(),
+                vec![carry_on(&stopped(), "also update the docs")]
+            );
+            assert!(view.wants().is_empty(), "sent once");
+        }
+
+        #[test]
+        fn an_empty_message_keeps_the_box_open() {
+            let mut view = session("done", &[stopped()]);
+
+            let flow = typed(&mut view, "  ");
+
+            assert_eq!(flow, Flow::Go);
+            assert!(matches!(view.prompt, Some(Prompt::Message { .. })));
+            assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        }
+
+        #[test]
+        fn a_run_neither_working_nor_waiting_takes_no_message() {
+            let mut view = session("done", &[]);
+
+            let flow = typed(&mut view, "hello");
+
+            assert_eq!(flow, Flow::Go);
+            assert!(view.queued.is_none());
+            assert!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        }
+
+        #[test]
+        fn esc_cancels_the_message() {
+            let mut view = session("live", &[]);
+            view.key(Key::Char('m'));
+            view.paste("never mind");
+
+            view.key(Key::Esc);
+
+            assert!(view.prompt.is_none() && view.queued.is_none());
         }
     }
 

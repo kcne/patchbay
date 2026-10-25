@@ -4,6 +4,9 @@ expression: output
 ---
 patchbay  Patches [Patch] Asks 0  1 patch · 1 running                           
 ┌Patch  [Output]───────────────────────────────────────────────────────────────┐
+│s1/build#1 · ✓ done                                                           │
+│you  b                                                                        │
+│claude                                                                        │
 │waiting for output…                                                           │
 │                                                                              │
 │                                                                              │
@@ -18,11 +21,8 @@ patchbay  Patches [Patch] Asks 0  1 patch · 1 running
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│this run is neither working nor waiting for you                               │
 └──────────────────────────────────────────────────────────────────────────────┘
-↑↓/jk scroll · G newest · [ ] patch tab · y copy the workdir path · p pause     
-u resume · x close · o reopen · Ctrl+K commands · Tab next column · ? help      
-Esc back
+[ ] patch tab · y copy the workdir path · p pause · u resume · x close          
+o reopen · Ctrl+K commands · Tab next column · ? help · Esc back
