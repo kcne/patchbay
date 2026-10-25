@@ -3,7 +3,8 @@
 use std::cell::Cell;
 
 use pb_proto::{
-    AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey, RunView, StepView,
+    AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey, RunState, RunView,
+    StepView,
 };
 
 /// A patch's page: its id, the last view heard, and the row picked.
@@ -15,6 +16,9 @@ pub(crate) struct PatchPage {
     /// The picked row's id, so a newer view keeps the pick on the same run
     /// or ask when rows come or go above it.
     picked_id: Option<RowId>,
+    /// Whether the person picked a row; until then the pick follows the
+    /// run working now.
+    picked_by_hand: bool,
     /// Which tab the middle column shows.
     pub(crate) tab: Tab,
     /// Whether the output pane shows the newest line.
@@ -83,7 +87,8 @@ impl PatchPage {
             view: None,
             pick: 0,
             picked_id: None,
-            tab: Tab::Patch,
+            picked_by_hand: false,
+            tab: Tab::Output,
             following: true,
             offset: 0,
             output_height: Cell::new(0),
@@ -91,8 +96,9 @@ impl PatchPage {
         }
     }
 
-    /// Takes a newer view, keeping the pick on the same run or ask, or on the
-    /// nearest row when that one is gone.
+    /// Takes a newer view. Until the person picks a row, the pick goes to the
+    /// live run, else the newest run; after, it stays on the same run or ask,
+    /// or on the nearest row when that one is gone.
     pub(crate) fn hear(&mut self, view: PatchView) {
         self.view = Some(view);
         let ids = self.pickable_ids();
@@ -100,7 +106,10 @@ impl PatchPage {
             .picked_id
             .as_ref()
             .and_then(|id| ids.iter().position(|other| other == id));
-        self.pick = same.unwrap_or_else(|| self.pick.min(ids.len().saturating_sub(1)));
+        let working = (!self.picked_by_hand).then(|| self.working_run()).flatten();
+        self.pick = working
+            .or(same)
+            .unwrap_or_else(|| self.pick.min(ids.len().saturating_sub(1)));
         let picked_id = ids.get(self.pick).cloned();
         if picked_id != self.picked_id {
             self.follow();
@@ -162,6 +171,25 @@ impl PatchPage {
         rows
     }
 
+    /// Where among the pickable rows the live run is, else the newest run.
+    fn working_run(&self) -> Option<usize> {
+        let runs: Vec<(usize, &RunView)> = self
+            .rows()
+            .into_iter()
+            .filter(Row::pickable)
+            .enumerate()
+            .filter_map(|(at, row)| match row {
+                Row::Run(run) => Some((at, run)),
+                _ => None,
+            })
+            .collect();
+        runs.iter()
+            .rev()
+            .find(|(_, run)| run.state == RunState::Live)
+            .or(runs.last())
+            .map(|(at, _)| *at)
+    }
+
     fn pickable_ids(&self) -> Vec<RowId> {
         self.rows().iter().filter_map(Row::id).collect()
     }
@@ -194,6 +222,7 @@ impl PatchPage {
         let pick = rows[..row].iter().filter(|row| row.pickable()).count();
         let again = pick == self.pick;
         self.pick = pick;
+        self.picked_by_hand = true;
         self.picked_id = self.pickable_ids().get(pick).cloned();
         self.follow();
         Some(again)
@@ -206,6 +235,7 @@ impl PatchPage {
         } else {
             self.pick.saturating_sub(1)
         };
+        self.picked_by_hand = true;
         self.picked_id = ids.get(self.pick).cloned();
         self.follow();
     }

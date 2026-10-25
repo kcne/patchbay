@@ -54,7 +54,11 @@ pub(crate) fn screen_keys(view: &View) -> Vec<KeyRow> {
     }
     let mut rows = match view.pane {
         Pane::Patches => patches_keys(view),
-        Pane::Main => view.page.as_ref().map(page_keys).unwrap_or_default(),
+        Pane::Main => view
+            .page
+            .as_ref()
+            .map(|page| page_keys(view, page))
+            .unwrap_or_default(),
         Pane::Asks if view.picked_ask().is_some() => {
             vec![row("↑↓/jk", "move"), row("Enter", "open ask")]
         }
@@ -110,6 +114,7 @@ fn prompt_keys(prompt: &Prompt) -> Vec<KeyRow> {
     match prompt {
         Prompt::Note { .. } => vec![row("Enter", "send"), row("Esc", "cancel")],
         Prompt::Start { .. } => vec![row("Enter", "start"), row("Esc", "cancel")],
+        Prompt::Message { .. } => vec![row("Enter", "send"), row("Esc", "cancel")],
         Prompt::Palette { .. } => vec![
             row("type", "search"),
             row("↑↓", "move"),
@@ -152,9 +157,25 @@ pub(crate) fn detail_keys(view: &View) -> Vec<KeyRow> {
     }
 }
 
-fn page_keys(page: &PatchPage) -> Vec<KeyRow> {
+/// The page's keys; the session's scroll keys only while there is more
+/// output than fits, and `G` only while scrolled back.
+fn page_keys(view: &View, page: &PatchPage) -> Vec<KeyRow> {
     let mut rows = match page.tab {
-        Tab::Output => vec![row("↑↓/jk", "scroll"), row("G", "newest")],
+        Tab::Output => {
+            let mut rows = Vec::new();
+            if view.takes_a_message() {
+                rows.push(row("m", "message the agent"));
+            }
+            // Unknown until the session is first drawn.
+            let height = page.output_height.get();
+            if height > 0 && view.output_lines() > height {
+                rows.push(row("↑↓/jk", "scroll"));
+            }
+            if !page.following {
+                rows.push(row("G", "newest"));
+            }
+            rows
+        }
         Tab::Patch if page.picked().is_some() => vec![row("↑↓/jk", "move")],
         Tab::Patch => Vec::new(),
     };

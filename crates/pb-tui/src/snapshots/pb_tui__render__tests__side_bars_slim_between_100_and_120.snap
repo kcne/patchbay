@@ -3,16 +3,11 @@ source: crates/pb-tui/src/render.rs
 expression: screen
 ---
 patchbay  2 patches · 1 running · 1 needs you                                                                 
-┌Patches (2)───────┐┌[Patch]  Output─────────────────────────────────────────────────────┐┌Asks (1)──────────┐
-│▶ alpha           ││alpha · ◆ needs-you · /w · pb/alpha                                 ││▶ alpha · next    │
-│  ◆ needs-you (li…││plan · route → small                                                ││                  │
-│  beta            ││▶   s1/plan#1  ✓ done · small · runs used 1                         ││                  │
-│  ● running (live)││build · agent                                                       ││                  │
-│                  ││    s1/build#1  ✓ done · fail · runs used 1                         ││                  │
-│                  ││    s1/build#2  ● live · runs used 2                                ││                  │
-│                  ││ship · shell                                                        ││                  │
-│                  ││                                                                    ││                  │
-│                  ││edges taken: 0                                                      ││                  │
+┌Patches (2)───────┐┌Patch  [Output]─────────────────────────────────────────────────────┐┌Asks (1)──────────┐
+│▶ alpha           ││s1/build#2 · ● live                                                 ││▶ alpha · next    │
+│  ◆ needs-you (li…││claude                                                              ││                  │
+│  beta            ││waiting for its terminal                                            ││                  │
+│  ● running (live)││                                                                    ││                  │
 │                  ││                                                                    ││                  │
 │                  ││                                                                    ││                  │
 │                  ││                                                                    ││                  │
@@ -29,6 +24,11 @@ patchbay  2 patches · 1 running · 1 needs you
 │                  ││                                                                    ││                  │
 │                  ││                                                                    ││                  │
 │                  ││                                                                    ││                  │
+│                  ││                                                                    ││                  │
+│                  ││                                                                    ││                  │
+│                  ││                                                                    ││                  │
+│                  ││────────────────────────────────────────────────────────────────────││                  │
+│                  ││m  message the agent (sent when it stops)                           ││                  │
 └──────────────────┘└────────────────────────────────────────────────────────────────────┘└──────────────────┘
-↑↓/jk move · [ ] output tab · y copy the workdir path · p pause · u resume · x close · o reopen               
+m message the agent · [ ] patch tab · y copy the workdir path · p pause · u resume · x close · o reopen       
 Ctrl+K commands · Tab next column · ? help · Esc back

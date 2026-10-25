@@ -3,7 +3,7 @@ source: crates/pb-tui/src/render.rs
 expression: screen
 ---
 "patchbay  1 patch · 1 running  reconnecting…                                                                                                "
-"┌Patches (1)───────────────────┐┌[Patch]  Output───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐"
+"┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐"
 "│▶ alpha                       ││loading…                                                                  ││▶ alpha · next                │"
 "│  ● running (live) · work     ││                                                                          ││                              │"
 "│                              ││                                                                          ││                              │"

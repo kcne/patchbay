@@ -1,0 +1,24 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen
+---
+patchbay  1 patch · 1 running                                                                                           
+┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
+│▶ alpha                       ││s1/agent#1 · ● live                                   ││  nothing needs you           │
+│  ● running (live) · work     ││you  add a --json flag to status                      ││                              │
+│                              ││claude                                                ││                              │
+│                              ││  I'll look at the status command first.              ││                              │
+│                              ││  ▸ Read crates/pb-cli/src/status.rs                  ││                              │
+│                              ││  ▸ Bash cargo test -p pb-cli                         ││                              │
+│                              ││  Done: --json prints the patches.                    ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││                                                      ││                              │
+│                              ││──────────────────────────────────────────────────────││                              │
+│                              ││queued, sent when it stops: also update the help text ││                              │
+└──────────────────────────────┘└──────────────────────────────────────────────────────┘└──────────────────────────────┘
+the message goes to the agent when it stops

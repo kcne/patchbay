@@ -3,16 +3,16 @@ source: crates/pb-tui/src/render.rs
 expression: screen
 ---
 patchbay  2 patches · 1 running · 1 needs you                                                                                               
-┌Patches (2)───────────────────┐┌[Patch]  Output───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
-│▶ alpha                       ││alpha · ◆ needs-you · /w · pb/alpha                                       ││▶ alpha · next                │
-│  ◆ needs-you (live) · work   ││plan · route → small                                                      ││                              │
-│  beta                        ││▶   s1/plan#1  ✓ done · small · runs used 1                               ││                              │
-│  ● running (live) · work     ││build · agent                                                             ││                              │
-│                              ││    s1/build#1  ✓ done · fail · runs used 1                               ││                              │
-│                              ││    s1/build#2  ● live · runs used 2                                      ││                              │
-│                              ││ship · shell                                                              ││                              │
+┌Patches (2)───────────────────┐┌Patch  [Output]───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
+│▶ alpha                       ││s1/build#2 · ● live                                                       ││▶ alpha · next                │
+│  ◆ needs-you (live) · work   ││claude                                                                    ││                              │
+│  beta                        ││waiting for its terminal                                                  ││                              │
+│  ● running (live) · work     ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
-│                              ││edges taken: 0                                                            ││                              │
+│                              ││                                                                          ││                              │
+│                              ││                                                                          ││                              │
+│                              ││──────────────────────────────────────────────────────────────────────────││                              │
+│                              ││m  message the agent (sent when it stops)                                 ││                              │
 │                              │└──────────────────────────────────────────────────────────────────────────┘│                              │
 │                              │┌New patch: what should it do?─────────────────────────────────────────────┐│                              │
 │                              ││in /Users/me/repo                                                         ││                              │

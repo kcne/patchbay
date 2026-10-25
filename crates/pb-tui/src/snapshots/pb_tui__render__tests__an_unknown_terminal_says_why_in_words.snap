@@ -4,8 +4,11 @@ expression: screen
 ---
 patchbay  1 patch · 1 running                                                                                           
 ┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
-│▶ alpha                       ││its terminal is gone: nothing was recorded for this   ││  nothing needs you           │
-│  ● running (live) · work     ││run                                                   ││                              │
+│▶ alpha                       ││s1/build#1 · ✓ done                                   ││  nothing needs you           │
+│  ● running (live) · work     ││you  b                                                ││                              │
+│                              ││claude                                                ││                              │
+│                              ││its terminal is gone: nothing was recorded for this   ││                              │
+│                              ││run                                                   ││                              │
 │                              ││                                                      ││                              │
 │                              ││                                                      ││                              │
 │                              ││                                                      ││                              │
@@ -24,11 +27,8 @@ patchbay  1 patch · 1 running
 │                              ││                                                      ││                              │
 │                              ││                                                      ││                              │
 │                              ││                                                      ││                              │
-│                              ││                                                      ││                              │
-│                              ││                                                      ││                              │
-│                              ││                                                      ││                              │
-│                              ││                                                      ││                              │
-│                              ││                                                      ││                              │
+│                              ││──────────────────────────────────────────────────────││                              │
+│                              ││this run is neither working nor waiting for you       ││                              │
 └──────────────────────────────┘└──────────────────────────────────────────────────────┘└──────────────────────────────┘
-↑↓/jk scroll · G newest · [ ] patch tab · y copy the workdir path · p pause · u resume · x close · o reopen             
-Ctrl+K commands · Tab next column · ? help · Esc back
+[ ] patch tab · y copy the workdir path · p pause · u resume · x close · o reopen · Ctrl+K commands · Tab next column   
+? help · Esc back

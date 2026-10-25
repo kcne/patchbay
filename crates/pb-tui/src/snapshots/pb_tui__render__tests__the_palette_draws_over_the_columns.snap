@@ -3,16 +3,16 @@ source: crates/pb-tui/src/render.rs
 expression: screen
 ---
 patchbay  2 patches · 1 running · 1 needs you                                                                                               
-┌Patches (2)───────────────────┐┌[Patch]  Output───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
-│▶ alpha                       ││alpha ·┌Commands · alpha──────────────────────────────────────────┐       ││▶ alpha · next                │
-│  ◆ needs-you (live) · work   ││plan · │> p█                                                      │       ││                              │
-│  beta                        ││▶   s1/│                                                          │       ││                              │
-│  ● running (live) · work     ││build ·│▶ pause                                                  p│       ││                              │
-│                              ││    s1/│  copy the workdir path                                  y│       ││                              │
-│                              ││    s1/│  new patch                                              n│       ││                              │
-│                              ││ship · │  output tab                                           [ ]│       ││                              │
+┌Patches (2)───────────────────┐┌Patch  [Output]───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
+│▶ alpha                       ││s1/buil┌Commands · alpha──────────────────────────────────────────┐       ││▶ alpha · next                │
+│  ◆ needs-you (live) · work   ││claude │> p█                                                      │       ││                              │
+│  beta                        ││waiting│                                                          │       ││                              │
+│  ● running (live) · work     ││       │▶ patch tab                                            [ ]│       ││                              │
+│                              ││       │  pause                                                  p│       ││                              │
+│                              ││       │  copy the workdir path                                  y│       ││                              │
+│                              ││       │  new patch                                              n│       ││                              │
 │                              ││       │  reopen                                                 o│       ││                              │
-│                              ││edges t│  help                                                   ?│       ││                              │
+│                              ││       │  help                                                   ?│       ││                              │
 │                              ││       └──────────────────────────────────────────────────────────┘       ││                              │
 │                              ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
@@ -22,7 +22,7 @@ patchbay  2 patches · 1 running · 1 needs you
 │                              ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
 │                              ││                                                                          ││                              │
-│                              ││                                                                          ││                              │
-│                              ││                                                                          ││                              │
+│                              ││──────────────────────────────────────────────────────────────────────────││                              │
+│                              ││m  message the agent (sent when it stops)                                 ││                              │
 └──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘
 type search · ↑↓ move · Enter run · Esc cancel

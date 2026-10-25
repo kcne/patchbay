@@ -1,6 +1,8 @@
 //! Draws a [`View`]. Pure: the same view gives the same screen.
 
-use pb_proto::{AskKind, AskView, Cleanup, PatchStatus, PatchSummary, Resolution};
+use pb_proto::{
+    AskKind, AskView, Cleanup, PatchStatus, PatchSummary, Resolution, RunState, RunView,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -138,7 +140,7 @@ fn render_body(view: &View, frame: &mut Frame<'_>, body: Rect) {
 /// patch's tab.
 fn render_main(view: &View, frame: &mut Frame<'_>, area: Rect) {
     let (top, bottom) = match &view.prompt {
-        Some(prompt) if !matches!(prompt, Prompt::Palette { .. }) => {
+        Some(prompt) if !matches!(prompt, Prompt::Palette { .. } | Prompt::Message { .. }) => {
             let [top, bottom] =
                 Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
                     .areas(area);
@@ -479,24 +481,48 @@ fn page_head(summary: &PatchSummary, width: u16, styles: Styles) -> Line<'static
     ])
 }
 
-/// The picked run's output, scrolled by the page, with how the run ended and
-/// its handoff under the last line. Only the lines in view are built.
+/// The picked run's session: which run and what it was asked on top, its
+/// output scrolled by the page with how the run ended and its handoff under
+/// the last line, and the box to message its agent at the bottom. Only the
+/// lines in view are built.
 fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect) {
     let styles = Styles::of(view);
     let block = pane(tabs_title(page), view.pane == Pane::Main, styles);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let height = usize::from(inner.height);
-    page.output_height.set(height);
     let note = |text: &str| {
         Paragraph::new(Line::styled(text.to_string(), styles.dim())).wrap(Wrap { trim: true })
     };
     let Some(run) = page.picked_run() else {
-        frame.render_widget(note("no run"), inner);
+        page.output_height.set(usize::from(inner.height));
+        let why = if page.view.is_none() {
+            "loading…"
+        } else {
+            "no run"
+        };
+        frame.render_widget(note(why), inner);
         return;
     };
+    let head = session_head(page, run, inner.width, styles);
+    let [top, body, rule, input] = Layout::vertical([
+        Constraint::Length(u16::try_from(head.len()).unwrap_or(u16::MAX)),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(Paragraph::new(head), top);
+    let rule_line = Line::styled("─".repeat(usize::from(rule.width)), styles.dim());
+    frame.render_widget(Paragraph::new(rule_line), rule);
+    hit(view, input, Hit::Message);
+    frame.render_widget(
+        Paragraph::new(message_line(view, page, run, input.width, styles)),
+        input,
+    );
+    let height = usize::from(body.height);
+    page.output_height.set(height);
     let Some(terminal) = run.terminal else {
-        frame.render_widget(note("waiting for its terminal"), inner);
+        frame.render_widget(note("waiting for its terminal"), body);
         return;
     };
     let silent = Output::default();
@@ -506,10 +532,10 @@ fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rec
         if view.outputs.is_gone(terminal) {
             frame.render_widget(
                 note("its terminal is gone: nothing was recorded for this run"),
-                inner,
+                body,
             );
         } else {
-            frame.render_widget(note("waiting for output…"), inner);
+            frame.render_widget(note("waiting for output…"), body);
         }
         return;
     }
@@ -520,25 +546,114 @@ fn render_output(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rec
     if output.dropped && output.len().saturating_sub(from_end) <= height {
         lines.push(Line::styled("earlier output dropped", styles.dim()));
     }
-    lines.extend(output.window(from_end, height).into_iter().map(|line| {
-        let style = if line.warning {
-            styles.attention()
-        } else {
-            Style::new()
-        };
-        Line::styled(line.text.replace('\t', "    "), style)
-    }));
+    lines.extend(
+        output
+            .window(from_end, height)
+            .into_iter()
+            .map(|line| session_line(&line.text, line.warning, styles)),
+    );
     let shown_tail = tail.len().saturating_sub(offset);
     for (at, text) in tail.into_iter().take(shown_tail).enumerate() {
-        let style = if at == 0 && output.done.is_some() {
-            Style::new().add_modifier(Modifier::BOLD)
+        lines.push(if at == 0 && output.done.is_some() {
+            Line::styled(text, Style::new().add_modifier(Modifier::BOLD))
         } else {
-            Style::new()
-        };
-        lines.push(Line::styled(text, style));
+            session_line(&text, false, styles)
+        });
     }
-    let hidden = lines.len().saturating_sub(height);
-    frame.render_widget(Paragraph::new(lines.split_off(hidden)), inner);
+    // Long lines wrap, so the window's lines can take more rows than fit:
+    // show the newest rows, or the first ones once scrolled to the top.
+    let at_top = offset > 0 && offset >= total.saturating_sub(height);
+    let shown = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = shown.line_count(body.width);
+    let skip = if at_top {
+        0
+    } else {
+        rows.saturating_sub(height)
+    };
+    let skip = u16::try_from(skip).unwrap_or(u16::MAX);
+    frame.render_widget(shown.scroll((skip, 0)), body);
+}
+
+/// The session's top: the run and its state, then on the patch's first run
+/// what the person asked, then who speaks below.
+fn session_head(page: &PatchPage, run: &RunView, width: u16, styles: Styles) -> Vec<Line<'static>> {
+    let (state, style) = run_label(run.state, styles);
+    let mut head = vec![Line::from(vec![
+        Span::styled(run.key.to_string(), styles.dim()),
+        Span::styled(" · ", styles.dim()),
+        Span::styled(state, style),
+    ])];
+    let first = page.rows().into_iter().find_map(|row| match row {
+        Row::Run(first) => Some(first.key.clone()),
+        _ => None,
+    });
+    let brief = page
+        .view
+        .as_ref()
+        .map(|seen| seen.summary.brief.clone())
+        .filter(|brief| !brief.trim().is_empty());
+    if let Some(brief) = brief
+        && first.as_ref() == Some(&run.key)
+    {
+        let said = brief.split_whitespace().collect::<Vec<_>>().join(" ");
+        let room = usize::from(width).saturating_sub(5);
+        head.push(Line::from(vec![
+            Span::styled("you  ", styles.accent().add_modifier(Modifier::BOLD)),
+            Span::raw(ellipsize(&said, room)),
+        ]));
+    }
+    head.push(Line::styled(
+        "claude",
+        Style::new().add_modifier(Modifier::BOLD),
+    ));
+    head
+}
+
+/// One line the agent wrote, under its name: a tool call (`▸ Edit src/x.rs`)
+/// dimmed with the tool's name in bold, a warning standing out.
+fn session_line(text: &str, warning: bool, styles: Styles) -> Line<'static> {
+    let text = text.replace('\t', "    ");
+    if warning {
+        return Line::styled(format!("  {text}"), styles.attention());
+    }
+    let Some(call) = text.strip_prefix("▸ ") else {
+        return Line::from(format!("  {text}"));
+    };
+    let (tool, rest) = call.split_once(' ').unwrap_or((call, ""));
+    Line::from(vec![
+        Span::styled("  ▸ ", styles.dim()),
+        Span::styled(tool.to_string(), styles.dim().add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {rest}").trim_end().to_string(), styles.dim()),
+    ])
+}
+
+/// The message box's one line: what is typed, a message waiting for the
+/// run to stop, or how to start one.
+fn message_line(
+    view: &View,
+    page: &PatchPage,
+    run: &RunView,
+    width: u16,
+    styles: Styles,
+) -> Line<'static> {
+    let width = usize::from(width);
+    if let Some(Prompt::Message { text }) = &view.prompt {
+        return Line::from(ellipsize_start(&format!("> {text}█"), width));
+    }
+    let queued = view
+        .queued
+        .as_ref()
+        .filter(|queued| queued.patch == page.patch && queued.run == run.key);
+    let hint = if let Some(queued) = queued {
+        format!("queued, sent when it stops: {}", queued.text)
+    } else if view.waiting_ask(page.patch, &run.key).is_some() {
+        "m  message the agent".to_string()
+    } else if matches!(run.state, RunState::Pending | RunState::Live) {
+        "m  message the agent (sent when it stops)".to_string()
+    } else {
+        "this run is neither working nor waiting for you".to_string()
+    };
+    Line::styled(ellipsize(&hint, width), styles.dim())
 }
 
 /// Terminal cells a text takes (a wide character takes two).
@@ -612,8 +727,7 @@ fn status_label(patch: &PatchSummary, styles: Styles) -> (&'static str, String, 
 }
 
 /// A run's state as a glyph and its word.
-fn run_label(run: pb_proto::RunState, styles: Styles) -> (String, Style) {
-    use pb_proto::RunState;
+fn run_label(run: RunState, styles: Styles) -> (String, Style) {
     let (glyph, style) = match run {
         RunState::Pending => ("◌", styles.dim()),
         RunState::Live => ("●", styles.ok()),
@@ -974,8 +1088,7 @@ fn detail_pane(view: &View) -> Paragraph<'static> {
 }
 
 /// A run's state in the protocol's words.
-fn run_word(run: pb_proto::RunState) -> &'static str {
-    use pb_proto::RunState;
+fn run_word(run: RunState) -> &'static str {
     match run {
         RunState::Pending => "pending",
         RunState::Live => "live",
@@ -1076,7 +1189,8 @@ fn prompt_pane(view: &View, prompt: &Prompt, area: Rect) -> Paragraph<'static> {
                 styles,
             ));
         }
-        Prompt::Palette { .. } => return Paragraph::new(""),
+        // Drawn over the columns, and in the session's own box.
+        Prompt::Palette { .. } | Prompt::Message { .. } => return Paragraph::new(""),
         Prompt::Confirm { lost, .. } => {
             return Paragraph::new(
                 lost.lines()
@@ -1864,6 +1978,7 @@ mod tests {
         let mut seen = patch_view(1, "alpha", status, &[]);
         seen["summary"]["workdir"] = json!("/Users/me/.patchbay/workdirs/alpha");
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
         view
     }
 
@@ -1919,6 +2034,7 @@ mod tests {
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["steps"] = json!([crate::fixtures::step("build", "agent", &runs)]);
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
         for _ in 0..39 {
             view.key(Key::Char('j'));
         }
@@ -1945,6 +2061,7 @@ mod tests {
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["summary"]["workdir"] = json!(path);
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen(&view);
         let flow = view.key(Key::Char('y'));
@@ -2141,12 +2258,23 @@ mod tests {
         assert!(screen.contains("earlier output dropped"), "{screen}");
     }
 
+    /// More output than the session shows, scrolled back a line: the scroll
+    /// keys and `G` have somewhere to go.
+    fn overflowing(view: &mut View) {
+        view.wants();
+        let text: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+        heard_by(view, 1, &[crate::fixtures::frame(1, &text)]);
+        output_screen(view);
+        view.key(Key::Char('k'));
+    }
+
     #[test]
     fn the_page_footer_names_tab_and_the_output_footer_names_its_keys() {
         let mut view = crate::fixtures::output_page();
         assert!(screen_of(&view, 120, 30).contains("[ ] output tab"));
 
         view.key(Key::Char(']'));
+        overflowing(&mut view);
 
         let screen = output_screen(&mut view);
         assert!(
@@ -2470,7 +2598,7 @@ mod tests {
 
         let titles = screen.lines().nth(1).unwrap_or_default();
         assert!(titles.contains("Patches (2)"), "{screen}");
-        assert!(titles.contains("[Patch]  Output"), "{screen}");
+        assert!(titles.contains("Patch  [Output]"), "{screen}");
         assert!(titles.contains("Asks (1)"), "{screen}");
         assert!(screen.contains("● running (live) · work"), "{screen}");
         insta::assert_snapshot!(screen);
@@ -2507,7 +2635,7 @@ mod tests {
             seen[0]
         );
         assert!(
-            seen[1].contains("[Patch]") && seen[1].contains("┌[Patch]  Output"),
+            seen[1].contains("[Patch]") && seen[1].contains("┌Patch  [Output]"),
             "{}",
             seen[1]
         );
@@ -2580,11 +2708,11 @@ mod tests {
     fn clicking_a_tab_name_shows_that_tab() {
         let mut view = three_column_view();
 
-        click_on(&mut view, "Output─");
-        assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Output));
         click_on(&mut view, "Patch ");
         assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Patch));
         assert_eq!(view.pane, Pane::Main);
+        click_on(&mut view, "Output─");
+        assert_eq!(view.page.as_ref().map(|page| page.tab), Some(Tab::Output));
     }
 
     #[test]
@@ -2649,6 +2777,90 @@ mod tests {
 
         assert_eq!(view.pane, Pane::Patches);
         assert_eq!(view.picked_patch(), view.patches.get(1).map(|p| p.id));
+    }
+
+    // #298: the session reads like a conversation with the agent.
+
+    /// Patch 1 open on its live run's session, which said `text`.
+    fn live_session(text: &str) -> View {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["summary"]["brief"] = json!("add a --json flag to status");
+        seen["steps"] = json!([crate::fixtures::step(
+            "agent",
+            "agent",
+            &[crate::fixtures::run_with_terminal(
+                "s1/agent#1",
+                "live",
+                None,
+                1,
+                false
+            )]
+        )]);
+        view.apply(&patch_event(1, seen));
+        view.wants();
+        heard_by(&mut view, 1, &[crate::fixtures::frame(1, text)]);
+        view
+    }
+
+    #[test]
+    fn the_session_reads_as_a_conversation() {
+        let mut view = live_session(
+            "I'll look at the status command first.\n▸ Read crates/pb-cli/src/status.rs\n▸ Bash cargo test -p pb-cli\nDone: --json prints the patches.\n",
+        );
+        view.key(Key::Char('m'));
+        view.paste("also update the help text");
+        view.key(Key::Enter);
+
+        let screen = screen_of(&view, 120, 20);
+
+        assert!(
+            screen.contains("you  add a --json flag to status"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("  ▸ Read crates/pb-cli/src/status.rs"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("queued, sent when it stops: also update the help text"),
+            "{screen}"
+        );
+        insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn long_lines_wrap_in_the_session() {
+        let long = format!("{} the end\n", "word ".repeat(30));
+        let view = live_session(&long);
+
+        let screen = screen_of(&view, 120, 20);
+
+        assert!(screen.contains("the end"), "{screen}");
+    }
+
+    #[test]
+    fn typing_shows_in_the_message_box() {
+        let mut view = live_session("working\n");
+        view.key(Key::Char('m'));
+        view.paste("hello");
+
+        let screen = screen_of(&view, 120, 20);
+
+        assert!(screen.contains("> hello█"), "{screen}");
+        assert!(screen.contains("Enter send"), "{screen}");
+    }
+
+    #[test]
+    fn clicking_the_message_box_opens_it() {
+        let mut view = live_session("working\n");
+        view.key(Key::Esc);
+
+        click_on(&mut view, "message the agent (sent when it stops)");
+
+        assert!(matches!(view.prompt, Some(Prompt::Message { .. })));
+        assert_eq!(view.pane, Pane::Main);
     }
 
     #[test]
@@ -2888,6 +3100,7 @@ mod tests {
             "d".repeat(60)
         ));
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen_of(&view, 80, 24);
         let rows: Vec<&str> = screen.lines().collect();
@@ -2907,6 +3120,7 @@ mod tests {
         let mut seen = patch_view(1, &long, "running", &[]);
         seen["summary"]["branch"] = json!("pb/the-branch");
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen_of(&view, 80, 24);
         let head = screen.lines().nth(2).unwrap_or_default();
@@ -2925,6 +3139,7 @@ mod tests {
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen_of(&view, 80, 24);
         let head = screen.lines().nth(2).unwrap_or_default();
@@ -3212,6 +3427,7 @@ mod tests {
     fn qa_help_on_the_output_pane_lists_the_scroll_keys() {
         let mut view = crate::fixtures::output_page();
         view.key(Key::Char(']'));
+        overflowing(&mut view);
         view.key(Key::Char('?'));
 
         let screen = screen_of(&view, 80, 24);
@@ -3232,6 +3448,7 @@ mod tests {
         seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
         seen["summary"]["workdir"] = json!(format!("/w/{}/alpha-end", "d".repeat(90)));
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen_of(&view, 80, 24);
         let rows: Vec<&str> = screen.lines().collect();
@@ -3268,6 +3485,7 @@ mod tests {
         seen["summary"]["branch"] = json!(format!("pb/{}", "b".repeat(90)));
         seen["summary"]["workdir"] = json!(format!("/w/{}/alpha-end", "d".repeat(90)));
         view.apply(&patch_event(1, seen));
+        on_the_first_row(&mut view);
 
         let screen = screen_of(&view, 50, 24);
         let rows: Vec<&str> = screen.lines().collect();
