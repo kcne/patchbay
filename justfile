@@ -96,6 +96,7 @@ rollback:
     for name in patchbay patchbayd; do
         [[ -f "$bin/$name.prev" ]] || { echo "rollback: no $bin/$name.prev" >&2; exit 1; }
     done
+    echo "rollback: logs the build being replaced wrote may not load in the older one if it changed stored events (PR label stored-format); if 'patchbay status' then shows patches stuck with an unknown event or field, move their folders out of patches/" >&2
     # A new file renamed over the old one: on macOS, writing into the file a
     # running daemon was started from gets its next exec SIGKILLed.
     for name in patchbay patchbayd; do
