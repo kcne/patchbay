@@ -319,6 +319,11 @@ fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
         "{}",
         stderr(&output)
     );
+    assert!(
+        stderr(&output).contains("the next `patchbay` call"),
+        "{}",
+        stderr(&output)
+    );
     let early = !alive(&old);
     // Nothing else ends the step for 30 s.
     let _ = Command::new("kill").args(["-KILL", &step]).status();

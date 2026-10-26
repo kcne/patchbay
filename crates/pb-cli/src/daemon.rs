@@ -127,3 +127,43 @@ fn alive(pid: &str) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_lock_names_its_holder_not_the_dead_daemon_it_replaced() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let lock = home.path().join("patchbayd.lock");
+        let mut ended = Command::new("true").spawn().expect("true");
+        let dead = ended.id();
+        ended.wait().expect("waited");
+        fs::write(&lock, dead.to_string()).expect("the previous daemon's pid");
+        let held = File::options().write(true).open(&lock).expect("the lock");
+        held.lock().expect("held");
+        let holder = thread::spawn({
+            let lock = lock.clone();
+            move || {
+                thread::sleep(Duration::from_millis(100));
+                fs::write(&lock, std::process::id().to_string()).expect("the holder's pid");
+            }
+        });
+
+        let named = running_daemon(&lock);
+
+        holder.join().expect("joined");
+        assert_eq!(named, Ok(Some(std::process::id())));
+    }
+
+    #[test]
+    fn a_held_lock_that_never_names_a_live_pid_is_an_error() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let lock = home.path().join("patchbayd.lock");
+        fs::write(&lock, "not a pid").expect("garbage");
+        let held = File::options().write(true).open(&lock).expect("the lock");
+        held.lock().expect("held");
+
+        assert!(running_daemon(&lock).is_err());
+    }
+}
