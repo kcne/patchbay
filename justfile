@@ -69,11 +69,19 @@ install:
     set -euo pipefail
     root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
     bin="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
+    target="$root/target/install"
+    # Both build before anything is replaced, so a failed build leaves the
+    # installed pair and its .prev copies as they were; `cargo install` then
+    # reuses the build.
+    for crate in pb-cli pb-daemon; do
+        cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$target" --package "$crate"
+    done
     for name in patchbay patchbayd; do
         if [[ -f "$bin/$name" ]]; then cp -f "$bin/$name" "$bin/$name.prev"; fi
     done
-    cargo install --locked --path "$root/crates/pb-cli"
-    cargo install --locked --path "$root/crates/pb-daemon"
+    for crate in pb-cli pb-daemon; do
+        cargo install --locked --target-dir "$target" --path "$root/crates/$crate"
+    done
     "$bin/patchbay" daemon restart
 
 # Put the binaries `just install` replaced back, and restart the daemon
@@ -84,7 +92,12 @@ rollback:
     for name in patchbay patchbayd; do
         [[ -f "$bin/$name.prev" ]] || { echo "rollback: no $bin/$name.prev" >&2; exit 1; }
     done
-    for name in patchbay patchbayd; do cp -f "$bin/$name.prev" "$bin/$name"; done
+    # A new file renamed over the old one: on macOS, writing into the file a
+    # running daemon was started from gets its next exec SIGKILLed.
+    for name in patchbay patchbayd; do
+        cp -f "$bin/$name.prev" "$bin/.$name.rollback"
+        mv -f "$bin/.$name.rollback" "$bin/$name"
+    done
     "$bin/patchbay" daemon restart
 
 # Run Patchbay.app
