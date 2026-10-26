@@ -716,6 +716,85 @@ index 1111111..2222222 100644
         assert!(src_before_tests(&members, &commits).is_empty());
     }
 
+    fn stub(path: &str) -> ChangedFile {
+        file(path, &["pub fn branch_name() -> String {", "    todo!()", "}"])
+    }
+
+    #[test]
+    fn red_commit_with_todo_stubs_passes() {
+        let members = members();
+        let commits = [
+            commit(
+                "a1",
+                vec![
+                    test_file("crates/pb-core/tests/x.rs"),
+                    stub("crates/pb-core/src/lib.rs"),
+                ],
+            ),
+            commit("b2", vec![code_change("crates/pb-core/src/lib.rs")]),
+        ];
+
+        assert!(src_before_tests(&members, &commits).is_empty());
+    }
+
+    #[test]
+    fn todo_stubs_without_tests_are_rejected() {
+        let members = members();
+        let commits = [
+            commit("a1", vec![stub("crates/pb-core/src/lib.rs")]),
+            commit("b2", vec![test_file("crates/pb-core/tests/x.rs")]),
+        ];
+
+        let wrong = src_before_tests(&members, &commits);
+
+        assert_eq!(
+            wrong,
+            [SrcBeforeTests {
+                member: "pb-core",
+                commit: "a1".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn inline_red_tests_in_src_pass() {
+        let members = members();
+        let commits = [
+            commit(
+                "a1",
+                vec![
+                    test_file("crates/pb-core/src/patch/tests.rs"),
+                    stub("crates/pb-core/src/patch.rs"),
+                ],
+            ),
+            commit("b2", vec![code_change("crates/pb-core/src/patch.rs")]),
+        ];
+
+        assert!(src_before_tests(&members, &commits).is_empty());
+    }
+
+    #[test]
+    fn code_beside_red_tests_in_src_is_still_rejected() {
+        let members = members();
+        let commits = [commit(
+            "a1",
+            vec![
+                test_file("crates/pb-core/src/patch/tests.rs"),
+                code_change("crates/pb-core/src/patch.rs"),
+            ],
+        )];
+
+        let wrong = src_before_tests(&members, &commits);
+
+        assert_eq!(
+            wrong,
+            [SrcBeforeTests {
+                member: "pb-core",
+                commit: "a1".into()
+            }]
+        );
+    }
+
     #[test]
     fn parse_log_splits_commits_and_keeps_their_files() {
         let log = "\
