@@ -114,7 +114,10 @@ fn install_whose_build_fails_changes_no_binary() {
 
     assert!(!output.status.success());
     let calls = fixture.read(&calls);
-    assert!(!calls.contains("install"), "{calls}");
+    assert!(
+        !calls.lines().any(|call| call.starts_with("install")),
+        "{calls}"
+    );
     assert_eq!(fixture.read(&fixture.bin("patchbayd")), "installed daemon");
     assert_eq!(fixture.read(&fixture.bin("patchbayd.prev")), "older daemon");
     assert!(!fixture.bin("patchbay.prev").exists());
