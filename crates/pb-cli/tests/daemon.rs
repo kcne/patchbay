@@ -55,7 +55,10 @@ impl Fixture {
             .env_remove("PATCHBAY_SOCKET")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300");
-        or_panic(command.stdin(Stdio::null()).output(), "patchbay did not run")
+        or_panic(
+            command.stdin(Stdio::null()).output(),
+            "patchbay did not run",
+        )
     }
 
     fn ok(&self, args: &[&str]) -> String {

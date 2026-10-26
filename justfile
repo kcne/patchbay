@@ -63,6 +63,30 @@ gen:
 start +args:
     cargo run --quiet --manifest-path "{{justfile_directory()}}/Cargo.toml" --package pb-daemon --bin patchbayd -- start "$@"
 
+# Install patchbay and patchbayd from the main checkout, keep the ones replaced as .prev, restart the daemon
+install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+    bin="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
+    for name in patchbay patchbayd; do
+        if [[ -f "$bin/$name" ]]; then cp -f "$bin/$name" "$bin/$name.prev"; fi
+    done
+    cargo install --locked --path "$root/crates/pb-cli"
+    cargo install --locked --path "$root/crates/pb-daemon"
+    "$bin/patchbay" daemon restart
+
+# Put the binaries `just install` replaced back, and restart the daemon
+rollback:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
+    for name in patchbay patchbayd; do
+        [[ -f "$bin/$name.prev" ]] || { echo "rollback: no $bin/$name.prev" >&2; exit 1; }
+    done
+    for name in patchbay patchbayd; do cp -f "$bin/$name.prev" "$bin/$name"; done
+    "$bin/patchbay" daemon restart
+
 # Run Patchbay.app
 ui:
     cargo run --package pb-ui --bin patchbay-app

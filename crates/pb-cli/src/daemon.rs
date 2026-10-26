@@ -19,13 +19,13 @@ pub fn restart() -> Result<String, String> {
     let home = pb_client::data_dir().map_err(|error| error.to_string())?;
     let socket = home.join("patchbayd.sock");
     if let Some(pid) = running_daemon(&home) {
-        if let Some(open) = open_patches(&socket) {
-            if open > 0 {
-                eprintln!(
-                    "patchbay: {open} open patches carry on; a build that changes stored events \
-                     (label `stored-format`) needs them closed first"
-                );
-            }
+        if let Some(open) = open_patches(&socket)
+            && open > 0
+        {
+            eprintln!(
+                "patchbay: {open} open patches carry on; a build that changes stored events \
+                 (label `stored-format`) needs them closed first"
+            );
         }
         stop(&pid, &socket)?;
     }
