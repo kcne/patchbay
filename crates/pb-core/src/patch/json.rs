@@ -251,6 +251,8 @@ enum StoredEvent {
     },
     RunExited {
         key: StoredKey,
+        /// Defaults, unlike the other `Option`s: logs from before #321 have
+        /// no `exit`, and a missing one reads as unknown.
         #[serde(default)]
         exit: Option<i32>,
         #[serde(deserialize_with = "Option::deserialize")]
