@@ -7,15 +7,16 @@ Each entry says what the thing is, then its names in code, and the words to avoi
 ## Workflows
 
 **Workflow**
-A graph of steps joined by edges, stored as TOML in `.patchbay/workflows/`. A recipe; it never runs by itself. One workflow carried out on a patch is a sweep.
+A graph of steps joined by edges, stored as TOML in `.patchbay/workflows/`. A recipe; it never runs by itself. One workflow carried out on a patch is a phase. Optional: a plain prompt runs as a session.
 Code: `Workflow`, `ValidWorkflow` (a workflow with no error diagnostics), `WorkflowError` (a file that can't be read or written). _Avoid:_ recipe, playbook, pipeline.
 
 **Script**
-A sweep's plan written as code instead of a graph (M2), its calls replayed from the log. Its language is settled by a spike.
+A phase's plan written as code instead of a graph (M2), its calls replayed from the log. Its language is settled by a spike.
 Code: `driver = "script"`.
 
 **Driver**
-What decides a sweep's next run: a `graph` (a workflow) or a `script`. A code word; people see a workflow or a script.
+What decides a phase's next run: a `session` (one agent conversation, no graph), a `graph` (a workflow) or a `script`. Later topologies (teams, the orchestrator, A2A) plug in here or as capabilities, never forced through a graph.
+Code: `Driver::{Session, Workflow}`.
 Code: `Driver`. _Avoid:_ runner, conductor, plan (that's the Plan view).
 
 **Workflow id**
@@ -23,7 +24,7 @@ The stable name that says "this is the same workflow" across edits: the file ste
 Code: `WorkflowId`. _Avoid:_ workflow name (for the id), slug.
 
 **Workflow fingerprint**
-Computed from a workflow's steps, edges and settings, not its canvas layout, or from a script's content. It changes whenever behaviour changes, so every sweep records exactly which form it ran. A workflow edited and changed back gets its old fingerprint again.
+Computed from a workflow's steps, edges and settings, not its canvas layout, or from a script's content. It changes whenever behaviour changes, so every phase records exactly which form it ran. A workflow edited and changed back gets its old fingerprint again.
 Code: `WorkflowFingerprint`. _Avoid:_ workflow version, workflow hash, revision, digest.
 
 **Step**
@@ -57,11 +58,11 @@ The shell command a shell step or a service runs.
 _Avoid:_ run, cmd, exec.
 
 **Review**
-A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole sweep's.
+A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole phase's.
 Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
 
 **Service**
-A process a workflow keeps running for the length of a sweep, such as a dev server for tests, with a readiness check.
+A process a workflow keeps running for the length of a phase, such as a dev server for tests, with a readiness check.
 Code: `[[service]]`, `Service`. _Avoid:_ daemon, sidecar.
 
 **Output**
@@ -94,14 +95,14 @@ A path back to an earlier step. Each pass spawns a new run of that step.
 _Avoid:_ rerun (Rerun is an action), cycle.
 
 **Run cap**
-How many runs a step may have in one sweep: `max_runs`, 3 by default. Entering it once more opens a `next` ask with `cap`. Only a person goes past it.
+How many runs a step may have in one phase: `max_runs`, 3 by default. Entering it once more opens a `next` ask with `cap`. Only a person goes past it.
 Code: `max_runs = 3`. _Avoid:_ loop cap, loop limit, max, max_loops.
 
 **Start step**
-The step a sweep enters first. Code: `start = "plan"`.
+The step a phase enters first. Code: `start = "plan"`.
 
 **End**
-Any outcome with no edge: the sweep ends there with that outcome, and the patch opens a `next` ask. A step with no edges out is an end on every outcome. Validation notes an end on a step that has other edges (info `UnroutedOutcome`) and never rejects it.
+Any outcome with no edge: the phase ends there with that outcome. A `success` end finishes the phase (the patch shows `finished`, nothing joins the queue); any other opens a `next` ask. A step with no edges out is an end on every outcome. Validation notes an end on a step that has other edges (info `UnroutedOutcome`) and never rejects it.
 _Avoid:_ end step (any step can be one), exit, terminal step.
 
 **Layout**
@@ -118,7 +119,7 @@ _Avoid:_ using it for validation results or reviewer instructions.
 ## Patches and execution
 
 **Patch**
-One brief carried through one or more sweeps in its own workdir: a proposed change. The central thing Patchbay runs and shows. It ends when someone closes it. A `.patch` diff file is a different thing.
+One brief carried through one or more phases in its own workdir: a proposed change. The central thing Patchbay runs and shows. It ends when someone closes it. A `.patch` diff file is a different thing.
 Code: `Patch` (also the decider aggregate, with `PatchState`, `PatchCommand`, `PatchEvent`, `PatchWant`, `PatchError`), `PatchId`, `PatchName`, `PatchSummary` (a row of the Patches list). _Avoid:_ track, job, task, run, ticket.
 
 **Brief**
@@ -129,9 +130,9 @@ Code: `Brief`. _Avoid:_ source, inbox item, ticket, spec.
 A patch's short readable name, e.g. `rate-limit`, used in its branch `pb/rate-limit` and its workdir path.
 Code: `PatchName`. _Avoid:_ slug, track slug.
 
-**Sweep**
-One workflow or script carried out on a patch, pinned to its fingerprint. A patch's first sweep starts from its brief; each later one starts from the last handoff, after a Follow up. Run numbers and run caps count per sweep, and the same workflow can sweep a patch more than once.
-Code: `Sweep`, `SweepNumber` (`s1`, from 1), `SweepStarted`, `SweepEnded`, `Origin` (`Brief`, or `Handoff{run}`: the patch's newest valid handoff, which run left it), `input` (a Follow up's text, its first run's first message), `max_sweeps` (how many sweeps of one workflow a patch may have before only a person follows up into it; 1 by default, and 10 sweeps per patch in all). _Avoid:_ leg, chapter, act, shift, pass, stage, workflow run.
+**Phase**
+One driver carried out on a patch: a session, or a workflow pinned to its fingerprint. A patch's first phase starts from its brief; each later one starts from the last handoff, after a Follow up. Run numbers and run caps count per phase, and a patch can have the same workflow in more than one phase.
+Code: `Phase`, `PhaseNumber` (`p1`, from 1), `PhaseStarted`, `PhaseEnded`, `Origin` (`Brief`, or `Handoff{run}`: the patch's newest valid handoff, which run left it), `input` (a Follow up's text, its first run's first message), `max_phases` (how many phases of one workflow a patch may have before only a person follows up into it; 1 by default, and 10 phases per patch in all). _Avoid:_ sweep, leg, chapter, act, shift, pass, stage, workflow run.
 
 **Event**
 Something that happened, stored in a patch's log: an input recorded, or a decision such as an edge taken. Never an effect: what must happen next is a want.
@@ -146,12 +147,8 @@ Where a patch waits to be told what next: an ask of kind `next`, with a `why` (`
 Code: `AskKind::Next`, `Why`, `Action`. _Avoid:_ checkpoint, gate, halt, suggestion.
 
 **Continue / Rerun / Go to step / Follow up / Close**
-The five actions on a decision point. **Continue** (the default) sends the text to the step's last session: an exited run goes on as the same run, a done run gets a new run of its step on a fork of that session, and a shell step runs again. **Rerun** spawns a new run of the step in a fresh session, with the text as its note, optionally from the restore point where the step last started. **Go to step** picks the next step by hand, edge or not, with the text as the new run's note; its answer is the record, not an edge taken. **Follow up** ends the sweep and starts another workflow from the last handoff. **Close** ends the patch. The first three stay in the sweep; Follow up and Close leave it.
-Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`, and `ActionTaken`, what `Answered` records of it (a Follow up's workflow by id); `Continuation` is how a run's next terminal continues its session, the `continuation` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and sweep as actions, cancel, remove.
-
-**Instruct**
-The repo's workflow for a one-off instruction: a Follow up with `instruct` and a prompt.
-Code: `.patchbay/workflows/instruct.toml`. _Avoid:_ follow-up step, ad-hoc step.
+The five actions on a decision point. **Continue** (the default) sends the text to the step's last session: an exited run goes on as the same run, a done run gets a new run of its step on that same session, and a shell step runs again. On a finished phase Continue needs no ask: it is the next message. **Rerun** spawns a new run of the step in a fresh session, with the text as its note, optionally from the restore point where the step last started. **Go to step** picks the next step by hand, edge or not, with the text as the new run's note; its answer is the record, not an edge taken. **Follow up** ends the phase and starts another driver from the last handoff: a fresh session with a prompt, or a workflow. **Close** ends the patch. The first three stay in the phase; Follow up and Close leave it.
+Code: `Action::{Continue, Rerun, GoToStep, FollowUp, Close}`, and `ActionTaken`, what `Answered` records of it (a Follow up's workflow by id); `Continuation` is how a run's next terminal continues its session, the `continuation` field of a run want. _Avoid:_ resume, retry and set outcome as actions, instruct and phase as actions, cancel, remove.
 
 **Ship**
 The repo's workflow for turning a patch's work into its ending: a PR, a commit, files. A decision point offers it as a Follow up.
@@ -162,7 +159,7 @@ A long-lived agent that can answer asks in a person's place, from the ask, the h
 Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 
 **Patch status**
-Where a patch stands, as its badge in the Patches view shows, computed from its wants: `running`, `needs-you`, `waiting` (on a wake-up, a limit or the orchestrator), `closed`. Only patches have a status; a run has a state.
+Where a patch stands, as its badge in the Patches view shows, computed from its wants: `running`, `finished` (its phase ended with `success`; open, nothing asked), `needs-you`, `waiting` (on a wake-up, a limit or the orchestrator), `closed`. Only patches have a status; a run has a state.
 Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
 
 **Stuck**
@@ -174,8 +171,8 @@ The patch can't continue until a person answers an ask.
 Code: `PatchStatus::NeedsYou`. _Avoid:_ waiting, attention, blocked.
 
 **Run**
-One execution of one step, or of a spawned agent, in a sweep. It is pending, live, exited or done, and can span several terminals. Live, the harness reports it working or waiting. Entering a step again spawns run 2, 3… Patches are started, not run.
-Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `s1/impl#2`, one `RunSegment` per level), `RunState`, `RunPhase` (its public mirror), `CurrentRun`; `RunSpawned`, `RunExited`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
+One execution of one step, or of a spawned agent, in a phase. It is pending, live, exited or done, and can span several terminals. Live, the harness reports it working or waiting. Entering a step again spawns run 2, 3… Patches are started, not run.
+Code: `Run`, `RunNumber` (starts at 1), `RunKey` (a path such as `p1/impl#2`, one `RunSegment` per level), `RunState`, `RunPhase` (its public mirror), `CurrentRun`; `RunSpawned`, `RunExited`, `RunDone`. _Avoid:_ attempt, iteration, execution, RunNo.
 
 **Exited**
 A run whose process ended before it was done: a crash, a closed daemon, a limit the harness won't wait out. Continue starts it again on its session, from its own workdir.
@@ -194,7 +191,7 @@ A run that is finished for good, with its outcome and its handoff. A done run ne
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
-End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting removes the workdir at once, asking first when it holds unfinished work, and is final: a patch closed with `delete` can't be reopened. A patch closed with `keep` can be reopened; it comes back at a `next` ask, why `reopened`, in the sweep it closed in. After 3 automatic reopens, only a person reopens it.
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting removes the workdir at once, asking first when it holds unfinished work, and is final: a patch closed with `delete` can't be reopened. A patch closed with `keep` can be reopened; it comes back at a `next` ask, why `reopened`, in the phase it closed in. After 3 automatic reopens, only a person reopens it.
 Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
 
 **Restore point**
@@ -206,7 +203,7 @@ The process behind a run, an agent CLI or a shell command, in a PTY and recorded
 Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps and services). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
 
 **Session**
-A harness's own conversation, which Continue resumes or forks. Bound to a run with its harness, version and directory.
+A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.
 Code: `SessionBound`, `SessionId`, `SessionStarted`. _Avoid:_ session for a terminal.
 
 **Handoff**
@@ -275,7 +272,7 @@ Code: `ask.list`. _Avoid:_ attention queue, inbox.
 Why an ask was raised.
 Code: `AskKind`. _Avoid:_ attention kind.
 
-- `next`: a decision point; the sweep can't go on.
+- `next`: a decision point; the phase can't go on.
 - `permission`: the harness asks to use a tool that the step's permission lists don't decide.
 - `question`: an agent asks something, through the harness (`AskUserQuestion` in Claude Code).
 - `review`: a reviewed step's run waits for approval.
@@ -418,4 +415,4 @@ Code: `Decider`. _Avoid:_ state machine, reducer, handler.
 
 ## Retired words
 
-Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo or a workdir), attention item, node kind, work state, edge `max`, loop limit, loop cap, `loop_cap`, loop edge, stop gate, human / command / branch / switch / join / review / pick / merge steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard`, cancel and remove (for closing a patch), completed (for a patch), halted, `approve` (as an outcome), instruct (as an answer), leg, chapter, act (for a sweep), stopped, stop cause, stopping, resteer, stop and hand off, take-over, hand back, driving, Resume, Retry and Set outcome (as answers), suggestion, prefill, answer policy, steering, auto-safe, budget, escalated, `idle` and `timeout` (as asks), shadow repo, plugin (for a device).
+Never use these for Patchbay concepts: track, job, session (for a terminal), workspace (for a repo or a workdir), attention item, node kind, work state, edge `max`, loop limit, loop cap, `loop_cap`, loop edge, stop gate, human / command / branch / switch / join / review / pick / merge steps, case, inbox item, agent spec, `gate`, `stalled`, `failure`, `collision`, `guarded`, `safe`, wire, strip, pipeline, `discard`, cancel and remove (for closing a patch), completed (for a patch), halted, `approve` (as an outcome), instruct (as an answer or a workflow), sweep, leg, chapter, act (for a phase), stopped, stop cause, stopping, resteer, stop and hand off, take-over, hand back, driving, Resume, Retry and Set outcome (as answers), suggestion, prefill, answer policy, steering, auto-safe, budget, escalated, `idle` and `timeout` (as asks), shadow repo, plugin (for a device).
