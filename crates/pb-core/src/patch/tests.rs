@@ -1212,6 +1212,10 @@ fn an_exited_ask_names_the_exit_and_its_signal() {
     given::<Patch>(start_live(AGENT, "impl"))
         .when(exit(1))
         .then([exited(1), asked("1")]);
+    // No signal is above 64, so 255 is a plain exit code.
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(exit(255))
+        .then([exited(255), asked("255")]);
 }
 
 #[test]
