@@ -45,6 +45,11 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    /// `run` with `env` on top: it reaches a daemon `patchbay` spawns too.
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
         command
             .args(args)
@@ -54,7 +59,8 @@ impl Fixture {
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
-            .env("PATCHBAY_KILL_AFTER_MS", "300");
+            .env("PATCHBAY_KILL_AFTER_MS", "300")
+            .envs(env.iter().copied());
         or_panic(
             command.stdin(Stdio::null()).output(),
             "patchbay did not run",
@@ -69,15 +75,19 @@ impl Fixture {
 
     /// Starts a shell flow running `command` as patch `name`; its id.
     fn start(&self, name: &str, command: &str) -> String {
+        self.start_with(name, command, &[])
+    }
+
+    fn start_with(&self, name: &str, command: &str, env: &[(&str, &str)]) -> String {
         let flow = format!(
             "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
         );
         let path = self.root.join(format!("{name}.toml"));
         or_panic(fs::write(&path, flow), "workflow file");
         let path = path.to_str().unwrap_or_default().to_string();
-        self.ok(&["start", &path, name, "--name", name])
-            .trim()
-            .to_string()
+        let output = self.run_with(&["start", &path, name, "--name", name], env);
+        assert!(output.status.success(), "start: {}", stderr(&output));
+        stdout(&output).trim().to_string()
     }
 
     fn rpc(&self, method: &str) -> Value {
@@ -260,4 +270,123 @@ fn restart_with_no_daemon_starts_one() {
         output.contains(env!("CARGO_PKG_VERSION")),
         "no version in {output:?}"
     );
+}
+
+#[test]
+fn restart_names_the_open_patches() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("open", "sleep 60");
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+
+    let output = fixture.run(&["daemon", "restart"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(warning.contains("1 open patch carries on"), "{warning:?}");
+    assert!(warning.contains("stored-format"), "{warning:?}");
+}
+
+#[test]
+fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
+    let fixture = Fixture::new();
+    // The step ignores SIGINT, and the daemon waits 30 s before SIGTERM.
+    let patch = fixture.start_with(
+        "stubborn",
+        "trap '' INT; sleep 30",
+        &[("PATCHBAY_TERM_AFTER_MS", "30000")],
+    );
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+    let old = fixture.daemon_pid().unwrap_or_default();
+
+    let output = fixture.run_with(
+        &["daemon", "restart"],
+        &[("PATCHBAY_RESTART_PATIENCE_MS", "500")],
+    );
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("still there"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(alive(&old), "the old daemon went too early");
+}
+
+#[test]
+fn restart_leaves_a_process_that_does_not_hold_the_lock_alone() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir(&fixture.home), "home dir");
+    // A live process whose command line names patchbayd, with its pid in a
+    // lock nobody holds: a stale lock whose pid was reused.
+    let mut stranger = or_panic(
+        Command::new("/bin/sh")
+            .args(["-c", "sleep 30; :", "patchbayd"])
+            .spawn(),
+        "a stranger",
+    );
+    let pid = stranger.id().to_string();
+    or_panic(
+        fs::write(fixture.home.join("patchbayd.lock"), &pid),
+        "stale lock",
+    );
+
+    fixture.ok(&["daemon", "restart"]);
+
+    let survived = alive(&pid);
+    let _ = stranger.kill();
+    let _ = stranger.wait();
+    assert!(survived, "restart signalled a process that holds no lock");
+    assert!(fixture.socket().exists());
+}
+
+#[test]
+fn restart_succeeds_when_another_client_starts_the_daemon_first() {
+    let fixture = Fixture::new();
+    fixture.start("busy", "true");
+    // Clients that spawn a daemon as soon as none answers, as the TUI's
+    // reconnect and the hooks do, all through the restart.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let others: Vec<_> = (0..4)
+        .map(|_| {
+            let done = done.clone();
+            let (home, root, repo) = (
+                fixture.home.clone(),
+                fixture.root.clone(),
+                fixture.repo.clone(),
+            );
+            thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = Command::new(env!("CARGO_BIN_EXE_patchbay"))
+                        .arg("status")
+                        .current_dir(&repo)
+                        .env("PATCHBAY_HOME", &home)
+                        .env("HOME", root.join("login"))
+                        .env_remove("PATCHBAY_SOCKET")
+                        .stdin(Stdio::null())
+                        .output();
+                }
+            })
+        })
+        .collect();
+
+    let outputs: Vec<Output> = (0..3)
+        .map(|_| fixture.run(&["daemon", "restart"]))
+        .collect();
+
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    for other in others {
+        let _ = other.join();
+    }
+    for output in outputs {
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(
+            stdout(&output).contains(env!("CARGO_PKG_VERSION")),
+            "{}",
+            stdout(&output)
+        );
+    }
 }
