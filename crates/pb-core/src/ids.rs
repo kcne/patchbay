@@ -610,6 +610,24 @@ mod tests {
     }
 
     #[test]
+    fn run_keys_read_p_then_the_phase_number() {
+        let step = StepId::new("impl").unwrap();
+        let run = RunNumber::new(1).unwrap();
+
+        let key = RunKey::graph(SweepNumber::FIRST, step, run);
+
+        assert_eq!(key.to_string(), "p1/impl#1");
+        assert_eq!("p12/impl#1".parse::<RunKey>().unwrap().sweep.get(), 12);
+    }
+
+    #[test]
+    fn a_key_with_the_old_s_prefix_is_refused() {
+        let parsed = "s1/impl#1".parse::<RunKey>();
+
+        assert!(parsed.is_err());
+    }
+
+    #[test]
     fn run_keys_parse_back_from_their_paths() {
         for key in [
             "s1/impl#2",

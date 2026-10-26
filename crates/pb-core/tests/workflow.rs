@@ -1295,6 +1295,13 @@ fn valid(text: &str) -> pb_core::ValidWorkflow {
 }
 
 #[test]
+fn a_workflow_with_max_phases_loads() {
+    let set = valid(&agent_with("max_phases = 3", ""));
+
+    assert_eq!(set.max_sweeps(), 3);
+}
+
+#[test]
 fn max_sweeps_defaults_to_one() {
     let absent = valid(&agent_with("", ""));
     let set = valid(&agent_with("max_sweeps = 3", ""));
