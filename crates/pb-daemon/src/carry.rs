@@ -138,6 +138,16 @@ pub(crate) enum ShellEnd {
     Stopped,
 }
 
+/// The exit code a shell left: a signal's is 128 plus its number, as a shell
+/// reports it.
+pub(crate) fn exit_code(end: &ShellEnd) -> Option<i32> {
+    match end {
+        ShellEnd::Exit(code) => Some(*code),
+        ShellEnd::Signal(signal) => Some(128 + signal),
+        _ => None,
+    }
+}
+
 /// What carrying a patch came to.
 pub(crate) enum Carried {
     /// The patch waits on these asks; none once it is closed.
@@ -583,6 +593,7 @@ impl CarriedPatch {
         let (key, terminal) = (key.clone(), *terminal);
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
+            exit: None,
             key: key.clone(),
             terminal,
             outcome: None,
@@ -806,6 +817,7 @@ impl CarriedPatch {
             log,
             world,
             PatchCommand::TerminalExited {
+                exit: None,
                 key: key.clone(),
                 terminal,
                 outcome: Some(outcome),

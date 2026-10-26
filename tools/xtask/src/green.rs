@@ -15,6 +15,17 @@ pub fn tree_id(dir: &Path) -> Result<String> {
     let temp_index = git_dir.join(format!("patchbay-index-{}", std::process::id()));
     if index.exists() {
         std::fs::copy(&index, &temp_index).context("copying the git index")?;
+        // A copy made now is newer than every entry in it, so git would trust
+        // a same-size file written in the index's own second and `add -A`
+        // would skip it. With the original's time git still checks those.
+        let modified = std::fs::metadata(&index)
+            .and_then(|meta| meta.modified())
+            .context("reading the git index's time")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&temp_index)
+            .and_then(|file| file.set_modified(modified))
+            .context("setting the copied index's time")?;
     }
 
     let result = git_with_index(dir, &temp_index, &["add", "-A"])

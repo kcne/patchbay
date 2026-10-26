@@ -21,6 +21,12 @@ fi
 # Start from origin/main, as just ship-stages does; a local main ahead of it stays.
 git fetch -q origin main 2>/dev/null && git merge -q --ff-only FETCH_HEAD 2>/dev/null
 root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+# Warm build: clone the main checkout's target/ (APFS copy-on-write) so the
+# third-party crates are reused. A missing target/ or a filesystem without
+# clones skips it; the step never fails on it.
+if [ ! -d target ] && [ -d "$root/target" ]; then
+  cp -c -R "$root/target" target 2>/dev/null || rm -rf target
+fi
 mkdir -p .work
 for plan in "$root"/.worktrees/"$n"-*/.work/plan.md; do
   if [ -f "$plan" ]; then

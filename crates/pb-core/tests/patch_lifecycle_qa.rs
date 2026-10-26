@@ -156,6 +156,7 @@ fn bound(key: RunKey, s: u32) -> PatchCommand {
 
 fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchCommand {
     PatchCommand::TerminalExited {
+        exit: None,
         key,
         terminal: terminal(t),
         outcome,
@@ -488,6 +489,7 @@ proptest! {
 
             if let PatchCommand::TerminalExited { key, outcome: None, .. } = &command {
                 prop_assert_eq!(&events[0], &PatchEvent::RunExited {
+                    exit: None,
                     key: key.clone(),
                     restore_point: None,
                     at: at(3),
@@ -531,6 +533,7 @@ proptest! {
                         now: at(5),
                     },
                     Some(t) if pick % 6 == 1 => PatchCommand::TerminalExited {
+                        exit: None,
                         key,
                         terminal: t,
                         outcome: None,
@@ -543,6 +546,7 @@ proptest! {
                         bound(key, u32::try_from(i).unwrap_or(0))
                     }
                     Some(t) => PatchCommand::TerminalExited {
+                        exit: None,
                         outcome: Some(outcome_for(kind_of(&key), *pick)),
                         handoff: None,
                         key,

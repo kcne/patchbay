@@ -289,6 +289,35 @@ fn restart_names_the_open_patches() {
 }
 
 #[test]
+fn restart_counts_only_open_patches() {
+    let fixture = Fixture::new();
+    // A log nobody can read lists as stuck; it is no patch that carries on.
+    let broken = fixture
+        .home
+        .join("patches/00000000-0000-4000-8000-000000000003");
+    or_panic(fs::create_dir_all(&broken), "patch dir");
+    or_panic(
+        fs::write(broken.join("log.jsonl"), "not json\n"),
+        "garbage log",
+    );
+    let done = fixture.start("done", "true");
+    eventually("its ask is open", || {
+        (fixture.listed(&done)["open_asks"] == 1).then_some(())
+    });
+    fixture.ok(&["answer", "done", "close", "done", "keep", "--", "x"]);
+    let patch = fixture.start("open", "sleep 60");
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+
+    let output = fixture.run(&["daemon", "restart"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(warning.contains("1 open patch carries on"), "{warning:?}");
+}
+
+#[test]
 fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
     let fixture = Fixture::new();
     // The step ignores SIGINT, and the daemon waits 30 s before SIGTERM.

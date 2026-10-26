@@ -20,8 +20,8 @@ use pb_harness::report_file;
 use sha2::{Digest, Sha256};
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, RunEnd, RunRecording, ShellEnd, World, symlink_under,
-    take_restore_point, within,
+    AgentRun, AgentSignal, CarriedPatch, RunEnd, RunRecording, ShellEnd, World, exit_code,
+    symlink_under, take_restore_point, within,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -176,6 +176,7 @@ impl CarriedPatch {
             return Ok(RunEnd::Ended);
         }
         let cmd = PatchCommand::TerminalExited {
+            exit: exit_code(&done.end),
             key: key.clone(),
             terminal,
             outcome: None,

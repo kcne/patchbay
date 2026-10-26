@@ -306,6 +306,8 @@ pub enum PatchCommand {
     TerminalExited {
         key: RunKey,
         terminal: TerminalId,
+        /// The terminal's exit code, when it left one.
+        exit: Option<i32>,
         outcome: Option<Outcome>,
         handoff: Option<HandoffRef>,
         restore_point: Option<CommitSha>,
@@ -489,6 +491,8 @@ pub enum PatchEvent {
     /// Run `key`'s terminal ended before it was done; its workdir at `restore_point`.
     RunExited {
         key: RunKey,
+        /// The terminal's exit code, when it left one; above 128 it is a signal.
+        exit: Option<i32>,
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
@@ -958,6 +962,7 @@ impl Decider for Patch {
             PatchCommand::TerminalExited {
                 key,
                 terminal,
+                exit,
                 outcome,
                 handoff,
                 restore_point,
@@ -971,6 +976,7 @@ impl Decider for Patch {
                     handoff: handoff.clone(),
                     restore_point: restore_point.clone(),
                     exited: false,
+                    exit: *exit,
                 },
                 *ask,
                 *now,
@@ -1572,12 +1578,13 @@ impl PatchState {
         }
         let mut events = vec![PatchEvent::RunExited {
             key: key.clone(),
+            exit: ending.exit,
             restore_point: ending.restore_point,
             at: now,
         }];
         // A run waiting for review isn't stuck: its review ask stands.
         if run.review.is_none() {
-            events.extend(self.exited_ask(ask, key, now));
+            events.extend(self.exited_ask(ask, key, ending.exit, now));
         }
         Ok(events)
     }
@@ -1600,6 +1607,7 @@ impl PatchState {
         }
         let mut events = vec![PatchEvent::RunExited {
             key: key.clone(),
+            exit: None,
             restore_point: restore_point.clone(),
             at: now,
         }];
@@ -1638,11 +1646,23 @@ impl PatchState {
 
     /// The `next` ask for a run that exited, unless a `next` ask is open
     /// already: at most one is (D38), and the open one covers this exit too.
-    fn exited_ask(&self, ask: AskId, key: &RunKey, now: Timestamp) -> Option<PatchEvent> {
+    fn exited_ask(
+        &self,
+        ask: AskId,
+        key: &RunKey,
+        exit: Option<i32>,
+        now: Timestamp,
+    ) -> Option<PatchEvent> {
         if self.next_ask_open() {
             return None;
         }
-        let text = format!("run `{key}` exited before it was done");
+        let text = match exit {
+            Some(code) => format!(
+                "run `{key}` exited ({}) before it was done",
+                describe_exit(code)
+            ),
+            None => format!("run `{key}` exited before it was done"),
+        };
         Some(next_ask(ask, key.clone(), Why::Exited, text, now))
     }
 
@@ -2205,6 +2225,28 @@ impl OpenPhase {
     }
 }
 
+/// An exit code as the ask shows it: `143, SIGTERM`. Above 128 the shell
+/// reports a signal as 128 plus its number.
+fn describe_exit(code: i32) -> String {
+    let name = match code.checked_sub(128) {
+        Some(1) => Some("SIGHUP"),
+        Some(2) => Some("SIGINT"),
+        Some(3) => Some("SIGQUIT"),
+        Some(6) => Some("SIGABRT"),
+        Some(9) => Some("SIGKILL"),
+        Some(11) => Some("SIGSEGV"),
+        Some(13) => Some("SIGPIPE"),
+        Some(14) => Some("SIGALRM"),
+        Some(15) => Some("SIGTERM"),
+        _ => None,
+    };
+    match name {
+        Some(name) => format!("{code}, {name}"),
+        None if code > 128 => format!("{code}, signal {}", code - 128),
+        None => code.to_string(),
+    }
+}
+
 /// What a run that ends leaves: the handoff the next step takes, and where
 /// its workdir was.
 struct Ending {
@@ -2212,6 +2254,8 @@ struct Ending {
     restore_point: Option<CommitSha>,
     /// Its terminal is gone: it ended on its exit.
     exited: bool,
+    /// The exit code its terminal left.
+    exit: Option<i32>,
 }
 
 /// What a fresh run starts with beyond its step: a note, or a session to fork.

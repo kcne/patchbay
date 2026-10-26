@@ -283,7 +283,7 @@ async fn call(
             Response::new(
                 id,
                 &InitializeResult {
-                    daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+                    daemon_version: pb_proto::build().to_string(),
                     protocol_version: PROTOCOL_VERSION,
                 },
             )

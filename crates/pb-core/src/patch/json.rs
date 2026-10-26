@@ -251,6 +251,8 @@ enum StoredEvent {
     },
     RunExited {
         key: StoredKey,
+        #[serde(default)]
+        exit: Option<i32>,
         #[serde(deserialize_with = "Option::deserialize")]
         restore_point: Option<String>,
         at: Timestamp,
@@ -912,10 +914,12 @@ impl From<&PatchEvent> for StoredEvent {
             },
             PatchEvent::RunExited {
                 key,
+                exit,
                 restore_point,
                 at,
             } => Self::RunExited {
                 key: stored_key(key),
+                exit: *exit,
                 restore_point: stored_sha(restore_point),
                 at: *at,
             },
@@ -1088,10 +1092,12 @@ impl StoredEvent {
             },
             Self::RunExited {
                 key,
+                exit,
                 restore_point,
                 at,
             } => PatchEvent::RunExited {
                 key: key.0,
+                exit,
                 restore_point: commit_sha(restore_point),
                 at,
             },
@@ -1295,6 +1301,7 @@ mod tests {
                 "RunExited",
                 PatchEvent::RunExited {
                     key: key.clone(),
+                    exit: Some(143),
                     restore_point: Some(CommitSha::new("a".repeat(40))),
                     at,
                 },

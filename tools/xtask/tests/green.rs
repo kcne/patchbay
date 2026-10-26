@@ -190,3 +190,32 @@ fn a_non_ascii_file_name_on_the_branch_selects_its_crate() {
     let changed = green::changed_since_main(dir).unwrap();
     assert_eq!(select(&members(), &changed).crates, ["pb-git", "pb-proto"]);
 }
+
+/// Gives `path` the modification time `time`.
+fn touch(path: &Path, time: std::time::SystemTime) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+#[test]
+fn a_same_size_edit_in_the_index_second_is_seen() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let second = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    git(dir, &["init", "--quiet", "-b", "main"]);
+    // The change time moves with any edit; the bug is where it can't tell.
+    git(dir, &["config", "core.trustctime", "false"]);
+    write(dir, "a.txt", "1\n");
+    touch(&dir.join("a.txt"), second);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "init"]);
+    // The index was written in the second the file was.
+    touch(&dir.join(".git/index"), second);
+    let before = green::tree_id(dir).unwrap();
+
+    write(dir, "a.txt", "2\n");
+    touch(&dir.join("a.txt"), second);
+    let after = green::tree_id(dir).unwrap();
+
+    assert_ne!(before, after);
+}

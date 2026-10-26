@@ -14,7 +14,7 @@ use pb_proto::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-use tracing::{error, info_span};
+use tracing::{error, info_span, warn};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
@@ -120,6 +120,9 @@ pub(super) struct Found {
     pub(super) workdir: Option<PathBuf>,
     /// Whether it is open and unpaused: its actor carries it.
     pub(super) carry: bool,
+    /// Why a closed patch's log no longer loads: it is left out of the list,
+    /// and reopening it is refused with this.
+    pub(super) unreadable_closed: Option<String>,
 }
 
 /// Folds every patch under `<data>/patches/` once. A folder that isn't a
@@ -143,25 +146,54 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     workdir,
                 }) => Found {
                     carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
+                    unreadable_closed: None,
                     summary,
                     asks,
                     shape,
                     workdir,
                 },
                 Err(error) => {
-                    info_span!("patch", id = %patch)
-                        .in_scope(|| error!("patch {patch} is stuck: {error:#}"));
+                    // A patch that was done with isn't stuck; its log is just
+                    // one this build can't read, e.g. after a format change.
+                    let closed = ends_closed(data, patch);
+                    info_span!("patch", id = %patch).in_scope(|| {
+                        if closed {
+                            warn!(
+                                "closed patch {patch} is left out, its log is unreadable: {error:#}"
+                            );
+                        } else {
+                            error!("patch {patch} is stuck: {error:#}");
+                        }
+                    });
                     Found {
                         summary: rows::unreadable(patch, format!("{error:#}")),
                         asks: Vec::new(),
                         shape: Shape::default(),
                         workdir: None,
                         carry: false,
+                        unreadable_closed: closed.then(|| format!("{error:#}")),
                     }
                 }
             }
         })
         .collect()
+}
+
+/// Whether the last line of a patch's log is `PatchClosed`, read without
+/// loading the log.
+fn ends_closed(data: &Path, patch: PatchId) -> bool {
+    let path = data
+        .join("patches")
+        .join(patch.to_string())
+        .join("log.jsonl");
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Some(last) = text.lines().rev().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(last)
+        .is_ok_and(|event| event["type"] == "PatchClosed")
 }
 
 /// The patch a dir under `patches/` is named for: only the spelling
@@ -243,6 +275,9 @@ struct Registry {
     /// The workdir each patch's log recorded, from its actor's reports and
     /// the startup fold: a planned one that was never made has nothing to lose.
     workdirs: HashMap<PatchId, PathBuf>,
+    /// Closed patches whose logs don't load, with the error: not listed, and
+    /// not reopened.
+    unreadable_closed: HashMap<PatchId, String>,
     /// The asks one answer is in flight for, with the answers that arrived
     /// meanwhile: the first answer wins, and the rest wait only for its reply.
     answering: HashMap<AskId, Answering>,
@@ -273,6 +308,7 @@ pub(super) async fn keep(
         asks: HashMap::new(),
         shapes: HashMap::new(),
         workdirs: HashMap::new(),
+        unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
@@ -285,6 +321,10 @@ pub(super) async fn keep(
     };
     for patch in found {
         let id = patch.summary.id;
+        if let Some(error) = patch.unreadable_closed {
+            registry.unreadable_closed.insert(id, error);
+            continue;
+        }
         registry.patches.insert(id.to_string(), patch.summary);
         registry.asks.insert(id, patch.asks);
         registry.shapes.insert(id, patch.shape);
@@ -618,6 +658,9 @@ impl Registry {
     fn reopen(&mut self, patch: PatchId, reply: Reply) {
         if self.stopping {
             return refuse(reply, shutting_down());
+        }
+        if let Some(error) = self.unreadable_closed.get(&patch) {
+            return refuse(reply, refused(error.clone()));
         }
         match self.row(patch) {
             Err(error) => return refuse(reply, error),
@@ -975,6 +1018,7 @@ mod tests {
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
+            unreadable_closed: HashMap::new(),
             answering: HashMap::new(),
             actors: JoinSet::new(),
             checks: JoinSet::new(),
