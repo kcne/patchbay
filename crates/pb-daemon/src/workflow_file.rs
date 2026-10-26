@@ -149,6 +149,7 @@ mod tests {
         let planned = repo.join(".worktrees/42-add-a-flag/.work");
         fs::create_dir_all(&planned).expect("plan folder");
         fs::write(planned.join("plan.md"), "# Plan for #42\n").expect("plan");
+        fs::write(planned.join("autoship.md"), "# Choices\n").expect("choices");
         let workdir = dir.path().join("workdir");
         let at = workdir.to_str().expect("utf-8 path");
         git(&repo, &["worktree", "add", "-q", "-b", branch, at]);
@@ -180,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn prep_copies_the_plan_named_by_the_branch() {
+    fn prep_copies_the_plan_named_by_the_branch_and_autoships_choices() {
         for stem in SHIP_WORKFLOWS {
             let (_dir, workdir) = repo_with_a_plan("pb/42-add-a-flag");
 
@@ -189,6 +190,8 @@ mod tests {
             assert!(output.status.success(), "{stem}: {output:?}");
             let plan = fs::read_to_string(workdir.join(".work/plan.md")).expect("plan copied");
             assert_eq!(plan, "# Plan for #42\n", "{stem}");
+            let choices = fs::read_to_string(workdir.join(".work/autoship.md"));
+            assert_eq!(choices.ok().as_deref(), Some("# Choices\n"), "{stem}");
         }
     }
 

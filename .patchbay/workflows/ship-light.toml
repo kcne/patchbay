@@ -1,0 +1,88 @@
+# /ship's later stages, light: build, then resolve gets lint and tests green
+# and opens the PR. For renames, recipes, plugin and config files, docs and
+# batches of small fixes. Start: patchbay start ship-light "<issue> <words>".
+name = "Ship light"
+start = "prep"
+max_runs = 1
+
+# The plan: the issue's planned worktree's .work/plan.md (/plan or /autoship
+# wrote it), else the issue itself. The issue number comes from the patch's
+# branch, pb/<n>-…, so start with a brief that begins with it.
+[[step]]
+id = "prep"
+kind = "shell"
+label = "Find the plan"
+command = '''
+n=$(git branch --show-current | sed -n 's|^pb/\([0-9][0-9]*\).*|\1|p')
+if [ -z "$n" ]; then
+  echo "this patch's branch has no issue number: start it with a brief that begins with one, e.g. patchbay start ship \"308 dogfood run\"" >&2
+  exit 1
+fi
+# Start from origin/main, as just ship-stages does; a local main ahead of it stays.
+git fetch -q origin main 2>/dev/null && git merge -q --ff-only FETCH_HEAD 2>/dev/null
+root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+mkdir -p .work
+for plan in "$root"/.worktrees/"$n"-*/.work/plan.md; do
+  if [ -f "$plan" ]; then
+    cp "$plan" .work/plan.md
+    # /autoship's choices, which resolve posts on the PR.
+    if [ -f "${plan%plan.md}autoship.md" ]; then cp "${plan%plan.md}autoship.md" .work/; fi
+    echo "plan: $plan"
+    exit 0
+  fi
+done
+gh issue view "$n" --json number,title,body --jq '"# #\(.number) \(.title)\n\n\(.body)"' > .work/plan.md || exit 1
+echo "no plan for #$n under $root/.worktrees; the issue is the plan"
+'''
+
+[[step]]
+id = "build"
+kind = "agent"
+label = "Build"
+harness = "claude-code"
+model = "sonnet"
+effort = "medium"
+skill = "project:build"
+prompt = "This workdir is the issue's worktree; .work/plan.md is the plan. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 2
+
+[[step]]
+id = "resolve"
+kind = "route"
+label = "Resolve"
+harness = "claude-code"
+model = "sonnet"
+effort = "medium"
+skill = "project:resolve"
+prompt = "This workdir is the issue's worktree. A light ship has no qa or inspect, so there are no findings to fix and no recheck: get just lint and just test green and open the PR. Report `done` once the PR is open; `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 2
+
+[[step]]
+id = "pr"
+kind = "shell"
+label = "Show the PR"
+command = "gh pr view --json url,title --jq '.title + \"\\n\" + .url'"
+
+[[step]]
+id = "blocked"
+kind = "shell"
+label = "Blocked"
+command = "echo 'resolve is blocked; see .work/resolve.md'; exit 1"
+
+[[edge]]
+from = "prep"
+to = "build"
+
+[[edge]]
+from = "build"
+to = "resolve"
+
+[[edge]]
+from = "resolve"
+to = "pr"
+on = "done"
+
+[[edge]]
+from = "resolve"
+to = "blocked"
+on = "blocked"
