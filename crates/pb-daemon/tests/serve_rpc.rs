@@ -4389,6 +4389,10 @@ fn reopening_an_unreadable_closed_patch_is_refused() {
     let refused = client.reopen(&old).expect_err("unreadable");
 
     assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    assert!(
+        refused.message.contains("its log no longer loads"),
+        "{refused:?}"
+    );
     assert!(refused.message.contains("line 2"), "{refused:?}");
 }
 
