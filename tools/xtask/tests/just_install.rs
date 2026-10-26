@@ -126,3 +126,21 @@ fn install_whose_build_fails_changes_no_binary() {
     assert!(!fixture.bin("patchbay.prev").exists());
     assert_eq!(fixture.read(&fixture.path("noted")), "");
 }
+
+#[test]
+fn rollback_warns_about_stored_events_before_swapping() {
+    let fixture = Fixture::new();
+    fixture.patchbay("patchbay", "new");
+    fixture.patchbay("patchbay.prev", "old");
+    fs::write(fixture.bin("patchbayd"), "new daemon").unwrap();
+    fs::write(fixture.bin("patchbayd.prev"), "old daemon").unwrap();
+
+    let output = fixture.just("rollback");
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("stored-format"), "{stderr}");
+    assert!(stderr.contains("patches/"), "{stderr}");
+    // It is a warning, not a stop: the swap still happened.
+    assert_eq!(fixture.read(&fixture.bin("patchbayd")), "old daemon");
+}
