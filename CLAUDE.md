@@ -60,12 +60,16 @@ One issue = one crate (two at most), one behaviour, about 400–1000 lines inclu
 
 `/autoship <n>` does the same without the interview: it takes the recommended answer to each open decision, asks you only for the ones that are yours (stored formats, decision rows, new edges, lost work, splits, unclear calls), and comments its choices on the PR.
 
+The stages run through Patchbay itself: `/ship` and `/autoship` start `patchbay start <workflow> "<n> <title words>"` with the workflow the issue's label names: `ship-light` (build → resolve), `ship-full` (all four stages), else `ship` (build → inspect → resolve), in `.patchbay/workflows/`. `just ship-stages` stays for starting at a later stage, or when Patchbay can't run it. Close open patches before installing a build that includes a `stored-format` PR.
+
 Stages hand over only through `.work/` in the worktree (git-ignored), never through a shared conversation. You can run any stage by hand from a session in the worktree. Worktrees live in `.worktrees/<n>-<slug>`: `just wt-new <n>` makes one from `origin/main`, `just wt-done <n>` removes it after the merge.
 
 ## PR checklist
 
 - [ ] Tests came first; the issue's acceptance tests exist under their names. (CI fails a PR that changes `src/` without tests unless labelled `no-tests-needed`.)
 - [ ] One issue per PR; nothing from "Out of scope".
+- [ ] The body closes only its own issue: no close, fix or resolve before another issue's number.
+- [ ] A stored event changed shape: label `stored-format`.
 - [ ] `just lint` and `just test` pass.
 - [ ] No new internal dependency edge, or `deps.rs` and `ARCHITECTURE.md` updated together.
 - [ ] Public enums are `#[non_exhaustive]`; protocol/schema snapshots updated with `cargo insta review` when they change on purpose.

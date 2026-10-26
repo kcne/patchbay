@@ -667,28 +667,26 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 
 **v0.1 — stable for daily use (due 2026-11-09)**
 
-Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every day to build Patchbay. `patchbay` CLI and `patchbay tui` over the background daemon, Claude Code headless in worktrees, one ask queue (permission, `next`, review). Installed with `just install`; no packaging, no promise yet that later versions read v0.1's logs. Worked as three lanes so agents run in parallel, at most three open PRs at a time; lane 1 alone owns `pb-daemon`. Feature freeze 2026-11-05.
+The owner uses Patchbay every day to build Patchbay: `patchbay`, `patchbay tui` and Claude Code (through `patchbay mcp` and a plugin) over the background daemon, Claude Code headless in worktrees, one ask queue. A plain prompt runs as a **session** (D38), and a `success` end finishes without an ask (D36). Installed with `just install`; no packaging, no promise yet that later versions read v0.1's logs. Three lanes so agents run in parallel, at most three open PRs at a time: lane 1 owns `pb-daemon`, lane 2 `pb-cli`, lane 3 `pb-core`. Feature freeze 2026-11-05.
 
-Replanned again on 2026-10-26: the TUI is good enough (#254 and #256 are done), so Claude Code itself becomes the next surface, through `patchbay mcp` and a plugin, and lane 3 starts the app (v0.2).
+It ships as usable increments a few days apart, each checked by doing it. Dogfooding starts with the first, and what gets in the way sets the backlog (#315). The plan changes only between increments.
 
-Replanned a third time on 2026-10-26: the workflow is offered, not forced. A plain prompt runs as a **session** (D38), a `success` end finishes without an ask (D36), and the first target is Patchbay building Patchbay: `/ship`'s later stages as `.patchbay/workflows/ship.toml`, in `auto` like `just ship-stages` today, tried first on what exists so its gaps set the backlog. Manual mode follows it; initialize scopes (#301) wait for M1 and `workflow.list` (#300) for the app.
-
-| Epic | Lane | Issues |
+| Increment | Issues | Done when |
 | --- | --- | --- |
-| #254 Daemon clients | — | done |
-| #256 `patchbay tui` | — | done |
-| #313 Drivers and finished phases | 1, 3 | lane 1: #309 sweep becomes phase, right after the dogfood run, while little else is open; lane 3: #310 `success` ends → #311 the session driver, in `pb-core`, then the app (v0.2); lane 1, after it: #312 `patch.start` and Follow up with a driver |
-| #145 `patchbay mcp` and the Claude Code plugin | 2 | #302 read tools → #303 actions, refused inside a run → #304 plugin |
-| #257 Dogfood and harden | 1 | first: #308, a dogfood run of `ship.toml` on a real issue, whose gaps become issues here; then #253, #194, #259, and the flaky tests #268, #278 |
-| #255 Manual mode | — | #215 → #216 → #217 → #218 → #219, after the dogfood run; v0.2 unless a lane frees up first |
+| U0, 10-27: Patchbay ships Patchbay | #233 the ship workflows → #308 the first dogfood run: #309 sweep becomes phase and #232 `just install`, shipped through Patchbay side by side | two issues reach a PR through Patchbay at once |
+| U1, 10-29: drive it from Claude Code | lane 2: #302 → #303 → #304 (#145); lane 3: #310 a `success` end finishes (#313) | you start, watch and answer patches from a Claude Code session |
+| U2, 11-01: sessions like Claude Code | #311 → #312 (#313), then #316 (#145) | a plain prompt runs as a session that ends finished, and the next message carries on in it |
+| Hardening, 11-02 → 11-05 | #315 papercuts, #253 `just smoke`; #259, #268, #278 when they bite (#257) | `just smoke` passes |
 
-Done when `/ship`'s later stages run as a Patchbay patch started from Claude Code, a plain prompt runs as a session that ends finished, and `just smoke` passes.
+Each issue ships through the workflow its label names, sized by risk: `ship-light` (build → resolve) for renames, recipes, plugin and config files, docs and papercut batches; `ship` (build → inspect → resolve) for one behaviour with no change to stored events or the protocol; `ship-full` (build → qa → inspect → resolve) for decider rules, stored events, the protocol and daemon concurrency. A PR that changes stored events is labelled `stored-format`; its build is installed only with no patch open.
 
-Out of v0.1: the GPUI app (v0.2), interactive PTY runs and the terminal (v0.3), Codex and ACP, SQLite (JSON lines stay, D34), fan-out. M0's crate epics are closed as superseded; what they held is in the epics above or in later milestones.
+Done when 5 issues went from start to merged PR through Patchbay with no manual fix inside it (#257), Claude Code drives patches, a plain prompt runs as a session that ends finished, and `just smoke` passes.
+
+Out of v0.1: the GPUI app (v0.2; lane 3 starts it once U2 holds), manual mode (#255, v0.2), interactive PTY runs and the terminal (v0.3), Codex and ACP, SQLite (JSON lines stay, D34), fan-out. M0's crate epics are closed as superseded; what they held is in the epics above or in later milestones.
 
 | Milestone | Scope |
 | --- | --- |
-| v0.2 — the app (due 2026-11-30) | Manual mode (#255), unless v0.1 had room. The app against the real daemon, review first: theme · the shell over `pb-client` · the patch list (finished, needs-you) · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page with run and phase diffs over RPC (#306) · ask queue · `workflow.list` (#300) for the new-patch dialog · #234. Each component comes with the screen that needs it, gallery entry in the same PR; the mock daemon follows, for gallery states and screenshots |
+| v0.2 — the app (due 2026-11-30) | Manual mode (#255). The app against the real daemon, review first: theme · the shell over `pb-client` · the patch list (finished, needs-you) · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page with run and phase diffs over RPC (#306) · ask queue · `workflow.list` (#300) for the new-patch dialog · #234. Each component comes with the screen that needs it, gallery entry in the same PR; the mock daemon follows, for gallery states and screenshots |
 | v0.3 — native sessions | Interactive PTY runs (D14) · `terminal.input` and resize · the terminal in the app |
 | M1 — daily driver | Plan inbox (GitHub via `gh`, routing, batch start) · initialize scopes (#301), then worker MCP tools (#305) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
 | M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · device packages v1 + Device Studio |
@@ -718,6 +716,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-26 | v0.1 replanned three times in a day and settled as usable increments (U0–U2) a few days apart, the plan changing only between them: Claude Code, through `patchbay mcp` and a plugin, is the next surface after the TUI; the workflow is offered, not forced (sessions, D36–D38); dogfooding starts at U0 with `/ship`'s later stages as three workflows sized by risk (`ship-light`, `ship`, `ship-full`); manual mode moves to v0.2. |
 | 2026-10-19 | v0.1 milestone, due 2026-11-09: CLI + TUI over the daemon for the owner's daily use, in four epics (#254–#257) and three parallel lanes; M0's crate epics closed as superseded. |
 | 2026-10-17 | M0's surface is a TUI over the daemon's RPC; the GPUI app moves to M1 (D52, epic #222). |
 | 2026-10-15 | A Rerun from start whose restore fails opens a `next` ask, why `failed(restore)`, about the pending run, instead of ending `start` (#192). A retried restore keeps the run's first `replaced` point (D38, D40). |
