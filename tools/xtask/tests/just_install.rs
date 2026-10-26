@@ -1,6 +1,9 @@
 //! `just install` and `just rollback` (issue #232) on a temp
 //! `CARGO_INSTALL_ROOT`, with stand-in binaries and a stand-in `cargo`.
 
+// unwrap is fine in tests, helpers included.
+#![allow(clippy::unwrap_used)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
