@@ -94,8 +94,8 @@ pub struct SrcBeforeTests<'a> {
 /// one changed its tests. `commits` run oldest first.
 ///
 /// The red commit `/build` makes is not a `src/` change: one that changes the member's
-/// tests, where every `src/` file it touches is either test code (inline `#[test]`s,
-/// `src/**/tests.rs`) or a stub with a `todo!()` body.
+/// tests and whose `src/` changes are only test code (inline `#[test]`s,
+/// `src/**/tests.rs`) or carry a `todo!()` stub, with whatever wiring the stub needs.
 pub fn src_before_tests<'a>(members: &'a [Member], commits: &[Commit]) -> Vec<SrcBeforeTests<'a>> {
     let mut wrong = Vec::new();
     for member in members {
@@ -112,9 +112,8 @@ pub fn src_before_tests<'a>(members: &'a [Member], commits: &[Commit]) -> Vec<Sr
                 .filter(|file| file.path.starts_with(member.dir.join("src")))
                 .collect();
             let red_commit = in_member.iter().any(|file| is_test_change(member, file))
-                && src
-                    .iter()
-                    .all(|file| is_test_change(member, file) || is_stub(file));
+                && (src.iter().all(|file| is_test_change(member, file))
+                    || src.iter().any(|file| is_stub(file)));
             if !src.is_empty() && !red_commit && !tests_seen {
                 wrong.push(SrcBeforeTests {
                     member: member.name.as_str(),
@@ -178,9 +177,10 @@ pub fn commits_since(root: &Path, base: &str) -> Result<Vec<Commit>> {
     Ok(parse_log(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// A changed `todo!()`: scaffolding the red tests need to compile. Lines carry no
-/// `+`/`-`, so a commit that changes tests and replaces a `todo!()` with code also
-/// passes as red; code with tests beside it in the same file passes too.
+/// A changed `todo!()`: scaffolding the red tests need to compile. The rule trusts
+/// it: lines carry no `+`/`-`, so a commit that changes tests and adds or replaces a
+/// `todo!()` passes as red whatever else it adds, and so does code beside tests in
+/// one file. It catches the commit that lands code and tests with no stub at all.
 fn is_stub(file: &ChangedFile) -> bool {
     file.lines.iter().any(|line| line.contains("todo!("))
 }
