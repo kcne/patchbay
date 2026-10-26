@@ -92,6 +92,10 @@ pub struct SrcBeforeTests<'a> {
 
 /// For each member whose `src/` changed, checks that a commit before the first `src/`
 /// one changed its tests. `commits` run oldest first.
+///
+/// The red commit `/build` makes is not a `src/` change: one that changes the member's
+/// tests, where every `src/` file it touches is either test code (inline `#[test]`s,
+/// `src/**/tests.rs`) or a stub with a `todo!()` body.
 pub fn src_before_tests<'a>(members: &'a [Member], commits: &[Commit]) -> Vec<SrcBeforeTests<'a>> {
     let mut wrong = Vec::new();
     for member in members {
@@ -102,10 +106,16 @@ pub fn src_before_tests<'a>(members: &'a [Member], commits: &[Commit]) -> Vec<Sr
                 .iter()
                 .filter(|file| file.path.starts_with(&member.dir))
                 .collect();
-            let src_changed = in_member
+            let src: Vec<&ChangedFile> = in_member
                 .iter()
-                .any(|file| file.path.starts_with(member.dir.join("src")));
-            if src_changed && !tests_seen {
+                .copied()
+                .filter(|file| file.path.starts_with(member.dir.join("src")))
+                .collect();
+            let red_commit = in_member.iter().any(|file| is_test_change(member, file))
+                && src
+                    .iter()
+                    .all(|file| is_test_change(member, file) || is_stub(file));
+            if !src.is_empty() && !red_commit && !tests_seen {
                 wrong.push(SrcBeforeTests {
                     member: member.name.as_str(),
                     commit: commit.id.clone(),
@@ -166,6 +176,13 @@ pub fn commits_since(root: &Path, base: &str) -> Result<Vec<Commit>> {
         );
     }
     Ok(parse_log(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// A changed `todo!()`: scaffolding the red tests need to compile. Lines carry no
+/// `+`/`-`, so a commit that changes tests and replaces a `todo!()` with code also
+/// passes as red; code with tests beside it in the same file passes too.
+fn is_stub(file: &ChangedFile) -> bool {
+    file.lines.iter().any(|line| line.contains("todo!("))
 }
 
 /// A file under `tests/`, an insta snapshot, or a line with a test attribute.
@@ -717,7 +734,10 @@ index 1111111..2222222 100644
     }
 
     fn stub(path: &str) -> ChangedFile {
-        file(path, &["pub fn branch_name() -> String {", "    todo!()", "}"])
+        file(
+            path,
+            &["pub fn branch_name() -> String {", "    todo!()", "}"],
+        )
     }
 
     #[test]

@@ -13,7 +13,7 @@ disable-model-invocation: true
 
 ## Steps
 
-1. **Red.** Write the plan's acceptance tests under their exact names, then its extra tests. Add only the scaffolding they need to compile: signatures whose bodies are `todo!()`. Run `cargo nextest run -p <crate>`. Every new test must fail for the reason it names (a `todo!` or a wrong value), not a compile error. Commit `test(<crate>): red tests for <behaviour>` with `Refs #<n>`.
+1. **Red.** Write the plan's acceptance tests under their exact names, then its extra tests. Add only the scaffolding they need to compile: signatures whose bodies are `todo!()`. Run `cargo nextest run -p <crate>`. Every new test must fail for the reason it names (a `todo!` or a wrong value), not a compile error. Commit `test(<crate>): red tests for <behaviour>` with `Refs #<n>`. `cargo xtask tests-first` (in `just lint` and CI) checks the order: this commit may touch `src/` only with tests and `todo!()` stubs; real code comes in later commits.
 2. **Green.** Work through the plan's tasks in order with the least code that passes. Commit each one: `feat(<crate>): <what>`.
 3. Never edit, skip or weaken a test to make it pass. If a test looks wrong, stop and explain why.
 4. **Refactor** with the tests green: names from the domain, small functions, narrow `pub`.
