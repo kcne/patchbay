@@ -3,6 +3,8 @@
 
 mod socket;
 
+pub use socket::data_dir;
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;

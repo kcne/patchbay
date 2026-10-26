@@ -14,7 +14,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 /// `PATCHBAY_HOME`, else `~/Library/Application Support/Patchbay`: the same
 /// folder as `pb-daemon/src/log.rs::data_dir`, which the daemon uses.
-fn data_dir() -> Result<PathBuf, ConnectError> {
+pub fn data_dir() -> Result<PathBuf, ConnectError> {
     if let Some(home) = env::var_os("PATCHBAY_HOME") {
         return Ok(PathBuf::from(home));
     }
