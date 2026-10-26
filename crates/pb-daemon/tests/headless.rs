@@ -447,6 +447,23 @@ fn nonzero_exit_makes_the_run_exited() {
 }
 
 #[test]
+fn an_agent_exit_code_reaches_its_exited_ask() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{WRITE_HANDOFF}\n{}\nexit 3",
+        report_shell("\"$PATCHBAY_RUN\"", "success")
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = fixture.log();
+    assert_eq!(of_type(&log, "RunExited")[0]["exit"], 3, "{log:?}");
+    let text = of_type(&log, "AskOpened")[0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("exited (3) before it was done"), "{text}");
+}
+
+#[test]
 fn missing_claude_fails_the_run_want() {
     let fixture = Fixture::new();
     fixture.fake("true");
