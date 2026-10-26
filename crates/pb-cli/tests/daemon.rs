@@ -292,13 +292,19 @@ fn restart_names_the_open_patches() {
 fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
     let fixture = Fixture::new();
     // The step ignores SIGINT, and the daemon waits 30 s before SIGTERM.
-    let patch = fixture.start_with(
+    let trapped = fixture.root.join("trapped");
+    fixture.start_with(
         "stubborn",
-        "trap '' INT; sleep 30",
+        &format!(
+            "trap '' INT; echo $$ > {}; exec sleep 30",
+            trapped.display()
+        ),
         &[("PATCHBAY_TERM_AFTER_MS", "30000")],
     );
-    eventually("the run is live", || {
-        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    let step = eventually("the step ignores SIGINT", || {
+        let pid = fs::read_to_string(&trapped).ok()?;
+        let pid = pid.trim().to_string();
+        (!pid.is_empty()).then_some(pid)
     });
     let old = fixture.daemon_pid().unwrap_or_default();
 
@@ -313,7 +319,10 @@ fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
         "{}",
         stderr(&output)
     );
-    assert!(alive(&old), "the old daemon went too early");
+    let early = !alive(&old);
+    // Nothing else ends the step for 30 s.
+    let _ = Command::new("kill").args(["-KILL", &step]).status();
+    assert!(!early, "the old daemon went too early");
 }
 
 #[test]
@@ -325,6 +334,8 @@ fn restart_leaves_a_process_that_does_not_hold_the_lock_alone() {
     let mut stranger = or_panic(
         Command::new("/bin/sh")
             .args(["-c", "sleep 30; :", "patchbayd"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn(),
         "a stranger",
     );
