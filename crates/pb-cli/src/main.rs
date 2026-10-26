@@ -3,6 +3,7 @@
 //! records a run's outcome.
 
 mod answer;
+mod daemon;
 mod naming;
 mod show;
 mod workflow;
@@ -56,6 +57,11 @@ enum Command {
     },
     /// The patches and the ask queue, live, full-screen.
     Tui,
+    /// Controls the daemon.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
     /// Pauses a patch.
     Pause {
         /// A patch's name or a unique prefix of its id.
@@ -66,6 +72,12 @@ enum Command {
         /// A patch's name or a unique prefix of its id.
         patch: String,
     },
+}
+
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Stops the daemon and starts the installed one; open patches carry on.
+    Restart,
 }
 
 #[derive(Args)]
@@ -126,6 +138,15 @@ fn main() -> ExitCode {
         Command::Tui => match pb_tui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failed(1, "tui", &error.to_string()),
+        },
+        Command::Daemon {
+            command: DaemonCommand::Restart,
+        } => match daemon::restart() {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => failed(1, "daemon restart", &message),
         },
         Command::Pause { patch } => talk("pause", |client| {
             patch_call(client, &patch, |patch| Method::PatchPause { patch })
