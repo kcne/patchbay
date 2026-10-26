@@ -660,7 +660,7 @@ impl Registry {
             return refuse(reply, shutting_down());
         }
         if let Some(error) = self.unreadable_closed.get(&patch) {
-            return refuse(reply, refused(error.clone()));
+            return refuse(reply, refused(format!("its log no longer loads: {error}")));
         }
         match self.row(patch) {
             Err(error) => return refuse(reply, error),
