@@ -2225,8 +2225,9 @@ impl OpenPhase {
     }
 }
 
-/// An exit code as the ask shows it: `143, SIGTERM`. Above 128 the shell
-/// reports a signal as 128 plus its number.
+/// An exit code as the ask shows it: `143, SIGTERM`. The shell reports a
+/// signal as 128 plus its number; no signal is above 64, so a code past 192
+/// (`exit 255`) is a plain exit.
 fn describe_exit(code: i32) -> String {
     let name = match code.checked_sub(128) {
         Some(1) => Some("SIGHUP"),
@@ -2242,7 +2243,7 @@ fn describe_exit(code: i32) -> String {
     };
     match name {
         Some(name) => format!("{code}, {name}"),
-        None if code > 128 => format!("{code}, signal {}", code - 128),
+        None if (129..=192).contains(&code) => format!("{code}, signal {}", code - 128),
         None => code.to_string(),
     }
 }
