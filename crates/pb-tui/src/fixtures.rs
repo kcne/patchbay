@@ -58,7 +58,7 @@ pub(crate) fn patch_topic(n: u32) -> String {
     format!("patch:{}", uuid(n))
 }
 
-/// A run of a step: `key` like `s1/build#2`, its state and outcome.
+/// A run of a step: `key` like `p1/build#2`, its state and outcome.
 pub(crate) fn run(key: &str, state: &str, outcome: Option<&str>, used: u32) -> Value {
     json!({
         "key": key, "state": state, "outcome": outcome, "runs_used": used,
@@ -77,10 +77,10 @@ pub(crate) fn patch_view(n: u32, name: &str, status: &str, asks: &[AskView]) -> 
     json!({
         "summary": patch(n, name, status),
         "steps": [
-            step("plan", "route", &[run("s1/plan#1", "done", Some("small"), 1)]),
+            step("plan", "route", &[run("p1/plan#1", "done", Some("small"), 1)]),
             step("build", "agent", &[
-                run("s1/build#1", "done", Some("fail"), 1),
-                run("s1/build#2", "live", None, 2),
+                run("p1/build#1", "done", Some("fail"), 1),
+                run("p1/build#2", "live", None, 2),
             ]),
             step("ship", "shell", &[]),
         ],
@@ -150,13 +150,13 @@ pub(crate) fn run_with_terminal(
     run
 }
 
-/// Patch 1's page on its Patch tab: a done run `s1/build#1` (terminal 1,
-/// with a handoff) and a live one `s1/build#2` (terminal 2), the first picked.
+/// Patch 1's page on its Patch tab: a done run `p1/build#1` (terminal 1,
+/// with a handoff) and a live one `p1/build#2` (terminal 2), the first picked.
 pub(crate) fn output_page() -> crate::view::View {
     output_page_with(
         &[
-            run_with_terminal("s1/build#1", "done", Some("pass"), 1, true),
-            run_with_terminal("s1/build#2", "live", None, 2, false),
+            run_with_terminal("p1/build#1", "done", Some("pass"), 1, true),
+            run_with_terminal("p1/build#2", "live", None, 2, false),
         ],
         &[],
     )

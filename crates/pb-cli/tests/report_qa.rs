@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-const RUN: &str = "s1/triage#1";
+const RUN: &str = "p1/triage#1";
 
 fn report_file(handoff: &Path) -> PathBuf {
     let mut name = handoff.as_os_str().to_owned();
@@ -147,7 +147,7 @@ fn report_fail_on_an_agent_step() {
         dir.path(),
         &["report", "--outcome", "FAIL"],
         &[
-            ("PATCHBAY_RUN", "s1/impl#1"),
+            ("PATCHBAY_RUN", "p1/impl#1"),
             ("PATCHBAY_HANDOFF", handoff.to_str().unwrap()),
         ],
     );
@@ -158,10 +158,10 @@ fn report_fail_on_an_agent_step() {
         "stderr: {}",
         text(&output.stderr)
     );
-    assert_eq!(text(&output.stdout).trim(), "reported fail for s1/impl#1");
+    assert_eq!(text(&output.stdout).trim(), "reported fail for p1/impl#1");
     assert_eq!(
         read_report(&report_file(&handoff)),
-        json!({"run": "s1/impl#1", "outcome": "fail"})
+        json!({"run": "p1/impl#1", "outcome": "fail"})
     );
 }
 
@@ -197,7 +197,7 @@ fn report_for_a_lane_run() {
         dir.path(),
         &["report", "--outcome", "big"],
         &[
-            ("PATCHBAY_RUN", "s1/fan#1/impl.1#1"),
+            ("PATCHBAY_RUN", "p1/fan#1/impl.1#1"),
             ("PATCHBAY_HANDOFF", handoff.to_str().unwrap()),
         ],
     );
@@ -210,7 +210,7 @@ fn report_for_a_lane_run() {
     );
     assert_eq!(
         read_report(&report_file(&handoff)),
-        json!({"run": "s1/fan#1/impl.1#1", "outcome": "big"})
+        json!({"run": "p1/fan#1/impl.1#1", "outcome": "big"})
     );
 }
 
@@ -268,7 +268,7 @@ fn report_fail_on_an_agent_step_with_its_outcomes() {
         dir.path(),
         &["report", "--outcome", " Fail "],
         &[
-            ("PATCHBAY_RUN", "s1/impl#1"),
+            ("PATCHBAY_RUN", "p1/impl#1"),
             ("PATCHBAY_HANDOFF", handoff.to_str().unwrap()),
             ("PATCHBAY_OUTCOMES", "success,fail"),
         ],
@@ -282,7 +282,7 @@ fn report_fail_on_an_agent_step_with_its_outcomes() {
     );
     assert_eq!(
         read_report(&report_file(&handoff)),
-        json!({"run": "s1/impl#1", "outcome": "fail"})
+        json!({"run": "p1/impl#1", "outcome": "fail"})
     );
 }
 

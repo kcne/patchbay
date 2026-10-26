@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, Autonomy, Branch, Brief, CustomOutcome, Decider, Outcome, Patch, PatchCommand,
-    PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, RunKey, RunNumber, StepId,
-    StepKind, SweepNumber, TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
+    PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, PhaseNumber, RunKey,
+    RunNumber, StepId, StepKind, TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -26,7 +26,7 @@ fn workflow(text: &str) -> ValidWorkflow {
 
 fn key(id: &str, n: u32) -> RunKey {
     RunKey::graph(
-        SweepNumber::FIRST,
+        PhaseNumber::FIRST,
         ok(StepId::new(id)),
         ok(RunNumber::new(n)),
     )
@@ -326,7 +326,7 @@ to = "b"
 fn run_key_with_an_empty_path_is_unknown() {
     let (state, _) = drive(&[open(SELF_LOOP), workdir_ready()]);
     let empty = RunKey {
-        sweep: SweepNumber::FIRST,
+        phase: PhaseNumber::FIRST,
         path: vec![],
     };
 

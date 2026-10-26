@@ -45,7 +45,7 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let scope = step_in(&self.sweep()?.workflow, &run.step)?
+        let scope = step_in(&self.phase()?.workflow, &run.step)?
             .review()
             .map(|review| review.scope)
             .unwrap_or_default();
@@ -127,8 +127,8 @@ impl PatchState {
             Some(ReviewAnswer::Changes { fresh }) => fresh,
             _ => return Err(doesnt_fit),
         };
-        let sweep = self.sweep()?;
-        let has_edge = sweep
+        let phase = self.phase()?;
+        let has_edge = phase
             .workflow
             .outgoing_edge(&run.step, &Outcome::Changes)
             .is_some();
@@ -146,7 +146,7 @@ impl PatchState {
             let spawned = self.spawn_answered(&run.step, ask, reply, Fresh::noting(reply), now)?;
             return Ok(vec![left, spawned]);
         }
-        let rounds = step_in(&sweep.workflow, &run.step)?
+        let rounds = step_in(&phase.workflow, &run.step)?
             .review()
             .and_then(|review| review.rounds);
         match rounds {
@@ -172,7 +172,7 @@ impl PatchState {
     }
 
     /// The reviewed run is done with `outcome` and what its review held,
-    /// and the sweep routes on it.
+    /// and the phase routes on it.
     fn end_reviewed(
         &self,
         key: &RunKey,
@@ -197,7 +197,7 @@ impl PatchState {
 /// What a review ask asks: the run, and the diff it looks at.
 fn review_text(key: &RunKey, scope: ReviewScope) -> String {
     let diff = match scope {
-        ReviewScope::Sweep => "the sweep's diff",
+        ReviewScope::Phase => "the phase's diff",
         ReviewScope::Run => "its diff",
     };
     format!("review `{key}`: {diff}")

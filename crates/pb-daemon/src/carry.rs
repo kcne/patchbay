@@ -285,7 +285,7 @@ pub(crate) struct CarriedPatch {
     autonomy: Option<Autonomy>,
     /// Each run's `seq`, which names its handoff.
     seqs: BTreeMap<RunKey, u32>,
-    /// Every run the patch spawned, in any sweep, with where its valid handoff was when it
+    /// Every run the patch spawned, in any phase, with where its valid handoff was when it
     /// ended.
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     asks: HashMap<AskId, AskView>,
@@ -303,7 +303,7 @@ impl CarriedPatch {
         self.workflow.as_ref().is_some_and(runs_claude)
     }
 
-    /// The workflow of the current sweep.
+    /// The workflow of the current phase.
     pub(crate) fn workflow(&self) -> Option<&ValidWorkflow> {
         self.workflow.as_ref()
     }
@@ -820,7 +820,7 @@ impl CarriedPatch {
 
     /// The step run `key` carries out.
     fn step(&self, key: &RunKey) -> anyhow::Result<Step> {
-        let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
+        let workflow = self.workflow.as_ref().context("the patch has no phase")?;
         let id = &key.path.last().context("an empty run key")?.step;
         match workflow.workflow().step(id) {
             Some(step) => Ok(step.clone()),
@@ -851,7 +851,7 @@ impl CarriedPatch {
                     });
                 }
             }
-            PatchEvent::SweepStarted { workflow, .. } => {
+            PatchEvent::PhaseStarted { workflow, .. } => {
                 self.workflow = Some(workflow.as_ref().clone());
             }
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),

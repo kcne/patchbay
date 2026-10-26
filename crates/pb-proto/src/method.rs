@@ -35,7 +35,7 @@ pub enum Method {
     /// The first call of every connection. Result: `InitializeResult`.
     #[serde(rename = "initialize")]
     Initialize(InitializeParams),
-    /// Creates the workdir and starts the first sweep. Result: `PatchStarted`.
+    /// Creates the workdir and starts the first phase. Result: `PatchStarted`.
     #[serde(rename = "patch.start")]
     PatchStart(PatchStart),
     /// Every patch. Result: `PatchList`.

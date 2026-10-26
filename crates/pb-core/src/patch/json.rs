@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, ReviewScope, RunKey, SessionId, StepId, SweepNumber, TerminalId,
+    ParseError, PatchId, PhaseNumber, ReviewScope, RunKey, SessionId, StepId, TerminalId,
     ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
@@ -27,7 +27,7 @@ const VERSION: u64 = 1;
 /// malformed known one before `v` is checked.
 const TYPES: [&str; 24] = [
     "PatchOpened",
-    "SweepStarted",
+    "PhaseStarted",
     "WorkdirReady",
     "RunSpawned",
     "TerminalStarted",
@@ -42,7 +42,7 @@ const TYPES: [&str; 24] = [
     "EdgeTaken",
     "AskOpened",
     "Answered",
-    "SweepEnded",
+    "PhaseEnded",
     "PatchClosed",
     "PatchReopened",
     "PatchPaused",
@@ -62,10 +62,10 @@ pub enum EventReadError {
     /// The event has no reader for this `v`.
     #[error("`{event_type}` has no reader for v{v}")]
     UnsupportedVersion { event_type: String, v: u64 },
-    /// SweepStarted's workflow no longer validates.
-    #[error("the sweep's workflow doesn't validate: {}", messages(.0))]
+    /// PhaseStarted's workflow no longer validates.
+    #[error("the phase's workflow doesn't validate: {}", messages(.0))]
     InvalidWorkflow(Vec<Diagnostic>),
-    /// SweepStarted's stored fingerprint isn't its workflow's.
+    /// PhaseStarted's stored fingerprint isn't its workflow's.
     #[error("stored workflow fingerprint {stored} isn't the workflow's {computed}")]
     FingerprintMismatch {
         stored: WorkflowFingerprint,
@@ -99,7 +99,7 @@ impl PatchEvent {
         Value::Object(fields)
     }
 
-    /// Reads a stored event (`v` must be 1); re-validates SweepStarted's
+    /// Reads a stored event (`v` must be 1); re-validates PhaseStarted's
     /// workflow and checks its fingerprint.
     pub fn from_json(value: Value) -> Result<Self, EventReadError> {
         let Value::Object(mut fields) = value else {
@@ -199,8 +199,8 @@ enum StoredEvent {
         autonomy: Autonomy,
         at: Timestamp,
     },
-    SweepStarted {
-        sweep: NonZeroU32,
+    PhaseStarted {
+        phase: NonZeroU32,
         driver: StoredDriver,
         /// The `Workflow` in full, re-validated on read.
         workflow: Value,
@@ -321,9 +321,9 @@ enum StoredEvent {
         via: StoredVia,
         at: Timestamp,
     },
-    SweepEnded {
-        sweep: NonZeroU32,
-        /// Absent when a Close with no ask ended the sweep (#235), and from
+    PhaseEnded {
+        phase: NonZeroU32,
+        /// Absent when a Close with no ask ended the phase (#235), and from
         /// no older event.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<AskId>,
@@ -336,7 +336,7 @@ enum StoredEvent {
         at: Timestamp,
     },
     PatchReopened {
-        sweep: NonZeroU32,
+        phase: NonZeroU32,
         by: StoredBy,
         at: Timestamp,
     },
@@ -368,7 +368,7 @@ enum StoredEvent {
     },
 }
 
-/// A run key as its path string, `s1/research#1/reader.2#1`.
+/// A run key as its path string, `p1/research#1/reader.2#1`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 struct StoredKey(RunKey);
@@ -746,16 +746,16 @@ impl From<&PatchEvent> for StoredEvent {
                 autonomy: *autonomy,
                 at: *at,
             },
-            PatchEvent::SweepStarted {
-                sweep,
+            PatchEvent::PhaseStarted {
+                phase,
                 driver,
                 workflow,
                 workflow_fingerprint,
                 origin,
                 input,
                 at,
-            } => Self::SweepStarted {
-                sweep: sweep.as_non_zero(),
+            } => Self::PhaseStarted {
+                phase: phase.as_non_zero(),
                 driver: match driver {
                     Driver::Graph => StoredDriver::Graph {},
                 },
@@ -925,8 +925,8 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::SweepEnded { sweep, answer, at } => Self::SweepEnded {
-                sweep: sweep.as_non_zero(),
+            PatchEvent::PhaseEnded { phase, answer, at } => Self::PhaseEnded {
+                phase: phase.as_non_zero(),
                 answer: *answer,
                 at: *at,
             },
@@ -941,8 +941,8 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::PatchReopened { sweep, by, at } => Self::PatchReopened {
-                sweep: sweep.as_non_zero(),
+            PatchEvent::PatchReopened { phase, by, at } => Self::PatchReopened {
+                phase: phase.as_non_zero(),
                 by: (*by).into(),
                 at: *at,
             },
@@ -975,7 +975,7 @@ impl From<&PatchEvent> for StoredEvent {
 }
 
 impl StoredEvent {
-    /// The event, with SweepStarted's workflow read and checked.
+    /// The event, with PhaseStarted's workflow read and checked.
     fn into_event(self) -> Result<PatchEvent, EventReadError> {
         let event = match self {
             Self::PatchOpened {
@@ -1000,16 +1000,16 @@ impl StoredEvent {
                 autonomy,
                 at,
             },
-            Self::SweepStarted {
-                sweep,
+            Self::PhaseStarted {
+                phase,
                 driver,
                 workflow,
                 workflow_fingerprint,
                 origin,
                 input,
                 at,
-            } => PatchEvent::SweepStarted {
-                sweep: SweepNumber::new(sweep),
+            } => PatchEvent::PhaseStarted {
+                phase: PhaseNumber::new(phase),
                 driver: match driver {
                     StoredDriver::Graph {} => Driver::Graph,
                 },
@@ -1177,8 +1177,8 @@ impl StoredEvent {
                 via: self::via(via),
                 at,
             },
-            Self::SweepEnded { sweep, answer, at } => PatchEvent::SweepEnded {
-                sweep: SweepNumber::new(sweep),
+            Self::PhaseEnded { phase, answer, at } => PatchEvent::PhaseEnded {
+                phase: PhaseNumber::new(phase),
                 answer,
                 at,
             },
@@ -1193,8 +1193,8 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
-            Self::PatchReopened { sweep, by, at } => PatchEvent::PatchReopened {
-                sweep: SweepNumber::new(sweep),
+            Self::PatchReopened { phase, by, at } => PatchEvent::PatchReopened {
+                phase: PhaseNumber::new(phase),
                 by: by.into(),
                 at,
             },
@@ -1221,7 +1221,7 @@ impl StoredEvent {
     }
 }
 
-/// Reads SweepStarted's stored workflow; it must still validate and still
+/// Reads PhaseStarted's stored workflow; it must still validate and still
 /// have the fingerprint stored beside it.
 fn read_workflow(
     workflow: Value,
@@ -1234,7 +1234,7 @@ fn read_workflow(
             }
             other => format!("`workflow`: {other}"),
         };
-        malformed(Some("SweepStarted".to_string()), &message)
+        malformed(Some("PhaseStarted".to_string()), &message)
     })?;
     let workflow = workflow
         .validate()
@@ -1277,7 +1277,7 @@ mod tests {
     #[test]
     fn stored_types_list_the_v4_run_events() {
         let key = RunKey::graph(
-            SweepNumber::FIRST,
+            PhaseNumber::FIRST,
             crate::StepId::new("impl").unwrap(),
             crate::RunNumber::FIRST,
         );
@@ -1326,7 +1326,7 @@ mod tests {
     #[test]
     fn handoff_gate_events_round_trip() {
         let key = RunKey::graph(
-            SweepNumber::FIRST,
+            PhaseNumber::FIRST,
             crate::StepId::new("triage").unwrap(),
             crate::RunNumber::FIRST,
         );
@@ -1383,7 +1383,7 @@ mod tests {
     }
 
     fn review_key() -> RunKey {
-        "s1/impl#1".parse().unwrap()
+        "p1/impl#1".parse().unwrap()
     }
 
     fn answered_with(review: Option<ReviewAnswer>) -> PatchEvent {
@@ -1411,7 +1411,7 @@ mod tests {
                     sha: HandoffSha::new("abc"),
                 }),
                 restore_point: Some(CommitSha::new("a".repeat(40))),
-                scope: ReviewScope::Sweep,
+                scope: ReviewScope::Phase,
                 at,
             },
             PatchEvent::ReviewRequested {
@@ -1576,9 +1576,9 @@ mod tests {
             PatchEvent::AskOpened {
                 ask: AskId::from_uuid(uuid::Uuid::from_u128(3)),
                 kind: AskKind::Next,
-                run: Some("s1/impl#2".parse().unwrap()),
+                run: Some("p1/impl#2".parse().unwrap()),
                 why: Some(Why::Failed(WantKind::Restore)),
-                text: "s1/impl#2 didn't start".to_string(),
+                text: "p1/impl#2 didn't start".to_string(),
                 choices: Vec::new(),
                 at,
             },
@@ -1607,9 +1607,9 @@ mod tests {
             PatchEvent::AskOpened {
                 ask: AskId::from_uuid(uuid::Uuid::from_u128(4)),
                 kind: AskKind::Next,
-                run: Some("s1/impl#2".parse().unwrap()),
+                run: Some("p1/impl#2".parse().unwrap()),
                 why: Some(Why::Failed(WantKind::Run)),
-                text: "s1/impl#2 didn't start: claude not found".to_string(),
+                text: "p1/impl#2 didn't start: claude not found".to_string(),
                 choices: Vec::new(),
                 at,
             },
@@ -1625,7 +1625,7 @@ mod tests {
     #[test]
     fn run_done_stores_its_handoff_as_path_and_sha() {
         let json = PatchEvent::RunDone {
-            key: "s1/impl#1".parse().unwrap(),
+            key: "p1/impl#1".parse().unwrap(),
             outcome: Some(Outcome::Success),
             handoff: Some(HandoffRef {
                 path: PathBuf::from("/w/.patchbay/handoffs/01-impl-r1.md"),

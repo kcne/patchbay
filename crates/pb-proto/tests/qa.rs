@@ -301,7 +301,7 @@ fn error_data_round_trips_for_every_name() {
 
 #[test]
 fn run_keys_cross_the_wire_as_their_text() {
-    for text in ["s1/impl#1", "s12/research#3/reader.0#2", "s1/a_b-c.7#10"] {
+    for text in ["p1/impl#1", "p12/research#3/reader.0#2", "p1/a_b-c.7#10"] {
         let key: RunKey = text.parse().unwrap();
 
         let json = serde_json::to_value(&key).unwrap();
@@ -315,11 +315,11 @@ fn run_keys_cross_the_wire_as_their_text() {
 fn run_keys_in_other_forms_are_rejected() {
     for text in [
         "s1",
-        "s0/impl#1",
-        "s01/impl#1",
-        "s1/impl#0",
-        "s1/Impl#1",
-        "s1/impl",
+        "p0/impl#1",
+        "p01/impl#1",
+        "p1/impl#0",
+        "p1/Impl#1",
+        "p1/impl",
         "1/impl#1",
         "",
     ] {

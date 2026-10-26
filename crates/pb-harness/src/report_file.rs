@@ -57,7 +57,7 @@ impl Report {
     }
 }
 
-/// The file's JSON: both fields as their text, `{"run": "s1/triage#1", "outcome": "big"}`.
+/// The file's JSON: both fields as their text, `{"run": "p1/triage#1", "outcome": "big"}`.
 #[derive(Serialize, Deserialize)]
 struct ReportJson {
     run: String,
@@ -257,7 +257,7 @@ mod tests {
     fn report_file_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
-        let report = Report::parse("s1/triage#1", "big", &outcomes(&["big"])).unwrap();
+        let report = Report::parse("p1/triage#1", "big", &outcomes(&["big"])).unwrap();
 
         write(&handoff, &report).unwrap();
 
@@ -266,7 +266,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path(&handoff)).unwrap()).unwrap();
         assert_eq!(
             on_disk,
-            serde_json::json!({"run": "s1/triage#1", "outcome": "big"})
+            serde_json::json!({"run": "p1/triage#1", "outcome": "big"})
         );
     }
 
@@ -278,7 +278,7 @@ mod tests {
     fn report_rejects_non_slug_outcome() {
         let allowed = outcomes(&["needs-work"]);
 
-        let result = Report::parse("s1/triage#1", "needs work", &allowed);
+        let result = Report::parse("p1/triage#1", "needs work", &allowed);
 
         assert!(
             matches!(result, Err(ReportError::MalformedOutcome(_))),
@@ -290,7 +290,7 @@ mod tests {
     fn report_rejects_outcome_the_step_lacks() {
         let allowed = outcomes(&["small", "big"]);
 
-        let error = Report::parse("s1/triage#1", "smal", &allowed).unwrap_err();
+        let error = Report::parse("p1/triage#1", "smal", &allowed).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -303,7 +303,7 @@ mod tests {
         // The Kelvin sign lowercases to an ASCII `k`; only a typed `K` should.
         let allowed = outcomes(&["k"]);
 
-        let result = Report::parse("s1/triage#1", "\u{212A}", &allowed);
+        let result = Report::parse("p1/triage#1", "\u{212A}", &allowed);
 
         assert!(
             matches!(result, Err(ReportError::MalformedOutcome(_))),
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn report_in_a_run_with_no_outcomes_says_so() {
-        let error = Report::parse("s1/triage#1", "big", &[]).unwrap_err();
+        let error = Report::parse("p1/triage#1", "big", &[]).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -334,7 +334,7 @@ mod tests {
     fn report_folds_case_and_whitespace_before_checking() {
         let allowed = outcomes(&["small"]);
 
-        let report = Report::parse("s1/triage#1", "  Small ", &allowed).unwrap();
+        let report = Report::parse("p1/triage#1", "  Small ", &allowed).unwrap();
 
         assert_eq!(report.outcome().to_string(), "small");
     }
@@ -344,7 +344,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
         std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
-        std::fs::write(path(&handoff), r#"{"run":"s1/triage#1","outcome":"big"}"#).unwrap();
+        std::fs::write(path(&handoff), r#"{"run":"p1/triage#1","outcome":"big"}"#).unwrap();
 
         let report = read(&handoff).unwrap().unwrap();
 
@@ -356,7 +356,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
         std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
-        std::fs::write(path(&handoff), r#"{"run":"s1/triage#1","outcome":"Big"}"#).unwrap();
+        std::fs::write(path(&handoff), r#"{"run":"p1/triage#1","outcome":"Big"}"#).unwrap();
 
         assert!(read(&handoff).is_err());
     }
@@ -374,7 +374,7 @@ mod tests {
     fn report_file_write_leaves_no_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
-        let report = Report::parse("s1/triage#1", "big", &outcomes(&["big"])).unwrap();
+        let report = Report::parse("p1/triage#1", "big", &outcomes(&["big"])).unwrap();
 
         write(&handoff, &report).unwrap();
 
@@ -385,9 +385,9 @@ mod tests {
         assert_eq!(names, vec!["02-triage-r1.md.outcome.json".to_string()]);
     }
 
-    /// A report for run `s1/triage#1`.
+    /// A report for run `p1/triage#1`.
     fn report() -> Report {
-        Report::from_file("s1/triage#1", "big").expect("a report")
+        Report::from_file("p1/triage#1", "big").expect("a report")
     }
 
     #[test]

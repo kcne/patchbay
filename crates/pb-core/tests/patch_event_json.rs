@@ -10,8 +10,8 @@ use uuid::Uuid;
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
     EdgeId, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, PatchName, Resolution, RunKey, RunNumber, RunSegment,
-    SessionId, SpawnedBy, StepId, SweepNumber, TerminalId, ValidWorkflow, Via, WantKind, Why,
+    PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey, RunNumber,
+    RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind, Why,
     WorkdirSpec, Workflow, WorkflowId,
 };
 
@@ -87,15 +87,15 @@ fn sha(digit: char) -> CommitSha {
     CommitSha::new(digit.to_string().repeat(40))
 }
 
-/// `s1/<step>#<n>`.
+/// `p1/<step>#<n>`.
 fn graph_key(id: &str, n: u32) -> RunKey {
-    RunKey::graph(SweepNumber::FIRST, step(id), run(n))
+    RunKey::graph(PhaseNumber::FIRST, step(id), run(n))
 }
 
-/// `s1/research#1/reader.2#1`: a lane's run under another run.
+/// `p1/research#1/reader.2#1`: a lane's run under another run.
 fn lane_key() -> RunKey {
     RunKey {
-        sweep: SweepNumber::FIRST,
+        phase: PhaseNumber::FIRST,
         path: vec![
             RunSegment {
                 lane: None,
@@ -111,10 +111,10 @@ fn lane_key() -> RunKey {
     }
 }
 
-fn sweep_started() -> PatchEvent {
+fn phase_started() -> PatchEvent {
     let workflow = feature();
-    PatchEvent::SweepStarted {
-        sweep: SweepNumber::FIRST,
+    PatchEvent::PhaseStarted {
+        phase: PhaseNumber::FIRST,
         driver: Driver::Graph,
         workflow_fingerprint: workflow.workflow().fingerprint(),
         workflow: Box::new(workflow),
@@ -180,7 +180,7 @@ fn run_events() -> Vec<PatchEvent> {
             kind: AskKind::Next,
             run: Some(graph_key("impl", 2)),
             why: Some(Why::Exited),
-            text: "run `s1/impl#2` exited before it was done".to_string(),
+            text: "run `p1/impl#2` exited before it was done".to_string(),
             choices: vec![],
             at: at(11),
         },
@@ -333,19 +333,19 @@ fn handoff_events() -> Vec<PatchEvent> {
     ]
 }
 
-/// The events of Follow up, Close and Reopen (#163): a sweep that ends and
+/// The events of Follow up, Close and Reopen (#163): a phase that ends and
 /// one that starts from a handoff with the answer's text, a close, a reopen
 /// and the reopened ask, and a removed workdir.
 fn close_events() -> Vec<PatchEvent> {
     let workflow = feature();
     vec![
-        PatchEvent::SweepEnded {
-            sweep: SweepNumber::FIRST,
+        PatchEvent::PhaseEnded {
+            phase: PhaseNumber::FIRST,
             answer: Some(ask_id(5)),
             at: at(16),
         },
-        PatchEvent::SweepStarted {
-            sweep: graph_key_in_sweep_2().sweep,
+        PatchEvent::PhaseStarted {
+            phase: graph_key_in_phase_2().phase,
             driver: Driver::Graph,
             workflow_fingerprint: workflow.workflow().fingerprint(),
             workflow: Box::new(workflow),
@@ -368,7 +368,7 @@ fn close_events() -> Vec<PatchEvent> {
             at: at(17),
         },
         PatchEvent::PatchReopened {
-            sweep: SweepNumber::FIRST,
+            phase: PhaseNumber::FIRST,
             by: By::Person,
             at: at(18),
         },
@@ -403,9 +403,9 @@ fn pause_events() -> Vec<PatchEvent> {
     ]
 }
 
-/// `s2/impl#1`: the first run of a Follow up's sweep.
-fn graph_key_in_sweep_2() -> RunKey {
-    match "s2/impl#1".parse() {
+/// `p2/impl#1`: the first run of a Follow up's phase.
+fn graph_key_in_phase_2() -> RunKey {
+    match "p2/impl#1".parse() {
         Ok(key) => key,
         Err(error) => panic!("bad run key: {error}"),
     }
@@ -434,7 +434,7 @@ fn first_events() -> Vec<PatchEvent> {
             autonomy: Autonomy::Manual,
             at: at(0),
         },
-        sweep_started(),
+        phase_started(),
         PatchEvent::WorkdirReady {
             path: PathBuf::from("/worktrees/rate-limit"),
             branch: branch(),
@@ -494,7 +494,7 @@ fn first_events() -> Vec<PatchEvent> {
             kind: AskKind::Next,
             run: Some(graph_key("impl", 2)),
             why: Some(Why::Ended(Outcome::Fail)),
-            text: "run `s1/impl#2` ended with `fail`".to_string(),
+            text: "run `p1/impl#2` ended with `fail`".to_string(),
             choices: vec![],
             at: at(6),
         },
@@ -523,7 +523,7 @@ fn first_events() -> Vec<PatchEvent> {
 fn type_name(event: &PatchEvent) -> &'static str {
     match event {
         PatchEvent::PatchOpened { .. } => "PatchOpened",
-        PatchEvent::SweepStarted { .. } => "SweepStarted",
+        PatchEvent::PhaseStarted { .. } => "PhaseStarted",
         PatchEvent::WorkdirReady { .. } => "WorkdirReady",
         PatchEvent::RunSpawned { .. } => "RunSpawned",
         PatchEvent::TerminalStarted { .. } => "TerminalStarted",
@@ -538,7 +538,7 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::OutcomeReported { .. } => "OutcomeReported",
         PatchEvent::StopBlocked { .. } => "StopBlocked",
         PatchEvent::HandoffWritten { .. } => "HandoffWritten",
-        PatchEvent::SweepEnded { .. } => "SweepEnded",
+        PatchEvent::PhaseEnded { .. } => "PhaseEnded",
         PatchEvent::PatchClosed { .. } => "PatchClosed",
         PatchEvent::PatchReopened { .. } => "PatchReopened",
         PatchEvent::PatchPaused { .. } => "PatchPaused",
@@ -660,10 +660,10 @@ fn run_key_round_trips_as_path_string() {
     };
 
     let json = event.to_json();
-    let parsed = "s1/impl#2".parse::<RunKey>();
+    let parsed = "p1/impl#2".parse::<RunKey>();
 
-    assert_eq!(json["key"], "s1/research#1/reader.2#1");
-    assert_eq!(json["parent"], "s1/impl#2");
+    assert_eq!(json["key"], "p1/research#1/reader.2#1");
+    assert_eq!(json["parent"], "p1/impl#2");
     assert_eq!(read(json), event);
     assert_eq!(parsed, Ok(graph_key("impl", 2)));
 }
@@ -711,15 +711,15 @@ fn other_version_is_rejected() {
 }
 
 #[test]
-fn sweep_started_rechecks_workflow_and_fingerprint() {
+fn phase_started_rechecks_workflow_and_fingerprint() {
     // `start` names a step the workflow doesn't have, and the stored
     // fingerprint is that broken workflow's, so only validation catches it.
     let mut broken = feature().workflow().clone();
     broken.start = step("nowhere");
-    let mut invalid = sweep_started().to_json();
+    let mut invalid = phase_started().to_json();
     let fields = object(&mut invalid);
     let Some(workflow) = fields.get_mut("workflow") else {
-        panic!("SweepStarted has no `workflow`");
+        panic!("PhaseStarted has no `workflow`");
     };
     object(workflow).insert("start".to_string(), json!("nowhere"));
     fields.insert(
@@ -727,7 +727,7 @@ fn sweep_started_rechecks_workflow_and_fingerprint() {
         json!(broken.fingerprint().as_str()),
     );
     let stored = "0".repeat(64);
-    let mut changed = sweep_started().to_json();
+    let mut changed = phase_started().to_json();
     object(&mut changed).insert("workflow_fingerprint".to_string(), json!(stored));
 
     let invalid_error = read_error(invalid);
@@ -891,9 +891,9 @@ fn stored_event_with_non_slug_outcome_fails_to_read() {
 }
 
 #[test]
-fn sweep_ended_without_an_answer_round_trips() {
-    let event = PatchEvent::SweepEnded {
-        sweep: SweepNumber::FIRST,
+fn phase_ended_without_an_answer_round_trips() {
+    let event = PatchEvent::PhaseEnded {
+        phase: PhaseNumber::FIRST,
         answer: None,
         at: at(16),
     };
@@ -905,11 +905,11 @@ fn sweep_ended_without_an_answer_round_trips() {
 }
 
 #[test]
-fn old_sweep_ended_reads_with_its_answer() {
+fn old_phase_ended_reads_with_its_answer() {
     let json = json!({
-        "type": "SweepEnded",
+        "type": "PhaseEnded",
         "v": 1,
-        "sweep": 1,
+        "phase": 1,
         "answer": ask_id(5).to_string(),
         "at": at(16).to_string(),
     });
@@ -918,8 +918,8 @@ fn old_sweep_ended_reads_with_its_answer() {
 
     assert_eq!(
         event,
-        PatchEvent::SweepEnded {
-            sweep: SweepNumber::FIRST,
+        PatchEvent::PhaseEnded {
+            phase: PhaseNumber::FIRST,
             answer: Some(ask_id(5)),
             at: at(16),
         }

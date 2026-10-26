@@ -52,7 +52,7 @@ fn built_in_outcomes_read_back_as_their_variants() {
         (" FAIL ", Outcome::Fail),
         ("Changes", Outcome::Changes),
     ] {
-        report_file::write(&handoff, &parsed("s1/impl#1", typed)).unwrap();
+        report_file::write(&handoff, &parsed("p1/impl#1", typed)).unwrap();
 
         let report = report_file::read(&handoff).unwrap().unwrap();
         assert_eq!(report.outcome(), &expected, "typed {typed:?}");
@@ -64,7 +64,7 @@ fn lane_and_nested_run_keys_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let handoff = dir.path().join(".patchbay/handoffs/03-impl.l2-r1.md");
 
-    for run in ["s1/impl.2#1", "s12/fan#3/impl.0#2", "s1/triage#10"] {
+    for run in ["p1/impl.2#1", "p12/fan#3/impl.0#2", "p1/triage#10"] {
         let report = parsed(run, "big");
         report_file::write(&handoff, &report).unwrap();
 
@@ -78,12 +78,12 @@ fn lane_and_nested_run_keys_round_trip() {
 fn malformed_run_keys_are_rejected() {
     for run in [
         "",
-        " s1/triage#1",
-        "s1/triage#1\n",
-        "s0/triage#1",
+        " p1/triage#1",
+        "p1/triage#1\n",
+        "p0/triage#1",
         "s1",
-        "s1/triage",
-        "s1/triage#0",
+        "p1/triage",
+        "p1/triage#0",
     ] {
         assert!(
             matches!(
@@ -100,7 +100,7 @@ fn whitespace_only_outcomes_are_empty() {
     for outcome in ["", " ", "\n", "\t \r\n", "\u{3000}"] {
         assert!(
             matches!(
-                Report::parse("s1/triage#1", outcome, &big()),
+                Report::parse("p1/triage#1", outcome, &big()),
                 Err(ReportError::EmptyOutcome)
             ),
             "outcome {outcome:?}"
@@ -115,8 +115,8 @@ fn write_leaves_the_handoff_alone() {
     fs::create_dir_all(handoff.parent().unwrap()).unwrap();
     fs::write(&handoff, "## What I did\n").unwrap();
 
-    report_file::write(&handoff, &parsed("s1/triage#1", "small")).unwrap();
-    report_file::write(&handoff, &parsed("s1/triage#1", "big")).unwrap();
+    report_file::write(&handoff, &parsed("p1/triage#1", "small")).unwrap();
+    report_file::write(&handoff, &parsed("p1/triage#1", "big")).unwrap();
 
     assert_eq!(fs::read_to_string(&handoff).unwrap(), "## What I did\n");
     assert_eq!(
@@ -139,13 +139,13 @@ fn reports_of_two_runs_stay_apart() {
     let first = dir.path().join(".patchbay/handoffs/02-triage-r1.md");
     let second = dir.path().join(".patchbay/handoffs/05-triage-r2.md");
 
-    report_file::write(&first, &parsed("s1/triage#1", "small")).unwrap();
+    report_file::write(&first, &parsed("p1/triage#1", "small")).unwrap();
 
     assert_eq!(report_file::read(&second).unwrap(), None);
-    report_file::write(&second, &parsed("s1/triage#2", "big")).unwrap();
+    report_file::write(&second, &parsed("p1/triage#2", "big")).unwrap();
     assert_eq!(
         report_file::read(&first).unwrap(),
-        Some(parsed("s1/triage#1", "small"))
+        Some(parsed("p1/triage#1", "small"))
     );
 }
 
@@ -166,9 +166,9 @@ fn read_of_a_file_that_is_not_a_report_is_a_json_error() {
     for body in [
         "",
         "not json",
-        r#"{"run": "s1/triage#1"}"#,
+        r#"{"run": "p1/triage#1"}"#,
         r#"{"run": "not a key", "outcome": "big"}"#,
-        r#"{"run": "s1/triage#1", "outcome": "  "}"#,
+        r#"{"run": "p1/triage#1", "outcome": "  "}"#,
     ] {
         fs::write(report_file::path(&handoff), body).unwrap();
 
@@ -191,7 +191,7 @@ fn write_into_a_folder_that_is_a_file_is_an_io_error_naming_it() {
     fs::write(dir.path().join(".patchbay/handoffs"), "").unwrap();
 
     let error =
-        report_file::write(&handoff_in(dir.path()), &parsed("s1/triage#1", "big")).unwrap_err();
+        report_file::write(&handoff_in(dir.path()), &parsed("p1/triage#1", "big")).unwrap_err();
 
     assert!(matches!(error, ReportError::Io { .. }), "{error:?}");
     assert!(error.to_string().contains("handoffs"), "message: {error}");
@@ -206,7 +206,7 @@ proptest! {
     fn any_parsed_report_reads_back_the_same(outcome in OUTCOME_TEXT) {
         let dir = tempfile::tempdir().unwrap();
         let handoff = handoff_in(dir.path());
-        let report = parsed("s1/triage#1", &outcome);
+        let report = parsed("p1/triage#1", &outcome);
 
         report_file::write(&handoff, &report).unwrap();
 
@@ -216,9 +216,9 @@ proptest! {
     /// Normalising twice changes nothing, so the file is stable across rewrites.
     #[test]
     fn parsing_a_written_outcome_again_is_the_same(outcome in OUTCOME_TEXT) {
-        let report = parsed("s1/triage#1", &outcome);
+        let report = parsed("p1/triage#1", &outcome);
 
-        let again = parsed("s1/triage#1", &report.outcome().to_string());
+        let again = parsed("p1/triage#1", &report.outcome().to_string());
 
         prop_assert_eq!(again, report);
     }
@@ -238,12 +238,12 @@ fn built_in_outcomes_fold_before_matching_the_runs_list() {
     let allowed = outcomes("success,fail");
 
     for (typed, expected) in [("FAIL", Outcome::Fail), (" Success\n", Outcome::Success)] {
-        let report = Report::parse("s1/impl#1", typed, &allowed).unwrap();
+        let report = Report::parse("p1/impl#1", typed, &allowed).unwrap();
 
         assert_eq!(report.outcome(), &expected, "typed {typed:?}");
     }
     assert!(matches!(
-        Report::parse("s1/impl#1", "changes", &allowed),
+        Report::parse("p1/impl#1", "changes", &allowed),
         Err(ReportError::NotForRun { .. })
     ));
 }
@@ -253,9 +253,9 @@ fn outcome_longer_than_63_is_malformed_even_when_its_prefix_is_listed() {
     let name = "a".repeat(63);
     let allowed = outcomes(&name);
 
-    assert!(Report::parse("s1/triage#1", &name.to_uppercase(), &allowed).is_ok());
+    assert!(Report::parse("p1/triage#1", &name.to_uppercase(), &allowed).is_ok());
     assert!(matches!(
-        Report::parse("s1/triage#1", &format!("{name}a"), &allowed),
+        Report::parse("p1/triage#1", &format!("{name}a"), &allowed),
         Err(ReportError::MalformedOutcome(_))
     ));
 }
@@ -276,7 +276,7 @@ fn empty_list_allows_no_outcome() {
     for typed in ["success", "fail", "small"] {
         assert!(
             matches!(
-                Report::parse("s1/triage#1", typed, &allowed),
+                Report::parse("p1/triage#1", typed, &allowed),
                 Err(ReportError::NotForRun { .. })
             ),
             "typed {typed:?}"
@@ -318,10 +318,10 @@ fn file_outcome_is_read_as_written_not_folded() {
     fs::create_dir_all(handoff.parent().unwrap()).unwrap();
 
     for body in [
-        r#"{"run": "s1/triage#1", "outcome": " big"}"#,
-        r#"{"run": "s1/triage#1", "outcome": "FAIL"}"#,
+        r#"{"run": "p1/triage#1", "outcome": " big"}"#,
+        r#"{"run": "p1/triage#1", "outcome": "FAIL"}"#,
         &format!(
-            r#"{{"run": "s1/triage#1", "outcome": "{}"}}"#,
+            r#"{{"run": "p1/triage#1", "outcome": "{}"}}"#,
             "a".repeat(64)
         ),
     ] {
@@ -332,7 +332,7 @@ fn file_outcome_is_read_as_written_not_folded() {
 
     fs::write(
         report_file::path(&handoff),
-        r#"{"run": "s1/impl#1", "outcome": "fail"}"#,
+        r#"{"run": "p1/impl#1", "outcome": "fail"}"#,
     )
     .unwrap();
     let report = report_file::read(&handoff).unwrap().unwrap();

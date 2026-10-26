@@ -972,18 +972,18 @@ mod tests {
 
     #[test]
     fn nested_run_keys_map_to_ref_paths() {
-        let parent = name("s1/research#1", RunBoundary::End);
-        let child = name("s1/research#1/reader.2#1", RunBoundary::Start);
-        let replaced = name("s2/impl#3", RunBoundary::Replaced);
+        let parent = name("p1/research#1", RunBoundary::End);
+        let child = name("p1/research#1/reader.2#1", RunBoundary::Start);
+        let replaced = name("p2/impl#3", RunBoundary::Replaced);
 
         let refs = [parent, child, replaced].map(|name| name.to_string());
 
         assert_eq!(
             refs,
             [
-                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/s1/research#1/end",
-                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/s1/research#1/reader.2#1/start",
-                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/s2/impl#3/replaced",
+                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/p1/research#1/end",
+                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/p1/research#1/reader.2#1/start",
+                "refs/patchbay/00000000-0000-0000-0000-0000000000ab/p2/impl#3/replaced",
             ]
         );
     }

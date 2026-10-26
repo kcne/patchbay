@@ -301,7 +301,7 @@ effort = "medium"
 handoff = {}
 permissions = { ask = ["WebFetch"] }
 max_runs = 1
-review = { by = "judge", judge = { harness = "codex" }, scope = "sweep" }
+review = { by = "judge", judge = { harness = "codex" }, scope = "phase" }
 
 [[edge]]
 from = "size"
@@ -455,8 +455,8 @@ fn rounds_three_is_no_default_and_changes_fingerprint() {
     // `rounds` has no default (#142): without it a review goes on until approved.
     let explicit = replace_once(
         FEATURE,
-        "review = { by = \"human\", scope = \"sweep\" }",
-        "review = { by = \"human\", rounds = 3, scope = \"sweep\" }",
+        "review = { by = \"human\", scope = \"phase\" }",
+        "review = { by = \"human\", rounds = 3, scope = \"phase\" }",
     );
 
     assert_ne!(parse(&explicit).fingerprint(), parse(FEATURE).fingerprint());
@@ -682,7 +682,7 @@ fn every_review_and_join_shape_roundtrips() {
         "{ by = \"human\" }",
         "{ by = \"human\", rounds = 1 }",
         "{ by = \"human\", rounds = 3, scope = \"run\" }",
-        "{ by = \"human\", scope = \"sweep\" }",
+        "{ by = \"human\", scope = \"phase\" }",
         "{ by = \"judge\", judge = { harness = \"codex\", model = \"gpt-5.3\" }, rounds = 9 }",
     ];
     let joins = [

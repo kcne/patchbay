@@ -309,7 +309,7 @@ expression: schema
         },
         "scope": {
           "$ref": "#/$defs/ReviewScope",
-          "description": "`run` (the default) or `sweep`."
+          "description": "`run` (the default) or `phase`."
         }
       },
       "required": [
@@ -326,8 +326,8 @@ expression: schema
           "type": "string"
         },
         {
-          "const": "sweep",
-          "description": "The whole sweep's diff.",
+          "const": "phase",
+          "description": "The whole phase's diff.",
           "type": "string"
         }
       ]
@@ -588,14 +588,14 @@ expression: schema
       "$ref": "#/$defs/Layout",
       "description": "Canvas positions, `step = [x, y]`; editor only, not part of the fingerprint."
     },
-    "max_runs": {
-      "description": "How many runs each step may have in one sweep, unless it sets its own; 3 when absent.",
+    "max_phases": {
+      "description": "How many phases of this workflow a patch may have before only a person follows up into it; 1 when absent.",
       "format": "uint32",
       "minimum": 1,
       "type": "integer"
     },
-    "max_sweeps": {
-      "description": "How many sweeps of this workflow a patch may have before only a person follows up into it; 1 when absent.",
+    "max_runs": {
+      "description": "How many runs each step may have in one phase, unless it sets its own; 3 when absent.",
       "format": "uint32",
       "minimum": 1,
       "type": "integer"

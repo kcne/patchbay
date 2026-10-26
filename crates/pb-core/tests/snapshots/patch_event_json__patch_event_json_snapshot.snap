@@ -27,8 +27,8 @@ expression: log
     "origin": {
       "kind": "brief"
     },
-    "sweep": 1,
-    "type": "SweepStarted",
+    "phase": 1,
+    "type": "PhaseStarted",
     "v": 1,
     "workflow": {
       "edges": [
@@ -121,7 +121,7 @@ expression: log
           "label": "Typecheck",
           "review": {
             "by": "human",
-            "scope": "sweep"
+            "scope": "phase"
           }
         },
         {
@@ -132,7 +132,7 @@ expression: log
         }
       ]
     },
-    "workflow_fingerprint": "98ebc02a9b5a6e1e8bda168c7d01e6be779f33918205d0f292329f4f99eaab26"
+    "workflow_fingerprint": "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806"
   },
   {
     "at": "2027-01-15T08:00:01Z",
@@ -155,7 +155,7 @@ expression: log
     "by": {
       "kind": "graph"
     },
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "note": null,
     "parent": null,
     "seq": 1,
@@ -168,9 +168,9 @@ expression: log
     "by": {
       "kind": "graph"
     },
-    "key": "s1/research#1/reader.2#1",
+    "key": "p1/research#1/reader.2#1",
     "note": null,
-    "parent": "s1/research#1",
+    "parent": "p1/research#1",
     "seq": 2,
     "session": null,
     "type": "RunSpawned",
@@ -178,7 +178,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:03Z",
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "restore_point": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "terminal": "00000000-0000-0000-0000-000000000201",
     "type": "TerminalStarted",
@@ -186,7 +186,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:03Z",
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "restore_point": null,
     "terminal": "00000000-0000-0000-0000-000000000201",
     "type": "TerminalStarted",
@@ -195,7 +195,7 @@ expression: log
   {
     "at": "2027-01-15T08:00:04Z",
     "handoff": null,
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "outcome": "fail",
     "restore_point": "cccccccccccccccccccccccccccccccccccccccc",
     "type": "RunDone",
@@ -204,7 +204,7 @@ expression: log
   {
     "at": "2027-01-15T08:00:04Z",
     "handoff": null,
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "outcome": null,
     "restore_point": null,
     "type": "RunDone",
@@ -213,7 +213,7 @@ expression: log
   {
     "at": "2027-01-15T08:00:05Z",
     "edge": 3,
-    "from": "s1/tc#1",
+    "from": "p1/tc#1",
     "outcome": "fail",
     "type": "EdgeTaken",
     "v": 1
@@ -223,8 +223,8 @@ expression: log
     "at": "2027-01-15T08:00:06Z",
     "choices": [],
     "kind": "next",
-    "run": "s1/impl#2",
-    "text": "run `s1/impl#2` ended with `fail`",
+    "run": "p1/impl#2",
+    "text": "run `p1/impl#2` ended with `fail`",
     "type": "AskOpened",
     "v": 1,
     "why": {
@@ -237,7 +237,7 @@ expression: log
     "at": "2027-01-15T08:00:07Z",
     "choices": [],
     "kind": "next",
-    "run": "s1/impl#4",
+    "run": "p1/impl#4",
     "text": "`impl` has had all 4 of its runs",
     "type": "AskOpened",
     "v": 1,

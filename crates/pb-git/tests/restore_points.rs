@@ -134,15 +134,15 @@ fn point_of(patch: PatchId, run: &str, at: RunBoundary) -> RestorePointName {
 }
 
 fn start() -> RestorePointName {
-    point_name("s1/impl#1", RunBoundary::Start)
+    point_name("p1/impl#1", RunBoundary::Start)
 }
 
 fn end() -> RestorePointName {
-    point_name("s1/impl#1", RunBoundary::End)
+    point_name("p1/impl#1", RunBoundary::End)
 }
 
 fn replaced() -> RestorePointName {
-    point_name("s1/impl#1", RunBoundary::Replaced)
+    point_name("p1/impl#1", RunBoundary::Replaced)
 }
 
 /// The loose object file of `sha` under `objects`.
@@ -220,7 +220,7 @@ fn restore_point_leaves_branch_index_and_head_untouched() {
     );
     assert_eq!(
         start().to_string(),
-        "refs/patchbay/00000000-0000-0000-0000-000000000001/s1/impl#1/start"
+        "refs/patchbay/00000000-0000-0000-0000-000000000001/p1/impl#1/start"
     );
     assert!(!private(&root).exists());
 }
@@ -359,7 +359,7 @@ fn restore_saves_the_current_state_first() {
     fs::write(wt.join("added.txt"), "added\n").unwrap();
 
     let saved = points.restore(&start_point, &replaced()).unwrap();
-    let back = point_name("s1/impl#2", RunBoundary::Replaced);
+    let back = point_name("p1/impl#2", RunBoundary::Replaced);
     points.restore(&saved, &back).unwrap();
 
     assert_eq!(
@@ -472,11 +472,11 @@ fn removing_a_patchs_points_deletes_its_refs() {
     let points_a = RestoreRepo::open(&wt_a, &root.join("a.git")).unwrap();
     let points_b = RestoreRepo::open(&wt_b, &root.join("b.git")).unwrap();
     for at in [RunBoundary::Start, RunBoundary::End] {
-        points_a.take(&point_of(a, "s1/impl#1", at)).unwrap();
+        points_a.take(&point_of(a, "p1/impl#1", at)).unwrap();
         points_a
-            .take(&point_of(a, "s1/research#1/reader.2#1", at))
+            .take(&point_of(a, "p1/research#1/reader.2#1", at))
             .unwrap();
-        points_b.take(&point_of(b, "s1/impl#1", at)).unwrap();
+        points_b.take(&point_of(b, "p1/impl#1", at)).unwrap();
     }
     let git_dir = points_a.git_dir().to_path_buf();
     git(
@@ -496,8 +496,8 @@ fn removing_a_patchs_points_deletes_its_refs() {
     assert_eq!(
         refs.lines().collect::<Vec<_>>(),
         vec![
-            point_of(b, "s1/impl#1", RunBoundary::End).to_string(),
-            point_of(b, "s1/impl#1", RunBoundary::Start).to_string(),
+            point_of(b, "p1/impl#1", RunBoundary::End).to_string(),
+            point_of(b, "p1/impl#1", RunBoundary::Start).to_string(),
         ]
     );
     // Removing again, or a patch with no points, is fine.
@@ -609,16 +609,16 @@ fn qa_two_subfolder_workdirs_of_one_repo_keep_apart() {
     let one = RestoreRepo::open(&repo.join("one"), &root.join("one.git")).unwrap();
     let two = RestoreRepo::open(&repo.join("two"), &root.join("two.git")).unwrap();
     let one_start = one
-        .take(&point_of(patch(1), "s1/impl#1", RunBoundary::Start))
+        .take(&point_of(patch(1), "p1/impl#1", RunBoundary::Start))
         .unwrap();
-    two.take(&point_of(patch(2), "s1/impl#1", RunBoundary::Start))
+    two.take(&point_of(patch(2), "p1/impl#1", RunBoundary::Start))
         .unwrap();
     fs::write(repo.join("one/f.txt"), "changed\n").unwrap();
     fs::write(repo.join("two/f.txt"), "changed\n").unwrap();
 
     one.restore(
         &one_start,
-        &point_of(patch(1), "s1/impl#1", RunBoundary::Replaced),
+        &point_of(patch(1), "p1/impl#1", RunBoundary::Replaced),
     )
     .unwrap();
 
@@ -693,11 +693,11 @@ fn run_key_paths_become_valid_ref_names() {
     let (_repo, wt) = repo_and_worktree(&root).unwrap();
     let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
     let names = [
-        point_name("s1/research#1", RunBoundary::Start),
-        point_name("s1/research#1/reader.2#1", RunBoundary::Start),
-        point_name("s1/research#1/reader.2#1", RunBoundary::End),
-        point_name("s1/research#1", RunBoundary::End),
-        point_name("s12/impl#10", RunBoundary::Replaced),
+        point_name("p1/research#1", RunBoundary::Start),
+        point_name("p1/research#1/reader.2#1", RunBoundary::Start),
+        point_name("p1/research#1/reader.2#1", RunBoundary::End),
+        point_name("p1/research#1", RunBoundary::End),
+        point_name("p12/impl#10", RunBoundary::Replaced),
     ];
 
     for (n, name) in names.iter().enumerate() {
@@ -711,7 +711,7 @@ fn run_key_paths_become_valid_ref_names() {
     }
     assert_eq!(
         names[1].to_string(),
-        "refs/patchbay/00000000-0000-0000-0000-000000000001/s1/research#1/reader.2#1/start"
+        "refs/patchbay/00000000-0000-0000-0000-000000000001/p1/research#1/reader.2#1/start"
     );
 }
 
@@ -784,7 +784,7 @@ fn qa_restore_keeps_a_large_untracked_file_that_was_small_in_the_target() {
 
     let b = points.restore(&a, &replaced()).unwrap();
     points
-        .restore(&b, &point_name("s1/impl#2", RunBoundary::Replaced))
+        .restore(&b, &point_name("p1/impl#2", RunBoundary::Replaced))
         .unwrap();
 
     assert_eq!(fs::read(workdir.join("data.db")).unwrap(), grown);
@@ -823,7 +823,7 @@ fn qa_grown_file_shrinks_back_and_is_recorded_again() {
     fs::write(workdir.join("data.db"), "again").unwrap();
 
     let c = points
-        .take(&point_name("s1/impl#2", RunBoundary::Start))
+        .take(&point_name("p1/impl#2", RunBoundary::Start))
         .unwrap();
     points.restore(&a, &replaced()).unwrap();
 
@@ -934,7 +934,7 @@ fn qa_nested_repo_without_commits_is_left_out_and_kept_by_a_restore() {
     assert_eq!(read(workdir.join("README.md")), "hello\n");
     assert_eq!(read(workdir.join("app/src/main.rs")), "fn main() {}\n");
     points
-        .restore(&b, &point_name("s1/impl#2", RunBoundary::Replaced))
+        .restore(&b, &point_name("p1/impl#2", RunBoundary::Replaced))
         .unwrap();
     assert_eq!(read(workdir.join("README.md")), "changed\n");
 }
@@ -1415,16 +1415,16 @@ fn qa3_points_across_a_restart_after_git_init_stay_in_one_repo_and_diff() {
             .collect::<Vec<_>>(),
         vec![PathBuf::from("README.md")]
     );
-    assert!(ref_target(&private(&root), &point_name("s1/impl#1", RunBoundary::End)).is_some());
+    assert!(ref_target(&private(&root), &point_name("p1/impl#1", RunBoundary::End)).is_some());
     remove_restore_points(reopened.git_dir(), &patch(1)).unwrap();
     assert!(
         ref_target(
             &private(&root),
-            &point_name("s1/impl#1", RunBoundary::Start)
+            &point_name("p1/impl#1", RunBoundary::Start)
         )
         .is_none()
     );
-    assert!(ref_target(&private(&root), &point_name("s1/impl#1", RunBoundary::End)).is_none());
+    assert!(ref_target(&private(&root), &point_name("p1/impl#1", RunBoundary::End)).is_none());
 }
 
 #[test]
@@ -1960,7 +1960,7 @@ fn qa_a_retried_restore_reaches_the_point_and_keeps_what_the_first_saved() {
     assert!(saved.contains(&"added.txt".to_owned()), "{saved:?}");
     assert!(!saved.contains(&"half.txt".to_owned()), "{saved:?}");
     // Going back to the first save still gives the person's edits.
-    let back = point_name("s1/impl#2", RunBoundary::Replaced);
+    let back = point_name("p1/impl#2", RunBoundary::Replaced);
     points.restore(&first, &back).unwrap();
     assert_eq!(read(wt.join("README.md")), "edited after the run\n");
     assert!(!wt.join("half.txt").exists());

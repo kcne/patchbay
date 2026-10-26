@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, Driver,
     EdgeId, EventReadError, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
-    PatchState, PatchWant, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, StepKind,
-    SweepNumber, TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
+    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy,
+    StepId, StepKind, TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -36,7 +36,7 @@ fn at(second: i64) -> Timestamp {
 
 fn key(id: &str, n: u32) -> RunKey {
     RunKey::graph(
-        SweepNumber::FIRST,
+        PhaseNumber::FIRST,
         ok(StepId::new(id)),
         ok(RunNumber::new(n)),
     )
@@ -85,10 +85,10 @@ fn through_a_line(event: &PatchEvent) -> PatchEvent {
     }
 }
 
-fn sweep_started(text: &str) -> PatchEvent {
+fn phase_started(text: &str) -> PatchEvent {
     let workflow = workflow(text);
-    PatchEvent::SweepStarted {
-        sweep: SweepNumber::FIRST,
+    PatchEvent::PhaseStarted {
+        phase: PhaseNumber::FIRST,
         driver: Driver::Graph,
         workflow_fingerprint: workflow.workflow().fingerprint(),
         workflow: Box::new(workflow),
@@ -135,7 +135,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             autonomy: Autonomy::Manual,
             at: at(0),
         },
-        sweep_started(FEATURE),
+        phase_started(FEATURE),
         PatchEvent::WorkdirReady {
             path: PathBuf::from("/w"),
             branch: Branch::new("pb/qa"),
@@ -317,13 +317,13 @@ fn unknown_type_wins_over_a_bad_version() {
 }
 
 #[test]
-fn sweep_zero_is_malformed() {
-    let mut json = sweep_started(FEATURE).to_json();
-    object(&mut json).insert("sweep".to_string(), json!(0));
+fn phase_zero_is_malformed() {
+    let mut json = phase_started(FEATURE).to_json();
+    object(&mut json).insert("phase".to_string(), json!(0));
 
     let message = malformed_message(read_error(json));
 
-    assert!(message.starts_with("`sweep`"), "{message}");
+    assert!(message.starts_with("`phase`"), "{message}");
 }
 
 #[test]
@@ -344,11 +344,11 @@ fn unknown_action_or_via_is_malformed() {
 #[test]
 fn non_slug_step_in_a_stored_key_is_malformed() {
     for bad in [
-        "s1/Impl#1",
-        "s1/a.b.c#1",
-        "s1/impl#01",
-        "s1/impl#1#2",
-        " s1/impl#1",
+        "p1/Impl#1",
+        "p1/a.b.c#1",
+        "p1/impl#01",
+        "p1/impl#1#2",
+        " p1/impl#1",
     ] {
         let mut json = ask_opened(None).to_json();
         object(&mut json).insert("run".to_string(), json!(bad));
@@ -359,10 +359,10 @@ fn non_slug_step_in_a_stored_key_is_malformed() {
     }
 }
 
-// SweepStarted pins the workflow in full.
+// PhaseStarted pins the workflow in full.
 
 #[test]
-fn sweep_started_round_trips_every_fixture_workflow() {
+fn phase_started_round_trips_every_fixture_workflow() {
     let mut read = 0;
     for text in [FEATURE, FANOUT, EVERY_FIELD] {
         let id = ok(WorkflowId::new("qa"));
@@ -370,8 +370,8 @@ fn sweep_started_round_trips_every_fixture_workflow() {
             continue;
         };
         read += 1;
-        let event = PatchEvent::SweepStarted {
-            sweep: SweepNumber::FIRST,
+        let event = PatchEvent::PhaseStarted {
+            phase: PhaseNumber::FIRST,
             driver: Driver::Graph,
             workflow_fingerprint: valid.workflow().fingerprint(),
             workflow: Box::new(valid),
@@ -389,7 +389,7 @@ fn sweep_started_round_trips_every_fixture_workflow() {
 fn moved_layout_keeps_the_fingerprint() {
     // D10: layout isn't part of the fingerprint, so a stored workflow whose
     // layout differs still reads.
-    let mut json = sweep_started(FEATURE).to_json();
+    let mut json = phase_started(FEATURE).to_json();
     let Some(workflow) = object(&mut json).get_mut("workflow") else {
         panic!("no workflow");
     };
@@ -400,7 +400,7 @@ fn moved_layout_keeps_the_fingerprint() {
 
 #[test]
 fn bad_stored_workflow_names_its_path_under_workflow() {
-    let mut json = sweep_started(FEATURE).to_json();
+    let mut json = phase_started(FEATURE).to_json();
     let Some(workflow) = object(&mut json).get_mut("workflow") else {
         panic!("no workflow");
     };
@@ -466,16 +466,16 @@ fn any_key() -> impl Strategy<Value = RunKey> {
         step: ok(StepId::new(step)),
         n: ok(RunNumber::new(n)),
     });
-    (1u32.., prop::collection::vec(segment, 1..4)).prop_map(|(sweep, path)| {
+    (1u32.., prop::collection::vec(segment, 1..4)).prop_map(|(phase, path)| {
         let mut key = RunKey::graph(
-            SweepNumber::FIRST,
+            PhaseNumber::FIRST,
             ok(StepId::new("x")),
             ok(RunNumber::new(1)),
         );
         key.path = path;
-        // Only sweep 1 can be built from outside; the number is checked by
+        // Only phase 1 can be built from outside; the number is checked by
         // the string round trip below.
-        let _ = sweep;
+        let _ = phase;
         key
     })
 }
@@ -737,8 +737,8 @@ fn stored_workflow(json: &mut Value) -> &mut Map<String, Value> {
 }
 
 #[test]
-fn sweep_started_round_trips_skill_permissions_and_session() {
-    let event = sweep_started(NEW_FIELDS);
+fn phase_started_round_trips_skill_permissions_and_session() {
+    let event = phase_started(NEW_FIELDS);
 
     assert_eq!(through_a_line(&event), event);
 }
@@ -746,7 +746,7 @@ fn sweep_started_round_trips_skill_permissions_and_session() {
 #[test]
 fn stored_workflow_without_new_fields_writes_none_of_them() {
     // A workflow stored before #168 has the same JSON as one written now.
-    let text = sweep_started(FANOUT).to_json().to_string();
+    let text = phase_started(FANOUT).to_json().to_string();
 
     for key in ["\"session\"", "\"workdir\"", "\"skill\"", "\"permissions\""] {
         assert!(!text.contains(key), "{key} in {text}");
@@ -755,7 +755,7 @@ fn stored_workflow_without_new_fields_writes_none_of_them() {
 
 #[test]
 fn stored_edge_with_explicit_fresh_session_still_reads() {
-    let mut json = sweep_started(FANOUT).to_json();
+    let mut json = phase_started(FANOUT).to_json();
     let Some(Value::Array(edges)) = stored_workflow(&mut json).get_mut("edges") else {
         panic!("no edges");
     };
@@ -766,7 +766,7 @@ fn stored_edge_with_explicit_fresh_session_still_reads() {
 
 #[test]
 fn bad_stored_skill_names_its_path_under_workflow() {
-    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let mut json = phase_started(NEW_FIELDS).to_json();
     let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
         panic!("no steps");
     };
@@ -779,7 +779,7 @@ fn bad_stored_skill_names_its_path_under_workflow() {
 
 #[test]
 fn stored_old_permissions_device_is_rejected_with_its_path() {
-    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let mut json = phase_started(NEW_FIELDS).to_json();
     let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
         panic!("no steps");
     };
@@ -890,7 +890,7 @@ fn non_name_outcome_is_malformed_in_every_event_that_holds_one() {
 
 #[test]
 fn stored_workflow_with_non_name_on_is_malformed() {
-    let mut json = sweep_started(FEATURE).to_json();
+    let mut json = phase_started(FEATURE).to_json();
     let Some(Value::Array(edges)) = json.pointer_mut("/workflow/edges") else {
         panic!("no edges in {json}");
     };
@@ -917,14 +917,14 @@ fn outcome_of_63_characters_round_trips_in_a_log_line() {
 
 #[test]
 fn stored_skill_is_written_with_its_source() {
-    let text = sweep_started(NEW_FIELDS).to_json().to_string();
+    let text = phase_started(NEW_FIELDS).to_json().to_string();
 
     assert!(text.contains("\"skill\":\"project:plan\""), "{text}");
 }
 
 #[test]
 fn stored_bare_skill_is_rejected_with_its_path_and_the_sources() {
-    let mut json = sweep_started(NEW_FIELDS).to_json();
+    let mut json = phase_started(NEW_FIELDS).to_json();
     let Some(Value::Array(steps)) = stored_workflow(&mut json).get_mut("steps") else {
         panic!("no steps");
     };
@@ -939,7 +939,7 @@ fn stored_bare_skill_is_rejected_with_its_path_and_the_sources() {
 #[test]
 fn stored_library_skill_round_trips_through_a_line() {
     let text = NEW_FIELDS.replace("skill = \"project:plan\"", "skill = \"library:plan\"");
-    let event = sweep_started(&text);
+    let event = phase_started(&text);
 
     assert_eq!(through_a_line(&event), event);
     assert!(

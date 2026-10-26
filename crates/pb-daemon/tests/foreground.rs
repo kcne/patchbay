@@ -206,9 +206,9 @@ fn each_event_prints_one_human_line() {
     foreground_waits_on_ask(&output);
     let printed = stdout(&output);
     let lines: Vec<&str> = printed.lines().collect();
-    assert!(lines.contains(&"s1/test#1 · RunDone fail"), "{printed}");
+    assert!(lines.contains(&"p1/test#1 · RunDone fail"), "{printed}");
     assert!(
-        lines.contains(&"s1/test#1 · AskOpened next ended(fail)"),
+        lines.contains(&"p1/test#1 · AskOpened next ended(fail)"),
         "{printed}"
     );
     assert!(
@@ -226,7 +226,7 @@ fn human_line_after_output_without_newline_starts_its_own_line() {
     foreground_waits_on_ask(&output);
     let printed = stdout(&output);
     let lines: Vec<&str> = printed.lines().collect();
-    assert!(lines.contains(&"s1/test#1 · HandoffWritten"), "{printed}");
+    assert!(lines.contains(&"p1/test#1 · HandoffWritten"), "{printed}");
 }
 
 #[test]

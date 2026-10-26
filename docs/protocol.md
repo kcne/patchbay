@@ -9,7 +9,7 @@ Protocol version 0.3.1. JSON-RPC 2.0, one JSON object per line. Every connection
 | Method | Params | Purpose |
 | --- | --- | --- |
 | `initialize` | `InitializeParams` | The first call of every connection. Result: `InitializeResult`. |
-| `patch.start` | `PatchStart` | Creates the workdir and starts the first sweep. Result: `PatchStarted`. |
+| `patch.start` | `PatchStart` | Creates the workdir and starts the first phase. Result: `PatchStarted`. |
 | `patch.list` | none | Every patch. Result: `PatchList`. |
 | `patch.get` | `{patch}` | One patch with its steps, runs and asks. Result: `PatchView`. |
 | `patch.handoff` | `{patch, run}` | A run's handoff text, read by the daemon (D48): a read, so operators and observers may call it (D47). Result: `Handoff`. |

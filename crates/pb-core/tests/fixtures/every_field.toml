@@ -3,7 +3,7 @@
 name = "Every field"
 start = "plan"
 max_runs = 5
-max_sweeps = 4
+max_phases = 4
 
 [[step]]
 id = "plan"
@@ -17,7 +17,7 @@ prompt = "Write the plan"
 handoff.required = ["Decisions"]
 permissions = { allow = ["Edit"], ask = ["Bash(rm *)"], deny = ["Bash(git push *)"] }
 max_runs = 4
-review = { by = "human", rounds = 2, scope = "sweep" }
+review = { by = "human", rounds = 2, scope = "phase" }
 
 [[step]]
 id = "checks"

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-const RUN: &str = "s1/triage#1";
+const RUN: &str = "p1/triage#1";
 
 fn handoff_in(dir: &Path) -> PathBuf {
     dir.join(".patchbay/handoffs/02-triage-r1.md")

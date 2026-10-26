@@ -4,7 +4,7 @@ expression: screen
 ---
 patchbay  1 patch · 1 running                                                                                           
 ┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
-│▶ alpha                       ││s1/build#1 · ✓ done                                   ││  nothing needs you           │
+│▶ alpha                       ││p1/build#1 · ✓ done                                   ││  nothing needs you           │
 │  ● running (live) · work     ││you  b                                                ││                              │
 │                              ││claude                                                ││                              │
 │                              ││  built it                                            ││                              │

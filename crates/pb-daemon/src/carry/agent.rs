@@ -236,7 +236,7 @@ impl CarriedPatch {
         (continuation, message): (&Option<Continuation>, Option<String>),
         (handoff, plugin_dir): (&Path, Option<&Path>),
     ) -> anyhow::Result<LaunchSpec> {
-        let workflow = self.workflow.as_ref().context("the patch has no sweep")?;
+        let workflow = self.workflow.as_ref().context("the patch has no phase")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
         let autonomy = self.autonomy.context("the patch has no autonomy")?;
         let step_ref = match step {

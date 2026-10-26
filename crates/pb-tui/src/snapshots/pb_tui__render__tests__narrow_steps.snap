@@ -6,8 +6,8 @@ patchbay  Patches [Patch] Asks 0  1 patch · 1 running
 ┌[Patch]  Output───────────────────────────────────────────────────────────────┐
 │alpha · ● running · /w · pb/alpha                                             │
 │build · agent                                                                 │
-│▶   s1/build#1  ✓ done · pass · runs used 1                                   │
-│    s1/build#2  ● live · runs used 1                                          │
+│▶   p1/build#1  ✓ done · pass · runs used 1                                   │
+│    p1/build#2  ● live · runs used 1                                          │
 │                                                                              │
 │edges taken: 0                                                                │
 │                                                                              │

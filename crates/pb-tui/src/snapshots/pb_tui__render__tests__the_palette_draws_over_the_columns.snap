@@ -4,7 +4,7 @@ expression: screen
 ---
 patchbay  2 patches · 1 running · 1 needs you                                                                                               
 ┌Patches (2)───────────────────┐┌Patch  [Output]───────────────────────────────────────────────────────────┐┌Asks (1)──────────────────────┐
-│▶ alpha                       ││s1/buil┌Commands · alpha──────────────────────────────────────────┐       ││▶ alpha · next                │
+│▶ alpha                       ││p1/buil┌Commands · alpha──────────────────────────────────────────┐       ││▶ alpha · next                │
 │  ◆ needs-you (live) · work   ││claude │> p█                                                      │       ││                              │
 │  beta                        ││waiting│                                                          │       ││                              │
 │  ● running (live) · work     ││       │▶ patch tab                                            [ ]│       ││                              │

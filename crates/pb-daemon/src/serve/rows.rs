@@ -31,13 +31,13 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
 pub(super) struct Shape {
     steps: Vec<StepView>,
     edges_taken: Vec<EdgeId>,
-    /// Every run the patch spawned, in any sweep, with where its valid
+    /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
 }
 
-/// The steps of the current sweep's workflow in order, each with the runs
-/// it had, and the edges the sweep took.
+/// The steps of the current phase's workflow in order, each with the runs
+/// it had, and the edges the phase took.
 pub(super) fn shape(
     workflow: &ValidWorkflow,
     state: &PatchState,

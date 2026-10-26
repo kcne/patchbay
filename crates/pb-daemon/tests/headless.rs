@@ -403,7 +403,7 @@ fn exit_zero_goes_to_the_gate_with_any_report() {
         types(&log)
     );
     assert!(position(&log, "OutcomeReported") < position(&log, "RunDone"));
-    assert_eq!(of_type(&log, "RunDone")[0]["key"], "s1/triage#1");
+    assert_eq!(of_type(&log, "RunDone")[0]["key"], "p1/triage#1");
     assert_eq!(of_type(&log, "RunDone")[0]["outcome"], "big");
     assert_eq!(of_type(&log, "EdgeTaken").len(), 1, "{:?}", types(&log));
     assert_eq!(of_type(&log, "RunDone").len(), 2, "big ran too");
@@ -414,7 +414,7 @@ fn report_for_another_run_is_no_report() {
     let fixture = Fixture::new();
     fixture.fake(&format!(
         "{WRITE_HANDOFF}\n{}",
-        report_shell("s9/other#1", "fail")
+        report_shell("p9/other#1", "fail")
     ));
 
     let output = fixture.start(AGENT, "");
@@ -830,7 +830,7 @@ fn qa_route_run_gets_its_outcomes_and_run_env() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let env = or_panic(fs::read_to_string(&env_file), "env file");
-    assert_eq!(env.trim(), "small,big|s1/triage#1");
+    assert_eq!(env.trim(), "small,big|p1/triage#1");
 }
 
 #[test]

@@ -117,11 +117,11 @@ on = "fail"
     let log = fixture.log();
     let taken = of_type(&log, "EdgeTaken");
     assert_eq!(taken.len(), 1, "{log:?}");
-    assert_eq!(taken[0]["from"], "s1/test#1");
+    assert_eq!(taken[0]["from"], "p1/test#1");
     assert_eq!(taken[0]["outcome"], "fail");
     let fixed = of_type(&log, "RunDone")
         .into_iter()
-        .filter(|done| done["key"] == "s1/fix#1")
+        .filter(|done| done["key"] == "p1/fix#1")
         .count();
     assert_eq!(fixed, 1, "{log:?}");
 }
@@ -160,7 +160,7 @@ to = "done"
     let log = fixture.log();
     let done: Vec<&Value> = of_type(&log, "RunDone");
     let keys: Vec<&Value> = done.iter().map(|event| &event["key"]).collect();
-    assert_eq!(keys, ["s1/test#1", "s1/test#2"], "{log:?}");
+    assert_eq!(keys, ["p1/test#1", "p1/test#2"], "{log:?}");
     let last = &log[log.len() - 1];
     assert_eq!(last["type"], "AskOpened", "{log:?}");
     assert_eq!(last["kind"], "next");
@@ -377,12 +377,12 @@ fn restore_points_bracket_each_run() {
         &fixture.repo,
         &[
             "rev-parse",
-            &format!("refs/patchbay/{patch}/s1/test#1/start"),
+            &format!("refs/patchbay/{patch}/p1/test#1/start"),
         ],
     );
     let end = git_out(
         &fixture.repo,
-        &["rev-parse", &format!("refs/patchbay/{patch}/s1/test#1/end")],
+        &["rev-parse", &format!("refs/patchbay/{patch}/p1/test#1/end")],
     );
     assert_ne!(start, end, "the run changed a file");
     assert_eq!(
@@ -614,7 +614,7 @@ to = "done"
     assert_eq!(of_type(&log, "RunDone").len(), 3, "{log:?}");
     let last = &log[log.len() - 1];
     assert_eq!(last["why"]["kind"], "cap", "{log:?}");
-    assert_eq!(last["run"], "s1/test#3");
+    assert_eq!(last["run"], "p1/test#3");
 }
 
 #[test]
@@ -819,7 +819,7 @@ on = "success"
     let log = fixture.log();
     let done = of_type(&log, "RunDone");
     assert_eq!(done.len(), 2, "{log:?}");
-    assert_eq!(done[1]["key"], "s1/test#1");
+    assert_eq!(done[1]["key"], "p1/test#1");
     assert_eq!(done[1]["outcome"], "fail");
     // The workdir isn't brought back to hold a handoff.
     assert!(!workdir(&log).exists());
@@ -901,7 +901,7 @@ fn followup_by_name_reads_the_repos_workflows_folder() {
 
     assert!(started.refusals.is_empty(), "{started:?}");
     let log = fixture.log();
-    assert_eq!(of_type(&log, "SweepStarted").len(), 2, "{log:?}");
+    assert_eq!(of_type(&log, "PhaseStarted").len(), 2, "{log:?}");
 }
 
 #[test]
@@ -1075,7 +1075,7 @@ fn an_invalid_followup_by_name_is_refused_naming_its_file() {
 }
 
 #[test]
-fn a_followup_sweep_closed_with_delete_settles_after_the_cleanup() {
+fn a_followup_phase_closed_with_delete_settles_after_the_cleanup() {
     let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
@@ -1207,7 +1207,7 @@ fn shell_workflow_reaches_next_ask_and_closes() {
     assert_eq!(by, &By::Person);
     assert_eq!(via, &Via::Cli);
     let log = fixture.log();
-    assert_eq!(of_type(&log, "SweepEnded").len(), 1, "{log:?}");
+    assert_eq!(of_type(&log, "PhaseEnded").len(), 1, "{log:?}");
     let closed = of_type(&log, "PatchClosed");
     assert_eq!(closed.len(), 1, "{log:?}");
     assert_eq!(closed[0]["resolution"], "done");
@@ -1273,7 +1273,7 @@ fn failed_workdir_opens_next_ask_and_continue_retries() {
     assert!(at("Answered") < at("WorkdirReady"), "{types:?}");
     assert!(at("WorkdirReady") < at("RunDone"), "{types:?}");
     assert_eq!(of_type(&log, "Answered")[0]["action"]["kind"], "continue");
-    assert_eq!(of_type(&log, "RunDone")[0]["key"], "s1/test#1");
+    assert_eq!(of_type(&log, "RunDone")[0]["key"], "p1/test#1");
     assert!(workdir(&log).is_dir());
     let state = fold(&fixture.events());
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
@@ -1294,8 +1294,8 @@ fn rerun_from_start_restores_the_workdir() {
     assert_eq!(
         ends,
         [
-            (&Value::from("s1/test#1"), &Value::from("fail")),
-            (&Value::from("s1/test#2"), &Value::from("fail")),
+            (&Value::from("p1/test#1"), &Value::from("fail")),
+            (&Value::from("p1/test#2"), &Value::from("fail")),
         ],
         "the second run started without the file: {log:?}"
     );
@@ -1310,7 +1310,7 @@ fn rerun_from_start_restores_the_workdir() {
         &fixture.repo,
         &[
             "rev-parse",
-            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+            &format!("refs/patchbay/{patch}/p1/test#2/replaced"),
         ],
     );
     let files = git_out(&fixture.repo, &["ls-tree", "--name-only", &replaced]);
@@ -1379,7 +1379,7 @@ fn review_ask_takes_approve_and_changes() {
 }
 
 #[test]
-fn followup_by_name_starts_a_new_sweep() {
+fn followup_by_name_starts_a_new_phase() {
     let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
@@ -1407,11 +1407,11 @@ fn followup_by_name_starts_a_new_sweep() {
         .iter()
         .map(|event| event["type"].as_str().unwrap_or_default())
         .collect();
-    let first_end = types.iter().position(|t| *t == "SweepEnded");
+    let first_end = types.iter().position(|t| *t == "PhaseEnded");
     let second_start = types
         .iter()
         .enumerate()
-        .filter(|(_, t)| **t == "SweepStarted")
+        .filter(|(_, t)| **t == "PhaseStarted")
         .map(|(i, _)| i)
         .nth(1);
     assert!(
@@ -1422,7 +1422,7 @@ fn followup_by_name_starts_a_new_sweep() {
         .iter()
         .map(|done| &done["key"])
         .collect();
-    assert_eq!(keys, ["s1/test#1", "s2/lint#1"], "{log:?}");
+    assert_eq!(keys, ["p1/test#1", "p2/lint#1"], "{log:?}");
 }
 
 /// Runs git in `dir` and returns its trimmed stdout.
@@ -1670,7 +1670,7 @@ fn continue_on_an_ended_run_runs_its_step_again() {
     let started = fixture.answer(&one_step("test", "true"), "x", "continue\nclose\n");
 
     assert_closed(&fixture, &started);
-    assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s1/test#2"]);
+    assert_eq!(done_keys(&fixture.log()), ["p1/test#1", "p1/test#2"]);
 }
 
 #[test]
@@ -1681,7 +1681,7 @@ fn rerun_without_from_start_runs_its_step_again() {
 
     assert_closed(&fixture, &started);
     let log = fixture.log();
-    assert_eq!(done_keys(&log), ["s1/test#1", "s1/test#2"]);
+    assert_eq!(done_keys(&log), ["p1/test#1", "p1/test#2"]);
     assert!(
         of_type(&log, "RestorePointSaved")
             .iter()
@@ -1693,13 +1693,13 @@ fn rerun_without_from_start_runs_its_step_again() {
 fn goto_runs_the_named_step() {
     let fixture = Fixture::new();
 
-    // The sweep ends at `other`; go back to `test`, which runs `other` again.
+    // The phase ends at `other`; go back to `test`, which runs `other` again.
     let started = fixture.answer(TWO_STEPS, "x", "goto test\nclose\n");
 
     assert_closed(&fixture, &started);
     assert_eq!(
         done_keys(&fixture.log()),
-        ["s1/test#1", "s1/other#1", "s1/test#2", "s1/other#2"]
+        ["p1/test#1", "p1/other#1", "p1/test#2", "p1/other#2"]
     );
 }
 
@@ -1746,7 +1746,7 @@ to = "done"
     assert_closed(&fixture, &started);
     assert_eq!(
         done_keys(&fixture.log()),
-        ["s1/test#1", "s1/test#2", "s1/test#3"]
+        ["p1/test#1", "p1/test#2", "p1/test#3"]
     );
 }
 
@@ -1865,7 +1865,7 @@ fn goto_on_a_failed_workdir_ask_starts_that_step_once_ready() {
     assert_eq!(asks[0].why.as_deref(), Some("ended(success)"), "{asks:?}");
     let result = fixture.reply("close");
     assert!(result.is_ok(), "{result:?}");
-    assert_eq!(done_keys(&fixture.log()), ["s1/other#1"]);
+    assert_eq!(done_keys(&fixture.log()), ["p1/other#1"]);
     assert_eq!(fold(&fixture.events()).status(), Some(PatchStatus::Closed));
 }
 
@@ -1932,7 +1932,7 @@ fn followup_by_path_relative_to_the_cwd() {
     );
 
     assert_closed(&fixture, &started);
-    assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s2/lint#1"]);
+    assert_eq!(done_keys(&fixture.log()), ["p1/test#1", "p2/lint#1"]);
 }
 
 #[test]
@@ -1952,7 +1952,7 @@ fn followup_by_absolute_path() {
     );
 
     assert_closed(&fixture, &started);
-    assert_eq!(done_keys(&fixture.log()), ["s1/test#1", "s2/lint#1"]);
+    assert_eq!(done_keys(&fixture.log()), ["p1/test#1", "p2/lint#1"]);
 }
 
 #[test]
@@ -2008,7 +2008,7 @@ skill = "project:fix"
     assert_closed(&fixture, &started);
     assert_line_refused(&started, "impl");
     assert_eq!(answers(&fixture.events()).len(), 1);
-    assert_eq!(done_keys(&fixture.log()), ["s1/test#1"]);
+    assert_eq!(done_keys(&fixture.log()), ["p1/test#1"]);
 }
 
 #[test]
@@ -2043,7 +2043,7 @@ fn followup_lists_names_when_there_is_no_workflows_folder() {
 }
 
 #[test]
-fn followup_then_close_in_the_second_sweep_ends_both_sweeps() {
+fn followup_then_close_in_the_second_phase_ends_both_phases() {
     let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
@@ -2060,10 +2060,10 @@ fn followup_then_close_in_the_second_sweep_ends_both_sweeps() {
 
     assert_closed(&fixture, &started);
     let log = fixture.log();
-    assert_eq!(of_type(&log, "SweepEnded").len(), 2, "{log:?}");
+    assert_eq!(of_type(&log, "PhaseEnded").len(), 2, "{log:?}");
     assert_eq!(
         done_keys(&log),
-        ["s1/test#1", "s2/lint#1", "s2/lint#2", "s2/lint#3"]
+        ["p1/test#1", "p2/lint#1", "p2/lint#2", "p2/lint#3"]
     );
 }
 
@@ -2148,7 +2148,7 @@ fn a_failed_restore_opens_an_ask() {
     let error = failed[0]["error"].as_str().unwrap_or_default();
     assert!(error.contains("out/made"), "names what was left: {error}");
     assert!(
-        error.contains("/s1/test#2/replaced"),
+        error.contains("/p1/test#2/replaced"),
         "says where the workdir's state is: {error}"
     );
     assert_eq!(of_type(&log, "AskOpened").len(), 2, "{log:?}");
@@ -2187,8 +2187,8 @@ fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
     assert_eq!(text.matches("didn't start").count(), 1, "{text}");
     assert_eq!(text.matches("couldn't restore").count(), 0, "{text}");
     assert!(
-        text.contains("held before s1/test#2's first restore is kept in")
-            && text.contains("/s1/test#2/replaced"),
+        text.contains("held before p1/test#2's first restore is kept in")
+            && text.contains("/p1/test#2/replaced"),
         "says where the state before the first attempt is: {text}"
     );
 }
@@ -2240,7 +2240,7 @@ fn each_line_answers_the_ask_that_opened_after_the_last_one() {
     assert!(started.refusals.is_empty(), "{started:?}");
     assert!(started.open.is_empty(), "{started:?}");
     let log = fixture.log();
-    assert_eq!(done_keys(&log), ["s1/test#1", "s1/test#2"]);
+    assert_eq!(done_keys(&log), ["p1/test#1", "p1/test#2"]);
     let asks = of_type(&log, "AskOpened");
     let answered = of_type(&log, "Answered");
     assert_eq!(asks.len(), 2, "{log:?}");

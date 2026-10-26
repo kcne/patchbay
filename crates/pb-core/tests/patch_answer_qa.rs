@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
     HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, PatchWant, RunKey, RunNumber, SessionId, SpawnedBy, StepId, StepKind, SweepNumber,
+    PatchStatus, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, SpawnedBy, StepId, StepKind,
     TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
@@ -67,7 +67,7 @@ fn step(id: &str) -> StepId {
 }
 
 fn key(id: &str, n: u32) -> RunKey {
-    RunKey::graph(SweepNumber::FIRST, step(id), ok(RunNumber::new(n)))
+    RunKey::graph(PhaseNumber::FIRST, step(id), ok(RunNumber::new(n)))
 }
 
 fn terminal(n: u128) -> TerminalId {

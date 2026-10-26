@@ -621,7 +621,7 @@ fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
 struct Reporting {
     patch: PatchId,
     state: PatchState,
-    /// The current sweep's workflow, which orders the view's steps.
+    /// The current phase's workflow, which orders the view's steps.
     workflow: Option<ValidWorkflow>,
     /// Every run the patch spawned, with where its valid handoff was.
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
@@ -631,7 +631,7 @@ struct Reporting {
 impl EventSink for Reporting {
     fn event(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(mem::take(&mut self.state), event);
-        if let PatchEvent::SweepStarted { workflow, .. } = event {
+        if let PatchEvent::PhaseStarted { workflow, .. } = event {
             self.workflow = Some(workflow.as_ref().clone());
         }
         if let PatchEvent::RunSpawned { key, .. } = event {

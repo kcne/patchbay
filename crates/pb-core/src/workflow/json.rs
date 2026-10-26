@@ -1,4 +1,4 @@
-//! A workflow as JSON, the form a `SweepStarted` event stores it in: the
+//! A workflow as JSON, the form a `PhaseStarted` event stores it in: the
 //! whole model, id and layout included, so the pinned workflow reads back as
 //! the patch saw it.
 
@@ -21,7 +21,7 @@ struct WorkflowJson<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_runs: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    max_sweeps: Option<NonZeroU32>,
+    max_phases: Option<NonZeroU32>,
     steps: &'a [Step],
     edges: &'a [Edge],
     layout: &'a Layout,
@@ -38,7 +38,7 @@ struct RawWorkflowJson {
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
     #[serde(default)]
-    max_sweeps: Option<NonZeroU32>,
+    max_phases: Option<NonZeroU32>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
     layout: Layout,
@@ -68,14 +68,14 @@ impl StepTable for Map<String, Value> {
 
 impl Workflow {
     /// The workflow as one JSON object: `id`, `name`, `start`, `max_runs`
-    /// and `max_sweeps` (when set), `steps`, `edges`, `layout`.
+    /// and `max_phases` (when set), `steps`, `edges`, `layout`.
     pub(crate) fn to_json(&self) -> Value {
         let json = WorkflowJson {
             id: &self.id,
             name: &self.name,
             start: &self.start,
             max_runs: self.max_runs,
-            max_sweeps: self.max_sweeps,
+            max_phases: self.max_phases,
             steps: &self.steps,
             edges: &self.edges,
             layout: &self.layout,
@@ -107,7 +107,7 @@ impl Workflow {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
-            max_sweeps: raw.max_sweeps,
+            max_phases: raw.max_phases,
             steps,
             edges: raw.edges,
             layout: raw.layout,
