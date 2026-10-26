@@ -758,6 +758,25 @@ index 1111111..2222222 100644
     }
 
     #[test]
+    fn red_commit_wiring_beside_todo_stubs_passes() {
+        // Like 87e94fa: a stub, the subcommand that calls it, and its tests.
+        let members = members();
+        let commits = [
+            commit(
+                "a1",
+                vec![
+                    stub("crates/pb-core/src/daemon.rs"),
+                    file("crates/pb-core/src/main.rs", &["mod daemon;", "Restart,"]),
+                    test_file("crates/pb-core/tests/daemon.rs"),
+                ],
+            ),
+            commit("b2", vec![code_change("crates/pb-core/src/daemon.rs")]),
+        ];
+
+        assert!(src_before_tests(&members, &commits).is_empty());
+    }
+
+    #[test]
     fn todo_stubs_without_tests_are_rejected() {
         let members = members();
         let commits = [
