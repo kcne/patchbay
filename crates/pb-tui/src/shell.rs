@@ -36,7 +36,7 @@ pub(crate) fn run() -> Result<(), TuiError> {
     let mut view = View::new();
     // https://no-color.org: set and not empty.
     view.plain = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
-    view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
+    view.found(&client.hello().daemon_version, pb_proto::build());
     // A patch started here works on the repo the TUI runs in, as `patchbay start`'s.
     view.repo = std::env::current_dir()
         .and_then(|dir| dir.canonicalize())
@@ -111,7 +111,7 @@ fn event_loop(
             }
         } else if Instant::now() >= next_try {
             if client.reconnect().is_ok() {
-                view.found(&client.hello().daemon_version, env!("CARGO_PKG_VERSION"));
+                view.found(&client.hello().daemon_version, pb_proto::build());
             } else {
                 next_try = Instant::now() + wait;
                 wait = longer(wait);

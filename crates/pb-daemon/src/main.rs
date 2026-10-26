@@ -31,7 +31,7 @@ use pb_pty as _;
 use pb_store as _;
 
 #[derive(Parser)]
-#[command(name = "patchbayd", about = "Patchbay's daemon")]
+#[command(name = "patchbayd", about = "Patchbay's daemon", version = pb_proto::build())]
 struct Cli {
     #[command(subcommand)]
     command: Command,

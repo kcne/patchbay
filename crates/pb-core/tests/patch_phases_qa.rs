@@ -139,6 +139,7 @@ fn exited(
     a: u128,
 ) -> PatchCommand {
     PatchCommand::TerminalExited {
+        exit: None,
         key,
         terminal: terminal(t),
         outcome,

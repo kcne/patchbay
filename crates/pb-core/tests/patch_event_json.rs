@@ -166,11 +166,13 @@ fn run_events() -> Vec<PatchEvent> {
             at: at(10),
         },
         PatchEvent::RunExited {
+            exit: None,
             key: graph_key("impl", 2),
             restore_point: Some(sha('d')),
             at: at(11),
         },
         PatchEvent::RunExited {
+            exit: None,
             key: graph_key("impl", 2),
             restore_point: None,
             at: at(11),
@@ -802,6 +804,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             now: at(2),
         },
         PatchCommand::TerminalExited {
+            exit: None,
             key: plan,
             terminal: terminal_id(1),
             outcome: Some(Outcome::Success),
@@ -817,6 +820,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             now: at(4),
         },
         PatchCommand::TerminalExited {
+            exit: None,
             key: implement,
             terminal: terminal_id(2),
             outcome: Some(Outcome::Fail),
@@ -924,4 +928,22 @@ fn old_phase_ended_reads_with_its_answer() {
             at: at(16),
         }
     );
+}
+
+#[test]
+fn run_exited_without_exit_still_loads() {
+    let written = PatchEvent::RunExited {
+        exit: None,
+        key: graph_key("impl", 2),
+        restore_point: Some(sha('d')),
+        at: at(11),
+    };
+    let mut line = written.to_json();
+    if let Some(fields) = line.as_object_mut() {
+        fields.remove("exit");
+    }
+
+    let loaded = read(line);
+
+    assert_eq!(loaded, written);
 }

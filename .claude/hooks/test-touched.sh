@@ -10,6 +10,12 @@ if [[ "$(jq -r '.stop_hook_active // false')" == "true" ]]; then
     exit 0
 fi
 
+# Work never happens on main; a session that only pulls or supervises patches
+# shouldn't run the tests the pull brought in.
+if [[ "$(git -C "$CLAUDE_PROJECT_DIR" branch --show-current)" == "main" ]]; then
+    exit 0
+fi
+
 if ! out=$(cd "$CLAUDE_PROJECT_DIR" && just test-since-green 2>&1); then
     echo "just test-since-green failed. Fix these before stopping:" >&2
     echo "$out" | tail -60 >&2

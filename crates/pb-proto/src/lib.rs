@@ -28,5 +28,5 @@ pub use subscribe::{
     Event, EventBody, Frame, FrameKind, RecordingLine, RunDoneSummary, RunEnded, Subscribe, Topic,
     TopicError, recording_schema,
 };
-pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};
+pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, build, check_version};
 pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};

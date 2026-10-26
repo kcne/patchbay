@@ -4337,6 +4337,61 @@ fn reopening_a_deleted_patch_is_refused() {
     assert_eq!(ask.why.as_deref(), Some("reopened"));
 }
 
+/// A patch closed and kept, whose log then stops loading (its second line is
+/// garbage) while it still ends in `PatchClosed`.
+fn closed_patch_with_an_unreadable_log(fixture: &Fixture) -> String {
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "old")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    drop(daemon);
+    let text = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log.jsonl");
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines[1] = "not json";
+    or_panic(
+        fs::write(fixture.log_path(&patch), lines.join("\n") + "\n"),
+        "garbled log",
+    );
+    patch
+}
+
+#[test]
+fn an_unreadable_closed_log_is_not_stuck() {
+    let fixture = Fixture::new();
+    let old = closed_patch_with_an_unreadable_log(&fixture);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patches = client.list();
+
+    assert!(
+        patches.iter().all(|summary| summary.id.to_string() != old),
+        "{patches:?}"
+    );
+    let errors = fs::read_to_string(fixture.root.join("serve.err")).unwrap_or_default();
+    assert!(errors.contains(&old), "{errors}");
+}
+
+#[test]
+fn reopening_an_unreadable_closed_patch_is_refused() {
+    let fixture = Fixture::new();
+    let old = closed_patch_with_an_unreadable_log(&fixture);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let refused = client.reopen(&old).expect_err("unreadable");
+
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    assert!(refused.message.contains("line 2"), "{refused:?}");
+}
+
 #[test]
 fn reopening_an_open_patch_is_refused() {
     let fixture = Fixture::new();

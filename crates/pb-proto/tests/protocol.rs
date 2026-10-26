@@ -536,3 +536,13 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
     assert_eq!(PROTOCOL_VERSION.to_string(), "0.3.1");
 }
+
+#[test]
+fn build_is_the_crate_version_and_the_commit_or_dev() {
+    let commit = option_env!("PATCHBAY_BUILD").unwrap_or("dev");
+
+    assert_eq!(
+        pb_proto::build(),
+        format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
+    );
+}

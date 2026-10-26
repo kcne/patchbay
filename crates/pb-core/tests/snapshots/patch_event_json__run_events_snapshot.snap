@@ -1,5 +1,6 @@
 ---
 source: crates/pb-core/tests/patch_event_json.rs
+assertion_line: 609
 expression: log
 ---
 [
@@ -33,6 +34,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:11Z",
+    "exit": null,
     "key": "p1/impl#2",
     "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
     "type": "RunExited",
@@ -40,6 +42,7 @@ expression: log
   },
   {
     "at": "2027-01-15T08:00:11Z",
+    "exit": null,
     "key": "p1/impl#2",
     "restore_point": null,
     "type": "RunExited",

@@ -47,6 +47,8 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo xtask check-deps
     cargo xtask licences
+    # What CI's tests-first job checks; the PR label that waives it counts only there.
+    cargo xtask tests-first "$(git merge-base origin/main HEAD)"
     cargo deny check licenses bans
     # Called directly: cargo-machete 0.9 reads the `machete` arg from `cargo machete` as a path.
     cargo-machete
@@ -70,6 +72,8 @@ install:
     root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
     bin="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
     target="$root/target/install"
+    # `patchbay status` names a daemon from another build by this.
+    export PATCHBAY_BUILD=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev)
     # Both build before anything is replaced, so a failed build leaves the
     # installed pair and its .prev copies as they were; `cargo install` then
     # reuses the build.

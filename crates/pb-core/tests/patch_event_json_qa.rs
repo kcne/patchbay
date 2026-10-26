@@ -621,6 +621,7 @@ proptest! {
                         None => panic!("no step for {key}"),
                     };
                     PatchCommand::TerminalExited {
+                        exit: None,
                         key,
                         terminal: terminal(1),
                         outcome: Some(outcome_for(kind, *pick)),

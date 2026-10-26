@@ -116,6 +116,7 @@ fn started(key: RunKey, t: u128) -> PatchCommand {
 
 fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchCommand {
     PatchCommand::TerminalExited {
+        exit: None,
         key,
         terminal: terminal(t),
         outcome,

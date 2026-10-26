@@ -177,6 +177,7 @@ fn bound(key: RunKey, s: u32) -> PatchCommand {
 
 fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchCommand {
     PatchCommand::TerminalExited {
+        exit: None,
         key,
         terminal: terminal(t),
         outcome,
@@ -539,6 +540,7 @@ fn qa_a_shell_run_that_fails_carries_its_handoff_and_routes_on_fail() {
         workdir_ready(),
         started(key("tc", 1), 1),
         PatchCommand::TerminalExited {
+            exit: None,
             key: key("tc", 1),
             terminal: terminal(1),
             outcome: Some(Outcome::Fail),

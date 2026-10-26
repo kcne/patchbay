@@ -1548,6 +1548,20 @@ mod tests {
     }
 
     #[test]
+    fn a_daemon_of_another_build_is_named_with_its_commit() {
+        let mut view = View::new();
+
+        view.found("0.0.0 (abc1234)", "0.0.0 (dev)");
+
+        assert_eq!(
+            view.version_warning.as_deref(),
+            Some(
+                "the daemon is 0.0.0 (abc1234), this is 0.0.0 (dev); run `patchbay daemon restart`"
+            )
+        );
+    }
+
+    #[test]
     fn new_ask_rings_once() {
         let (a, b, c) = (ask(1, 1, "next"), ask(2, 1, "review"), ask(3, 2, "next"));
         let mut view = View::new();

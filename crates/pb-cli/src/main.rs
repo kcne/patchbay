@@ -20,7 +20,7 @@ use pb_client::{CallError, Client};
 
 /// Patchbay from the terminal.
 #[derive(Parser)]
-#[command(name = "patchbay", version)]
+#[command(name = "patchbay", version = pb_proto::build())]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -163,7 +163,7 @@ fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) ->
         Ok(client) => client,
         Err(error) => return failed(1, name, &error.to_string()),
     };
-    let mine = env!("CARGO_PKG_VERSION");
+    let mine = pb_proto::build();
     let theirs = &client.hello().daemon_version;
     if theirs != mine {
         eprintln!(

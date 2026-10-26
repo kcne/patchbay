@@ -3,11 +3,22 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorData, RpcError, code};
+
+/// This build, as `patchbay` and `patchbayd` print it: the crate version and
+/// the commit `just install` built from (`PATCHBAY_BUILD`), `dev` without one.
+pub fn build() -> &'static str {
+    static BUILD: LazyLock<String> = LazyLock::new(|| {
+        let commit = option_env!("PATCHBAY_BUILD").unwrap_or("dev");
+        format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
+    });
+    &BUILD
+}
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 3, 1);

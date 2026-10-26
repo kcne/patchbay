@@ -94,6 +94,7 @@ impl PatchState {
                 handoff,
                 restore_point: stop.restore_point,
                 exited: false,
+                exit: None,
             };
             return self.finish(key, run, &outcome, ending, ask, now);
         }

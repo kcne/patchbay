@@ -482,6 +482,11 @@ fn close_with_delete_off_a_terminal_needs_yes() {
 /// Answers `initialize` with another daemon version and every other call with
 /// an empty list.
 fn fake_daemon(socket: &Path) -> thread::JoinHandle<()> {
+    fake_daemon_of(socket, "0.0.0-other")
+}
+
+/// `fake_daemon` reporting `version`.
+fn fake_daemon_of(socket: &Path, version: &'static str) -> thread::JoinHandle<()> {
     let listener = or_panic(UnixListener::bind(socket), "bind the fake daemon");
     thread::spawn(move || {
         while let Ok((stream, _)) = listener.accept() {
@@ -489,7 +494,7 @@ fn fake_daemon(socket: &Path) -> thread::JoinHandle<()> {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
                 let request: Value = or_panic(serde_json::from_str(&line), "a request");
                 let result = if request["method"] == "initialize" {
-                    json!({"daemon_version": "0.0.0-other",
+                    json!({"daemon_version": version,
                            "protocol_version": request["params"]["protocol_version"]})
                 } else {
                     json!({"patches": [], "asks": []})
@@ -514,6 +519,29 @@ fn cli_warns_when_the_daemon_is_another_version() {
     assert!(output.status.success(), "{}", stderr(&output));
     let warning = stderr(&output);
     assert!(warning.contains("0.0.0-other"), "{warning}");
+    assert!(warning.contains("patchbay daemon restart"), "{warning}");
+}
+
+#[test]
+fn status_warns_when_the_daemon_is_another_build() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir_all(&fixture.home), "home dir");
+    let _fake = fake_daemon_of(&fixture.socket(), "0.0.0 (abc1234)");
+    let mine = format!(
+        "{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("PATCHBAY_BUILD").unwrap_or("dev")
+    );
+
+    let output = fixture.run(&["status"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert_eq!(warning.lines().count(), 1, "{warning}");
+    assert!(
+        warning.contains(&format!("the daemon is 0.0.0 (abc1234), this is {mine};")),
+        "{warning}"
+    );
     assert!(warning.contains("patchbay daemon restart"), "{warning}");
 }
 

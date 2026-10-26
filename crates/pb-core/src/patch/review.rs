@@ -71,6 +71,7 @@ impl PatchState {
         if ending.exited {
             events.push(PatchEvent::RunExited {
                 key: key.clone(),
+                exit: ending.exit,
                 restore_point: ending.restore_point,
                 at: now,
             });
