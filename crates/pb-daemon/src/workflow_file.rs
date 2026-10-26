@@ -104,4 +104,120 @@ mod tests {
         assert!(runs_claude(&workflow));
         assert_eq!(warnings(&workflow), Vec::<String>::new());
     }
+
+    // The repo's own workflows: `/ship`'s later stages, light to full.
+    const SHIP_WORKFLOWS: [&str; 3] = ["ship-light", "ship", "ship-full"];
+
+    fn ship_workflow(stem: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.patchbay/workflows")
+            .join(format!("{stem}.toml"))
+    }
+
+    fn prep_command(stem: &str) -> String {
+        let workflow = load(&ship_workflow(stem)).expect("it validates");
+        workflow
+            .workflow()
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                pb_core::Step::Shell(shell) if shell.id.as_str() == "prep" => {
+                    Some(shell.command.clone())
+                }
+                _ => None,
+            })
+            .expect("a prep step")
+    }
+
+    fn git(at: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@patchbay.invalid"])
+            .args(args)
+            .current_dir(at)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repo whose issue #42 was planned in `.worktrees/42-add-a-flag`, and a
+    /// patch workdir on `branch`, as Patchbay makes it.
+    fn repo_with_a_plan(branch: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        git(dir.path(), &["init", "-q", "-b", "main", "repo"]);
+        let repo = dir.path().join("repo");
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let planned = repo.join(".worktrees/42-add-a-flag/.work");
+        fs::create_dir_all(&planned).expect("plan folder");
+        fs::write(planned.join("plan.md"), "# Plan for #42\n").expect("plan");
+        let workdir = dir.path().join("workdir");
+        let at = workdir.to_str().expect("utf-8 path");
+        git(&repo, &["worktree", "add", "-q", "-b", branch, at]);
+        (dir, workdir)
+    }
+
+    fn run_prep(stem: &str, workdir: &Path, path: &str) -> std::process::Output {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(prep_command(stem))
+            .current_dir(workdir)
+            .env("PATH", path)
+            .output()
+            .expect("sh runs")
+    }
+
+    fn system_path() -> String {
+        std::env::var("PATH").unwrap_or_default()
+    }
+
+    #[test]
+    fn the_ship_workflows_validate_without_warnings() {
+        for stem in SHIP_WORKFLOWS {
+            let workflow = load(&ship_workflow(stem)).expect("it validates");
+
+            assert!(runs_claude(&workflow), "{stem}");
+            assert_eq!(warnings(&workflow), Vec::<String>::new(), "{stem}");
+        }
+    }
+
+    #[test]
+    fn prep_copies_the_plan_named_by_the_branch() {
+        for stem in SHIP_WORKFLOWS {
+            let (_dir, workdir) = repo_with_a_plan("pb/42-add-a-flag");
+
+            let output = run_prep(stem, &workdir, &system_path());
+
+            assert!(output.status.success(), "{stem}: {output:?}");
+            let plan = fs::read_to_string(workdir.join(".work/plan.md")).expect("plan copied");
+            assert_eq!(plan, "# Plan for #42\n", "{stem}");
+        }
+    }
+
+    #[test]
+    fn prep_without_a_plan_takes_the_issue_as_the_plan() {
+        let (dir, workdir) = repo_with_a_plan("pb/7-fix-a-typo");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).expect("bin folder");
+        let gh = bin.join("gh");
+        fs::write(&gh, "#!/bin/sh\necho \"# #$3 from the issue\"\n").expect("fake gh");
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&gh, executable).expect("executable");
+        let path = format!("{}:{}", bin.display(), system_path());
+
+        let output = run_prep("ship-light", &workdir, &path);
+
+        assert!(output.status.success(), "{output:?}");
+        let plan = fs::read_to_string(workdir.join(".work/plan.md")).expect("plan written");
+        assert_eq!(plan, "# #7 from the issue\n");
+    }
+
+    #[test]
+    fn prep_on_a_branch_without_an_issue_number_says_how_to_start() {
+        let (_dir, workdir) = repo_with_a_plan("pb/add-a-flag");
+
+        let output = run_prep("ship", &workdir, &system_path());
+
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("issue number"), "{stderr}");
+    }
 }
