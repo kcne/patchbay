@@ -1,7 +1,9 @@
 //! The tests-first rule: a PR that changes a crate's `src/` changes its tests too.
 //! CI skips the check for PRs labelled `no-tests-needed`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
 
 use crate::workspace::Member;
 
@@ -72,6 +74,39 @@ pub fn parse_diff(diff: &str) -> Vec<ChangedFile> {
         }
     }
     files
+}
+
+/// One commit of the branch, with the files it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub files: Vec<ChangedFile>,
+}
+
+/// A member whose `src/` first changed in a commit before any commit changed its tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcBeforeTests<'a> {
+    pub member: &'a str,
+    pub commit: String,
+}
+
+/// For each member whose `src/` changed, checks that a commit before the first `src/`
+/// one changed its tests. `commits` run oldest first.
+pub fn src_before_tests<'a>(
+    _members: &'a [Member],
+    _commits: &[Commit],
+) -> Vec<SrcBeforeTests<'a>> {
+    todo!()
+}
+
+/// Reads `git log -p --unified=0 --format=commit:%H` output into commits, in log order.
+pub fn parse_log(_log: &str) -> Vec<Commit> {
+    todo!()
+}
+
+/// The non-merge commits in `base..HEAD`, oldest first.
+pub fn commits_since(_root: &Path, _base: &str) -> Result<Vec<Commit>> {
+    todo!()
 }
 
 /// A file under `tests/`, an insta snapshot, or a line with a test attribute.
@@ -565,5 +600,136 @@ index 1111111..2222222 100644
 ";
 
         assert!(untested_crates(&members, &parse_diff(diff)).is_empty());
+    }
+
+    fn commit(id: &str, files: Vec<ChangedFile>) -> Commit {
+        Commit {
+            id: id.into(),
+            files,
+        }
+    }
+
+    fn test_file(path: &str) -> ChangedFile {
+        file(path, &["#[test]", "fn red() {}"])
+    }
+
+    #[test]
+    fn src_before_tests_is_rejected() {
+        let members = members();
+        let commits = [commit(
+            "7880df5",
+            vec![
+                code_change("crates/pb-core/src/lib.rs"),
+                test_file("crates/pb-core/tests/x.rs"),
+            ],
+        )];
+
+        let wrong = src_before_tests(&members, &commits);
+
+        assert_eq!(
+            wrong,
+            [SrcBeforeTests {
+                member: "pb-core",
+                commit: "7880df5".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn red_tests_first_passes() {
+        let members = members();
+        let commits = [
+            commit("a1", vec![test_file("crates/pb-core/tests/x.rs")]),
+            commit("b2", vec![code_change("crates/pb-core/src/lib.rs")]),
+        ];
+
+        assert!(src_before_tests(&members, &commits).is_empty());
+    }
+
+    #[test]
+    fn a_member_without_src_changes_is_not_checked() {
+        let members = members();
+        let commits = [
+            commit("a1", vec![code_change("crates/pb-core/Cargo.toml")]),
+            commit("b2", vec![test_file("crates/pb-git/tests/x.rs")]),
+        ];
+
+        assert!(src_before_tests(&members, &commits).is_empty());
+    }
+
+    #[test]
+    fn parse_log_splits_commits_and_keeps_their_files() {
+        let log = "\
+commit:aaa
+diff --git a/crates/pb-core/tests/x.rs b/crates/pb-core/tests/x.rs
+--- a/crates/pb-core/tests/x.rs
++++ b/crates/pb-core/tests/x.rs
+@@ -0,0 +1 @@
++#[test]
+commit:bbb
+diff --git a/crates/pb-core/src/lib.rs b/crates/pb-core/src/lib.rs
+--- a/crates/pb-core/src/lib.rs
++++ b/crates/pb-core/src/lib.rs
+@@ -0,0 +1 @@
++pub fn a() {}
+";
+
+        let commits = parse_log(log);
+
+        assert_eq!(
+            commits,
+            [
+                commit("aaa", vec![file("crates/pb-core/tests/x.rs", &["#[test]"])]),
+                commit(
+                    "bbb",
+                    vec![file("crates/pb-core/src/lib.rs", &["pub fn a() {}"])]
+                ),
+            ]
+        );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn write(dir: &Path, path: &str, text: &str) {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+
+    #[test]
+    fn merge_commits_are_skipped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        write(dir, "README", "base");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "base"]);
+        git(dir, &["checkout", "-q", "-b", "side"]);
+        write(dir, "crates/pb-core/tests/x.rs", "#[test]\nfn red() {}\n");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "red"]);
+        git(dir, &["checkout", "-q", "main"]);
+        write(dir, "crates/pb-core/src/lib.rs", "pub fn a() {}\n");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "main moves"]);
+        git(dir, &["checkout", "-q", "side"]);
+        git(dir, &["merge", "-q", "--no-ff", "-m", "merge main", "main"]);
+
+        let commits = commits_since(dir, "main").unwrap();
+
+        // Only the red commit: the merge, and main's own commit, are not the branch's.
+        assert_eq!(commits.len(), 1);
+        assert_eq!(
+            commits[0].files[0].path,
+            PathBuf::from("crates/pb-core/tests/x.rs")
+        );
     }
 }
