@@ -1,6 +1,6 @@
 # Patchbay
 
-Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, each patch in its own workdir (a git worktree by default), through workflows designed as graphs. A human comes back only when an agent needs them, through one ask queue.
+Patchbay is a local-first macOS app for running coding agents (Claude Code, Codex, ACP agents) in parallel, each patch in its own workdir (a git worktree by default), as one agent session or through a workflow designed as a graph. A human comes back only when an agent needs them, through one ask queue.
 
 `ARCHITECTURE.md` is the source of truth: decisions (D1–D47), protocol, engine, formats. Read the sections your issue references before you start. Change a decision by editing its row there, in the same PR. The plan lives in GitHub issues of `kcne/patchbay`; every issue is self-contained. Detailed issues exist only for the current and next epic (D33).
 
@@ -77,7 +77,7 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 - **Unix**: one job per crate and per CLI subcommand.
 - **Predictable**: the engine is deterministic; time and IDs come in through commands. Tests are the spec.
 - **Idiomatic**: rustfmt, `clippy -D warnings`.
-- **Domain-based**: the words in `VOCABULARY.md`: Patch, Workdir, Sweep, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness… Never `Manager`, `Handler`, `Util`, `Helper`.
+- **Domain-based**: the words in `VOCABULARY.md`: Patch, Workdir, Phase, Step, Edge, Run, Terminal, Lane, Handoff, Ask, Device, Harness… Never `Manager`, `Handler`, `Util`, `Helper`.
 
 ## Rust conventions
 
@@ -86,7 +86,7 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 - Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>`, `evolve(state, event) -> state` and `wants(state) -> Vec<Want>`; it never calls I/O, and effects are wants the daemon makes true, never stored events.
 - Actors over locks: one Tokio task per patch owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.
 - Types that rule out bugs: newtype IDs (`PatchId(Uuid)`), typestate lifecycles, parse don't validate.
-- Events carry `type` and `v`; never change a stored event's shape, add a version and an upcaster in `pb-store`.
+- Events carry `type` and `v`. Until a release promises to read older logs, change a stored event's shape in place: no new version, no upcaster. After that, never change one; add a version and an upcaster in `pb-store`.
 - Prefer plain, readable code: owned values and `.clone()` over lifetime puzzles, small functions, comments that say why.
 - Logging with `tracing`: spans `patch{id}` > `run{key}`, nested like the run tree.
 
