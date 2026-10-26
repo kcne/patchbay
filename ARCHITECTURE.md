@@ -671,21 +671,24 @@ Replanned on 2026-10-19 from what M0 had built: the owner uses Patchbay every da
 
 Replanned again on 2026-10-26: the TUI is good enough (#254 and #256 are done), so Claude Code itself becomes the next surface, through `patchbay mcp` and a plugin, and lane 3 starts the app (v0.2).
 
+Replanned a third time on 2026-10-26: the workflow is offered, not forced. A plain prompt runs as a **session** (D38), a `success` end finishes without an ask (D36), and the first target is Patchbay building Patchbay: `/ship`'s later stages as `.patchbay/workflows/ship.toml`, in `auto` like `just ship-stages` today. Manual mode follows it.
+
 | Epic | Lane | Issues |
 | --- | --- | --- |
 | #254 Daemon clients | — | done |
 | #256 `patchbay tui` | — | done |
-| #255 Manual mode | 1 | #215 → #216 → #217 → #218 → #219 |
-| #145 `patchbay mcp` and the Claude Code plugin | 1, 2 | lane 1: #301 initialize scopes → #300 `workflow.list`; lane 2: #302 read tools → #303 actions → #304 plugin → #305 worker tools (stretch) |
-| #257 Dogfood and harden | 1 | #253, #194 |
+| Drivers and finished phases | 1, 3 | lane 1: sweep becomes phase, first, while little else is open; lane 3: the session driver and `success` ends in `pb-core`, then the app (v0.2); lane 1, after it: `patch.start` and Follow up with a driver |
+| #145 `patchbay mcp` and the Claude Code plugin | 1, 2 | lane 1, after the rename: #301 initialize scopes → #300 `workflow.list`; lane 2: #302 read tools → #303 actions → #304 plugin → #305 worker tools (stretch) |
+| #257 Dogfood and harden | 1 | a dogfood run of `ship.toml` on a real issue, whose gaps become issues here; #253, #194 |
+| #255 Manual mode | — | #215 → #216 → #217 → #218 → #219, after the dogfood run; v0.2 unless a lane frees up first |
 
-Done when the owner drives patches from Claude Code under manual permissions and `just smoke` passes.
+Done when `/ship`'s later stages run as a Patchbay patch started from Claude Code, a plain prompt runs as a session that ends finished, and `just smoke` passes.
 
 Out of v0.1: the GPUI app (v0.2), interactive PTY runs and the terminal (v0.3), Codex and ACP, SQLite (JSON lines stay, D34), fan-out. M0's crate epics are closed as superseded; what they held is in the epics above or in later milestones.
 
 | Milestone | Scope |
 | --- | --- |
-| v0.2 — the app (due 2026-11-30) | Theme and mock daemon · component kit · the shell over `pb-client` · ask queue · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page · run and phase diffs over RPC (#306) · #234 |
+| v0.2 — the app (due 2026-11-30) | Manual mode (#255), unless v0.1 had room · theme and mock daemon · component kit · the shell over `pb-client` · ask queue · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page · run and phase diffs over RPC (#306) · #234 |
 | v0.3 — native sessions | Interactive PTY runs (D14) · `terminal.input` and resize · the terminal in the app |
 | M1 — daily driver | Claude Code workflows inside a step · Codex spike, then the Codex adapter · Plan inbox (GitHub via `gh`, routing, batch start) · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
 | M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · device packages v1 + Device Studio |
