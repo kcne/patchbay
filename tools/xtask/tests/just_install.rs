@@ -134,6 +134,11 @@ fn rollback_warns_about_stored_events_before_swapping() {
     fixture.patchbay("patchbay.prev", "old");
     fs::write(fixture.bin("patchbayd"), "new daemon").unwrap();
     fs::write(fixture.bin("patchbayd.prev"), "old daemon").unwrap();
+    // A `cp` that says so on stderr, so the warning's place among the swap shows.
+    fixture.script(
+        &fixture.path("tools").join("cp"),
+        "echo 'swap: cp' >&2\nexec /bin/cp \"$@\"",
+    );
 
     let output = fixture.just("rollback");
 
@@ -141,6 +146,9 @@ fn rollback_warns_about_stored_events_before_swapping() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("stored-format"), "{stderr}");
     assert!(stderr.contains("patches/"), "{stderr}");
+    let warning = stderr.find("stored-format").unwrap();
+    let swap = stderr.find("swap: cp").expect("the stand-in cp ran");
+    assert!(warning < swap, "warning comes after the swap: {stderr}");
     // It is a warning, not a stop: the swap still happened.
     assert_eq!(fixture.read(&fixture.bin("patchbayd")), "old daemon");
 }
