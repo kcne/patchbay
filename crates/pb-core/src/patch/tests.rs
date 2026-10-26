@@ -146,7 +146,7 @@ fn run(n: u32) -> RunNumber {
 }
 
 fn key(id: &str, n: u32) -> RunKey {
-    RunKey::graph(SweepNumber::FIRST, step(id), run(n))
+    RunKey::graph(PhaseNumber::FIRST, step(id), run(n))
 }
 
 fn patch_id() -> PatchId {
@@ -285,8 +285,8 @@ fn opened(text: &str) -> Vec<PatchEvent> {
             autonomy: Autonomy::Manual,
             at: at(0),
         },
-        PatchEvent::SweepStarted {
-            sweep: SweepNumber::FIRST,
+        PatchEvent::PhaseStarted {
+            phase: PhaseNumber::FIRST,
             driver: Driver::Graph,
             workflow_fingerprint: workflow.workflow().fingerprint(),
             workflow: Box::new(workflow),
@@ -537,7 +537,7 @@ fn outcome_without_edge_opens_next_ask() {
             "plan",
             1,
             Why::Ended(Outcome::Fail),
-            "run `s1/plan#1` ended with `fail`, and no edge leaves `plan` on it",
+            "run `p1/plan#1` ended with `fail`, and no edge leaves `plan` on it",
         ),
     ]);
 
@@ -558,7 +558,7 @@ fn success_at_a_step_without_edges_opens_next_ask() {
             "impl",
             1,
             Why::Ended(Outcome::Success),
-            "run `s1/impl#1` ended with `success`, and no edge leaves `impl` on it",
+            "run `p1/impl#1` ended with `success`, and no edge leaves `impl` on it",
         ),
     ])
     .then_wants([PatchWant::Ask { ask: ask_id() }]);
@@ -1063,7 +1063,7 @@ proptest! {
                     let start_is_shell = workflow.workflow().step(start).unwrap().kind() == StepKind::Shell;
                     let continued = answer(Action::Continue);
                     match pick % 6 {
-                        // Another sweep of the same workflow; a shell start step takes no text.
+                        // Another phase of the same workflow; a shell start step takes no text.
                         4 => PatchCommand::Answer {
                             ask: open.ask,
                             choice: None,
@@ -2398,7 +2398,7 @@ fn third_stop_opens_next_ask_no_report() {
         no_report_ask(
             "impl",
             1,
-            "run `s1/impl#1` stopped without a valid handoff: sections missing or empty: \
+            "run `p1/impl#1` stopped without a valid handoff: sections missing or empty: \
              Known gaps; the incomplete handoff is at \
              `/worktrees/rate-limit/.patchbay/handoffs/01-impl-r1.md`",
         ),
@@ -2433,7 +2433,7 @@ fn block_count_spans_terminals_of_a_run() {
             no_report_ask(
                 "impl",
                 1,
-                "run `s1/impl#1` stopped without a valid handoff: no handoff",
+                "run `p1/impl#1` stopped without a valid handoff: no handoff",
             ),
         ]);
 }
@@ -2468,7 +2468,7 @@ fn shell_run_done_carries_patchbay_handoff() {
             "tc",
             1,
             Why::Ended(Outcome::Success),
-            "run `s1/tc#1` ended with `success`, and no edge leaves `tc` on it",
+            "run `p1/tc#1` ended with `success`, and no edge leaves `tc` on it",
         ),
     ]);
 }
@@ -2498,7 +2498,7 @@ fn below_l3_checks_once_after_the_turn() {
             no_report_ask(
                 "impl",
                 1,
-                "run `s1/impl#1` stopped without a valid handoff: no handoff",
+                "run `p1/impl#1` stopped without a valid handoff: no handoff",
             ),
         ]);
     given::<Patch>(start_live(GATED, "impl"))
@@ -2583,7 +2583,7 @@ fn no_report_ask_names_what_is_missing() {
         no_report_ask(
             "triage",
             1,
-            "run `s1/triage#1` stopped without a valid handoff: no outcome reported \
+            "run `p1/triage#1` stopped without a valid handoff: no outcome reported \
              (one of: small, big); the incomplete handoff is at \
              `/worktrees/rate-limit/.patchbay/handoffs/01-triage-r1.md`",
         ),
@@ -2619,7 +2619,7 @@ fn no_report_ask_ended() -> PatchEvent {
         "impl",
         1,
         Why::Ended(Outcome::Success),
-        "run `s1/impl#1` ended with `success`, and no edge leaves `impl` on it",
+        "run `p1/impl#1` ended with `success`, and no edge leaves `impl` on it",
         4,
     )
 }
@@ -2652,7 +2652,7 @@ fn invalid_handoff_is_still_written_to_the_log() {
         no_report_ask(
             "impl",
             1,
-            "run `s1/impl#1` stopped without a valid handoff: sections missing or empty: \
+            "run `p1/impl#1` stopped without a valid handoff: sections missing or empty: \
              What I did, Known gaps; the incomplete handoff is at \
              `/worktrees/rate-limit/.patchbay/handoffs/01-impl-r1.md`",
         ),
@@ -2825,13 +2825,13 @@ fn workflow_named(id: &str, text: &str) -> ValidWorkflow {
     Workflow::from_toml(id, text).unwrap().validate().unwrap()
 }
 
-fn sweep(n: u32) -> SweepNumber {
-    SweepNumber::new(std::num::NonZeroU32::new(n).unwrap())
+fn phase(n: u32) -> PhaseNumber {
+    PhaseNumber::new(std::num::NonZeroU32::new(n).unwrap())
 }
 
-/// Run `id#n` in sweep `s`.
+/// Run `id#n` in phase `s`.
 fn key_in(s: u32, id: &str, n: u32) -> RunKey {
-    RunKey::graph(sweep(s), step(id), run(n))
+    RunKey::graph(phase(s), step(id), run(n))
 }
 
 /// Follow up into `text` read as workflow `id`.
@@ -2848,19 +2848,19 @@ fn close(resolution: Resolution, cleanup: Cleanup) -> Option<Action> {
     })
 }
 
-fn sweep_ended(n: u32) -> PatchEvent {
-    PatchEvent::SweepEnded {
-        sweep: sweep(n),
+fn phase_ended(n: u32) -> PatchEvent {
+    PatchEvent::PhaseEnded {
+        phase: phase(n),
         answer: Some(ask_id()),
         at: at(6),
     }
 }
 
-/// Sweep `n` of `text` read as workflow `id`, started by the answer at second 6.
-fn sweep_started(n: u32, id: &str, text: &str, origin: Origin, input: Option<&str>) -> PatchEvent {
+/// Phase `n` of `text` read as workflow `id`, started by the answer at second 6.
+fn phase_started(n: u32, id: &str, text: &str, origin: Origin, input: Option<&str>) -> PatchEvent {
     let workflow = workflow_named(id, text);
-    PatchEvent::SweepStarted {
-        sweep: sweep(n),
+    PatchEvent::PhaseStarted {
+        phase: phase(n),
         driver: Driver::Graph,
         workflow_fingerprint: workflow.workflow().fingerprint(),
         workflow: Box::new(workflow),
@@ -2870,8 +2870,8 @@ fn sweep_started(n: u32, id: &str, text: &str, origin: Origin, input: Option<&st
     }
 }
 
-/// The first run of sweep `s`'s start step `id`, spawned by the answer.
-fn sweep_spawned(s: u32, id: &str, seq: u32) -> PatchEvent {
+/// The first run of phase `s`'s start step `id`, spawned by the answer.
+fn phase_spawned(s: u32, id: &str, seq: u32) -> PatchEvent {
     PatchEvent::RunSpawned {
         key: key_in(s, id, 1),
         parent: None,
@@ -2900,10 +2900,10 @@ fn reopen() -> PatchCommand {
     }
 }
 
-/// Reopened, carrying on in sweep 1.
+/// Reopened, carrying on in phase 1.
 fn reopened() -> PatchEvent {
     PatchEvent::PatchReopened {
-        sweep: sweep(1),
+        phase: phase(1),
         by: By::Person,
         at: at(7),
     }
@@ -2934,7 +2934,7 @@ fn removed() -> PatchEvent {
 fn closed_with(mut history: Vec<PatchEvent>, cleanup: Cleanup) -> Vec<PatchEvent> {
     history.extend([
         answered(None, close(Resolution::Done, cleanup)),
-        sweep_ended(1),
+        phase_ended(1),
         closed(Resolution::Done, cleanup),
     ]);
     history
@@ -2967,7 +2967,7 @@ fn capped_with_handoffs() -> Vec<PatchEvent> {
         .collect()
 }
 
-/// `history` after `count` more sweeps of AGENT, each a Follow up by a
+/// `history` after `count` more phases of AGENT, each a Follow up by a
 /// person into workflow `ids[i]`, whose impl#1 ended with `success`.
 fn followed_up_into(mut history: Vec<PatchEvent>, ids: &[&str]) -> Vec<PatchEvent> {
     for id in ids {
@@ -2979,7 +2979,7 @@ fn followed_up_into(mut history: Vec<PatchEvent>, ids: &[&str]) -> Vec<PatchEven
         let PatchEvent::RunSpawned { key, .. } = history.last().unwrap().clone() else {
             panic!("the Follow up spawned no run");
         };
-        let s = state.sweep.as_ref().unwrap().number;
+        let s = state.phase.as_ref().unwrap().number;
         history.extend([
             PatchEvent::TerminalStarted {
                 key: key.clone(),
@@ -3009,15 +3009,15 @@ fn followed_up_into(mut history: Vec<PatchEvent>, ids: &[&str]) -> Vec<PatchEven
 }
 
 #[test]
-fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
+fn follow_up_ends_phase_and_starts_another_with_fresh_caps() {
     let when =
         given::<Patch>(capped_with_handoffs()).when(answer(Some("t"), follow_up("agent", AGENT)));
 
-    // impl had both its runs in s1; in s2 it gets #1 again.
+    // impl had both its runs in p1; in p2 it gets #1 again.
     when.then([
         answered(Some("t"), follow_up("agent", AGENT)),
-        sweep_ended(1),
-        sweep_started(
+        phase_ended(1),
+        phase_started(
             2,
             "agent",
             AGENT,
@@ -3026,7 +3026,7 @@ fn follow_up_ends_sweep_and_starts_another_with_fresh_caps() {
             },
             Some("t"),
         ),
-        sweep_spawned(2, "impl", 6),
+        phase_spawned(2, "impl", 6),
     ])
     .then_wants([PatchWant::Run {
         key: key_in(2, "impl", 1),
@@ -3061,7 +3061,7 @@ fn cleanup_is_wanted_at_close() {
 
     when.then([
         answered(None, close(Resolution::Done, Cleanup::Delete)),
-        sweep_ended(1),
+        phase_ended(1),
         closed(Resolution::Done, Cleanup::Delete),
     ])
     .then_wants([PatchWant::Cleanup]);
@@ -3071,14 +3071,14 @@ fn cleanup_is_wanted_at_close() {
         .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
         .then([
             answered(None, close(Resolution::Done, Cleanup::Keep)),
-            sweep_ended(1),
+            phase_ended(1),
             closed(Resolution::Done, Cleanup::Keep),
         ])
         .then_wants([]);
 }
 
 #[test]
-fn reopen_then_close_ends_the_resumed_sweep_again() {
+fn reopen_then_close_ends_the_resumed_phase_again() {
     let mut history = closed_with(impl_ended(), Cleanup::Keep);
     history.extend([reopened(), reopen_ask(Some(key("impl", 1)))]);
 
@@ -3086,7 +3086,7 @@ fn reopen_then_close_ends_the_resumed_sweep_again() {
         .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
         .then([
             answered(None, close(Resolution::Done, Cleanup::Keep)),
-            sweep_ended(1),
+            phase_ended(1),
             closed(Resolution::Done, Cleanup::Keep),
         ]);
 }
@@ -3124,9 +3124,9 @@ fn follow_up_starts_from_the_brief_when_no_handoff_exists() {
 
     when.then([
         answered(None, follow_up("ship", AGENT)),
-        sweep_ended(1),
-        sweep_started(2, "ship", AGENT, Origin::Brief, None),
-        sweep_spawned(2, "impl", 2),
+        phase_ended(1),
+        phase_started(2, "ship", AGENT, Origin::Brief, None),
+        phase_spawned(2, "impl", 2),
     ])
     .then_wants([PatchWant::Run {
         key: key_in(2, "impl", 1),
@@ -3142,16 +3142,16 @@ fn follow_up_leaves_an_exited_run_done() {
         .then([
             answered(None, follow_up("ship", AGENT)),
             left_done("impl", 1),
-            sweep_ended(1),
-            sweep_started(2, "ship", AGENT, Origin::Brief, None),
-            sweep_spawned(2, "impl", 2),
+            phase_ended(1),
+            phase_started(2, "ship", AGENT, Origin::Brief, None),
+            phase_spawned(2, "impl", 2),
         ]);
     given::<Patch>(impl_exited(Some(session(1))))
         .when(answer(None, close(Resolution::Dropped, Cleanup::Keep)))
         .then([
             answered(None, close(Resolution::Dropped, Cleanup::Keep)),
             left_done("impl", 1),
-            sweep_ended(1),
+            phase_ended(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ])
         .then_wants([]);
@@ -3173,52 +3173,52 @@ fn follow_up_into_a_workflow_with_a_fanout_step_is_unsupported() {
 }
 
 #[test]
-fn automatic_follow_up_refused_past_max_sweeps() {
-    // Sweep 1 ran `test`, whose max_sweeps is 1 by default.
+fn automatic_follow_up_refused_past_max_phases() {
+    // Phase 1 ran `test`, whose max_phases is 1 by default.
     let by_patchbay = |history: Vec<PatchEvent>, text: &str| {
         given::<Patch>(history).when(answer_by(None, follow_up("test", text), By::Patchbay))
     };
-    let twice = format!("max_sweeps = 2\n{AGENT}");
+    let twice = format!("max_phases = 2\n{AGENT}");
 
-    by_patchbay(plan_failed(), AGENT).then_err(PatchError::SweepCapNeedsPerson(
+    by_patchbay(plan_failed(), AGENT).then_err(PatchError::PhaseCapNeedsPerson(
         WorkflowId::new("test").unwrap(),
     ));
     given::<Patch>(plan_failed())
         .when(answer(None, follow_up("test", AGENT)))
         .then([
             answered(None, follow_up("test", AGENT)),
-            sweep_ended(1),
-            sweep_started(2, "test", AGENT, Origin::Brief, None),
-            sweep_spawned(2, "impl", 2),
+            phase_ended(1),
+            phase_started(2, "test", AGENT, Origin::Brief, None),
+            phase_spawned(2, "impl", 2),
         ]);
     let accepted = Patch::decide(
         &fold(&plan_failed()),
         &answer_by(None, follow_up("test", &twice), By::Patchbay),
     )
     .unwrap();
-    let PatchEvent::SweepStarted { sweep: started, .. } = &accepted[2] else {
-        panic!("expected SweepStarted third, got {accepted:?}");
+    let PatchEvent::PhaseStarted { phase: started, .. } = &accepted[2] else {
+        panic!("expected PhaseStarted third, got {accepted:?}");
     };
-    assert_eq!(*started, sweep(2));
+    assert_eq!(*started, phase(2));
     let second = followed_up_into(plan_failed(), &["test"]);
-    by_patchbay(second, &twice).then_err(PatchError::SweepCapNeedsPerson(
+    by_patchbay(second, &twice).then_err(PatchError::PhaseCapNeedsPerson(
         WorkflowId::new("test").unwrap(),
     ));
 }
 
 #[test]
-fn automatic_follow_up_refused_past_ten_sweeps() {
+fn automatic_follow_up_refused_past_ten_phases() {
     let ids = ["w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10"];
     let ten = followed_up_into(plan_failed(), &ids);
-    assert_eq!(fold(&ten).sweep.as_ref().unwrap().number, sweep(10));
+    assert_eq!(fold(&ten).phase.as_ref().unwrap().number, phase(10));
 
     given::<Patch>(ten.clone())
         .when(answer_by(None, follow_up("w11", AGENT), By::Patchbay))
-        .then_err(PatchError::PatchSweepCapNeedsPerson);
+        .then_err(PatchError::PatchPhaseCapNeedsPerson);
     let events = Patch::decide(&fold(&ten), &answer(None, follow_up("w11", AGENT))).unwrap();
     assert!(
-        events.contains(&PatchEvent::SweepEnded {
-            sweep: sweep(10),
+        events.contains(&PatchEvent::PhaseEnded {
+            phase: phase(10),
             answer: Some(ask_id()),
             at: at(6),
         }),
@@ -3227,14 +3227,14 @@ fn automatic_follow_up_refused_past_ten_sweeps() {
 }
 
 #[test]
-fn sweep_counts_survive_reopen() {
-    // `test` ran in s1; Close, Reopen, then Patchbay follows up into it.
+fn phase_counts_survive_reopen() {
+    // `test` ran in p1; Close, Reopen, then Patchbay follows up into it.
     let mut history = closed_with(plan_failed(), Cleanup::Keep);
     history.extend([reopened(), reopen_ask(Some(key("plan", 1)))]);
 
     given::<Patch>(history)
         .when(answer_by(None, follow_up("test", AGENT), By::Patchbay))
-        .then_err(PatchError::SweepCapNeedsPerson(
+        .then_err(PatchError::PhaseCapNeedsPerson(
             WorkflowId::new("test").unwrap(),
         ));
 }
@@ -3323,8 +3323,8 @@ fn follow_up_before_workdir_ready_keeps_its_text() {
     });
     let followed_up = [
         answered(Some("t"), follow_up("agent", AGENT)),
-        sweep_ended(1),
-        sweep_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+        phase_ended(1),
+        phase_started(2, "agent", AGENT, Origin::Brief, Some("t")),
     ];
 
     given::<Patch>(history.clone())
@@ -3392,7 +3392,7 @@ fn person_reopens_dont_count_toward_the_automatic_cap() {
     }
 
     let reopened_by_patchbay = PatchEvent::PatchReopened {
-        sweep: sweep(1),
+        phase: phase(1),
         by: By::Patchbay,
         at: at(7),
     };
@@ -3454,7 +3454,7 @@ fn close_by_patchbay_is_allowed() {
             close(Resolution::Dropped, Cleanup::Delete),
             By::Patchbay,
         ),
-        sweep_ended(1),
+        phase_ended(1),
         PatchEvent::PatchClosed {
             resolution: Resolution::Dropped,
             cleanup: Cleanup::Delete,
@@ -3575,7 +3575,7 @@ from = "impl"
 to = "tc"
 "#;
 
-/// REVIEWED, but impl has a single run per sweep.
+/// REVIEWED, but impl has a single run per phase.
 const REVIEWED_ONCE: &str = r#"
 name = "reviewed-once"
 start = "impl"
@@ -3597,7 +3597,7 @@ from = "impl"
 to = "tc"
 "#;
 
-/// impl, reviewed over the whole sweep, goes back to plan on `changes`.
+/// impl, reviewed over the whole phase, goes back to plan on `changes`.
 /// Edges: 0 impl→tc, 1 impl→plan on changes.
 const CHANGES_EDGE: &str = r#"
 name = "changes-edge"
@@ -3607,7 +3607,7 @@ start = "impl"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
-review = { by = "human", scope = "sweep" }
+review = { by = "human", scope = "phase" }
 
 [[step]]
 id = "tc"
@@ -3739,7 +3739,7 @@ fn review_ask(id: &str, n: u32, text: &str, second: i64) -> PatchEvent {
 
 /// The review ask about impl#1's own diff, at second 4.
 fn impl_review_ask() -> PatchEvent {
-    review_ask("impl", 1, "review `s1/impl#1`: its diff", 4)
+    review_ask("impl", 1, "review `p1/impl#1`: its diff", 4)
 }
 
 /// Run `id#n` is done at second 6 with what its review held.
@@ -3838,7 +3838,7 @@ fn approve_finishes_with_the_runs_outcome() {
                 kind: AskKind::Next,
                 run: Some(key("impl", 1)),
                 why: Some(Why::Ended(Outcome::Fail)),
-                text: "run `s1/impl#1` ended with `fail`, and no edge leaves `impl` on it"
+                text: "run `p1/impl#1` ended with `fail`, and no edge leaves `impl` on it"
                     .to_string(),
                 choices: vec![],
                 at: at(6),
@@ -3902,7 +3902,7 @@ fn rounds_used_up_end_the_run_with_changes() {
             kind: AskKind::Next,
             run: Some(key("impl", 1)),
             why: Some(Why::Ended(Outcome::Changes)),
-            text: "run `s1/impl#1` ended with `changes`, and no edge leaves `impl` on it"
+            text: "run `p1/impl#1` ended with `changes`, and no edge leaves `impl` on it"
                 .to_string(),
             choices: vec![],
             at: at(6),
@@ -3931,8 +3931,8 @@ fn changes_edge_routes_instead_of_continuing() {
         review,
         [
             written("impl", 1),
-            review_requested("impl", 1, Outcome::Success, ReviewScope::Sweep),
-            review_ask("impl", 1, "review `s1/impl#1`: the sweep's diff", 4),
+            review_requested("impl", 1, Outcome::Success, ReviewScope::Phase),
+            review_ask("impl", 1, "review `p1/impl#1`: the phase's diff", 4),
         ]
     );
 }
@@ -3954,7 +3954,7 @@ fn reviewed_shell_step_changes_ends_with_changes() {
                 scope: ReviewScope::Run,
                 at: at(3),
             },
-            review_ask("tc", 1, "review `s1/tc#1`: its diff", 3),
+            review_ask("tc", 1, "review `p1/tc#1`: its diff", 3),
             PatchEvent::RunExited {
                 key: key("tc", 1),
                 restore_point: Some(restore_point()),
@@ -4251,7 +4251,7 @@ proptest! {
             history.extend(events);
             let segment = reviewing.path.last().unwrap().clone();
             let run_now = if fresh { segment.n.next() } else { segment.n };
-            reviewing = RunKey::graph(SweepNumber::FIRST, segment.step.clone(), run_now);
+            reviewing = RunKey::graph(PhaseNumber::FIRST, segment.step.clone(), run_now);
             let state = fold(&history);
             let started = PatchCommand::TerminalStarted {
                 key: reviewing.clone(),
@@ -4540,7 +4540,7 @@ fn qa_reviewed_shell_step_that_fails_waits_and_approve_routes_fail() {
                 scope: ReviewScope::Run,
                 at: at(3),
             },
-            review_ask("tc", 1, "review `s1/tc#1`: its diff", 3),
+            review_ask("tc", 1, "review `p1/tc#1`: its diff", 3),
             PatchEvent::RunExited {
                 key: key("tc", 1),
                 restore_point: Some(restore_point()),
@@ -4655,7 +4655,7 @@ fn qa_changes_then_an_invalid_stop_past_its_blocks_opens_no_report() {
 }
 
 #[test]
-fn qa_review_scope_sweep_names_the_sweeps_diff() {
+fn qa_review_scope_phase_names_the_phases_diff() {
     let mut history = start_live(CHANGES_EDGE, "impl");
     history.push(session_bound("impl", 1, session(1)));
 
@@ -4663,7 +4663,7 @@ fn qa_review_scope_sweep_names_the_sweeps_diff() {
 
     assert_eq!(
         stop[2],
-        review_ask("impl", 1, "review `s1/impl#1`: the sweep's diff", 4)
+        review_ask("impl", 1, "review `p1/impl#1`: the phase's diff", 4)
     );
 }
 
@@ -4913,8 +4913,8 @@ fn follow_up_on_a_failed_workdir_counts_as_a_retry() {
         .when(answer_by(Some("t"), follow_up("agent", AGENT), By::Person))
         .then([
             answered_by(Some("t"), follow_up("agent", AGENT), By::Person),
-            sweep_ended(1),
-            sweep_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+            phase_ended(1),
+            phase_started(2, "agent", AGENT, Origin::Brief, Some("t")),
         ])
         .then_wants([PatchWant::Workdir]);
 
@@ -4932,7 +4932,7 @@ fn cleanup_wants_only_the_removal() {
 
     when.then([
         answered(None, close(Resolution::Dropped, Cleanup::Delete)),
-        sweep_ended(1),
+        phase_ended(1),
         closed(Resolution::Dropped, Cleanup::Delete),
     ])
     .then_wants([PatchWant::Cleanup]);
@@ -4972,7 +4972,7 @@ fn close_on_a_failed_workdir_is_no_retry() {
                 close(Resolution::Dropped, Cleanup::Keep),
                 By::Patchbay,
             ),
-            sweep_ended(1),
+            phase_ended(1),
             PatchEvent::PatchClosed {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
@@ -5141,7 +5141,7 @@ fn qa_follow_up_on_a_refailed_workdir_drops_an_earlier_go_to_step() {
 }
 
 #[test]
-fn qa_go_to_step_after_a_follow_up_on_a_failed_workdir_starts_in_the_new_sweep() {
+fn qa_go_to_step_after_a_follow_up_on_a_failed_workdir_starts_in_the_new_phase() {
     let mut history = decided(
         workdir_failed(FEATURE),
         &answer(None, follow_up("agent", AGENT)),
@@ -5164,7 +5164,7 @@ fn qa_go_to_step_after_a_follow_up_on_a_failed_workdir_starts_in_the_new_sweep()
 }
 
 #[test]
-fn qa_go_to_step_after_a_follow_up_checks_the_new_sweeps_steps() {
+fn qa_go_to_step_after_a_follow_up_checks_the_new_phases_steps() {
     let mut history = decided(
         workdir_failed(FEATURE),
         &answer(None, follow_up("agent", AGENT)),
@@ -5220,9 +5220,9 @@ proptest! {
     /// reopens: the log, folded again or read back from JSON, gives the live
     /// state, and the run `WorkdirReady` spawns is the step the latest
     /// answer on the held ask went to (a Continue or Rerun with text goes to
-    /// the start step, its text after the sweep's input), with that
+    /// the start step, its text after the phase's input), with that
     /// answer's text as its note; else the
-    /// sweep's start step, with the sweep's input.
+    /// phase's start step, with the phase's input.
     #[test]
     fn qa_held_go_to_step_walk_replays_and_spawns_the_latest_choice(
         picks in prop::collection::vec(any::<(u8, u8)>(), 1..60),
@@ -5276,12 +5276,12 @@ proptest! {
             };
             let ready_before = live.workdir_ready;
             let Ok(events) = Patch::decide(&live, &command) else { continue };
-            let start = live.sweep.as_ref().unwrap().workflow.workflow().start.clone();
+            let start = live.phase.as_ref().unwrap().workflow.workflow().start.clone();
             if matches!(command, PatchCommand::Answer { .. }) {
                 chosen = match &action {
                     Some(Action::GoToStep { step }) => Some((step.clone(), text.clone())),
                     Some(Action::Continue | Action::Rerun { .. }) if text.is_some() => {
-                        let input = live.sweep.as_ref().unwrap().input.clone();
+                        let input = live.phase.as_ref().unwrap().input.clone();
                         let note = [input, text.clone()].into_iter().flatten();
                         Some((start.clone(), Some(note.collect::<Vec<_>>().join("\n\n"))))
                     }
@@ -5293,7 +5293,7 @@ proptest! {
                     .iter()
                     .find(|event| matches!(event, PatchEvent::RunSpawned { .. }))
             {
-                let input = live.sweep.as_ref().unwrap().input.clone();
+                let input = live.phase.as_ref().unwrap().input.clone();
                 let (step, expected_note) = chosen.clone().unwrap_or((start, input));
                 prop_assert_eq!(&key.path.last().unwrap().step, &step);
                 prop_assert_eq!(note, &expected_note);
@@ -5333,7 +5333,7 @@ fn qa_rerun_from_start_with_text_on_a_failed_workdir_wants_no_restore() {
 }
 
 #[test]
-fn qa_continue_with_text_after_a_follow_up_is_the_new_sweeps_first_note() {
+fn qa_continue_with_text_after_a_follow_up_is_the_new_phases_first_note() {
     let mut history = decided(
         workdir_failed(FEATURE),
         &answer(Some("x"), follow_up("agent", AGENT)),
@@ -5564,7 +5564,7 @@ fn close_on_failed_restore_leaves_no_pending_run() {
         .then([
             answered(None, close),
             left_done("impl", 2),
-            sweep_ended(1),
+            phase_ended(1),
             PatchEvent::PatchClosed {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
@@ -5592,7 +5592,7 @@ fn follow_up_on_failed_restore_leaves_the_pending_run_done() {
 
     let events = act(&mut history, answer(None, follow_up("agent", AGENT)));
 
-    assert_eq!(events[1..3], [left_done("impl", 2), sweep_ended(1)]);
+    assert_eq!(events[1..3], [left_done("impl", 2), phase_ended(1)]);
 }
 
 #[test]
@@ -5714,7 +5714,7 @@ fn qa_an_answer_by_patchbay_on_a_failed_restore_past_the_cap_changes_nothing() {
                 By::Patchbay,
             ),
             left_done("impl", 2),
-            sweep_ended(1),
+            phase_ended(1),
             PatchEvent::PatchClosed {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
@@ -5741,7 +5741,7 @@ fn qa_an_exited_ask_still_cant_finish_a_pending_run() {
 proptest! {
     /// From a failed restore, any sequence of answers, failures and starts
     /// keeps: wants for an open patch, no Restore or Run for a run its
-    /// failed(restore) ask holds, at most one `next` ask, an ended sweep with
+    /// failed(restore) ask holds, at most one `next` ask, an ended phase with
     /// only done runs, and a log that reads back the same.
     #[test]
     fn qa_failed_restore_sequences_keep_the_patch_whole(picks in prop::collection::vec(any::<u8>(), 1..40)) {
@@ -5828,9 +5828,9 @@ proptest! {
                 prop_assert_eq!(&PatchEvent::from_json(event.to_json()).unwrap(), event);
                 state = Patch::evolve(state, event);
                 history.push(event.clone());
-                if let PatchEvent::SweepEnded { sweep, .. } = event {
+                if let PatchEvent::PhaseEnded { phase, .. } = event {
                     for (key, run) in &state.runs {
-                        if key.sweep == *sweep {
+                        if key.phase == *phase {
                             prop_assert!(matches!(run.state, RunState::Done), "{key} not done after {events:?}");
                         }
                     }
@@ -6053,7 +6053,7 @@ fn terminal_started_for_a_run_held_by_a_failed_run_ask_is_rejected() {
 }
 
 #[test]
-fn qa_rerun_from_start_on_failed_run_ignores_earlier_sweeps() {
+fn qa_rerun_from_start_on_failed_run_ignores_earlier_phases() {
     let mut history = impl_ended();
     act(&mut history, answer(None, follow_up("ship", AGENT)));
     act(&mut history, run_failed_command());
@@ -6109,14 +6109,14 @@ fn qa_close_and_follow_up_on_failed_run_leave_the_pending_run_done() {
         .then([
             answered(None, close),
             left_done("impl", 2),
-            sweep_ended(1),
+            phase_ended(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ])
         .then_wants([]);
 
     let mut history = run_failed(None);
     let events = act(&mut history, answer(None, follow_up("agent", AGENT)));
-    assert_eq!(events[1..3], [left_done("impl", 2), sweep_ended(1)]);
+    assert_eq!(events[1..3], [left_done("impl", 2), phase_ended(1)]);
 }
 
 #[test]
@@ -6183,7 +6183,7 @@ fn qa_continue_on_an_exited_run_that_wont_start_again() {
 proptest! {
     /// From a failed run, any sequence of answers, harness failures and
     /// starts keeps: wants for an open patch, no Restore or Run for a run
-    /// a failed(run) ask holds, at most one `next` ask, an ended sweep with
+    /// a failed(run) ask holds, at most one `next` ask, an ended phase with
     /// only done runs, at most 3 automatic retries, and a log that reads
     /// back the same.
     #[test]
@@ -6263,9 +6263,9 @@ proptest! {
                 prop_assert_eq!(&PatchEvent::from_json(event.to_json()).unwrap(), event);
                 state = Patch::evolve(state, event);
                 history.push(event.clone());
-                if let PatchEvent::SweepEnded { sweep, .. } = event {
+                if let PatchEvent::PhaseEnded { phase, .. } = event {
                     for (key, run) in &state.runs {
-                        if key.sweep == *sweep {
+                        if key.phase == *phase {
                             prop_assert!(matches!(run.state, RunState::Done), "{key} not done after {events:?}");
                         }
                     }
@@ -6314,8 +6314,8 @@ fn qa_a_retried_failed_run_starts_its_terminal() {
 }
 
 #[test]
-fn qa_rerun_from_start_on_failed_run_restores_to_this_sweeps_start() {
-    // s1/impl#1 started at base(); in s2, impl#1 started at restore_point().
+fn qa_rerun_from_start_on_failed_run_restores_to_this_phases_start() {
+    // p1/impl#1 started at base(); in p2, impl#1 started at restore_point().
     let mut history = impl_ended();
     act(&mut history, answer(None, follow_up("ship", AGENT)));
     act(
@@ -6343,7 +6343,7 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_sweeps_start() {
     act(&mut history, run_failed_command());
     act(&mut history, answer(None, from_start()));
 
-    // The stuck impl#2 is left done; impl#3 restores to s2's start.
+    // The stuck impl#2 is left done; impl#3 restores to p2's start.
     given::<Patch>(history).then_wants([
         PatchWant::Restore {
             key: key_in(2, "impl", 3),
@@ -7018,7 +7018,7 @@ fn summary_takes_the_ready_workdirs_branch() {
 // The readers a patch view is built from (#263).
 
 #[test]
-fn the_view_lists_the_sweeps_runs_by_step() {
+fn the_view_lists_the_phases_runs_by_step() {
     let state = fold(&tc_2_live());
 
     let runs = state.runs();
@@ -7057,7 +7057,7 @@ fn a_done_run_keeps_the_terminal_it_ended_in() {
 }
 
 #[test]
-fn edges_taken_are_the_current_sweeps_in_order() {
+fn edges_taken_are_the_current_phases_in_order() {
     let state = fold(&tc_2_live());
 
     assert_eq!(
@@ -7101,7 +7101,7 @@ fn qa_an_exited_run_keeps_the_terminal_it_ended_in() {
 }
 
 #[test]
-fn qa_a_patch_before_its_sweep_has_no_runs_or_edges() {
+fn qa_a_patch_before_its_phase_has_no_runs_or_edges() {
     let state = fold(&with_workdir(AGENT)[..1]);
 
     assert_eq!(state.runs(), Vec::new());
@@ -7120,10 +7120,10 @@ fn close_now(resolution: Resolution, cleanup: Cleanup) -> PatchCommand {
     }
 }
 
-/// The sweep ended by a Close with no ask.
-fn sweep_ended_bare(n: u32) -> PatchEvent {
-    PatchEvent::SweepEnded {
-        sweep: sweep(n),
+/// The phase ended by a Close with no ask.
+fn phase_ended_bare(n: u32) -> PatchEvent {
+    PatchEvent::PhaseEnded {
+        phase: phase(n),
         answer: None,
         at: at(6),
     }
@@ -7154,20 +7154,20 @@ fn open_asks_on_live_run() -> Vec<PatchEvent> {
 }
 
 #[test]
-fn close_without_an_ask_ends_the_sweep_and_the_patch() {
+fn close_without_an_ask_ends_the_phase_and_the_patch() {
     let history = impl_exited_no_ask();
 
     let when = given::<Patch>(history.clone()).when(close_now(Resolution::Dropped, Cleanup::Keep));
 
     when.then([
         left_done("impl", 1),
-        sweep_ended_bare(1),
+        phase_ended_bare(1),
         closed(Resolution::Dropped, Cleanup::Keep),
     ]);
     let mut closed_log = history;
     closed_log.extend([
         left_done("impl", 1),
-        sweep_ended_bare(1),
+        phase_ended_bare(1),
         closed(Resolution::Dropped, Cleanup::Keep),
     ]);
     assert_eq!(fold(&closed_log).status(), Some(PatchStatus::Closed));
@@ -7190,7 +7190,7 @@ fn close_ends_live_runs_with_no_outcome() {
         events,
         [
             left_done("impl", 1),
-            sweep_ended_bare(1),
+            phase_ended_bare(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ]
     );
@@ -7206,7 +7206,7 @@ fn close_ends_a_run_that_never_started() {
         .when(close_now(Resolution::Dropped, Cleanup::Keep))
         .then([
             left_done("impl", 1),
-            sweep_ended_bare(1),
+            phase_ended_bare(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ]);
 }
@@ -7250,7 +7250,7 @@ fn close_without_an_ask_ends_the_pause() {
 }
 
 #[test]
-fn a_patch_closed_without_an_ask_reopens_into_the_same_sweep() {
+fn a_patch_closed_without_an_ask_reopens_into_the_same_phase() {
     let mut history = impl_exited_no_ask();
     act(&mut history, close_now(Resolution::Dropped, Cleanup::Keep));
 
@@ -7261,7 +7261,7 @@ fn a_patch_closed_without_an_ask_reopens_into_the_same_sweep() {
         .when(answer(None, close(Resolution::Done, Cleanup::Keep)))
         .then([
             answered(None, close(Resolution::Done, Cleanup::Keep)),
-            sweep_ended(1),
+            phase_ended(1),
             closed(Resolution::Done, Cleanup::Keep),
         ]);
 }
@@ -7292,7 +7292,7 @@ fn qa_close_under_review_ends_the_run_and_its_review() {
         events,
         [
             left_done("impl", 1),
-            sweep_ended_bare(1),
+            phase_ended_bare(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ]
     );
@@ -7356,7 +7356,7 @@ fn qa_close_before_the_workdir_is_ready_closes_with_no_runs() {
     given::<Patch>(opened(AGENT))
         .when(close_now(Resolution::Dropped, Cleanup::Keep))
         .then([
-            sweep_ended_bare(1),
+            phase_ended_bare(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ])
         .then_wants([]);
@@ -7373,7 +7373,7 @@ fn qa_close_ends_every_unfinished_run_in_spawn_order_and_leaves_done_ones() {
         events,
         [
             left_done("tc", 2),
-            sweep_ended_bare(1),
+            phase_ended_bare(1),
             closed(Resolution::Dropped, Cleanup::Keep),
         ]
     );
@@ -7430,7 +7430,7 @@ proptest! {
     /// closes with no ask and reopens over FEATURE: the log folded again or
     /// read back from JSON gives the live state; at most one `next` ask is
     /// open; and right after a close with no ask the patch is closed, has
-    /// no open ask, every run of its sweep is done, and it wants at most
+    /// no open ask, every run of its phase is done, and it wants at most
     /// its Cleanup.
     #[test]
     fn qa_close_without_an_ask_walk_keeps_the_patch_whole(
@@ -7554,9 +7554,9 @@ proptest! {
             if matches!(command, PatchCommand::Close { .. }) {
                 prop_assert_eq!(live.status(), Some(PatchStatus::Closed));
                 prop_assert!(live.asks.is_empty(), "{:?}", live.asks);
-                let sweep = live.sweep.as_ref().unwrap().number;
+                let phase = live.phase.as_ref().unwrap().number;
                 for (key, run) in &live.runs {
-                    if key.sweep == sweep {
+                    if key.phase == phase {
                         prop_assert_eq!(&run.state, &RunState::Done, "{}", key);
                     }
                 }

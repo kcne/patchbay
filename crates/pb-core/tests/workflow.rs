@@ -10,9 +10,9 @@ use std::num::NonZeroU32;
 use jiff::Timestamp;
 use pb_core::{
     DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
-    OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, Picker, Review,
-    ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId, StepKind,
-    SweepNumber, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
+    OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, PhaseNumber, Picker,
+    Review, ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId,
+    StepKind, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -307,6 +307,7 @@ fn edge_keeps_its_written_on() {
 }
 
 // `feature` re-pinned by #168, which changed the fixture's text.
+// Re-pinned by #309: `max_sweeps` became `max_phases`, a key the fingerprint hashes.
 #[test]
 fn fingerprint_values_are_pinned() {
     let feature = fingerprint(FEATURE);
@@ -314,7 +315,7 @@ fn fingerprint_values_are_pinned() {
 
     assert_eq!(
         feature.as_str(),
-        "98ebc02a9b5a6e1e8bda168c7d01e6be779f33918205d0f292329f4f99eaab26"
+        "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806"
     );
     assert_eq!(
         fanout.as_str(),
@@ -355,7 +356,7 @@ fn fingerprint_hashes_serialized_model() {
         "name": workflow.name,
         "start": workflow.start,
         "max_runs": workflow.max_runs,
-        "max_sweeps": workflow.max_sweeps,
+        "max_phases": workflow.max_phases,
         "steps": workflow.steps,
         "edges": edges,
     });
@@ -373,7 +374,7 @@ fn every_field_changes_fingerprint() {
         ("name", r#"name = "Every field""#, r#"name = "Some fields""#),
         ("start", r#"start = "plan""#, r#"start = "route""#),
         ("workflow max_runs", "max_runs = 5", "max_runs = 2"),
-        ("workflow max_sweeps", "max_sweeps = 4", "max_sweeps = 2"),
+        ("workflow max_phases", "max_phases = 4", "max_phases = 2"),
         ("step id", r#"id = "checks""#, r#"id = "tests""#),
         ("step label", r#"label = "Plan""#, r#"label = "Draft""#),
         (
@@ -422,7 +423,7 @@ fn every_field_changes_fingerprint() {
         ("agent review rounds", "rounds = 2", "rounds = 1"),
         (
             "agent review scope",
-            r#"scope = "sweep""#,
+            r#"scope = "phase""#,
             r#"scope = "run""#,
         ),
         (
@@ -609,13 +610,13 @@ fn edge_shape_fingerprints_match_main() {
 }
 
 // Re-pinned by #168: the fixture swapped `devices.permissions` for the new
-// fields. Re-pinned by #163: the fixture sets `max_sweeps`. Re-pinned by
+// fields. Re-pinned by #163: the fixture sets `max_phases`. Re-pinned by
 // #205: the fixture's skills name their source.
 #[test]
 fn every_field_fingerprint_matches_main() {
     assert_eq!(
         fingerprint(EVERY_FIELD).as_str(),
-        "59a3467a0ee2ef31d658dbde0f85e19956f694cef12fb199800b1ccd03becd85"
+        "2dc64bb41c7ee6b3470753ff3b00ba5a4ba61c88dcd13afaacef755acd1698d3"
     );
 }
 
@@ -664,8 +665,8 @@ fn key_order_keeps_fingerprint() {
     );
     let reordered = replace_once(
         &reordered,
-        "review = { by = \"human\", rounds = 2, scope = \"sweep\" }",
-        "review = { scope = \"sweep\", rounds = 2, by = \"human\" }",
+        "review = { by = \"human\", rounds = 2, scope = \"phase\" }",
+        "review = { scope = \"phase\", rounds = 2, by = \"human\" }",
     );
 
     assert_eq!(fingerprint(&reordered), fingerprint(EVERY_FIELD));
@@ -755,7 +756,7 @@ fn review_setting_parses_with_defaults() {
     let human = parse(&agent_with("", "review = { by = \"human\" }"));
     let judge = parse(&agent_with(
         "",
-        "review = { by = \"judge\", judge = { harness = \"claude-code\", model = \"opus\" }, rounds = 5, scope = \"sweep\" }",
+        "review = { by = \"judge\", judge = { harness = \"claude-code\", model = \"opus\" }, rounds = 5, scope = \"phase\" }",
     ));
 
     let review = |workflow: &Workflow| workflow.steps[0].review().cloned();
@@ -776,7 +777,7 @@ fn review_setting_parses_with_defaults() {
                 model: Some("opus".to_string()),
             }),
             rounds: NonZeroU32::new(5),
-            scope: ReviewScope::Sweep,
+            scope: ReviewScope::Phase,
         })
     );
     assert_eq!(roundtrip(&judge), judge);
@@ -799,7 +800,7 @@ fn fingerprint_changes_with_review_and_max_runs() {
             "review = { by = \"judge\", judge = { harness = \"codex\" } }",
         ),
         agent_with("", "review = { by = \"human\", rounds = 2 }"),
-        agent_with("", "review = { by = \"human\", scope = \"sweep\" }"),
+        agent_with("", "review = { by = \"human\", scope = \"phase\" }"),
     ];
     let moved = format!("{base}\n[layout]\na = [1, 2]\n");
 
@@ -924,7 +925,7 @@ fn old_step_kinds_are_rejected() {
 
 // #168: skills, permissions and edge sessions.
 
-/// `workflow` written into a `SweepStarted` event as stored JSON and read back.
+/// `workflow` written into a `PhaseStarted` event as stored JSON and read back.
 fn json_roundtrip(workflow: &Workflow) -> Workflow {
     let valid = match workflow.clone().validate() {
         Ok(valid) => valid,
@@ -934,8 +935,8 @@ fn json_roundtrip(workflow: &Workflow) -> Workflow {
         Ok(at) => at,
         Err(error) => panic!("bad timestamp: {error}"),
     };
-    let event = PatchEvent::SweepStarted {
-        sweep: SweepNumber::FIRST,
+    let event = PatchEvent::PhaseStarted {
+        phase: PhaseNumber::FIRST,
         driver: Driver::Graph,
         workflow_fingerprint: valid.workflow().fingerprint(),
         workflow: Box::new(valid),
@@ -944,8 +945,8 @@ fn json_roundtrip(workflow: &Workflow) -> Workflow {
         at,
     };
     match PatchEvent::from_json(event.to_json()) {
-        Ok(PatchEvent::SweepStarted { workflow, .. }) => workflow.workflow().clone(),
-        other => panic!("expected SweepStarted back, got {other:?}"),
+        Ok(PatchEvent::PhaseStarted { workflow, .. }) => workflow.workflow().clone(),
+        other => panic!("expected PhaseStarted back, got {other:?}"),
     }
 }
 
@@ -1284,7 +1285,7 @@ fn old_permissions_device_is_an_error() {
     assert_eq!(shape_path(&error), "step[0].devices.permissions");
 }
 
-// `max_sweeps` (#163): how many sweeps of a workflow a patch may have before
+// `max_phases` (#163): how many phases of a workflow a patch may have before
 // only a person follows up into it.
 
 fn valid(text: &str) -> pb_core::ValidWorkflow {
@@ -1298,42 +1299,42 @@ fn valid(text: &str) -> pb_core::ValidWorkflow {
 fn a_workflow_with_max_phases_loads() {
     let set = valid(&agent_with("max_phases = 3", ""));
 
-    assert_eq!(set.max_sweeps(), 3);
+    assert_eq!(set.max_phases(), 3);
 }
 
 #[test]
-fn max_sweeps_defaults_to_one() {
+fn max_phases_defaults_to_one() {
     let absent = valid(&agent_with("", ""));
-    let set = valid(&agent_with("max_sweeps = 3", ""));
+    let set = valid(&agent_with("max_phases = 3", ""));
 
-    assert_eq!(absent.workflow().max_sweeps, None);
-    assert_eq!(absent.max_sweeps(), 1);
-    assert_eq!(set.workflow().max_sweeps, NonZeroU32::new(3));
-    assert_eq!(set.max_sweeps(), 3);
+    assert_eq!(absent.workflow().max_phases, None);
+    assert_eq!(absent.max_phases(), 1);
+    assert_eq!(set.workflow().max_phases, NonZeroU32::new(3));
+    assert_eq!(set.max_phases(), 3);
 }
 
 #[test]
-fn zero_max_sweeps_is_a_parse_error() {
-    let error = parse_error(&agent_with("max_sweeps = 0", ""));
+fn zero_max_phases_is_a_parse_error() {
+    let error = parse_error(&agent_with("max_phases = 0", ""));
 
-    assert_eq!(shape_path(&error), "max_sweeps");
+    assert_eq!(shape_path(&error), "max_phases");
 }
 
 #[test]
-fn max_sweeps_round_trips_through_toml() {
-    let workflow = parse(&agent_with("max_sweeps = 3", ""));
+fn max_phases_round_trips_through_toml() {
+    let workflow = parse(&agent_with("max_phases = 3", ""));
 
     let back = roundtrip(&workflow);
 
-    assert_eq!(back.max_sweeps, NonZeroU32::new(3));
+    assert_eq!(back.max_phases, NonZeroU32::new(3));
     assert_eq!(back, workflow);
 }
 
 #[test]
-fn max_sweeps_enters_the_fingerprint_only_when_set() {
+fn max_phases_enters_the_fingerprint_only_when_set() {
     let absent = fingerprint(&agent_with("", ""));
-    let one = fingerprint(&agent_with("max_sweeps = 1", ""));
-    let two = fingerprint(&agent_with("max_sweeps = 2", ""));
+    let one = fingerprint(&agent_with("max_phases = 1", ""));
+    let two = fingerprint(&agent_with("max_phases = 2", ""));
 
     assert_ne!(absent, one);
     assert_ne!(one, two);

@@ -598,11 +598,11 @@ fn follow_up_sends_the_named_workflows_text() {
     let output = fixture.run(&["answer", &ask, "followup", "lint"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
-    eventually("a second sweep starts", || {
-        (fixture.events(&patch, "SweepStarted").len() == 2).then_some(())
+    eventually("a second phase starts", || {
+        (fixture.events(&patch, "PhaseStarted").len() == 2).then_some(())
     });
-    let sweeps = fixture.events(&patch, "SweepStarted");
-    assert!(sweeps[1].to_string().contains("from-lint"), "{}", sweeps[1]);
+    let phases = fixture.events(&patch, "PhaseStarted");
+    assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
 }
 
 #[test]

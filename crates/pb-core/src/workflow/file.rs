@@ -26,12 +26,12 @@ pub(super) struct WorkflowFile {
     pub name: String,
     /// The step a patch starts at.
     pub start: StepId,
-    /// How many runs each step may have in one sweep, unless it sets its own; 3 when absent.
+    /// How many runs each step may have in one phase, unless it sets its own; 3 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
-    /// How many sweeps of this workflow a patch may have before only a person follows up into it; 1 when absent.
+    /// How many phases of this workflow a patch may have before only a person follows up into it; 1 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_sweeps: Option<NonZeroU32>,
+    pub max_phases: Option<NonZeroU32>,
     /// The steps; `kind` picks the settings each one takes.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
@@ -57,7 +57,7 @@ struct RawWorkflowFile {
     #[serde(default)]
     max_runs: Option<NonZeroU32>,
     #[serde(default)]
-    max_sweeps: Option<NonZeroU32>,
+    max_phases: Option<NonZeroU32>,
     #[serde(default)]
     step: Vec<toml::Table>,
     #[serde(default)]
@@ -92,7 +92,7 @@ impl WorkflowFile {
             name: raw.name,
             start: raw.start,
             max_runs: raw.max_runs,
-            max_sweeps: raw.max_sweeps,
+            max_phases: raw.max_phases,
             steps,
             edges,
             layout: raw.layout,

@@ -28,7 +28,7 @@ id = "tc"
 kind = "shell"
 label = "Typecheck"
 command = "pnpm tsc --noEmit"
-review = { by = "human", scope = "sweep" }   # a person approves the sweep's diff once it typechecks
+review = { by = "human", scope = "phase" }   # a person approves the phase's diff once it typechecks
 
 [[step]]
 id = "pr"

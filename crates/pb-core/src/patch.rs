@@ -1,4 +1,4 @@
-//! The Patch decider (D11): carries one brief through its sweeps. It records
+//! The Patch decider (D11): carries one brief through its phases. It records
 //! what happened as events and says what must be true now as wants; the
 //! daemon makes each want true and reports back through commands.
 
@@ -12,12 +12,12 @@ use thiserror::Error;
 
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
-    ParseError, PatchId, PatchStatus, ReviewScope, RunKey, RunNumber, SessionId, Step, StepId,
-    StepKind, SweepNumber, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
+    ParseError, PatchId, PatchStatus, PhaseNumber, ReviewScope, RunKey, RunNumber, SessionId, Step,
+    StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
 };
 
-/// How many sweeps a patch has before only a person starts another (D43).
-const MAX_SWEEPS_PER_PATCH: u32 = 10;
+/// How many phases a patch has before only a person starts another (D43).
+const MAX_PHASES_PER_PATCH: u32 = 10;
 
 /// How many times anyone but a person reopens a patch (D43).
 const MAX_AUTOMATIC_REOPENS: u32 = 3;
@@ -45,7 +45,7 @@ pub use review::ReviewAnswer;
 use answer::Answering;
 use review::PendingReview;
 
-/// The Patch aggregate (D11): carries one brief through its sweeps.
+/// The Patch aggregate (D11): carries one brief through its phases.
 pub struct Patch;
 
 /// What the Patch decider knows, folded from its events.
@@ -58,12 +58,12 @@ pub struct PatchState {
     identity: Option<Identity>,
     /// True once `WorkdirReady`.
     workdir_ready: bool,
-    /// The sweep under way; a patch opens with its first. A closed patch
+    /// The phase under way; a patch opens with its first. A closed patch
     /// keeps its last, which Reopen goes back to.
-    sweep: Option<OpenSweep>,
-    /// The workflow id of every sweep the patch has had, in order; the sweep
+    phase: Option<OpenPhase>,
+    /// The workflow id of every phase the patch has had, in order; the phase
     /// caps count these (D43).
-    sweeps: Vec<WorkflowId>,
+    phases: Vec<WorkflowId>,
     /// The run spawned last, which Reopen asks about.
     last_run: Option<RunKey>,
     /// Every run spawned, by key.
@@ -88,7 +88,7 @@ pub struct PatchState {
     /// `WorkdirReady` spawns: a Go to step's, or the start step's for a
     /// Continue or Rerun with text.
     pending_step: Option<PendingStep>,
-    /// The edges the current sweep took, in order, repeats kept.
+    /// The edges the current phase took, in order, repeats kept.
     edges: Vec<EdgeId>,
 }
 
@@ -118,16 +118,16 @@ struct Closed {
     at: Timestamp,
 }
 
-/// The sweep under way: its pinned workflow and the runs each step has had.
+/// The phase under way: its pinned workflow and the runs each step has had.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct OpenSweep {
-    number: SweepNumber,
+struct OpenPhase {
+    number: PhaseNumber,
     /// Boxed: a workflow dwarfs the rest of the state.
     workflow: Box<ValidWorkflow>,
-    /// The latest run of each step entered in this sweep; run caps count these (D22).
+    /// The latest run of each step entered in this phase; run caps count these (D22).
     runs_per_step: BTreeMap<StepId, RunNumber>,
     /// A Follow up's text, kept for the start step's run when the workdir
-    /// is ready only after the sweep started.
+    /// is ready only after the phase started.
     input: Option<String>,
 }
 
@@ -242,7 +242,7 @@ pub enum RunPhase {
     Done,
 }
 
-/// A run of the current sweep, for readers.
+/// A run of the current phase, for readers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSummary {
     pub key: RunKey,
@@ -374,7 +374,7 @@ pub enum PatchCommand {
     /// `next` ask it opens.
     Reopen { by: By, ask: AskId, now: Timestamp },
     /// `by` closes the open patch with no `next` ask open: live and exited
-    /// runs end with no outcome, the sweep ends, and every open ask closes
+    /// runs end with no outcome, the phase ends, and every open ask closes
     /// (D39).
     Close {
         resolution: Resolution,
@@ -401,9 +401,9 @@ pub enum PatchEvent {
         autonomy: Autonomy,
         at: Timestamp,
     },
-    /// A sweep started, its workflow pinned in full (D38).
-    SweepStarted {
-        sweep: SweepNumber,
+    /// A phase started, its workflow pinned in full (D38).
+    PhaseStarted {
+        phase: PhaseNumber,
         driver: Driver,
         /// Boxed: a workflow dwarfs every other event.
         workflow: Box<ValidWorkflow>,
@@ -413,11 +413,11 @@ pub enum PatchEvent {
         input: Option<String>,
         at: Timestamp,
     },
-    /// The sweep ended, by the answer to `answer` (Follow up or Close), or by
-    /// a Close with no ask when `None`. A sweep a Reopen resumed ends again,
-    /// with another `SweepEnded` for the same number.
-    SweepEnded {
-        sweep: SweepNumber,
+    /// The phase ended, by the answer to `answer` (Follow up or Close), or by
+    /// a Close with no ask when `None`. A phase a Reopen resumed ends again,
+    /// with another `PhaseEnded` for the same number.
+    PhaseEnded {
+        phase: PhaseNumber,
         answer: Option<AskId>,
         at: Timestamp,
     },
@@ -433,10 +433,10 @@ pub enum PatchEvent {
     /// Someone resumed the paused patch.
     PatchResumed { by: By, at: Timestamp },
     /// `by` reopened the closed patch; a pending cleanup is off. The patch
-    /// carries on in `sweep`, its last one, which ended on the Close; the
-    /// next Close or Follow up ends it again with another `SweepEnded`.
+    /// carries on in `phase`, its last one, which ended on the Close; the
+    /// next Close or Follow up ends it again with another `PhaseEnded`.
     PatchReopened {
-        sweep: SweepNumber,
+        phase: PhaseNumber,
         by: By,
         at: Timestamp,
     },
@@ -462,7 +462,7 @@ pub enum PatchEvent {
         by: SpawnedBy,
         seq: u32,
         /// The note a Rerun or Go to step gave it, or the Follow up text a
-        /// sweep's start step takes once its late workdir is ready.
+        /// phase's start step takes once its late workdir is ready.
         note: Option<String>,
         /// The session it forks (Continue on a done run).
         session: Option<SessionId>,
@@ -528,7 +528,7 @@ pub enum PatchEvent {
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// The sweep followed `edge` out of run `from` because it ended with
+    /// The phase followed `edge` out of run `from` because it ended with
     /// `outcome`. A run cap can still keep the edge's step from running.
     EdgeTaken {
         from: RunKey,
@@ -622,15 +622,15 @@ pub enum WorkdirSpec {
     Worktree { repo: PathBuf, path: PathBuf },
 }
 
-/// What decides a sweep's next run (D44). `script` is M2.
+/// What decides a phase's next run (D44). `script` is M2.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Driver {
-    /// The sweep's workflow graph.
+    /// The phase's workflow graph.
     Graph,
 }
 
-/// What a sweep starts from.
+/// What a phase starts from.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
@@ -644,7 +644,7 @@ pub enum Origin {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnedBy {
-    /// The sweep's graph, entering a step.
+    /// The phase's graph, entering a step.
     Graph,
     /// An answer to ask `ask`.
     Answer { ask: AskId },
@@ -764,13 +764,13 @@ pub enum PatchError {
     /// The step's latest run started with no restore point to go back to.
     #[error("run `{0}` started with no restore point")]
     NoRestorePoint(RunKey),
-    /// Only a person starts one more sweep of the workflow than its
-    /// `max_sweeps` allows (D22, D43).
-    #[error("only a person starts another sweep of `{0}` past its max_sweeps")]
-    SweepCapNeedsPerson(WorkflowId),
-    /// Only a person starts a sweep past the patch's 10.
-    #[error("only a person starts a sweep past the patch's {MAX_SWEEPS_PER_PATCH}")]
-    PatchSweepCapNeedsPerson,
+    /// Only a person starts one more phase of the workflow than its
+    /// `max_phases` allows (D22, D43).
+    #[error("only a person starts another phase of `{0}` past its max_phases")]
+    PhaseCapNeedsPerson(WorkflowId),
+    /// Only a person starts a phase past the patch's 10.
+    #[error("only a person starts a phase past the patch's {MAX_PHASES_PER_PATCH}")]
+    PatchPhaseCapNeedsPerson,
     /// A `next` ask is open: answer it to close the patch.
     #[error("answer ask `{0}` to close the patch")]
     NextAskOpen(AskId),
@@ -1063,15 +1063,15 @@ impl Decider for Patch {
 }
 
 impl PatchState {
-    /// The current sweep's runs, in spawn order (seq).
+    /// The current phase's runs, in spawn order (seq).
     pub fn runs(&self) -> Vec<RunSummary> {
-        let Some(sweep) = &self.sweep else {
+        let Some(phase) = &self.phase else {
             return Vec::new();
         };
         let mut runs: Vec<(&RunKey, &Run)> = self
             .runs
             .iter()
-            .filter(|(key, _)| key.sweep == sweep.number)
+            .filter(|(key, _)| key.phase == phase.number)
             .collect();
         runs.sort_by_key(|(_, run)| run.seq);
         runs.into_iter()
@@ -1079,7 +1079,7 @@ impl PatchState {
             .collect()
     }
 
-    /// The edges the current sweep took, in order, repeats kept.
+    /// The edges the current phase took, in order, repeats kept.
     pub fn edges_taken(&self) -> &[EdgeId] {
         &self.edges
     }
@@ -1168,7 +1168,7 @@ impl PatchState {
     }
 
     /// `by` closes the open patch with no `next` ask open: every run of the
-    /// sweep that isn't done ends with no outcome, then the sweep, then the
+    /// phase that isn't done ends with no outcome, then the phase, then the
     /// patch. The daemon ends the live terminals after recording.
     fn close(
         &self,
@@ -1183,11 +1183,11 @@ impl PatchState {
         if let Some(next) = self.asks.iter().find(|open| open.kind == AskKind::Next) {
             return Err(PatchError::NextAskOpen(next.ask));
         }
-        let sweep = self.sweep()?.number;
+        let phase = self.phase()?.number;
         let mut unfinished: Vec<(&RunKey, &Run)> = self
             .runs
             .iter()
-            .filter(|(key, run)| key.sweep == sweep && run.state != RunState::Done)
+            .filter(|(key, run)| key.phase == phase && run.state != RunState::Done)
             .collect();
         unfinished.sort_by_key(|(_, run)| run.seq);
         let mut events: Vec<PatchEvent> = unfinished
@@ -1200,8 +1200,8 @@ impl PatchState {
                 at: now,
             })
             .collect();
-        events.push(PatchEvent::SweepEnded {
-            sweep,
+        events.push(PatchEvent::PhaseEnded {
+            phase,
             answer: None,
             at: now,
         });
@@ -1223,7 +1223,7 @@ impl PatchState {
     }
 
     /// `by` reopens the closed patch while its workdir exists: a `next` ask
-    /// about its last run, why `reopened` (D39), in its last sweep. A Close with
+    /// about its last run, why `reopened` (D39), in its last phase. A Close with
     /// `delete` is final. Past 3 automatic reopens, only a person reopens (D43).
     fn reopen(&self, by: By, ask: AskId, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         let closed = self.closed()?;
@@ -1238,7 +1238,7 @@ impl PatchState {
         }
         Ok(vec![
             PatchEvent::PatchReopened {
-                sweep: self.sweep()?.number,
+                phase: self.phase()?.number,
                 by,
                 at: now,
             },
@@ -1272,13 +1272,13 @@ impl PatchState {
     }
 
     fn is_shell_step(&self, step: &StepId) -> bool {
-        self.sweep
+        self.phase
             .as_ref()
-            .and_then(|sweep| sweep.workflow.workflow().step(step))
+            .and_then(|phase| phase.workflow.workflow().step(step))
             .is_some_and(|step| step.kind() == StepKind::Shell)
     }
 
-    /// The workdir exists: the sweep spawns the run an answer chose while
+    /// The workdir exists: the phase spawns the run an answer chose while
     /// it wasn't ready, else its start step's first run. While a
     /// `failed(workdir)` ask is open the patch wants no workdir, so none is
     /// reported.
@@ -1289,7 +1289,7 @@ impl PatchState {
         base: &Option<CommitSha>,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let sweep = self.sweep()?;
+        let phase = self.phase()?;
         if self.workdir_ready {
             return Err(PatchError::WorkdirAlreadyReady);
         }
@@ -1312,22 +1312,22 @@ impl PatchState {
                     session: None,
                 };
                 let by = SpawnedBy::Answer { ask: pending.ask };
-                self.spawn_run(sweep, &pending.step, by, fresh, now)?
+                self.spawn_run(phase, &pending.step, by, fresh, now)?
             }
-            None => self.first_run(sweep, now)?,
+            None => self.first_run(phase, now)?,
         };
         Ok(vec![ready, first])
     }
 
-    /// The sweep's start step's first run, which takes a Follow up's text
+    /// The phase's start step's first run, which takes a Follow up's text
     /// as its first message.
-    fn first_run(&self, sweep: &OpenSweep, now: Timestamp) -> Result<PatchEvent, PatchError> {
+    fn first_run(&self, phase: &OpenPhase, now: Timestamp) -> Result<PatchEvent, PatchError> {
         let fresh = Fresh {
-            note: sweep.input.clone(),
+            note: phase.input.clone(),
             session: None,
         };
-        let start = &sweep.workflow.workflow().start;
-        self.spawn_run(sweep, start, SpawnedBy::Graph, fresh, now)
+        let start = &phase.workflow.workflow().start;
+        self.spawn_run(phase, start, SpawnedBy::Graph, fresh, now)
     }
 
     /// The daemon couldn't make a want true: a `next` ask, why
@@ -1340,7 +1340,7 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        self.sweep()?;
+        self.phase()?;
         let text = match want {
             WantKind::Workdir => format!("the workdir couldn't be made: {error}"),
             WantKind::Restore => {
@@ -1545,7 +1545,7 @@ impl PatchState {
     /// Run `key`'s terminal exited. One it had before or was done in
     /// changes nothing. With
     /// `outcome` the run is done, with `handoff` when Patchbay wrote one, and
-    /// the sweep routes on it; without one it is exited, and a handoff is
+    /// the phase routes on it; without one it is exited, and a handoff is
     /// rejected.
     fn exit_terminal(
         &self,
@@ -1652,7 +1652,7 @@ impl PatchState {
     }
 
     /// Run `key` ended with `outcome`: its handoff goes into the log, it is
-    /// done, and the sweep routes on it. A reviewed run waits for review
+    /// done, and the phase routes on it. A reviewed run waits for review
     /// instead (D46).
     fn finish(
         &self,
@@ -1663,8 +1663,8 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let sweep = self.sweep()?;
-        let step = step_in(&sweep.workflow, &run.step)?;
+        let phase = self.phase()?;
+        let step = step_in(&phase.workflow, &run.step)?;
         if !step.can_end_with(outcome) {
             return Err(PatchError::OutcomeNotForKind {
                 kind: step.kind(),
@@ -1702,8 +1702,8 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let sweep = self.sweep()?;
-        let Some((edge, next)) = sweep.workflow.outgoing_edge(step, outcome) else {
+        let phase = self.phase()?;
+        let Some((edge, next)) = phase.workflow.outgoing_edge(step, outcome) else {
             let text =
                 format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
             let why = Why::Ended(outcome.clone());
@@ -1717,42 +1717,42 @@ impl PatchState {
         };
         // The edge is recorded even when the cap stops its step, so the
         // answer knows which step was blocked.
-        let then = if let Some(latest) = sweep.latest_at_cap(&next.to) {
-            let cap = sweep.workflow.max_runs(&next.to);
+        let then = if let Some(latest) = phase.latest_at_cap(&next.to) {
+            let cap = phase.workflow.max_runs(&next.to);
             let text = format!("`{}` has had all {cap} of its runs", next.to);
             // The ask acts on the capped step: Continue or Rerun gives it one
             // more run.
-            let capped = RunKey::graph(sweep.number, next.to.clone(), latest);
+            let capped = RunKey::graph(phase.number, next.to.clone(), latest);
             next_ask(ask, capped, Why::Cap, text, now)
         } else {
-            self.spawn(sweep, &next.to, now)?
+            self.spawn(phase, &next.to, now)?
         };
         Ok(vec![taken, then])
     }
 
-    /// The graph spawns the next run of `step` in the sweep.
+    /// The graph spawns the next run of `step` in the phase.
     fn spawn(
         &self,
-        sweep: &OpenSweep,
+        phase: &OpenPhase,
         step: &StepId,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
-        self.spawn_run(sweep, step, SpawnedBy::Graph, Fresh::default(), now)
+        self.spawn_run(phase, step, SpawnedBy::Graph, Fresh::default(), now)
     }
 
-    /// Spawns the next run of `step` in the sweep, `by` the graph or an
+    /// Spawns the next run of `step` in the phase, `by` the graph or an
     /// answer. One spawn per command, so its `seq` is the latest one plus 1.
     fn spawn_run(
         &self,
-        sweep: &OpenSweep,
+        phase: &OpenPhase,
         step: &StepId,
         by: SpawnedBy,
         fresh: Fresh,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
-        enterable_step(&sweep.workflow, step)?;
+        enterable_step(&phase.workflow, step)?;
         Ok(PatchEvent::RunSpawned {
-            key: RunKey::graph(sweep.number, step.clone(), sweep.next_run(step)),
+            key: RunKey::graph(phase.number, step.clone(), phase.next_run(step)),
             parent: None,
             by,
             seq: self.seq.saturating_add(1),
@@ -1762,9 +1762,9 @@ impl PatchState {
         })
     }
 
-    /// The sweep under way; there is one from `Open` on.
-    fn sweep(&self) -> Result<&OpenSweep, PatchError> {
-        self.sweep.as_ref().ok_or(PatchError::NotOpened)
+    /// The phase under way; there is one from `Open` on.
+    fn phase(&self) -> Result<&OpenPhase, PatchError> {
+        self.phase.as_ref().ok_or(PatchError::NotOpened)
     }
 
     /// Run `key`, once the patch is open.
@@ -1799,25 +1799,25 @@ impl PatchState {
             }
             // The ask it opens holds the want back.
             PatchEvent::EffectFailed { .. } => {}
-            PatchEvent::SweepStarted {
-                sweep,
+            PatchEvent::PhaseStarted {
+                phase,
                 workflow,
                 input,
                 ..
             } => {
                 self.pending_step = None;
                 self.edges.clear();
-                self.sweeps.push(workflow.workflow().id.clone());
-                self.sweep = Some(OpenSweep {
-                    number: *sweep,
+                self.phases.push(workflow.workflow().id.clone());
+                self.phase = Some(OpenPhase {
+                    number: *phase,
                     workflow: workflow.clone(),
                     runs_per_step: BTreeMap::new(),
                     input: input.clone(),
                 });
             }
-            // The sweep stays, so a reopened patch carries on in it; a Follow
-            // up's SweepStarted replaces it.
-            PatchEvent::SweepEnded { .. } => {}
+            // The phase stays, so a reopened patch carries on in it; a Follow
+            // up's PhaseStarted replaces it.
+            PatchEvent::PhaseEnded { .. } => {}
             PatchEvent::PatchClosed { cleanup, at, .. } => {
                 self.paused = false;
                 // A close takes the other open asks with it; a reopen
@@ -1957,7 +1957,7 @@ impl PatchState {
     }
 
     /// Records run `key` as pending, and as its step's latest run in the
-    /// sweep. A run an answer spawned takes the answer's text as its first
+    /// phase. A run an answer spawned takes the answer's text as its first
     /// message, and its restore point.
     fn spawned(
         &mut self,
@@ -1999,8 +1999,8 @@ impl PatchState {
                 ended_with: None,
             },
         );
-        if let Some(sweep) = self.sweep.as_mut() {
-            sweep.runs_per_step.insert(segment.step.clone(), segment.n);
+        if let Some(phase) = self.phase.as_mut() {
+            phase.runs_per_step.insert(segment.step.clone(), segment.n);
         }
     }
 
@@ -2187,8 +2187,8 @@ impl Closed {
     }
 }
 
-impl OpenSweep {
-    /// `step`'s latest run, when it has had as many runs in this sweep as
+impl OpenPhase {
+    /// `step`'s latest run, when it has had as many runs in this phase as
     /// its cap allows.
     fn latest_at_cap(&self, step: &StepId) -> Option<RunNumber> {
         self.runs_per_step
@@ -2197,7 +2197,7 @@ impl OpenSweep {
             .filter(|latest| latest.get() >= self.workflow.max_runs(step))
     }
 
-    /// The number `step`'s next run in this sweep gets.
+    /// The number `step`'s next run in this phase gets.
     fn next_run(&self, step: &StepId) -> RunNumber {
         self.runs_per_step
             .get(step)
@@ -2234,7 +2234,7 @@ fn next_ask(ask: AskId, run: RunKey, why: Why, text: String, now: Timestamp) -> 
     }
 }
 
-/// Opens a patch and starts its first sweep, pinning the workflow.
+/// Opens a patch and starts its first phase, pinning the workflow.
 fn open(
     workflow: &ValidWorkflow,
     opened: PatchEvent,
@@ -2247,8 +2247,8 @@ fn open(
     }
     Ok(vec![
         opened,
-        PatchEvent::SweepStarted {
-            sweep: SweepNumber::FIRST,
+        PatchEvent::PhaseStarted {
+            phase: PhaseNumber::FIRST,
             driver: Driver::Graph,
             workflow: Box::new(workflow.clone()),
             workflow_fingerprint: workflow.workflow().fingerprint(),

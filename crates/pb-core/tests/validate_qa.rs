@@ -755,7 +755,7 @@ fn edge_continue(from: &str, to: &str, on: Option<&str>) -> String {
 
 #[test]
 fn continue_back_into_the_start_step_does_not_warn() {
-    // Start runs first in every sweep, so it dominates every step.
+    // Start runs first in every phase, so it dominates every step.
     let text = format!(
         "{}{}{}{}{}{}",
         header("a"),

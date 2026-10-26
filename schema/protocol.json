@@ -163,7 +163,7 @@
         },
         {
           "const": "next",
-          "description": "A decision point: the sweep can't go on until someone says what next.",
+          "description": "A decision point: the phase can't go on until someone says what next.",
           "type": "string"
         },
         {
@@ -924,7 +924,7 @@
           "type": "object"
         },
         {
-          "description": "Creates the workdir and starts the first sweep. Result: `PatchStarted`.",
+          "description": "Creates the workdir and starts the first phase. Result: `PatchStarted`.",
           "properties": {
             "method": {
               "const": "patch.start",

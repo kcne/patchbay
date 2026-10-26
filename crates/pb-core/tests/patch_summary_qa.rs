@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use pb_core::{
     Action, AskId, Autonomy, Branch, Brief, By, Cleanup, CurrentRun, Decider, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, PatchName, PatchState, PatchStatus, Resolution, RunKey,
-    RunNumber, RunPhase, StepId, SweepNumber, TerminalId, ValidWorkflow, Via, WantKind,
-    WorkdirSpec, Workflow, WorkflowId,
+    PatchCommand, PatchEvent, PatchId, PatchName, PatchState, PatchStatus, PhaseNumber, Resolution,
+    RunKey, RunNumber, RunPhase, StepId, TerminalId, ValidWorkflow, Via, WantKind, WorkdirSpec,
+    Workflow, WorkflowId,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -52,7 +52,7 @@ fn step(id: &str) -> StepId {
 }
 
 fn key(id: &str, n: u32) -> RunKey {
-    RunKey::graph(SweepNumber::FIRST, step(id), ok(RunNumber::new(n)))
+    RunKey::graph(PhaseNumber::FIRST, step(id), ok(RunNumber::new(n)))
 }
 
 fn terminal(n: u128) -> TerminalId {

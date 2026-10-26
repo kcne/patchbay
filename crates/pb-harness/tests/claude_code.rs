@@ -59,7 +59,7 @@ impl Fixture {
     fn new() -> Self {
         Fixture {
             session: ok(SessionId::new("11111111-1111-4111-8111-111111111111")),
-            run: ok("s1/impl#1".parse()),
+            run: ok("p1/impl#1".parse()),
             workdir: PathBuf::from("/work/rate-limit"),
             handoff: PathBuf::from("/work/rate-limit/.patchbay/handoffs/01-impl-r1.md"),
             claude: PathBuf::from("claude"),
@@ -375,7 +375,7 @@ fn env_holds_the_run_handoff_and_outcomes() {
     fx.outcomes = vec![outcome("small"), outcome("large")];
     let route_spec = fx.spec(StepRef::Route(&routed), Autonomy::Manual, None);
 
-    assert_eq!(env_of(&agent_spec, "PATCHBAY_RUN"), Some("s1/impl#1"));
+    assert_eq!(env_of(&agent_spec, "PATCHBAY_RUN"), Some("p1/impl#1"));
     assert_eq!(
         env_of(&agent_spec, "PATCHBAY_HANDOFF"),
         Some("/work/rate-limit/.patchbay/handoffs/01-impl-r1.md")

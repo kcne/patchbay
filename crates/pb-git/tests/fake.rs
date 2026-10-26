@@ -96,9 +96,9 @@ fn name(patch: u128, run: &str, at: RunBoundary) -> RestorePointName {
 #[test]
 fn fake_restore_points_record_calls() {
     let points = FakeRestorePoints::new();
-    let start = name(1, "s1/impl#1", RunBoundary::Start);
-    let end = name(1, "s1/impl#1", RunBoundary::End);
-    let replaced = name(1, "s1/impl#1", RunBoundary::Replaced);
+    let start = name(1, "p1/impl#1", RunBoundary::Start);
+    let end = name(1, "p1/impl#1", RunBoundary::End);
+    let replaced = name(1, "p1/impl#1", RunBoundary::Replaced);
 
     let a = points.take(&start).unwrap();
     points.change_workdir();
@@ -124,8 +124,8 @@ fn fake_restore_points_record_calls() {
 #[test]
 fn fake_same_tree_gives_the_same_commit() {
     let points = FakeRestorePoints::new();
-    let start = name(1, "s1/impl#1", RunBoundary::Start);
-    let end = name(1, "s1/impl#1", RunBoundary::End);
+    let start = name(1, "p1/impl#1", RunBoundary::Start);
+    let end = name(1, "p1/impl#1", RunBoundary::End);
 
     let a = points.take(&start).unwrap();
     let again = points.take(&end).unwrap();
@@ -142,25 +142,25 @@ fn fake_same_tree_gives_the_same_commit() {
 #[test]
 fn fake_restore_saves_the_replaced_state_and_goes_back() {
     let points = FakeRestorePoints::new();
-    let start = name(1, "s1/impl#1", RunBoundary::Start);
-    let replaced = name(1, "s1/impl#1", RunBoundary::Replaced);
+    let start = name(1, "p1/impl#1", RunBoundary::Start);
+    let replaced = name(1, "p1/impl#1", RunBoundary::Replaced);
     let a = points.take(&start).unwrap();
     points.change_workdir();
 
     let saved = points.restore(&a, &replaced).unwrap();
     let after = points
-        .take(&name(1, "s1/impl#2", RunBoundary::Start))
+        .take(&name(1, "p1/impl#2", RunBoundary::Start))
         .unwrap();
 
     assert_ne!(saved, a);
     assert_eq!(points.point(&replaced), Some(saved.clone()));
     assert_eq!(after, a);
     points
-        .restore(&saved, &name(1, "s1/impl#2", RunBoundary::Replaced))
+        .restore(&saved, &name(1, "p1/impl#2", RunBoundary::Replaced))
         .unwrap();
     assert_eq!(
         points
-            .take(&name(1, "s1/impl#2", RunBoundary::End))
+            .take(&name(1, "p1/impl#2", RunBoundary::End))
             .unwrap(),
         saved
     );
@@ -169,8 +169,8 @@ fn fake_restore_saves_the_replaced_state_and_goes_back() {
 #[test]
 fn fake_restore_keeps_the_first_replaced_point() {
     let points = FakeRestorePoints::new();
-    let start = name(1, "s1/impl#1", RunBoundary::Start);
-    let replaced = name(1, "s1/impl#2", RunBoundary::Replaced);
+    let start = name(1, "p1/impl#1", RunBoundary::Start);
+    let replaced = name(1, "p1/impl#2", RunBoundary::Replaced);
     let a = points.take(&start).unwrap();
     points.change_workdir();
     let first = points.restore(&a, &replaced).unwrap();
@@ -185,14 +185,14 @@ fn fake_restore_keeps_the_first_replaced_point() {
 #[test]
 fn fake_restore_to_an_unknown_point_fails_and_changes_nothing() {
     let points = FakeRestorePoints::new();
-    let start = name(1, "s1/impl#1", RunBoundary::Start);
+    let start = name(1, "p1/impl#1", RunBoundary::Start);
     let a = points.take(&start).unwrap();
     points.change_workdir();
     let b = points.take(&start).unwrap();
 
     let result = points.restore(
         &CommitSha::new("f".repeat(40)),
-        &name(1, "s1/impl#1", RunBoundary::Replaced),
+        &name(1, "p1/impl#1", RunBoundary::Replaced),
     );
 
     assert!(
@@ -206,9 +206,9 @@ fn fake_restore_to_an_unknown_point_fails_and_changes_nothing() {
 #[test]
 fn fake_removal_drops_only_that_patchs_points() {
     let points = FakeRestorePoints::new();
-    let a_start = name(1, "s1/impl#1", RunBoundary::Start);
-    let a_child = name(1, "s1/research#1/reader.2#1", RunBoundary::End);
-    let b_start = name(2, "s1/impl#1", RunBoundary::Start);
+    let a_start = name(1, "p1/impl#1", RunBoundary::Start);
+    let a_child = name(1, "p1/research#1/reader.2#1", RunBoundary::End);
+    let b_start = name(2, "p1/impl#1", RunBoundary::Start);
     for point in [&a_start, &a_child, &b_start] {
         points.take(point).unwrap();
     }

@@ -597,14 +597,14 @@ fn qa_resume_waits_on_a_failed_restore_then_continue_runs_on_the_restored_tree()
         .collect();
     assert_eq!(
         started,
-        [&Value::from("s1/test#1"), &Value::from("s1/test#2")]
+        [&Value::from("p1/test#1"), &Value::from("p1/test#2")]
     );
     let patch = fixture.patch_id();
     let replaced = git_out(
         &fixture.repo,
         &[
             "rev-parse",
-            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+            &format!("refs/patchbay/{patch}/p1/test#2/replaced"),
         ],
     );
     let files = git_out(&fixture.repo, &["ls-tree", "-r", "--name-only", &replaced]);
@@ -643,7 +643,7 @@ fn qa_a_restore_that_fails_again_opens_another_ask_and_keeps_the_first_save() {
         .collect();
     assert_eq!(
         done[1],
-        (&Value::from("s1/test#2"), &Value::Null),
+        (&Value::from("p1/test#2"), &Value::Null),
         "{done:?}"
     );
     let patch = fixture.patch_id();
@@ -651,7 +651,7 @@ fn qa_a_restore_that_fails_again_opens_another_ask_and_keeps_the_first_save() {
         &fixture.repo,
         &[
             "rev-parse",
-            &format!("refs/patchbay/{patch}/s1/test#2/replaced"),
+            &format!("refs/patchbay/{patch}/p1/test#2/replaced"),
         ],
     );
     let files = git_out(&fixture.repo, &["ls-tree", "-r", "--name-only", &replaced]);

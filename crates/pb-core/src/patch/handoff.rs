@@ -84,7 +84,7 @@ fn without_frontmatter(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LaneId, RunNumber, RunSegment, StepId, SweepNumber};
+    use crate::{LaneId, PhaseNumber, RunNumber, RunSegment, StepId};
 
     fn segment(step: &str, lane: Option<u32>, n: u32) -> RunSegment {
         RunSegment {
@@ -96,7 +96,7 @@ mod tests {
 
     fn key(path: Vec<RunSegment>) -> RunKey {
         RunKey {
-            sweep: SweepNumber::FIRST,
+            phase: PhaseNumber::FIRST,
             path,
         }
     }

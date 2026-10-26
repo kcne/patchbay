@@ -242,7 +242,7 @@ pub enum AskKind {
     Review,
     /// A fan-out's pick join waits for a person to pick a take.
     Pick,
-    /// A decision point: the sweep can't go on until someone says what next.
+    /// A decision point: the phase can't go on until someone says what next.
     Next,
     /// Two open patches changed the same file.
     Overlap,

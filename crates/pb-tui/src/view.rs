@@ -3018,7 +3018,7 @@ mod tests {
     #[test]
     fn an_inline_ask_opens_its_detail() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(std::slice::from_ref(&inline));
 
         // Rows: plan#1, build#1, build#2, then the ask under build#2.
@@ -3073,7 +3073,7 @@ mod tests {
         ));
 
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(std::slice::from_ref(&inline));
         for _ in 0..3 {
             view.key(Key::Char('j'));
@@ -3187,27 +3187,27 @@ mod tests {
     #[test]
     fn the_pick_stays_on_its_run_when_a_row_comes_above_it() {
         let (mut view, _) = page_of(&[]);
-        // Pick the live run s1/build#2.
+        // Pick the live run p1/build#2.
         view.key(Key::Char('j'));
         view.key(Key::Char('j'));
         let key_of = |view: &View| match view.page.as_ref().and_then(PatchPage::picked) {
             Some(Row::Run(run)) => Some(run.key.to_string()),
             _ => None,
         };
-        assert_eq!(key_of(&view).as_deref(), Some("s1/build#2"));
+        assert_eq!(key_of(&view).as_deref(), Some("p1/build#2"));
 
         // The patch raises an ask that no run raised: it lists above the steps.
         let ask = next_ask(1, 1, &["fix"]);
         view.apply(&asks_event(std::slice::from_ref(&ask)));
         view.apply(&patch_event(1, patch_view(1, "alpha", "running", &[ask])));
 
-        assert_eq!(key_of(&view).as_deref(), Some("s1/build#2"));
+        assert_eq!(key_of(&view).as_deref(), Some("p1/build#2"));
     }
 
     #[test]
     fn the_pick_clamps_when_rows_shrink() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(std::slice::from_ref(&inline));
         for _ in 0..10 {
             view.key(Key::Char('j'));
@@ -3222,14 +3222,14 @@ mod tests {
 
         assert!(matches!(
             view.page.as_ref().and_then(PatchPage::picked),
-            Some(Row::Run(run)) if run.key.to_string() == "s1/build#2"
+            Some(Row::Run(run)) if run.key.to_string() == "p1/build#2"
         ));
     }
 
     #[test]
     fn an_ask_answered_from_the_page_leaves_it_at_once() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(std::slice::from_ref(&inline));
         for _ in 0..10 {
             view.key(Key::Char('j'));
@@ -3260,7 +3260,7 @@ mod tests {
     #[test]
     fn enter_on_an_ask_the_queue_has_not_heard_opens_it() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(&[]);
         // The patch's snapshot lists the ask before the `asks` push does.
         view.apply(&patch_event(
@@ -3280,7 +3280,7 @@ mod tests {
     #[test]
     fn an_answered_ask_closes_its_detail_back_to_the_page() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, id) = page_of(std::slice::from_ref(&inline));
         for _ in 0..3 {
             view.key(Key::Char('j'));
@@ -3329,7 +3329,7 @@ mod tests {
     #[test]
     fn a_picked_ask_stays_picked_when_a_run_comes_above_it() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let (mut view, _) = page_of(std::slice::from_ref(&inline));
         for _ in 0..10 {
             view.key(Key::Char('j'));
@@ -3346,8 +3346,8 @@ mod tests {
             "plan",
             "route",
             &[
-                crate::fixtures::run("s1/plan#1", "done", Some("small"), 1),
-                crate::fixtures::run("s1/plan#2", "live", None, 2),
+                crate::fixtures::run("p1/plan#1", "done", Some("small"), 1),
+                crate::fixtures::run("p1/plan#2", "live", None, 2),
             ],
         );
         view.apply(&patch_event(1, seen));
@@ -3358,7 +3358,7 @@ mod tests {
     #[test]
     fn a_page_only_ask_stays_open_when_the_queue_hears_it() {
         let mut inline = next_ask(1, 1, &["fix"]);
-        inline.run = Some(from(serde_json::json!("s1/build#2")));
+        inline.run = Some(from(serde_json::json!("p1/build#2")));
         let other = next_ask(2, 2, &["fix"]);
         let (mut view, _) = page_of(std::slice::from_ref(&other));
         view.apply(&patch_event(
@@ -3479,7 +3479,7 @@ mod tests {
         let wants = view.wants();
 
         let topic = Topic::Terminal(terminal_id(1));
-        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+        let run: pb_proto::RunKey = from(serde_json::json!("p1/build#1"));
         assert_eq!(
             wants,
             [
@@ -3539,9 +3539,9 @@ mod tests {
     #[test]
     fn a_picked_ask_shows_its_runs_output() {
         let mut ask = ask(1, 1, "question");
-        ask.run = Some(from(serde_json::json!("s1/build#2")));
+        ask.run = Some(from(serde_json::json!("p1/build#2")));
         let mut view = output_page_with(
-            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[run_with_terminal("p1/build#2", "live", None, 2, false)],
             &[ask],
         );
         view.key(Key::Down);
@@ -3558,7 +3558,7 @@ mod tests {
     #[test]
     fn an_ask_with_no_run_has_no_output() {
         let mut view = output_page_with(
-            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[run_with_terminal("p1/build#2", "live", None, 2, false)],
             &[ask(1, 1, "question")],
         );
 
@@ -3568,14 +3568,14 @@ mod tests {
 
     #[test]
     fn a_pending_run_subscribes_when_its_terminal_starts() {
-        let mut view = output_page_with(&[run("s1/build#1", "pending", None, 1)], &[]);
+        let mut view = output_page_with(&[run("p1/build#1", "pending", None, 1)], &[]);
         assert!(view.wants().is_empty());
 
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["steps"] = serde_json::json!([step(
             "build",
             "agent",
-            &[run_with_terminal("s1/build#1", "live", None, 1, false)]
+            &[run_with_terminal("p1/build#1", "live", None, 1, false)]
         )]);
         view.apply(&patch_event(1, seen));
 
@@ -3591,7 +3591,7 @@ mod tests {
         let mut view = output_page();
         view.wants();
         let patch_id = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+        let run: pb_proto::RunKey = from(serde_json::json!("p1/build#1"));
 
         view.handoff(patch_id, run.clone(), Err(refused(-32602, None)));
         view.key(Key::Down);
@@ -3629,7 +3629,7 @@ mod tests {
         let mut view = output_page();
         view.wants();
         let patch_id = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = from(serde_json::json!("s1/build#1"));
+        let run: pb_proto::RunKey = from(serde_json::json!("p1/build#1"));
 
         view.handoff(
             patch_id,
@@ -3884,7 +3884,7 @@ mod tests {
         };
         let detail_from_page = || {
             let mut inline = next_ask(1, 1, &["fix"]);
-            inline.run = Some(from(serde_json::json!("s1/build#2")));
+            inline.run = Some(from(serde_json::json!("p1/build#2")));
             let (view, _) = page_of(std::slice::from_ref(&inline));
             let mut keys = vec![Key::Char('j'); 10];
             keys.push(Key::Enter);
@@ -4318,14 +4318,14 @@ mod tests {
                     step(
                         "plan",
                         "route",
-                        &[run("s1/plan#1", "done", Some("small"), 1)]
+                        &[run("p1/plan#1", "done", Some("small"), 1)]
                     ),
-                    step("build", "agent", &[run("s1/build#1", "live", None, 1)]),
+                    step("build", "agent", &[run("p1/build#1", "live", None, 1)]),
                     step("ship", "shell", &[]),
                 ]),
             );
 
-            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+            assert_eq!(picked_run(&view).as_deref(), Some("p1/build#1"));
         }
 
         #[test]
@@ -4337,17 +4337,17 @@ mod tests {
                     step(
                         "plan",
                         "route",
-                        &[run("s1/plan#1", "done", Some("small"), 1)]
+                        &[run("p1/plan#1", "done", Some("small"), 1)]
                     ),
                     step(
                         "build",
                         "agent",
-                        &[run("s1/build#1", "done", Some("fail"), 1)]
+                        &[run("p1/build#1", "done", Some("fail"), 1)]
                     ),
                 ]),
             );
 
-            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+            assert_eq!(picked_run(&view).as_deref(), Some("p1/build#1"));
         }
 
         #[test]
@@ -4358,7 +4358,7 @@ mod tests {
                 serde_json::json!([step(
                     "build",
                     "agent",
-                    &[run("s1/build#1", "live", None, 1)]
+                    &[run("p1/build#1", "live", None, 1)]
                 )]),
             );
             hear(
@@ -4367,13 +4367,13 @@ mod tests {
                     step(
                         "build",
                         "agent",
-                        &[run("s1/build#1", "done", Some("pass"), 1)]
+                        &[run("p1/build#1", "done", Some("pass"), 1)]
                     ),
-                    step("ship", "agent", &[run("s1/ship#1", "live", None, 1)]),
+                    step("ship", "agent", &[run("p1/ship#1", "live", None, 1)]),
                 ]),
             );
 
-            assert_eq!(picked_run(&view).as_deref(), Some("s1/ship#1"));
+            assert_eq!(picked_run(&view).as_deref(), Some("p1/ship#1"));
         }
 
         #[test]
@@ -4385,8 +4385,8 @@ mod tests {
                     "build",
                     "agent",
                     &[
-                        run("s1/build#1", "done", Some("fail"), 1),
-                        run("s1/build#2", "live", None, 2)
+                        run("p1/build#1", "done", Some("fail"), 1),
+                        run("p1/build#2", "live", None, 2)
                     ]
                 )]),
             );
@@ -4400,15 +4400,15 @@ mod tests {
                         "build",
                         "agent",
                         &[
-                            run("s1/build#1", "done", Some("fail"), 1),
-                            run("s1/build#2", "done", Some("pass"), 2)
+                            run("p1/build#1", "done", Some("fail"), 1),
+                            run("p1/build#2", "done", Some("pass"), 2)
                         ]
                     ),
-                    step("ship", "agent", &[run("s1/ship#1", "live", None, 1)]),
+                    step("ship", "agent", &[run("p1/ship#1", "live", None, 1)]),
                 ]),
             );
 
-            assert_eq!(picked_run(&view).as_deref(), Some("s1/build#1"));
+            assert_eq!(picked_run(&view).as_deref(), Some("p1/build#1"));
         }
     }
 
@@ -4416,7 +4416,7 @@ mod tests {
     mod message {
         use super::*;
 
-        /// Patch 1 open on its session, its one run `s1/agent#1` in `state`,
+        /// Patch 1 open on its session, its one run `p1/agent#1` in `state`,
         /// and these asks in the queue and on the page.
         fn session(state: &str, asks: &[AskView]) -> View {
             let mut view = View::new();
@@ -4437,7 +4437,7 @@ mod tests {
             seen["steps"] = serde_json::json!([step(
                 "agent",
                 "agent",
-                &[run("s1/agent#1", state, outcome, 1)]
+                &[run("p1/agent#1", state, outcome, 1)]
             )]);
             view.apply(&patch_event(1, seen));
             view.apply(&asks_event(asks));
@@ -4446,7 +4446,7 @@ mod tests {
         /// The `next` ask the run opened when it stopped.
         fn stopped() -> AskView {
             let mut ask = next_ask(1, 1, &[]);
-            ask.run = Some(from(serde_json::json!("s1/agent#1")));
+            ask.run = Some(from(serde_json::json!("p1/agent#1")));
             ask
         }
 

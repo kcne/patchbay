@@ -1,5 +1,5 @@
-//! Edge cases for Follow up, Close and Reopen (#163, qa): sweep caps at
-//! their boundaries, origins across sweeps, closed patches, and long mixed
+//! Edge cases for Follow up, Close and Reopen (#163, qa): phase caps at
+//! their boundaries, origins across phases, closed patches, and long mixed
 //! sequences against the stored log.
 
 use std::fmt::Debug;
@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, HandoffRef, HandoffSha,
     HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, PatchWant, Resolution, RunKey, SessionId, SpawnedBy, SweepNumber, TerminalId,
+    PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey, SessionId, SpawnedBy, TerminalId,
     ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
@@ -62,12 +62,12 @@ fn workflow(id: &str) -> ValidWorkflow {
     ok(ok(Workflow::from_toml(ok(WorkflowId::new(id)), LOOP)).validate())
 }
 
-fn sweep(n: u32) -> SweepNumber {
-    key(n, "impl", 1).sweep
+fn phase(n: u32) -> PhaseNumber {
+    key(n, "impl", 1).phase
 }
 
 fn key(s: u32, id: &str, n: u32) -> RunKey {
-    ok(format!("s{s}/{id}#{n}").parse())
+    ok(format!("p{s}/{id}#{n}").parse())
 }
 
 fn terminal(n: u128) -> TerminalId {
@@ -210,10 +210,10 @@ fn replayed(log: &[PatchEvent]) -> PatchState {
         })
 }
 
-/// Sweep `s`'s impl#1 runs in terminal `t` and ends `success` with no
+/// Phase `s`'s impl#1 runs in terminal `t` and ends `success` with no
 /// handoff, then tc#1 and done#1 run and end `success`: the `next` ask
 /// `a` is `ended(success)` about done#1.
-fn sweep_to_ask(s: u32, t: u128, a: u128) -> Vec<PatchCommand> {
+fn phase_to_ask(s: u32, t: u128, a: u128) -> Vec<PatchCommand> {
     vec![
         started(key(s, "impl", 1), t),
         bound(key(s, "impl", 1), s),
@@ -225,36 +225,36 @@ fn sweep_to_ask(s: u32, t: u128, a: u128) -> Vec<PatchCommand> {
     ]
 }
 
-/// Opens the patch, runs sweep 1 to its ask 1, then follows up by a
-/// person into `ids[i]` as sweep i+2, each run to its ask.
-fn sweeps_of(ids: &[&str]) -> Vec<PatchCommand> {
+/// Opens the patch, runs phase 1 to its ask 1, then follows up by a
+/// person into `ids[i]` as phase i+2, each run to its ask.
+fn phases_of(ids: &[&str]) -> Vec<PatchCommand> {
     let mut commands = vec![open(), workdir_ready()];
-    commands.extend(sweep_to_ask(1, 10, 1));
+    commands.extend(phase_to_ask(1, 10, 1));
     for (i, id) in ids.iter().enumerate() {
         let s = u32::try_from(i).unwrap_or(0) + 2;
         let a = u128::from(s) - 1;
         commands.push(answer(a, None, follow_up(id), By::Person));
-        commands.extend(sweep_to_ask(s, u128::from(s) * 10, a + 1));
+        commands.extend(phase_to_ask(s, u128::from(s) * 10, a + 1));
     }
     commands
 }
 
 #[test]
-fn qa_patchbay_may_start_the_tenth_sweep_but_not_the_eleventh() {
-    // Sweep 1 ran `loop`; sweeps 2..=9 ran w2..w9: nine sweeps.
+fn qa_patchbay_may_start_the_tenth_phase_but_not_the_eleventh() {
+    // Phase 1 ran `loop`; phases 2..=9 ran w2..w9: nine phases.
     let ids = ["w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9"];
-    let mut commands = sweeps_of(&ids);
+    let mut commands = phases_of(&ids);
     commands.push(answer(9, None, follow_up("w10"), By::Patchbay));
-    commands.extend(sweep_to_ask(10, 100, 10));
+    commands.extend(phase_to_ask(10, 100, 10));
 
     let (state, _) = drive(&commands);
 
     let refused = Patch::decide(&state, &answer(10, None, follow_up("w11"), By::Patchbay));
-    assert_eq!(refused, Err(PatchError::PatchSweepCapNeedsPerson));
+    assert_eq!(refused, Err(PatchError::PatchPhaseCapNeedsPerson));
 }
 
 #[test]
-fn qa_follow_up_starts_from_an_earlier_sweeps_handoff_when_the_latest_sweep_has_none() {
+fn qa_follow_up_starts_from_an_earlier_phases_handoff_when_the_latest_phase_has_none() {
     let commands = vec![
         open(),
         workdir_ready(),
@@ -274,7 +274,7 @@ fn qa_follow_up_starts_from_an_earlier_sweeps_handoff_when_the_latest_sweep_has_
         answer(1, None, follow_up("ship"), By::Person),
     ];
     let (state, mut log) = drive(&commands);
-    let mut more = sweep_to_ask(2, 20, 2);
+    let mut more = phase_to_ask(2, 20, 2);
     more.push(answer(2, None, follow_up("docs"), By::Person));
     let mut live = state;
     for command in &more {
@@ -286,7 +286,7 @@ fn qa_follow_up_starts_from_an_earlier_sweeps_handoff_when_the_latest_sweep_has_
     let origins: Vec<Origin> = log
         .iter()
         .filter_map(|event| match event {
-            PatchEvent::SweepStarted { origin, .. } => Some(origin.clone()),
+            PatchEvent::PhaseStarted { origin, .. } => Some(origin.clone()),
             _ => None,
         })
         .collect();
@@ -298,9 +298,9 @@ fn qa_follow_up_starts_from_an_earlier_sweeps_handoff_when_the_latest_sweep_has_
 }
 
 #[test]
-fn qa_reopen_then_follow_up_starts_the_next_sweep_and_counts_the_first() {
+fn qa_reopen_then_follow_up_starts_the_next_phase_and_counts_the_first() {
     let mut commands = vec![open(), workdir_ready()];
-    commands.extend(sweep_to_ask(1, 10, 1));
+    commands.extend(phase_to_ask(1, 10, 1));
     commands.extend([
         answer(1, Some("bye"), close(Cleanup::Keep), By::Person),
         reopen(2, By::Person),
@@ -315,17 +315,17 @@ fn qa_reopen_then_follow_up_starts_the_next_sweep_and_counts_the_first() {
     // `loop` swept the patch once already: Patchbay can't follow up into it.
     assert_eq!(
         Patch::decide(&state, &answer(2, None, follow_up("loop"), By::Patchbay)),
-        Err(PatchError::SweepCapNeedsPerson(ok(WorkflowId::new("loop"))))
+        Err(PatchError::PhaseCapNeedsPerson(ok(WorkflowId::new("loop"))))
     );
     let events = ok(Patch::decide(
         &state,
         &answer(2, None, follow_up("ship"), By::Patchbay),
     ));
-    let started_sweep = events.iter().find_map(|event| match event {
-        PatchEvent::SweepStarted { sweep, .. } => Some(*sweep),
+    let started_phase = events.iter().find_map(|event| match event {
+        PatchEvent::PhaseStarted { phase, .. } => Some(*phase),
         _ => None,
     });
-    assert_eq!(started_sweep, Some(sweep(2)));
+    assert_eq!(started_phase, Some(phase(2)));
     let next = events.iter().fold(state, Patch::evolve);
     assert_eq!(
         Patch::wants(&next),
@@ -341,7 +341,7 @@ fn qa_reopen_then_follow_up_starts_the_next_sweep_and_counts_the_first() {
 fn qa_a_closed_patch_ignores_a_late_exit_of_its_last_runs_terminal() {
     // done#1 was done in terminal 12; Close, then a late exit from it.
     let mut commands = vec![open(), workdir_ready()];
-    commands.extend(sweep_to_ask(1, 10, 1));
+    commands.extend(phase_to_ask(1, 10, 1));
     commands.push(answer(1, None, close(Cleanup::Keep), By::Person));
     let (state, _) = drive(&commands);
 
@@ -399,7 +399,7 @@ fn qa_reopened_ask_continues_past_a_cap_only_for_a_person() {
 #[test]
 fn qa_closing_with_delete_after_a_reopen_wants_cleanup_and_forbids_reopening() {
     let mut commands = vec![open(), workdir_ready()];
-    commands.extend(sweep_to_ask(1, 10, 1));
+    commands.extend(phase_to_ask(1, 10, 1));
     commands.extend([
         answer(1, None, close(Cleanup::Keep), By::Person),
         reopen(2, By::Person),
@@ -489,11 +489,11 @@ proptest! {
     /// WorkdirRemoved, by a person or Patchbay: the stored log replays to
     /// the live state; wants are empty only for a closed patch; a closed
     /// patch wants at most its cleanup; runs are spawned only in the
-    /// newest sweep; sweeps count up by one and end the newest; Patchbay
-    /// never starts a sweep past `max_sweeps` (1) of a workflow or the
+    /// newest phase; phases count up by one and end the newest; Patchbay
+    /// never starts a phase past `max_phases` (1) of a workflow or the
     /// patch's 10, nor reopens the patch a fourth time.
     #[test]
-    fn qa_sweeps_stay_consistent_and_bounded(
+    fn qa_phases_stay_consistent_and_bounded(
         picks in prop::collection::vec(any::<(u8, u8, u8)>(), 1..120),
     ) {
         let (mut live, mut log) = drive(&[open(), workdir_ready()]);
@@ -539,11 +539,11 @@ proptest! {
             if let PatchCommand::Answer { by: By::Patchbay, action: Some(Action::FollowUp { workflow }), .. } = &command {
                 let id = &workflow.workflow().id;
                 let swept: Vec<&WorkflowId> = log.iter().filter_map(|event| match event {
-                    PatchEvent::SweepStarted { workflow, .. } => Some(&workflow.workflow().id),
+                    PatchEvent::PhaseStarted { workflow, .. } => Some(&workflow.workflow().id),
                     _ => None,
                 }).collect();
                 prop_assert!(!swept.contains(&id), "Patchbay swept {id} again");
-                prop_assert!(swept.len() < 10, "Patchbay started sweep {}", swept.len() + 1);
+                prop_assert!(swept.len() < 10, "Patchbay started phase {}", swept.len() + 1);
             }
             if let PatchCommand::Reopen { by: By::Patchbay, .. } = &command {
                 let automatic = log.iter().filter(|event| matches!(
@@ -573,17 +573,17 @@ proptest! {
             }
         }
 
-        // Sweeps count up by one; SweepEnded names the newest; every run is
-        // spawned in the newest sweep.
+        // Phases count up by one; PhaseEnded names the newest; every run is
+        // spawned in the newest phase.
         let mut newest = 0u32;
         for event in &log {
             match event {
-                PatchEvent::SweepStarted { sweep, .. } => {
-                    prop_assert_eq!(sweep.get(), newest + 1);
-                    newest = sweep.get();
+                PatchEvent::PhaseStarted { phase, .. } => {
+                    prop_assert_eq!(phase.get(), newest + 1);
+                    newest = phase.get();
                 }
-                PatchEvent::SweepEnded { sweep, .. } => prop_assert_eq!(sweep.get(), newest),
-                PatchEvent::RunSpawned { key, .. } => prop_assert_eq!(key.sweep.get(), newest),
+                PatchEvent::PhaseEnded { phase, .. } => prop_assert_eq!(phase.get(), newest),
+                PatchEvent::RunSpawned { key, .. } => prop_assert_eq!(key.phase.get(), newest),
                 _ => {}
             }
         }

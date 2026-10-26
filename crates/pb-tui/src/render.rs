@@ -2021,7 +2021,7 @@ mod tests {
             .find(|line| line.contains("alpha"))
             .expect("a header line");
         assert!(head.contains("closed"), "{screen}");
-        assert!(screen.contains("s1/build#2"), "the steps stay: {screen}");
+        assert!(screen.contains("p1/build#2"), "the steps stay: {screen}");
     }
 
     #[test]
@@ -2029,7 +2029,7 @@ mod tests {
         let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
         view.key(Key::Enter);
         let runs: Vec<_> = (1..=40)
-            .map(|n| crate::fixtures::run(&format!("s1/build#{n}"), "done", Some("fail"), n))
+            .map(|n| crate::fixtures::run(&format!("p1/build#{n}"), "done", Some("fail"), n))
             .collect();
         let mut seen = patch_view(1, "alpha", "running", &[]);
         seen["steps"] = json!([crate::fixtures::step("build", "agent", &runs)]);
@@ -2043,9 +2043,9 @@ mod tests {
 
         let picked = screen
             .lines()
-            .find(|line| line.contains("▶   s1/"))
+            .find(|line| line.contains("▶   p1/"))
             .unwrap_or_else(|| panic!("the pick shows: {screen}"));
-        assert!(picked.contains("s1/build#40 "), "{screen}");
+        assert!(picked.contains("p1/build#40 "), "{screen}");
         assert!(
             screen.contains("alpha · ● running"),
             "the header stays: {screen}"
@@ -2068,7 +2068,7 @@ mod tests {
 
         assert!(screen.contains("alpha-with-a-long-name"), "{screen}");
         assert!(!screen.contains(path), "{screen}");
-        assert!(screen.contains("s1/plan#1"), "{screen}");
+        assert!(screen.contains("p1/plan#1"), "{screen}");
         assert_eq!(flow, crate::view::Flow::Copy(path.to_string()));
     }
 
@@ -2143,7 +2143,7 @@ mod tests {
     fn an_earlier_run_renders_output_cost_and_handoff() {
         let mut view = crate::fixtures::output_page();
         let patch = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("p1/build#1"));
         view.wants();
         heard_by(
             &mut view,
@@ -2208,10 +2208,10 @@ mod tests {
     #[test]
     fn the_output_pane_shows_what_is_missing() {
         let mut pending =
-            crate::fixtures::output_page_with(&[run("s1/build#1", "pending", None, 1)], &[]);
+            crate::fixtures::output_page_with(&[run("p1/build#1", "pending", None, 1)], &[]);
         pending.wants();
         let mut loose = crate::fixtures::output_page_with(
-            &[run_with_terminal("s1/build#2", "live", None, 2, false)],
+            &[run_with_terminal("p1/build#2", "live", None, 2, false)],
             &[crate::fixtures::ask(1, 1, "question")],
         );
         loose.wants();
@@ -2224,7 +2224,7 @@ mod tests {
     fn a_refused_handoff_renders_inline() {
         let mut view = crate::fixtures::output_page();
         let patch = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("p1/build#1"));
         view.wants();
 
         view.handoff(
@@ -2322,7 +2322,7 @@ mod tests {
     fn a_scrolled_back_pane_holds_still_when_its_handoff_arrives() {
         let mut view = crate::fixtures::output_page();
         let patch = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("p1/build#1"));
         view.wants();
         heard_by(
             &mut view,
@@ -2487,7 +2487,7 @@ mod tests {
     fn a_pane_scrolled_to_the_top_stays_there_as_the_run_ends() {
         let mut view = crate::fixtures::output_page();
         let patch = view.page.as_ref().expect("the page").patch;
-        let run: pb_proto::RunKey = crate::fixtures::from(json!("s1/build#1"));
+        let run: pb_proto::RunKey = crate::fixtures::from(json!("p1/build#1"));
         view.wants();
         heard_by(
             &mut view,
@@ -2742,7 +2742,7 @@ mod tests {
     #[test]
     fn a_page_row_clicked_is_picked_and_an_ask_clicked_again_opens() {
         let mut view = crate::fixtures::output_page_with(
-            &[crate::fixtures::run("s1/build#1", "done", Some("pass"), 1)],
+            &[crate::fixtures::run("p1/build#1", "done", Some("pass"), 1)],
             &[next_ask(1, 1, &["a"])],
         );
         let screen = screen_of(&view, 140, 24);
@@ -2750,7 +2750,7 @@ mod tests {
         let row = screen.lines().nth(usize::from(y)).unwrap_or_default();
         assert!(row.contains("││"), "the page's ask row: {row}");
 
-        let (run_x, run_y) = spot(&screen, "s1/build#1");
+        let (run_x, run_y) = spot(&screen, "p1/build#1");
         view.click(run_x, run_y);
         assert!(matches!(
             view.page.as_ref().and_then(|page| page.picked()),
@@ -2791,7 +2791,7 @@ mod tests {
             "agent",
             "agent",
             &[crate::fixtures::run_with_terminal(
-                "s1/agent#1",
+                "p1/agent#1",
                 "live",
                 None,
                 1,
@@ -3209,10 +3209,10 @@ mod tests {
         }
 
         let runs = [
-            run("s1/build#1", "pending", None, 1),
-            run("s1/build#2", "live", None, 1),
-            run("s1/build#3", "exited", None, 1),
-            run("s1/build#4", "done", Some("pass"), 1),
+            run("p1/build#1", "pending", None, 1),
+            run("p1/build#2", "live", None, 1),
+            run("p1/build#3", "exited", None, 1),
+            run("p1/build#4", "done", Some("pass"), 1),
         ];
         let page = screen_of(&output_page_with(&runs, &[]), 100, 30);
         for state in ["◌ pending", "● live", "○ exited", "✓ done"] {

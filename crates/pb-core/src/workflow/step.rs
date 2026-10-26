@@ -267,7 +267,7 @@ pub struct Review {
     /// How many times Changes continues the run before it ends with
     /// `changes`; None: until approved.
     pub rounds: Option<NonZeroU32>,
-    /// What is reviewed: the run's diff or the whole sweep's.
+    /// What is reviewed: the run's diff or the whole phase's.
     pub scope: ReviewScope,
 }
 
@@ -289,8 +289,8 @@ pub enum ReviewScope {
     /// The run's own diff.
     #[default]
     Run,
-    /// The whole sweep's diff.
-    Sweep,
+    /// The whole phase's diff.
+    Phase,
 }
 
 /// How a fan-out ends (D41): `{ pick = … }` for takes, `{ merge = … }` for parts.
@@ -352,7 +352,7 @@ struct ReviewFile {
     /// `changes`; until approved when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rounds: Option<NonZeroU32>,
-    /// `run` (the default) or `sweep`.
+    /// `run` (the default) or `phase`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<ReviewScope>,
 }

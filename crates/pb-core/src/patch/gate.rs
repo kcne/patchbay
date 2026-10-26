@@ -51,7 +51,7 @@ impl PatchState {
                 return Err(PatchError::RunNotLive(key.clone()));
             }
         }
-        let legal = self.sweep()?.workflow.legal_outcomes(&run.step);
+        let legal = self.phase()?.workflow.legal_outcomes(&run.step);
         if !legal.contains(outcome) {
             return Err(PatchError::OutcomeNotLegal {
                 step: run.step.clone(),
@@ -132,7 +132,7 @@ impl PatchState {
     /// What `run`'s stop lacks with `handoff` as its file; empty when it
     /// lacks nothing.
     fn missing(&self, run: &Run, handoff: Option<&HandoffCheck>) -> Result<Missing, PatchError> {
-        let workflow = &self.sweep()?.workflow;
+        let workflow = &self.phase()?.workflow;
         let step = super::step_in(workflow, &run.step)?;
         let required = step.required_sections();
         let sections = match handoff {

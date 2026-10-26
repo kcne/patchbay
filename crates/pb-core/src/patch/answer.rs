@@ -1,11 +1,11 @@
 //! Answering an ask (D38): the answer closes it, and on a `next` ask its
-//! action carries the sweep on. Every action is legal on every `next` ask;
+//! action carries the phase on. Every action is legal on every `next` ask;
 //! only a person goes past a run cap (D22).
 
 use jiff::Timestamp;
 
 use super::{
-    By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_SWEEPS_PER_PATCH, OpenAsk, OpenSweep, Origin,
+    By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_PHASES_PER_PATCH, OpenAsk, OpenPhase, Origin,
     PatchError, PatchEvent, PatchState, PendingStep, ReviewAnswer, Run, RunState, SpawnedBy,
     enterable_step, step_in,
 };
@@ -24,7 +24,7 @@ pub enum Action {
     Rerun { from_start: bool },
     /// The next run of `step`, picked by hand, the text as its note.
     GoToStep { step: StepId },
-    /// `workflow` in a new sweep, from the patch's newest handoff, the text
+    /// `workflow` in a new phase, from the patch's newest handoff, the text
     /// as its first run's first message.
     FollowUp { workflow: Box<ValidWorkflow> },
     /// The patch ends.
@@ -35,7 +35,7 @@ pub enum Action {
 }
 
 /// What `Answered` records of a `next` ask's action: a Follow up by its
-/// workflow's id, since `SweepStarted` pins the workflow in full.
+/// workflow's id, since `PhaseStarted` pins the workflow in full.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionTaken {
@@ -184,7 +184,7 @@ impl PatchState {
                 // Checked now; WorkdirReady spawns the start step with the
                 // text as its note.
                 if reply.text.is_some() {
-                    let start = self.sweep()?.workflow.workflow().start.clone();
+                    let start = self.phase()?.workflow.workflow().start.clone();
                     self.spawn_answered(&start, ask, &reply, Fresh::noting(&reply), now)?;
                 }
                 return Ok(vec![answered(ask, reply, now)]);
@@ -229,14 +229,14 @@ impl PatchState {
                 }
             }
             Action::FollowUp { workflow } => {
-                then.extend(self.leave_sweep(open, now)?);
+                then.extend(self.leave_phase(open, now)?);
                 then.extend(self.follow_up(workflow, ask, &reply, now)?);
             }
             Action::Close {
                 resolution,
                 cleanup,
             } => {
-                then.extend(self.leave_sweep(open, now)?);
+                then.extend(self.leave_phase(open, now)?);
                 then.push(PatchEvent::PatchClosed {
                     resolution: *resolution,
                     cleanup: *cleanup,
@@ -318,38 +318,38 @@ impl PatchState {
         fresh: Fresh,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
-        let sweep = self.sweep()?;
+        let phase = self.phase()?;
         if fresh.note.is_some() && self.is_shell_step(step) {
-            let key = RunKey::graph(sweep.number, step.clone(), sweep.next_run(step));
+            let key = RunKey::graph(phase.number, step.clone(), phase.next_run(step));
             return Err(PatchError::TextOnShellStep(key));
         }
-        let past_cap = sweep.next_run(step).get() > sweep.workflow.max_runs(step);
+        let past_cap = phase.next_run(step).get() > phase.workflow.max_runs(step);
         if past_cap && reply.by != By::Person {
             return Err(PatchError::CapNeedsPerson(step.clone()));
         }
-        self.spawn_run(sweep, step, SpawnedBy::Answer { ask }, fresh, now)
+        self.spawn_run(phase, step, SpawnedBy::Answer { ask }, fresh, now)
     }
 
-    /// Follow up and Close leave the sweep: the ask's run, if exited, is
-    /// done with no outcome, so an ended sweep has only done runs; then
-    /// `SweepEnded`.
-    fn leave_sweep(&self, open: &OpenAsk, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+    /// Follow up and Close leave the phase: the ask's run, if exited, is
+    /// done with no outcome, so an ended phase has only done runs; then
+    /// `PhaseEnded`.
+    fn leave_phase(&self, open: &OpenAsk, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         let mut events = Vec::new();
         if let Some(key) = &open.run {
             events.extend(left_behind(key, self.run(key)?, open.holds_run(), now)?);
         }
-        events.push(PatchEvent::SweepEnded {
-            sweep: self.sweep()?.number,
+        events.push(PatchEvent::PhaseEnded {
+            phase: self.phase()?.number,
             answer: Some(open.ask),
             at: now,
         });
         Ok(events)
     }
 
-    /// Follow up: `workflow` in the next sweep, pinned in full, from the
+    /// Follow up: `workflow` in the next phase, pinned in full, from the
     /// patch's newest handoff, with fresh run caps; its start step's first
     /// run takes the text as its first message. Past the workflow's
-    /// `max_sweeps`, or the patch's 10 sweeps, only a person starts one.
+    /// `max_phases`, or the patch's 10 phases, only a person starts one.
     fn follow_up(
         &self,
         workflow: &ValidWorkflow,
@@ -357,28 +357,28 @@ impl PatchState {
         reply: &Reply,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        // Checked now, as on Open, so no run starts a sweep that can't end.
+        // Checked now, as on Open, so no run starts a phase that can't end.
         for step in &workflow.workflow().steps {
             enterable_step(workflow, step.id())?;
         }
         if reply.by != By::Person {
-            self.check_sweep_caps(workflow)?;
+            self.check_phase_caps(workflow)?;
         }
-        let sweep = OpenSweep {
-            number: self.sweep()?.number.next(),
+        let phase = OpenPhase {
+            number: self.phase()?.number.next(),
             workflow: Box::new(workflow.clone()),
             runs_per_step: Default::default(),
             input: reply.text.clone(),
         };
         let start = &workflow.workflow().start;
         if reply.text.is_some() && step_in(workflow, start)?.kind() == StepKind::Shell {
-            let key = RunKey::graph(sweep.number, start.clone(), sweep.next_run(start));
+            let key = RunKey::graph(phase.number, start.clone(), phase.next_run(start));
             return Err(PatchError::TextOnShellStep(key));
         }
-        let mut events = vec![PatchEvent::SweepStarted {
-            sweep: sweep.number,
+        let mut events = vec![PatchEvent::PhaseStarted {
+            phase: phase.number,
             driver: Driver::Graph,
-            workflow: sweep.workflow.clone(),
+            workflow: phase.workflow.clone(),
             workflow_fingerprint: workflow.workflow().fingerprint(),
             origin: self.origin(),
             input: reply.text.clone(),
@@ -387,27 +387,27 @@ impl PatchState {
         // Before the workdir is ready, WorkdirReady spawns the start step.
         if self.workdir_ready {
             let by = SpawnedBy::Answer { ask };
-            events.push(self.spawn_run(&sweep, start, by, Fresh::default(), now)?);
+            events.push(self.spawn_run(&phase, start, by, Fresh::default(), now)?);
         }
         Ok(events)
     }
 
-    /// Automatic work stays bounded (D43): `workflow` may sweep the patch
-    /// `max_sweeps` times, and the patch has at most 10 sweeps.
-    fn check_sweep_caps(&self, workflow: &ValidWorkflow) -> Result<(), PatchError> {
+    /// Automatic work stays bounded (D43): `workflow` may phase the patch
+    /// `max_phases` times, and the patch has at most 10 phases.
+    fn check_phase_caps(&self, workflow: &ValidWorkflow) -> Result<(), PatchError> {
         let id = &workflow.workflow().id;
-        let of_workflow = self.sweeps.iter().filter(|swept| *swept == id).count();
-        if of_workflow >= usize::try_from(workflow.max_sweeps()).unwrap_or(usize::MAX) {
-            return Err(PatchError::SweepCapNeedsPerson(id.clone()));
+        let of_workflow = self.phases.iter().filter(|swept| *swept == id).count();
+        if of_workflow >= usize::try_from(workflow.max_phases()).unwrap_or(usize::MAX) {
+            return Err(PatchError::PhaseCapNeedsPerson(id.clone()));
         }
-        if self.sweeps.len() >= usize::try_from(MAX_SWEEPS_PER_PATCH).unwrap_or(usize::MAX) {
-            return Err(PatchError::PatchSweepCapNeedsPerson);
+        if self.phases.len() >= usize::try_from(MAX_PHASES_PER_PATCH).unwrap_or(usize::MAX) {
+            return Err(PatchError::PatchPhaseCapNeedsPerson);
         }
         Ok(())
     }
 
     /// What a Follow up starts from: the patch's newest valid handoff, by
-    /// its run's `seq`, from any sweep; else the brief.
+    /// its run's `seq`, from any phase; else the brief.
     fn origin(&self) -> Origin {
         self.runs
             .iter()
@@ -420,13 +420,13 @@ impl PatchState {
 
     /// Where `step`'s latest run started, for a Rerun from start.
     fn restore_point(&self, step: &StepId) -> Result<CommitSha, PatchError> {
-        let sweep = self.sweep()?;
-        let latest = sweep
+        let phase = self.phase()?;
+        let latest = phase
             .runs_per_step
             .get(step)
             .copied()
             .ok_or_else(|| PatchError::UnknownStep(step.clone()))?;
-        let key = RunKey::graph(sweep.number, step.clone(), latest);
+        let key = RunKey::graph(phase.number, step.clone(), latest);
         self.runs
             .get(&key)
             .and_then(|run| run.started_at.clone())
@@ -435,7 +435,7 @@ impl PatchState {
 
     /// Where a Rerun from start puts the workdir for a run that never
     /// started: its own restore target, else where the step's latest run
-    /// in the same sweep that did start began.
+    /// in the same phase that did start began.
     fn restart_point(&self, key: &RunKey) -> Result<CommitSha, PatchError> {
         let run = self.run(key)?;
         if let Some(to) = &run.restore_to {
@@ -444,7 +444,7 @@ impl PatchState {
         self.runs
             .iter()
             .filter(|(other_key, other)| {
-                other_key.sweep == key.sweep && other.step == run.step && other.started_at.is_some()
+                other_key.phase == key.phase && other.step == run.step && other.started_at.is_some()
             })
             .max_by_key(|(_, other)| other.seq)
             .and_then(|(_, other)| other.started_at.clone())
@@ -473,17 +473,17 @@ impl PatchState {
             self.append_to_pending_run(run.as_ref(), action, text);
         }
         if holds == Some(WantKind::Workdir) {
-            let sweep = self.sweep.as_ref();
+            let phase = self.phase.as_ref();
             let pending = match (action, text) {
                 (Some(ActionTaken::GoToStep { step }), _) => Some((step.clone(), text.clone())),
-                // A retry of the same sweep: the text follows a Follow up's.
+                // A retry of the same phase: the text follows a Follow up's.
                 (None | Some(ActionTaken::Continue | ActionTaken::Rerun { .. }), Some(text)) => {
-                    sweep.map(|sweep| {
-                        let note = match &sweep.input {
+                    phase.map(|phase| {
+                        let note = match &phase.input {
                             Some(input) => format!("{input}\n\n{text}"),
                             None => text.clone(),
                         };
-                        (sweep.workflow.workflow().start.clone(), Some(note))
+                        (phase.workflow.workflow().start.clone(), Some(note))
                     })
                 }
                 _ => None,

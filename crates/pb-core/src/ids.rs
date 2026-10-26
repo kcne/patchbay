@@ -128,7 +128,7 @@ macro_rules! text_id {
 text_id!(
     /// A step's id as written in the workflow (`id = "plan"`): a slug of
     /// lowercase ASCII letters, digits, `-` and `_`. Never `/`, `#` or `.`,
-    /// which run keys use as separators (`s1/research#1/reader.2#1`).
+    /// which run keys use as separators (`p1/research#1/reader.2#1`).
     StepId,
     "step",
     slug,
@@ -378,38 +378,38 @@ index_id!(
     LaneId
 );
 
-/// A sweep's number in its patch, from 1. Displays as `s1`.
+/// A phase's number in its patch, from 1. Displays as `p1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SweepNumber(NonZeroU32);
+pub struct PhaseNumber(NonZeroU32);
 
-impl SweepNumber {
-    /// A patch's first sweep, started from its brief.
+impl PhaseNumber {
+    /// A patch's first phase, started from its brief.
     pub const FIRST: Self = Self(NonZeroU32::MIN);
 
-    /// Sweep `n`, as a stored event names it.
+    /// Phase `n`, as a stored event names it.
     pub(crate) fn new(n: NonZeroU32) -> Self {
         Self(n)
     }
 
-    /// The sweep number, as a stored event names it.
+    /// The phase number, as a stored event names it.
     pub(crate) fn as_non_zero(self) -> NonZeroU32 {
         self.0
     }
 
-    /// The sweep after this one.
+    /// The phase after this one.
     pub(crate) fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
 
-    /// The sweep number as a plain integer.
+    /// The phase number as a plain integer.
     pub fn get(self) -> u32 {
         self.0.get()
     }
 }
 
-impl fmt::Display for SweepNumber {
+impl fmt::Display for PhaseNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "s{}", self.0)
+        write!(f, "p{}", self.0)
     }
 }
 
@@ -435,22 +435,22 @@ impl fmt::Display for RunSegment {
     }
 }
 
-/// A run's place in its sweep's tree of runs (D44): `s1/impl#2` for a step's
-/// run, `s1/research#1/reader.2#1` for a run spawned under another.
+/// A run's place in its phase's tree of runs (D44): `p1/impl#2` for a step's
+/// run, `p1/research#1/reader.2#1` for a run spawned under another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RunKey {
-    /// The sweep the run belongs to.
-    pub sweep: SweepNumber,
-    /// From the sweep's top-level run down to this one.
+    /// The phase the run belongs to.
+    pub phase: PhaseNumber,
+    /// From the phase's top-level run down to this one.
     pub path: Vec<RunSegment>,
 }
 
 impl RunKey {
-    /// The key of run `n` of `step`, spawned by the sweep's graph.
-    pub fn graph(sweep: SweepNumber, step: StepId, n: RunNumber) -> Self {
+    /// The key of run `n` of `step`, spawned by the phase's graph.
+    pub fn graph(phase: PhaseNumber, step: StepId, n: RunNumber) -> Self {
         Self {
-            sweep,
+            phase,
             path: vec![RunSegment {
                 lane: None,
                 step,
@@ -462,7 +462,7 @@ impl RunKey {
 
 impl fmt::Display for RunKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.sweep)?;
+        write!(f, "{}", self.phase)?;
         for segment in &self.path {
             write!(f, "/{segment}")?;
         }
@@ -498,17 +498,17 @@ impl FromStr for RunKey {
     type Err = ParseError;
 
     /// Parses a run key with the rules `Display` writes it with:
-    /// `s<sweep>`, then one `/<step>[.<lane>]#<n>` per level.
+    /// `p<phase>`, then one `/<step>[.<lane>]#<n>` per level.
     fn from_str(key: &str) -> Result<Self, Self::Err> {
         let invalid = || ParseError::InvalidRunKey {
             key: key.to_string(),
         };
         let mut parts = key.split('/');
-        let sweep = parts
+        let phase = parts
             .next()
-            .and_then(|sweep| sweep.strip_prefix('s'))
+            .and_then(|phase| phase.strip_prefix('p'))
             .and_then(positive)
-            .map(SweepNumber)
+            .map(PhaseNumber)
             .ok_or_else(invalid)?;
         let path = parts
             .map(|segment| run_segment(segment).ok_or_else(invalid))
@@ -516,7 +516,7 @@ impl FromStr for RunKey {
         if path.is_empty() {
             return Err(invalid());
         }
-        Ok(Self { sweep, path })
+        Ok(Self { phase, path })
     }
 }
 
@@ -587,9 +587,9 @@ mod tests {
     fn run_keys_display_as_paths() {
         let step = |id: &str| StepId::new(id).unwrap();
         let run = |n: u32| RunNumber::new(n).unwrap();
-        let graph_run = RunKey::graph(SweepNumber::FIRST, step("impl"), run(2));
+        let graph_run = RunKey::graph(PhaseNumber::FIRST, step("impl"), run(2));
         let lane_run = RunKey {
-            sweep: SweepNumber::FIRST,
+            phase: PhaseNumber::FIRST,
             path: vec![
                 RunSegment {
                     lane: None,
@@ -606,7 +606,7 @@ mod tests {
 
         let shown = [graph_run.to_string(), lane_run.to_string()];
 
-        assert_eq!(shown, ["s1/impl#2", "s1/research#1/reader.2#1"]);
+        assert_eq!(shown, ["p1/impl#2", "p1/research#1/reader.2#1"]);
     }
 
     #[test]
@@ -614,10 +614,10 @@ mod tests {
         let step = StepId::new("impl").unwrap();
         let run = RunNumber::new(1).unwrap();
 
-        let key = RunKey::graph(SweepNumber::FIRST, step, run);
+        let key = RunKey::graph(PhaseNumber::FIRST, step, run);
 
         assert_eq!(key.to_string(), "p1/impl#1");
-        assert_eq!("p12/impl#1".parse::<RunKey>().unwrap().sweep.get(), 12);
+        assert_eq!("p12/impl#1".parse::<RunKey>().unwrap().phase.get(), 12);
     }
 
     #[test]
@@ -630,9 +630,9 @@ mod tests {
     #[test]
     fn run_keys_parse_back_from_their_paths() {
         for key in [
-            "s1/impl#2",
-            "s1/research#1/reader.2#1",
-            "s12/code-review#10",
+            "p1/impl#2",
+            "p1/research#1/reader.2#1",
+            "p12/code-review#10",
         ] {
             let parsed: RunKey = key.parse().unwrap();
 
@@ -646,19 +646,19 @@ mod tests {
             "",
             "impl#2",
             "1/impl#2",
-            "s0/impl#2",
+            "p0/impl#2",
             "sx/impl#2",
-            "s1",
-            "s1/",
-            "s1//impl#2",
-            "s1/impl#2/",
-            "s1/impl",
-            "s1/impl#0",
-            "s1/impl#x",
-            "s1/#1",
-            "s1/reader.x#1",
-            "s1/reader.#1",
-            "s1/Impl#1",
+            "p1",
+            "p1/",
+            "p1//impl#2",
+            "p1/impl#2/",
+            "p1/impl",
+            "p1/impl#0",
+            "p1/impl#x",
+            "p1/#1",
+            "p1/reader.x#1",
+            "p1/reader.#1",
+            "p1/Impl#1",
         ];
 
         for key in malformed {

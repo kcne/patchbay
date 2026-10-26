@@ -9,8 +9,8 @@ use crate::{EdgeId, Outcome, StepId};
 /// A step's run cap when neither it nor its workflow sets one (D22).
 const DEFAULT_MAX_RUNS: u32 = 3;
 
-/// A workflow's sweeps in one patch when it sets no `max_sweeps` (D43).
-const DEFAULT_MAX_SWEEPS: u32 = 1;
+/// A workflow's phases in one patch when it sets no `max_phases` (D43).
+const DEFAULT_MAX_PHASES: u32 = 1;
 
 /// One result of validating a workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub enum DiagnosticId {
     ShipWithoutReview,
     /// A `continue` edge can be taken before the step it enters has run.
     ContinueBeforeRun,
-    /// A step can end with an outcome that has no edge, so the sweep ends
+    /// A step can end with an outcome that has no edge, so the phase ends
     /// there on it (D36).
     UnroutedOutcome,
 }
@@ -125,12 +125,12 @@ impl ValidWorkflow {
             .map_or(DEFAULT_MAX_RUNS, NonZeroU32::get)
     }
 
-    /// How many sweeps of this workflow a patch may have before only a
-    /// person follows up into it: its `max_sweeps`, else 1.
-    pub fn max_sweeps(&self) -> u32 {
+    /// How many phases of this workflow a patch may have before only a
+    /// person follows up into it: its `max_phases`, else 1.
+    pub fn max_phases(&self) -> u32 {
         self.workflow
-            .max_sweeps
-            .map_or(DEFAULT_MAX_SWEEPS, NonZeroU32::get)
+            .max_phases
+            .map_or(DEFAULT_MAX_PHASES, NonZeroU32::get)
     }
 
     /// The edge leaving `step` on `outcome`, if any.
@@ -477,7 +477,7 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    /// A warning per reachable `continue` edge `from → to` that a sweep can
+    /// A warning per reachable `continue` edge `from → to` that a phase can
     /// take before `to` has run: start reaches `from` without passing `to`.
     /// The run then starts fresh. A self-loop always follows a run.
     fn continues_before_run(&self, reached: &[bool]) -> Vec<Diagnostic> {
@@ -524,7 +524,7 @@ impl<'a> Graph<'a> {
                     infos.push(Diagnostic::info(
                         DiagnosticId::UnroutedOutcome,
                         Some(id),
-                        format!("`{id}` has no {outcome} edge: on {outcome}, the sweep ends here"),
+                        format!("`{id}` has no {outcome} edge: on {outcome}, the phase ends here"),
                     ));
                 }
             }

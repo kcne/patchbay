@@ -68,7 +68,7 @@ fn view() -> PatchView {
             id: step("impl"),
             kind: StepKind::Agent,
             runs: vec![RunView {
-                key: "s1/impl#1".parse().unwrap(),
+                key: "p1/impl#1".parse().unwrap(),
                 state: RunState::Done,
                 outcome: Some(Outcome::Success),
                 runs_used: 1,
@@ -87,7 +87,7 @@ fn ask_view() -> AskView {
         patch: patch_id(),
         kind: AskKind::Next,
         why: Some("failed(workdir)".into()),
-        run: Some("s1/impl#1".parse().unwrap()),
+        run: Some("p1/impl#1".parse().unwrap()),
         text: Some("What next?".into()),
         steps: vec![step("plan"), step("impl")],
         choices: vec!["retry".into(), "skip".into()],
@@ -201,7 +201,7 @@ fn every_method_round_trips() {
             "patch.handoff",
             Method::PatchHandoff {
                 patch: patch_id(),
-                run: "s1/work#1".parse().unwrap(),
+                run: "p1/work#1".parse().unwrap(),
             },
         ),
         ("patch.pause", Method::PatchPause { patch: patch_id() }),

@@ -7,7 +7,7 @@ expression: log
     "at": "2027-01-15T08:00:09Z",
     "cwd": "/worktrees/rate-limit",
     "harness": "claude-code",
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "session": "5f1c2a9e-session",
     "type": "SessionBound",
     "v": 1,
@@ -18,7 +18,7 @@ expression: log
     "by": {
       "kind": "person"
     },
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "type": "Interrupted",
     "v": 1
   },
@@ -27,20 +27,20 @@ expression: log
     "by": {
       "kind": "patchbay"
     },
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "type": "Interrupted",
     "v": 1
   },
   {
     "at": "2027-01-15T08:00:11Z",
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
     "type": "RunExited",
     "v": 1
   },
   {
     "at": "2027-01-15T08:00:11Z",
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "restore_point": null,
     "type": "RunExited",
     "v": 1
@@ -50,8 +50,8 @@ expression: log
     "at": "2027-01-15T08:00:11Z",
     "choices": [],
     "kind": "next",
-    "run": "s1/impl#2",
-    "text": "run `s1/impl#2` exited before it was done",
+    "run": "p1/impl#2",
+    "text": "run `p1/impl#2` exited before it was done",
     "type": "AskOpened",
     "v": 1,
     "why": {
@@ -63,7 +63,7 @@ expression: log
     "by": {
       "kind": "person"
     },
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "text": "Use the cache",
     "type": "RunContinued",
     "v": 1
@@ -73,7 +73,7 @@ expression: log
     "by": {
       "kind": "patchbay"
     },
-    "key": "s1/impl#2",
+    "key": "p1/impl#2",
     "text": null,
     "type": "RunContinued",
     "v": 1

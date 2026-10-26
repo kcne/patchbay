@@ -16,8 +16,8 @@ pub use domain::{
 };
 pub use error::ParseError;
 pub use ids::{
-    AskId, CommitSha, EdgeId, HandoffSha, LaneId, PatchId, RepoId, RunKey, RunNumber, RunSegment,
-    SessionId, SkillName, SkillRef, SkillSource, StepId, SweepNumber, TerminalId, WorkflowId,
+    AskId, CommitSha, EdgeId, HandoffSha, LaneId, PatchId, PhaseNumber, RepoId, RunKey, RunNumber,
+    RunSegment, SessionId, SkillName, SkillRef, SkillSource, StepId, TerminalId, WorkflowId,
 };
 pub use patch::{
     Action, ActionTaken, Branch, Brief, By, Cleanup, Continuation, CurrentRun, Driver,

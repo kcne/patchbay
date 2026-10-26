@@ -4,7 +4,7 @@ expression: output
 ---
 patchbay  Patches [Patch] Asks 0  1 patch · 1 running                           
 ┌Patch  [Output]───────────────────────────────────────────────────────────────┐
-│s1/build#1 · ✓ done                                                           │
+│p1/build#1 · ✓ done                                                           │
 │you  b                                                                        │
 │claude                                                                        │
 │waiting for output…                                                           │

@@ -127,7 +127,7 @@ pub(crate) fn say(text: &str) {
     let _ = writeln!(io::stdout().lock(), "{text}");
 }
 
-/// `s1/test#1 · RunDone fail`: what the event is about, its type, and the
+/// `p1/test#1 · RunDone fail`: what the event is about, its type, and the
 /// one detail worth reading.
 pub(crate) fn human_line(event: &PatchEvent) -> String {
     let json = event.to_json();

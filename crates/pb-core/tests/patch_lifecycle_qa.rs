@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, Continuation, CustomOutcome, Decider,
     HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, PatchWant, RunKey, RunNumber, SessionId, StepId, StepKind, SweepNumber,
+    PatchStatus, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, StepKind,
     TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
@@ -90,7 +90,7 @@ fn workflow(text: &str) -> ValidWorkflow {
 
 fn key(id: &str, n: u32) -> RunKey {
     RunKey::graph(
-        SweepNumber::FIRST,
+        PhaseNumber::FIRST,
         ok(StepId::new(id)),
         ok(RunNumber::new(n)),
     )

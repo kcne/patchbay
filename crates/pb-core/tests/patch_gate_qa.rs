@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, HandoffCheck,
     HandoffRef, HandoffSha, HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, RunNumber, SessionId, StepId, SweepNumber, TerminalId,
+    PatchId, PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, TerminalId,
     ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 use uuid::Uuid;
@@ -111,7 +111,7 @@ fn workflow(text: &str) -> ValidWorkflow {
 
 fn key(id: &str, n: u32) -> RunKey {
     RunKey::graph(
-        SweepNumber::FIRST,
+        PhaseNumber::FIRST,
         ok(StepId::new(id)),
         ok(RunNumber::new(n)),
     )
@@ -362,7 +362,7 @@ fn qa_two_blocks_then_a_valid_stop_finishes_the_run() {
             key("impl", 1),
             Some(Outcome::Success),
             Some(HandoffRef {
-                path: PathBuf::from("/worktrees/qa/.patchbay/handoffs/s1/impl#1.md"),
+                path: PathBuf::from("/worktrees/qa/.patchbay/handoffs/p1/impl#1.md"),
                 sha: HandoffSha::new("abc123"),
             })
         )]

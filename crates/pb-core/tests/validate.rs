@@ -861,7 +861,7 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
         name: "prop".to_string(),
         start: step_id("s0"),
         max_runs: None,
-        max_sweeps: None,
+        max_phases: None,
         steps: kinds
             .iter()
             .enumerate()
@@ -1027,7 +1027,7 @@ fn any_workflow() -> impl Strategy<Value = Workflow> {
                     // One past the last step names no step.
                     start: name(start),
                     max_runs: max_runs.and_then(NonZeroU32::new),
-                    max_sweeps: None,
+                    max_phases: None,
                     steps: steps
                         .into_iter()
                         .enumerate()

@@ -4,7 +4,7 @@ expression: screen
 ---
 patchbay  1 patch · 1 running                                                                                           
 ┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────┐┌Asks (0)──────────────────────┐
-│▶ alpha                       ││s1/agent#1 · ● live                                   ││  nothing needs you           │
+│▶ alpha                       ││p1/agent#1 · ● live                                   ││  nothing needs you           │
 │  ● running (live) · work     ││you  add a --json flag to status                      ││                              │
 │                              ││claude                                                ││                              │
 │                              ││  I'll look at the status command first.              ││                              │
