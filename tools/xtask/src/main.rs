@@ -54,12 +54,21 @@ fn main() -> Result<ExitCode> {
             )?;
             let changed = tests_first::parse_diff(&diff);
             let untested = tests_first::untested_crates(&members, &changed);
-            if untested.is_empty() {
+            let commits = tests_first::commits_since(&root, base)?;
+            let misordered = tests_first::src_before_tests(&members, &commits);
+            if untested.is_empty() && misordered.is_empty() {
                 return Ok(ExitCode::SUCCESS);
             }
             for name in untested {
                 eprintln!(
                     "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
+                );
+            }
+            for wrong in misordered {
+                eprintln!(
+                    "{}: src/ changed in {} before any commit changed its tests (commit the red tests first)",
+                    wrong.member,
+                    &wrong.commit[..wrong.commit.len().min(7)]
                 );
             }
             Ok(ExitCode::FAILURE)
