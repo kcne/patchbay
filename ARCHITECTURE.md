@@ -677,9 +677,9 @@ Replanned a third time on 2026-10-26: the workflow is offered, not forced. A pla
 | --- | --- | --- |
 | #254 Daemon clients | — | done |
 | #256 `patchbay tui` | — | done |
-| Drivers and finished phases | 1, 3 | lane 1: sweep becomes phase, right after the dogfood run, while little else is open; lane 3: the session driver and `success` ends in `pb-core`, then the app (v0.2); lane 1, after it: `patch.start` and Follow up with a driver |
-| #145 `patchbay mcp` and the Claude Code plugin | 2 | #302 read tools → #303 actions, refused inside a run → #304 plugin → #305 worker tools (stretch) |
-| #257 Dogfood and harden | 1 | first: a dogfood run of `ship.toml` on a real issue, whose gaps become issues here; then #253, #194, #259, and the flaky tests #268, #278 |
+| #313 Drivers and finished phases | 1, 3 | lane 1: #309 sweep becomes phase, right after the dogfood run, while little else is open; lane 3: #310 `success` ends → #311 the session driver, in `pb-core`, then the app (v0.2); lane 1, after it: #312 `patch.start` and Follow up with a driver |
+| #145 `patchbay mcp` and the Claude Code plugin | 2 | #302 read tools → #303 actions, refused inside a run → #304 plugin |
+| #257 Dogfood and harden | 1 | first: #308, a dogfood run of `ship.toml` on a real issue, whose gaps become issues here; then #253, #194, #259, and the flaky tests #268, #278 |
 | #255 Manual mode | — | #215 → #216 → #217 → #218 → #219, after the dogfood run; v0.2 unless a lane frees up first |
 
 Done when `/ship`'s later stages run as a Patchbay patch started from Claude Code, a plain prompt runs as a session that ends finished, and `just smoke` passes.
@@ -690,7 +690,7 @@ Out of v0.1: the GPUI app (v0.2), interactive PTY runs and the terminal (v0.3), 
 | --- | --- |
 | v0.2 — the app (due 2026-11-30) | Manual mode (#255), unless v0.1 had room. The app against the real daemon, review first: theme · the shell over `pb-client` · the patch list (finished, needs-you) · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page with run and phase diffs over RPC (#306) · ask queue · `workflow.list` (#300) for the new-patch dialog · #234. Each component comes with the screen that needs it, gallery entry in the same PR; the mock daemon follows, for gallery states and screenshots |
 | v0.3 — native sessions | Interactive PTY runs (D14) · `terminal.input` and resize · the terminal in the app |
-| M1 — daily driver | Plan inbox (GitHub via `gh`, routing, batch start) · initialize scopes (#301) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
+| M1 — daily driver | Plan inbox (GitHub via `gh`, routing, batch start) · initialize scopes (#301), then worker MCP tools (#305) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
 | M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · device packages v1 + Device Studio |
 | M3 — release candidate | Performance budgets (60 fps with 20 live terminals; idle CPU < 1%) · signing and notarization · auto-update · public repo |
 
