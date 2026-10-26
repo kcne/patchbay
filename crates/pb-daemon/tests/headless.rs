@@ -459,7 +459,9 @@ fn an_agent_exit_code_reaches_its_exited_ask() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = fixture.log();
     assert_eq!(of_type(&log, "RunExited")[0]["exit"], 3, "{log:?}");
-    let text = of_type(&log, "AskOpened")[0]["text"].as_str().unwrap_or_default();
+    let text = of_type(&log, "AskOpened")[0]["text"]
+        .as_str()
+        .unwrap_or_default();
     assert!(text.contains("exited (3) before it was done"), "{text}");
 }
 
