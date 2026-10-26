@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 
 use crate::workspace::Member;
 
@@ -92,21 +92,80 @@ pub struct SrcBeforeTests<'a> {
 
 /// For each member whose `src/` changed, checks that a commit before the first `src/`
 /// one changed its tests. `commits` run oldest first.
-pub fn src_before_tests<'a>(
-    _members: &'a [Member],
-    _commits: &[Commit],
-) -> Vec<SrcBeforeTests<'a>> {
-    todo!()
+pub fn src_before_tests<'a>(members: &'a [Member], commits: &[Commit]) -> Vec<SrcBeforeTests<'a>> {
+    let mut wrong = Vec::new();
+    for member in members {
+        let mut tests_seen = false;
+        for commit in commits {
+            let in_member: Vec<&ChangedFile> = commit
+                .files
+                .iter()
+                .filter(|file| file.path.starts_with(&member.dir))
+                .collect();
+            let src_changed = in_member
+                .iter()
+                .any(|file| file.path.starts_with(member.dir.join("src")));
+            if src_changed && !tests_seen {
+                wrong.push(SrcBeforeTests {
+                    member: member.name.as_str(),
+                    commit: commit.id.clone(),
+                });
+                break;
+            }
+            // Counted only after the src check: tests in the same commit as src don't count.
+            tests_seen |= in_member.iter().any(|file| is_test_change(member, file));
+        }
+    }
+    wrong
 }
 
 /// Reads `git log -p --unified=0 --format=commit:%H` output into commits, in log order.
-pub fn parse_log(_log: &str) -> Vec<Commit> {
-    todo!()
+pub fn parse_log(log: &str) -> Vec<Commit> {
+    let mut commits: Vec<(String, String)> = Vec::new();
+    for line in log.lines() {
+        if let Some(id) = line.strip_prefix("commit:") {
+            commits.push((id.to_string(), String::new()));
+        } else if let Some((_, diff)) = commits.last_mut() {
+            diff.push_str(line);
+            diff.push('\n');
+        }
+    }
+    commits
+        .into_iter()
+        .map(|(id, diff)| Commit {
+            id,
+            files: parse_diff(&diff),
+        })
+        .collect()
 }
 
 /// The non-merge commits in `base..HEAD`, oldest first.
-pub fn commits_since(_root: &Path, _base: &str) -> Result<Vec<Commit>> {
-    todo!()
+pub fn commits_since(root: &Path, base: &str) -> Result<Vec<Commit>> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "log",
+            "--no-merges",
+            "--reverse",
+            "-p",
+            "--no-color",
+            "--no-ext-diff",
+            "--unified=0",
+            // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--format=commit:%H",
+        ])
+        .arg(format!("{base}..HEAD"))
+        .output()
+        .context("running git log")?;
+    if !output.status.success() {
+        bail!(
+            "git log {base}..HEAD failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(parse_log(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// A file under `tests/`, an insta snapshot, or a line with a test attribute.
