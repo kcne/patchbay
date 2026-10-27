@@ -1413,7 +1413,10 @@ mod tests {
         runtime().block_on(async {
             let mut registry = pausing(data.path(), inbox, patch, ask);
 
-            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
+            registry.ended(
+                patch,
+                Some(PatchLog::create(data.path(), patch).expect("log")),
+            );
 
             assert!(
                 registry.live.contains_key(&patch),
@@ -1577,7 +1580,10 @@ mod tests {
             let mut registry = pausing(data.path(), inbox, patch, ask);
             registry.stopping = true;
 
-            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
+            registry.ended(
+                patch,
+                Some(PatchLog::create(data.path(), patch).expect("log")),
+            );
 
             assert!(registry.live.is_empty(), "an actor started during a stop");
             assert!(registry.actors.is_empty());
@@ -1613,7 +1619,10 @@ mod tests {
             let (reply, mut paused) = oneshot::channel();
             registry.pause(patch, reply);
 
-            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
+            registry.ended(
+                patch,
+                Some(PatchLog::create(data.path(), patch).expect("log")),
+            );
 
             assert!(
                 registry.live.get(&patch).is_some_and(|live| live.pausing),
