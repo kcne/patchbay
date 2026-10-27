@@ -213,17 +213,17 @@ fn cap_of_one_on_a_self_loop_opens_next_ask_after_the_first_run() {
 }
 
 #[test]
-fn success_at_the_last_step_opens_next_ask_ended() {
+fn fail_at_the_last_step_opens_next_ask_ended() {
     let mut commands = vec![open(SELF_LOOP), workdir_ready()];
     commands.extend(run_once(key("impl", 1), 1, Outcome::Success, 1));
-    commands.extend(run_once(key("done", 1), 2, Outcome::Success, 2));
+    commands.extend(run_once(key("done", 1), 2, Outcome::Fail, 2));
 
     let (state, log) = drive(&commands);
 
     assert_eq!(spawned_keys(&log), [key("impl", 1), key("done", 1)]);
     assert_eq!(
         asks(&log),
-        [(AskKind::Next, Some(Why::Ended(Outcome::Success)))]
+        [(AskKind::Next, Some(Why::Ended(Outcome::Fail)))]
     );
     assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(2) }]);
 }
@@ -345,7 +345,7 @@ fn run_key_with_an_empty_path_is_unknown() {
 fn exit_reported_again_after_the_next_ask_is_rejected() {
     let mut commands = vec![open(SELF_LOOP), workdir_ready()];
     commands.extend(run_once(key("impl", 1), 1, Outcome::Success, 1));
-    commands.extend(run_once(key("done", 1), 1, Outcome::Success, 2));
+    commands.extend(run_once(key("done", 1), 1, Outcome::Fail, 2));
     let (state, _) = drive(&commands);
 
     // Its own terminal again is a repeat and changes nothing; any other is an error.

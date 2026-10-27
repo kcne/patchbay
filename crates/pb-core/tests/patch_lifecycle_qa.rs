@@ -516,7 +516,10 @@ proptest! {
             let replayed = stored.iter().fold(Patch::initial(), Patch::evolve);
             prop_assert_eq!(&replayed, &state);
             prop_assert_eq!(Patch::wants(&replayed), Patch::wants(&state));
-            prop_assert!(!Patch::wants(&state).is_empty());
+            // A finished phase waits for the next message, not for work.
+            prop_assert!(
+                state.status() == Some(PatchStatus::Finished) || !Patch::wants(&state).is_empty()
+            );
 
             let id = u128::try_from(i).unwrap_or(0);
             let wants = Patch::wants(&state);
@@ -569,6 +572,10 @@ proptest! {
                 // Only the `next` ask is left: Continue its run when it can;
                 // a run that can't must say why, and is rerun.
                 _ => {
+                    // A finished phase has no ask to answer.
+                    if state.status() == Some(PatchStatus::Finished) {
+                        break;
+                    }
                     let Some((Some(key), _)) = next_asks(&log).last().cloned() else { break };
                     let Some(PatchEvent::AskOpened { ask: open, .. }) = log
                         .iter()

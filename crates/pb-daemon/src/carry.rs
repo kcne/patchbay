@@ -913,7 +913,9 @@ impl CarriedPatch {
                 };
                 self.asks.insert(*ask, view);
             }
-            PatchEvent::Answered { ask, .. } => {
+            PatchEvent::Answered {
+                ask: Some(ask), ..
+            } => {
                 self.asks.remove(ask);
             }
             _ => {}

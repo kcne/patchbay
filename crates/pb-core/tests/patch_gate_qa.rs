@@ -780,7 +780,7 @@ fn qa_closing_a_gate_finished_runs_terminal_opens_no_exited_ask_while_tc_runs() 
         turn_ended(key("impl", 1), 1, file(&key("impl", 1), FILLED), true, 1),
         started(key("tc", 1), 2),
         exited(key("impl", 1), 1, None, 2),
-        exited(key("tc", 1), 2, Some(Outcome::Success), 3),
+        exited(key("tc", 1), 2, Some(Outcome::Fail), 3),
     ]);
 
     let (_, log) = drive(&commands);
@@ -793,12 +793,12 @@ fn qa_closing_a_gate_finished_runs_terminal_opens_no_exited_ask_while_tc_runs() 
         done,
         [
             (key("impl", 1), Some(Outcome::Success)),
-            (key("tc", 1), Some(Outcome::Success)),
+            (key("tc", 1), Some(Outcome::Fail)),
         ]
     );
     assert_eq!(
         next_asks(&log),
-        [(Some(key("tc", 1)), Some(Why::Ended(Outcome::Success)))]
+        [(Some(key("tc", 1)), Some(Why::Ended(Outcome::Fail)))]
     );
 }
 
