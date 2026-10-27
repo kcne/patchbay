@@ -89,6 +89,7 @@ impl Fixture {
             run: &self.run,
             handoff: &self.handoff,
             outcomes: &self.outcomes,
+            jobs: 4,
             plugin_dir: None,
             claude: &self.claude,
         }
@@ -487,6 +488,7 @@ fn headless_message_starting_with_a_dash_stays_the_prompt() {
         run: &fx.run,
         handoff: &fx.handoff,
         outcomes: &fx.outcomes,
+        jobs: 4,
         plugin_dir: None,
         claude: &fx.claude,
     });
@@ -791,4 +793,52 @@ fn continue_without_a_message_still_gives_claude_a_prompt() {
         "{:?}",
         spec.args
     );
+}
+
+#[test]
+fn a_headless_run_gets_its_share_of_the_machine() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+
+    let spec = fx.spec(StepRef::Agent(&step), Autonomy::Manual, None);
+
+    assert_eq!(env_of(&spec, "CARGO_BUILD_JOBS"), Some("4"));
+    assert_eq!(env_of(&spec, "NEXTEST_TEST_THREADS"), Some("4"));
+}
+
+#[test]
+fn a_continued_run_keeps_its_share_of_the_machine() {
+    let fx = Fixture::new();
+
+    let spec = fx.continued("go on");
+
+    assert_eq!(env_of(&spec, "CARGO_BUILD_JOBS"), Some("4"));
+    assert_eq!(env_of(&spec, "NEXTEST_TEST_THREADS"), Some("4"));
+}
+
+#[test]
+fn jobs_are_the_cores_divided_by_the_running_runs() {
+    assert_eq!(claude_code::jobs_for(10, 1), 10);
+    assert_eq!(claude_code::jobs_for(10, 3), 3);
+    assert_eq!(claude_code::jobs_for(10, 4), 2);
+}
+
+#[test]
+fn jobs_are_never_under_two() {
+    assert_eq!(claude_code::jobs_for(10, 8), 2);
+    assert_eq!(claude_code::jobs_for(2, 5), 2);
+    assert_eq!(claude_code::jobs_for(1, 1), 2);
+}
+
+#[test]
+fn jobs_with_no_running_run_are_all_the_cores() {
+    assert_eq!(claude_code::jobs_for(8, 0), 8);
+}
+
+#[test]
+fn the_first_message_says_to_run_everything_in_the_foreground() {
+    let text = message(base_message());
+
+    assert!(text.contains("in the foreground"), "{text}");
+    assert!(text.contains("Monitor"), "{text}");
 }

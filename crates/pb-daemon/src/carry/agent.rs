@@ -273,6 +273,7 @@ impl CarriedPatch {
             run: key,
             handoff,
             outcomes: &outcomes,
+            jobs: todo!("the run's share of the cores"),
             plugin_dir,
             claude: world.claude,
         };
