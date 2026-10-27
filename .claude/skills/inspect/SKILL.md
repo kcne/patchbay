@@ -65,6 +65,8 @@ Mark each item ✅ or ❌. Every ❌ gets a file:line and one sentence.
 
 Flag correctness bugs, wrong domain behaviour, design that later issues will have to undo, gaps against the issue, and breaks of a rule in `CLAUDE.md` or `ARCHITECTURE.md`. Small defects count too (a wrong word in an error message, a missing doc line): they are cheap to fix now. Not style preferences: a reviewer asked for gaps always finds some, and chasing them all over-engineers the code.
 
+When `$PATCHBAY_HANDOFF` is set, the run is a Patchbay patch: write the same text to that file too, before you report. Patchbay reads only that file, and a run without it stops on a `no handoff` ask.
+
 Write `.work/inspect.md` (overwrite): a first line `Reviewed: <HEAD sha>`, the checklist, then
 
 ```markdown

@@ -37,7 +37,7 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
 3. Sort what you find by **What blocks**. Write tests for the blocking ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
 4. A test that fails is a finding. Keep it, and mark it `#[ignore = "qa: <one line>"]` so hooks and `just test-touched` stay green. `resolve` fixes the code and removes the attribute.
 5. The rest become manual scenarios: given / steps / expected.
-6. Write `.work/qa.md` (overwrite):
+6. Write `.work/qa.md` (overwrite). When `$PATCHBAY_HANDOFF` is set, the run is a Patchbay patch: write the same text to that file too, before you report. Patchbay reads only that file, and a run without it stops on a `no handoff` ask. The report:
 
 ```markdown
 Reviewed: <HEAD sha>
