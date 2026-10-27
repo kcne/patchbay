@@ -551,7 +551,7 @@ fn continue_on_an_exited_run_resumes_its_session() {
 }
 
 #[test]
-fn continue_on_a_done_run_forks_its_session() {
+fn continue_on_a_done_run_resumes_its_session() {
     let fixture = Fixture::new();
     fixture.fake(&format!(
         "{}\n{WRITE_HANDOFF}\n{}",
@@ -566,9 +566,7 @@ fn continue_on_a_done_run_forks_its_session() {
     let argv = fixture.argv(2);
     assert_eq!(argv[..2], ["-p", "--resume"], "{argv:?}");
     assert_eq!(argv[2], SESSION);
-    assert_eq!(argv[3], "--fork-session");
-    assert_eq!(argv[4], "--session-id");
-    assert_ne!(argv[5], SESSION, "the fork has a session id of its own");
+    assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
     let log = fixture.log();
     let keys: Vec<&Value> = of_type(&log, "TerminalStarted")
         .into_iter()
@@ -1961,9 +1959,9 @@ fn qa_stopped_twice_resume_carries_on_both_times() {
 }
 
 #[test]
-fn qa_stopped_fork_before_its_init_carries_on_its_forked_session() {
+fn qa_stopped_resume_before_its_init_carries_on_its_session() {
     let fixture = Fixture::new();
-    // Call 1 ends done; call 2 is the fork, stopped before its init line.
+    // Call 1 ends done; call 2 resumes it, stopped before its init line.
     fixture.fake(&format!(
         "if [ $n = 2 ]; then echo working; exec sleep 30; fi\n{}\n{WRITE_HANDOFF}\n{}",
         init_line(SESSION),
@@ -1978,10 +1976,10 @@ fn qa_stopped_fork_before_its_init_carries_on_its_forked_session() {
     let output = Running::spawn(fixture.command(&["resume", &fixture.patch_id()])).finish();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let (fork, again) = (fixture.argv(2), fixture.argv(3));
-    assert!(fork.contains(&"--fork-session".to_string()), "{fork:?}");
+    let (resumed, again) = (fixture.argv(2), fixture.argv(3));
+    assert_eq!(resumed[..3], ["-p", "--resume", SESSION], "{resumed:?}");
     assert_eq!(again[..3], ["-p", "--resume", SESSION], "{again:?}");
-    assert!(again.contains(&"--fork-session".to_string()), "{again:?}");
+    assert!(!again.contains(&"--fork-session".to_string()), "{again:?}");
     assert_eq!(again[again.len() - 2..], ["--", STOPPED_MESSAGE]);
 }
 
