@@ -600,7 +600,7 @@ proptest! {
                         open_asks.push(*ask);
                     }
                     PatchEvent::Answered { ask, .. } => {
-                        open_asks.retain(|open| open != ask);
+                        open_asks.retain(|open| Some(*open) != *ask);
                     }
                     PatchEvent::RunExited { key, .. } | PatchEvent::RunDone { key, .. } => {
                         live.remove(key);

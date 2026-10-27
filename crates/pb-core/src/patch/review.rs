@@ -144,7 +144,8 @@ impl PatchState {
                 restore_point: pending.restore_point,
                 at: now,
             };
-            let spawned = self.spawn_answered(&run.step, ask, reply, Fresh::noting(reply), now)?;
+            let spawned =
+                self.spawn_answered(&run.step, Some(ask), reply, Fresh::noting(reply), now)?;
             return Ok(vec![left, spawned]);
         }
         let rounds = step_in(&phase.workflow, &run.step)?

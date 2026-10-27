@@ -310,7 +310,9 @@ enum StoredEvent {
         at: Timestamp,
     },
     Answered {
-        ask: AskId,
+        /// Absent when a finished phase took the answer without an ask (#310).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<AskId>,
         #[serde(deserialize_with = "Option::deserialize")]
         choice: Option<String>,
         #[serde(deserialize_with = "Option::deserialize")]
@@ -425,7 +427,10 @@ enum StoredOrigin {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredSpawnedBy {
     Graph {},
-    Answer { ask: AskId },
+    Answer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<AskId>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1397,7 +1402,7 @@ mod tests {
 
     fn answered_with(review: Option<ReviewAnswer>) -> PatchEvent {
         PatchEvent::Answered {
-            ask: AskId::from_uuid(uuid::Uuid::from_u128(2)),
+            ask: Some(AskId::from_uuid(uuid::Uuid::from_u128(2))),
             choice: None,
             text: Some("rename X".to_string()),
             action: None,

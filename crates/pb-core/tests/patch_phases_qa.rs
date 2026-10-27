@@ -454,7 +454,7 @@ fn open_next_ask(log: &[PatchEvent]) -> Option<AskId> {
                 kind: AskKind::Next,
                 ..
             } => open.push(*ask),
-            PatchEvent::Answered { ask, .. } => open.retain(|open| open != ask),
+            PatchEvent::Answered { ask, .. } => open.retain(|open| Some(*open) != *ask),
             _ => {}
         }
     }
