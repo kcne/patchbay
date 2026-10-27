@@ -73,8 +73,15 @@ impl Fixture {
 
     /// Starts one shell step `work` named `name`: its run ends and a `next` ask opens.
     fn start(&self, name: &str) -> String {
+        self.start_running(name, "true")
+    }
+
+    /// [`Self::start`], with the shell step running `command`.
+    fn start_running(&self, name: &str, command: &str) -> String {
         let path = self.repo.join(format!(".patchbay/workflows/{name}.toml"));
-        let flow = "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''true'''\n";
+        let flow = format!(
+            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+        );
         or_panic(fs::write(&path, flow), "workflow file");
         let path = path.to_str().unwrap_or_default();
         self.ok(&["start", path, name, "--name", name])
@@ -173,9 +180,14 @@ impl Host {
         }
     }
 
+    /// A tool call's whole result.
+    fn tool_result(&mut self, name: &str, arguments: Value) -> Value {
+        self.call("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+
     /// A tool call's result: `structuredContent`, and the text beside it.
     fn tool(&mut self, name: &str, arguments: Value) -> (Value, String) {
-        let result = self.call("tools/call", json!({"name": name, "arguments": arguments}));
+        let result = self.tool_result(name, arguments);
         let text = result["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
@@ -301,4 +313,99 @@ fn a_patch_named_by_prefix_is_found() {
     let (view, _) = host.tool("patch", json!({"patch": &id[..8]}));
 
     assert_eq!(view["summary"]["id"], id, "{view}");
+}
+
+/// Waits until an ask is open: the shell run ended.
+fn an_ask_opens(fixture: &Fixture) {
+    eventually("the patch has an open ask", || {
+        (!fixture.ok(&["asks"]).contains("no open asks")).then_some(())
+    });
+}
+
+#[test]
+fn patch_tool_text_lists_its_runs_and_asks() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host();
+
+    let (view, text) = host.tool("patch", json!({"patch": "check"}));
+
+    let run = view["steps"][0]["runs"][0]["key"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!run.is_empty(), "{view}");
+    assert!(text.contains(run), "{text}");
+    let ask = view["asks"][0]["id"].as_str().unwrap_or_default();
+    assert!(!ask.is_empty(), "{view}");
+    assert!(text.contains(ask), "{text}");
+}
+
+#[test]
+fn a_tool_result_carries_its_json_as_text_too() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    let mut host = fixture.host();
+
+    let result = host.tool_result("patch", json!({"patch": "check"}));
+
+    let json = result["content"][1]["text"].as_str().unwrap_or_default();
+    let json: Value = or_panic(serde_json::from_str(json), "the JSON as text");
+    assert_eq!(json, result["structuredContent"], "{result}");
+}
+
+#[test]
+fn patches_tool_hides_closed_patches_unless_all() {
+    let fixture = Fixture::new();
+    let id = fixture.start("done");
+    an_ask_opens(&fixture);
+    fixture.ok(&["answer", "done", "close", "done", "keep", "--", "x"]);
+    let mut host = fixture.host();
+
+    let (open, _) = host.tool("patches", json!({}));
+    let (all, text) = host.tool("patches", json!({"all": true}));
+
+    assert_eq!(open["patches"], json!([]), "{open}");
+    assert_eq!(all["patches"][0]["id"], id, "{all}");
+    assert!(text.contains("done"), "{text}");
+}
+
+#[test]
+fn handoff_tool_reads_a_runs_handoff() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo said-by-the-shell");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host();
+    let (view, _) = host.tool("patch", json!({"patch": "check"}));
+    let run = view["steps"][0]["runs"][0]["key"].clone();
+
+    let (handoff, text) = host.tool("handoff", json!({"patch": "check", "run": run}));
+
+    assert!(text.contains("said-by-the-shell"), "{text}");
+    assert_eq!(handoff["text"], text, "{handoff}");
+}
+
+#[test]
+fn an_unknown_patch_is_a_tool_error() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+
+    let result = host.tool_result("patch", json!({"patch": "nowhere"}));
+
+    assert_eq!(result["isError"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("nowhere"), "{text}");
+}
+
+#[test]
+fn a_bad_run_key_is_named_once() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    let mut host = fixture.host();
+
+    let result = host.tool_result("handoff", json!({"patch": "check", "run": "x"}));
+
+    assert_eq!(result["isError"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert_eq!(text.matches("`x`").count(), 1, "{text}");
 }
