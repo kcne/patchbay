@@ -86,7 +86,9 @@ install:
     for crate in pb-cli pb-daemon; do
         cargo install --locked --target-dir "$target" --path "$root/crates/$crate"
     done
-    "$bin/patchbay" daemon restart
+    # The daemon and its runs inherit its environment: without the build stamp,
+    # builds inside patches stay `dev`.
+    env -u PATCHBAY_BUILD "$bin/patchbay" daemon restart
 
 # Put the binaries `just install` replaced back, and restart the daemon
 rollback:
