@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-/// One shell step `work` with no edges: its run ends and a `next` ask opens.
+/// One shell step `work` with no edges: its run ends with `fail` (a success
+/// end only finishes the phase) and a `next` ask opens.
 fn shell_flow(command: &str) -> String {
     format!(
-        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
     )
 }
 
