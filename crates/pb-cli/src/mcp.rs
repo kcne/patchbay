@@ -47,6 +47,48 @@ struct HandoffInput {
     run: String,
 }
 
+/// `start`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct StartInput {
+    /// The issue or note the patch carries out.
+    brief: String,
+    /// A workflow's id in the repo's `.patchbay/workflows/`; one Claude Code session otherwise.
+    workflow: Option<String>,
+    /// The repo's path; the session's working directory otherwise.
+    repo: Option<String>,
+    /// The patch's name; a slug of the brief otherwise.
+    name: Option<String>,
+}
+
+/// `answer`'s input: the shapes of `patchbay answer`.
+#[derive(Deserialize, JsonSchema)]
+struct AnswerInput {
+    /// The ask's id or a unique prefix of it.
+    ask: String,
+    /// The answer line, like `patchbay answer`'s: `continue`, `rerun`, `goto fix`,
+    /// `close done keep -- reason`, `approve`, `changes …`, or the text of a reply.
+    line: Option<String>,
+    /// A choice, for an ask that offers them (a permission: `allow`, `deny`).
+    choice: Option<String>,
+    /// Sent again after a refusal that said closing would lose unfinished work.
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `close`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct CloseInput {
+    /// A patch's name or a unique prefix of its id.
+    patch: String,
+    /// `done` or `dropped`.
+    resolution: pb_proto::Resolution,
+    /// `keep` the workdir, or `delete` it.
+    cleanup: pb_proto::Cleanup,
+    /// Sent again after a refusal that said closing would lose unfinished work.
+    #[serde(default)]
+    confirm: bool,
+}
+
 /// What a tool answers: the daemon's JSON, and a line or more of text.
 struct Answer {
     json: Value,
@@ -139,6 +181,24 @@ fn tool_list() -> Vec<Tool> {
             "A run's handoff text.",
             schema_for_type::<HandoffInput>(),
         ),
+        Tool::new(
+            "start",
+            "Starts a patch on a brief.",
+            schema_for_type::<StartInput>(),
+        ),
+        Tool::new(
+            "answer",
+            "Answers an open ask.",
+            schema_for_type::<AnswerInput>(),
+        ),
+        Tool::new("pause", "Pauses a patch.", schema_for_type::<PatchInput>()),
+        Tool::new("resume", "Resumes a patch.", schema_for_type::<PatchInput>()),
+        Tool::new(
+            "close",
+            "Closes a patch.",
+            schema_for_type::<CloseInput>(),
+        ),
+        Tool::new("reopen", "Reopens a patch.", schema_for_type::<PatchInput>()),
     ]
 }
 
@@ -150,8 +210,12 @@ fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Resul
         "patch" => patch(client, read(arguments)?),
         "asks" => asks(client),
         "handoff" => handoff(client, read(arguments)?),
+        "start" => start(client, read(arguments)?),
+        "answer" => answer(client, read(arguments)?),
+        "pause" | "resume" | "reopen" => todo!("{name}"),
+        "close" => close(client, read(arguments)?),
         other => Err(format!(
-            "no tool `{other}`; tools: patches, patch, asks, handoff"
+            "no tool `{other}`; tools: patches, patch, asks, handoff, start, answer, pause, resume, close, reopen"
         )),
     }
 }
@@ -239,4 +303,54 @@ fn patch_named(client: &mut Client, word: &str) -> Result<pb_proto::PatchId, Str
     naming::patch(&list.patches, word)
         .map(|patch| patch.id)
         .map_err(|not_one| not_one.0)
+}
+
+fn start(_client: &mut Client, _input: StartInput) -> Result<Answer, String> {
+    todo!("start")
+}
+
+fn answer(_client: &mut Client, _input: AnswerInput) -> Result<Answer, String> {
+    todo!("answer")
+}
+
+fn close(_client: &mut Client, _input: CloseInput) -> Result<Answer, String> {
+    todo!("close")
+}
+
+/// The answer `input` gives to the open ask `ask` of `kind`.
+fn answer_of(
+    _ask: pb_proto::AskId,
+    _kind: pb_proto::AskKind,
+    _input: &AnswerInput,
+    _repo: &std::path::Path,
+) -> Result<pb_proto::AskAnswer, String> {
+    todo!("answer_of")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb_proto::{AskId, AskKind};
+    use std::path::Path;
+
+    #[test]
+    fn answer_allows_a_permission_ask() {
+        let input = AnswerInput {
+            ask: "a".into(),
+            line: None,
+            choice: Some("allow".into()),
+            confirm: false,
+        };
+        let ask: AskId = serde_json::from_value(Value::String(
+            "00000000-0000-0000-0000-000000000001".into(),
+        ))
+        .expect("an ask id");
+
+        let answer = answer_of(ask, AskKind::Permission, &input, Path::new("/repo"));
+
+        let answer = answer.expect("an answer");
+        assert_eq!(answer.ask, ask);
+        assert_eq!(answer.choice.as_deref(), Some("allow"));
+        assert_eq!(answer.text, None);
+    }
 }
