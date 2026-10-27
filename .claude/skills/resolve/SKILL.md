@@ -39,6 +39,8 @@ disable-model-invocation: true
 
 ## Handoff
 
+When `$PATCHBAY_HANDOFF` is set, the run is a Patchbay patch: write the same text to that file too, before you report. Patchbay reads only that file, and a run without it stops on a `no handoff` ask.
+
 Write `.work/resolve.md` (overwrite):
 
 ```markdown
