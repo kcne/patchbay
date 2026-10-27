@@ -33,5 +33,5 @@ pub fn run() -> Result<(), TuiError> {
 /// The workflow a patch started with one prompt runs: one headless Claude Code
 /// session, whose task is the prompt. `patchbay mcp` starts bare briefs with it.
 pub fn prompt_workflow() -> pb_proto::WorkflowSource {
-    todo!("#303")
+    view::prompt_workflow()
 }

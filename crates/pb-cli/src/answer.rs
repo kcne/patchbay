@@ -2,11 +2,11 @@
 //! delete over unfinished work is confirmed first (D47).
 
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pb_proto::{
-    AnswerAction, AskAnswer, AskId, AskList, Empty, ErrorData, LineAction, Method, PatchList, code,
-    read_answer,
+    AnswerAction, AskAnswer, AskId, AskKind, AskList, Empty, ErrorData, LineAction, Method,
+    PatchList, code, read_answer,
 };
 
 use crate::{Failure, naming, workflow};
@@ -47,28 +47,7 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
         .iter()
         .find(|patch| patch.id == open.patch)
         .map_or_else(PathBuf::default, |patch| PathBuf::from(&patch.repo));
-    let read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
-    let action = match read.action {
-        Some(LineAction::Action(action)) => Some(action),
-        Some(LineAction::FollowUp { workflow: named }) => {
-            let source = workflow::source(&named, &repo).map_err(Failure::Usage)?;
-            Some(AnswerAction::FollowUp { workflow: source })
-        }
-        Some(_) => {
-            return Err(Failure::Usage(
-                "an action this patchbay doesn't know".into(),
-            ));
-        }
-        None => None,
-    };
-    let mut answer = AskAnswer {
-        ask,
-        choice: None,
-        text: read.text,
-        action,
-        review: read.review,
-        confirm: yes,
-    };
+    let mut answer = request(ask, kind, line, &repo, yes)?;
     match client.call::<Empty>(Method::AskAnswer(answer.clone())) {
         Ok(Empty {}) => {}
         Err(CallError::Rpc(error)) if error.code == code::UNFINISHED_WORK => {
@@ -100,6 +79,39 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
     }
     println!("answered {ask}");
     Ok(())
+}
+
+/// The `ask.answer` that `line` makes for the ask `ask` of `kind`; a follow-up
+/// workflow is read from `repo`.
+pub(crate) fn request(
+    ask: AskId,
+    kind: AskKind,
+    line: &str,
+    repo: &Path,
+    confirm: bool,
+) -> Result<AskAnswer, Failure> {
+    let read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
+    let action = match read.action {
+        Some(LineAction::Action(action)) => Some(action),
+        Some(LineAction::FollowUp { workflow: named }) => {
+            let source = workflow::source(&named, repo).map_err(Failure::Usage)?;
+            Some(AnswerAction::FollowUp { workflow: source })
+        }
+        Some(_) => {
+            return Err(Failure::Usage(
+                "an action this patchbay doesn't know".into(),
+            ));
+        }
+        None => None,
+    };
+    Ok(AskAnswer {
+        ask,
+        choice: None,
+        text: read.text,
+        action,
+        review: read.review,
+        confirm,
+    })
 }
 
 fn closed(ask: AskId) -> Failure {
@@ -139,7 +151,12 @@ fn shell_word(word: &str) -> String {
 }
 
 /// What closing with delete would lose, one line each.
-fn lost_text(changed: &[String], commits: u32, tip: Option<&str>, locked: Option<&str>) -> String {
+pub(crate) fn lost_text(
+    changed: &[String],
+    commits: u32,
+    tip: Option<&str>,
+    locked: Option<&str>,
+) -> String {
     let mut lines = vec!["closing and deleting the workdir would lose:".to_string()];
     if !changed.is_empty() {
         lines.push(format!("  uncommitted changes: {}", changed.join(", ")));
