@@ -73,23 +73,15 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
     })
 }
 
-/// Like [`open`], and hands over the log with its lock held, so the lock is
-/// never let go between the opening and the patch's actor (#259).
-pub(super) fn open_held(
-    _data: &Path,
-    _checked: Checked,
-    _taken: Taken<'_>,
-) -> Result<(PatchSummary, Shape, PatchLog), RpcError> {
-    todo!("hand the opened log's lock to the actor")
-}
-
-/// Names a checked start and opens it; the row and shape of the opened patch. Run in
-/// the registry's order, so two starts see each other's names and branches.
+/// Names a checked start and opens it; the row and shape of the opened patch,
+/// and its log with the lock held, so the lock is never let go between the
+/// opening and the patch's actor (#259). Run in the registry's order, so two
+/// starts see each other's names and branches.
 pub(super) fn open(
     data: &Path,
     checked: Checked,
     taken: Taken<'_>,
-) -> Result<(PatchSummary, Shape), RpcError> {
+) -> Result<(PatchSummary, Shape, PatchLog), RpcError> {
     let Checked {
         params,
         wanted,
@@ -115,7 +107,7 @@ fn write(
     params: PatchStart,
     checked: start::Checked,
     (name, branch): (PatchName, Branch),
-) -> anyhow::Result<(PatchSummary, Shape)> {
+) -> anyhow::Result<(PatchSummary, Shape, PatchLog)> {
     let mut ids = RandomIds;
     let patch = ids.patch();
     let open = PatchCommand::Open {
@@ -140,7 +132,7 @@ fn write(
     let folded = state.summary().context("the log has no PatchOpened")?;
     // The steps are known now, before the actor's first report.
     let shape = rows::shape(&checked.workflow, &state, &Default::default());
-    Ok((rows::summary(patch, &folded), shape))
+    Ok((rows::summary(patch, &folded), shape, log))
 }
 
 fn invalid(message: String) -> RpcError {
@@ -163,6 +155,19 @@ mod tests {
     #[test]
     fn an_opened_patchs_log_stays_locked_until_its_actor_has_it() {
         let dir = tempfile::tempdir().expect("dir");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@patchbay.invalid"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(output.status.success(), "git {args:?}");
+        }
         let file = dir.path().join("check.toml");
         let text = "name = \"Check\"\nstart = \"check\"\n\n[[step]]\nid = \"check\"\nkind = \"shell\"\ncommand = \"true\"\n";
         std::fs::write(&file, text).expect("workflow");
@@ -191,7 +196,7 @@ mod tests {
             branches: &[],
         };
 
-        let (_, _, log) = open_held(dir.path(), checked, taken).expect("opens");
+        let (_, _, log) = open(dir.path(), checked, taken).expect("opens");
 
         // Another handle on the log file, as a forked child's would be.
         let other = File::open(log.path()).expect("log file");

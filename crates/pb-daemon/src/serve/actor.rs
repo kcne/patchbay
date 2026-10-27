@@ -75,6 +75,7 @@ pub(super) fn run(
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    log: Option<PatchLog>,
 ) -> bool {
     let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
@@ -83,8 +84,8 @@ pub(super) fn run(
         ending.end();
     }
     // The span ends before `stuck`, which opens its own.
-    let carried =
-        info_span!("patch", id = %patch).in_scope(|| carry(patch, ending, &mut commands, tools));
+    let carried = info_span!("patch", id = %patch)
+        .in_scope(|| carry(patch, ending, &mut commands, tools, log));
     match carried {
         Ok(carry_on) => carry_on,
         Err(error) => {
@@ -185,8 +186,13 @@ fn carry(
     ending: &Ending,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     tools: &Actors,
+    opened: Option<PatchLog>,
 ) -> anyhow::Result<bool> {
-    let mut log = PatchLog::open_locked(&tools.data, patch)?;
+    // A log handed over is still locked from its opening (#259).
+    let mut log = match opened {
+        Some(log) => log,
+        None => PatchLog::open_locked(&tools.data, patch)?,
+    };
     let mut carried = CarriedPatch::fold(&log)?;
     let git = GitCli;
     let clock = SystemClock;
