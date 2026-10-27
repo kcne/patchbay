@@ -305,8 +305,9 @@ pub(crate) struct CarriedPatch {
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
-    /// The runs an edge spawned on an earlier run's session: their first
-    /// message is the handoff that sent them back.
+    /// The runs an edge, or a Continue past the cap an edge hit, spawned on
+    /// an earlier run's session: their first message is the handoff that
+    /// sent them back.
     sent_back: BTreeSet<RunKey>,
     /// The asks a run cap opened: Continue on one goes on where the edge
     /// that hit the cap would have.
