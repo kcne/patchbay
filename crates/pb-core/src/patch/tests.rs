@@ -203,7 +203,7 @@ fn open(text: &str) -> PatchCommand {
     PatchCommand::Open {
         name: crate::PatchName::new("rate-limit").unwrap(),
         patch: patch_id(),
-        workflow: workflow(text),
+        driver: Driver::Workflow(Box::new(workflow(text))),
         brief: Brief::new("Rate-limit the API"),
         workdir: WorkdirSpec::Worktree {
             repo: PathBuf::from("/repo"),
@@ -289,9 +289,7 @@ fn opened(text: &str) -> Vec<PatchEvent> {
         },
         PatchEvent::PhaseStarted {
             phase: PhaseNumber::FIRST,
-            driver: Driver::Graph,
-            workflow_fingerprint: workflow.workflow().fingerprint(),
-            workflow: Box::new(workflow),
+            driver: Driver::Workflow(Box::new(workflow)),
             origin: Origin::Brief,
             input: None,
             at: at(0),
@@ -910,7 +908,7 @@ proptest! {
         let mut command = PatchCommand::Open {
             name: crate::PatchName::new("rate-limit").unwrap(),
             patch: patch_id(),
-            workflow: workflow.clone(),
+            driver: Driver::Workflow(Box::new(workflow.clone())),
             brief: Brief::new("brief"),
             workdir: WorkdirSpec::Worktree {
                 repo: PathBuf::from("/repo"),
@@ -1054,7 +1052,7 @@ proptest! {
                     let start = &workflow.workflow().start;
                     let start_is_shell = workflow.workflow().step(start).unwrap().kind() == StepKind::Shell;
                     let (text, action) = match pick % 3 {
-                        0 => (Some("Next".to_string()), Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                        0 => (Some("Next".to_string()), Action::FollowUp { driver: Driver::Workflow(Box::new(workflow.clone())) }),
                         1 => (None, Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep }),
                         _ => (Some("Go on".to_string()), Action::Continue),
                     };
@@ -1101,7 +1099,7 @@ proptest! {
                             ask: open.ask,
                             choice: None,
                             text: (!start_is_shell).then(|| "Next".to_string()),
-                            action: Some(Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                            action: Some(Action::FollowUp { driver: Driver::Workflow(Box::new(workflow.clone())) }),
                             review: None,
                             next: open.ask,
                             by: By::Person,
@@ -1868,7 +1866,7 @@ fn continue_on_a_done_run_spawns_a_new_run_on_its_session() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        continuation: Some(Continuation::Fork(session(1))),
+        continuation: Some(Continuation::Resume(session(1))),
         message: Some("Add tests".to_string()),
     }]);
 }
@@ -2027,7 +2025,7 @@ proptest! {
                         3 => Some(Action::Rerun { from_start: true }),
                         4 => Some(Action::GoToStep { step: step("impl") }),
                         5 => Some(Action::GoToStep { step: step("review") }),
-                        6 => Some(Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                        6 => Some(Action::FollowUp { driver: Driver::Workflow(Box::new(workflow.clone())) }),
                         _ => Some(Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep }),
                     };
                     PatchCommand::Answer {
@@ -2163,7 +2161,7 @@ fn go_to_step_text_is_the_new_runs_note() {
 }
 
 #[test]
-fn continue_on_a_fork_that_exited_before_its_session_bound_forks_again() {
+fn continue_on_a_resumed_run_that_exited_before_its_session_bound_resumes_again() {
     // impl#2 forked session 1 and its terminal ended before SessionStart.
     let mut fork_exited = impl_ended();
     fork_exited.extend([
@@ -2182,7 +2180,7 @@ fn continue_on_a_fork_that_exited_before_its_session_bound_forks_again() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        continuation: Some(Continuation::Fork(session(1))),
+        continuation: Some(Continuation::Resume(session(1))),
         message: Some("Go on".to_string()),
     }]);
 }
@@ -2732,7 +2730,7 @@ fn invalid_handoff_is_still_written_to_the_log() {
 }
 
 #[test]
-fn continue_after_no_report_forks_the_run() {
+fn continue_after_no_report_resumes_the_session() {
     let mut no_report = start_live(GATED, "impl");
     no_report.extend([
         session_bound("impl", 1, session(1)),
@@ -2749,7 +2747,7 @@ fn continue_after_no_report_forks_the_run() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        continuation: Some(Continuation::Fork(session(1))),
+        continuation: Some(Continuation::Resume(session(1))),
         message: Some("Write the handoff".to_string()),
     }]);
 }
@@ -2771,7 +2769,7 @@ fn continue_after_no_report_without_text_says_what_is_missing() {
     ])
     .then_wants([PatchWant::Run {
         key: key("impl", 2),
-        continuation: Some(Continuation::Fork(session(1))),
+        continuation: Some(Continuation::Resume(session(1))),
         message: Some(
             "Your handoff is missing: write it to $PATCHBAY_HANDOFF, then report.".to_string(),
         ),
@@ -2934,7 +2932,7 @@ fn key_in(s: u32, id: &str, n: u32) -> RunKey {
 /// Follow up into `text` read as workflow `id`.
 fn follow_up(id: &str, text: &str) -> Option<Action> {
     Some(Action::FollowUp {
-        workflow: Box::new(workflow_named(id, text)),
+        driver: Driver::Workflow(Box::new(workflow_named(id, text))),
     })
 }
 
@@ -2958,9 +2956,7 @@ fn phase_started(n: u32, id: &str, text: &str, origin: Origin, input: Option<&st
     let workflow = workflow_named(id, text);
     PatchEvent::PhaseStarted {
         phase: phase(n),
-        driver: Driver::Graph,
-        workflow_fingerprint: workflow.workflow().fingerprint(),
-        workflow: Box::new(workflow),
+        driver: Driver::Workflow(Box::new(workflow)),
         origin,
         input: input.map(str::to_string),
         at: at(6),
@@ -3212,7 +3208,7 @@ fn reopen_after_close_keep() {
         ])
         .then_wants([PatchWant::Run {
             key: key("impl", 2),
-            continuation: Some(Continuation::Fork(session(1))),
+            continuation: Some(Continuation::Resume(session(1))),
             message: Some("More".to_string()),
         }]);
 }
@@ -5915,7 +5911,7 @@ proptest! {
                     1 => Action::Rerun { from_start: false },
                     2 | 3 => Action::Rerun { from_start: true },
                     4 => Action::GoToStep { step: step("impl") },
-                    5 => Action::FollowUp { workflow: Box::new(workflow(AGENT)) },
+                    5 => Action::FollowUp { driver: Driver::Workflow(Box::new(workflow(AGENT))) },
                     _ => Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep },
                 };
                 PatchCommand::Answer {
@@ -6352,7 +6348,7 @@ proptest! {
                     1 => Action::Rerun { from_start: false },
                     2 | 3 => Action::Rerun { from_start: true },
                     4 => Action::GoToStep { step: step("impl") },
-                    5 => Action::FollowUp { workflow: Box::new(workflow(AGENT)) },
+                    5 => Action::FollowUp { driver: Driver::Workflow(Box::new(workflow(AGENT))) },
                     _ => Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep },
                 };
                 PatchCommand::Answer {
@@ -6606,7 +6602,7 @@ fn answer_on_a_paused_patch_waits_for_resume() {
         .then([resumed_by(By::Person)])
         .then_wants([PatchWant::Run {
             key: key("impl", 2),
-            continuation: Some(Continuation::Fork(session(1))),
+            continuation: Some(Continuation::Resume(session(1))),
             message: Some("Add tests".to_string()),
         }]);
 }

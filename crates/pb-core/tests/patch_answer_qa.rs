@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
     HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
     PatchStatus, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, SpawnedBy, StepId, StepKind,
     TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
@@ -94,7 +94,7 @@ fn open() -> PatchCommand {
     PatchCommand::Open {
         name: ok(pb_core::PatchName::new("rate-limit")),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
-        workflow: workflow(LOOP),
+        driver: Driver::Workflow(Box::new(workflow(LOOP))),
         brief: Brief::new("brief"),
         workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
@@ -389,7 +389,7 @@ fn qa_go_to_an_unknown_step_is_rejected_and_leaves_the_exited_run_alone() {
 }
 
 #[test]
-fn qa_continue_on_a_done_agent_run_forks_and_its_next_exit_continues_the_forks_session() {
+fn qa_continue_on_a_done_agent_run_resumes_and_its_next_exit_continues_the_session() {
     let mut commands = impl_capped();
     commands.extend([answer(
         9,
@@ -402,7 +402,7 @@ fn qa_continue_on_a_done_agent_run_forks_and_its_next_exit_continues_the_forks_s
         Patch::wants(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
-            continuation: Some(Continuation::Fork(session(2))),
+            continuation: Some(Continuation::Resume(session(2))),
             message: Some("Fix the test".to_string()),
         }]
     );

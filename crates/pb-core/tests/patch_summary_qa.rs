@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, Autonomy, Branch, Brief, By, Cleanup, CurrentRun, Decider, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, PatchName, PatchState, PatchStatus, PhaseNumber, Resolution,
-    RunKey, RunNumber, RunPhase, StepId, TerminalId, ValidWorkflow, Via, WantKind, WorkdirSpec,
-    Workflow, WorkflowId,
+    Action, AskId, Autonomy, Branch, Brief, By, Cleanup, CurrentRun, Decider, Driver, Outcome,
+    Patch, PatchCommand, PatchEvent, PatchId, PatchName, PatchState, PatchStatus, PhaseNumber,
+    Resolution, RunKey, RunNumber, RunPhase, StepId, TerminalId, ValidWorkflow, Via, WantKind,
+    WorkdirSpec, Workflow, WorkflowId,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -75,7 +75,7 @@ fn open() -> PatchCommand {
     PatchCommand::Open {
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
         name: name(),
-        workflow: workflow(TWO),
+        driver: Driver::Workflow(Box::new(workflow(TWO))),
         brief: Brief::new("brief"),
         workdir: WorkdirSpec::Worktree {
             repo: PathBuf::from("/repo"),

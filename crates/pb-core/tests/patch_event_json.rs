@@ -115,9 +115,7 @@ fn phase_started() -> PatchEvent {
     let workflow = feature();
     PatchEvent::PhaseStarted {
         phase: PhaseNumber::FIRST,
-        driver: Driver::Graph,
-        workflow_fingerprint: workflow.workflow().fingerprint(),
-        workflow: Box::new(workflow),
+        driver: Driver::Workflow(Box::new(workflow)),
         origin: Origin::Brief,
         input: None,
         at: at(0),
@@ -352,9 +350,7 @@ fn close_events() -> Vec<PatchEvent> {
         },
         PatchEvent::PhaseStarted {
             phase: graph_key_in_phase_2().phase,
-            driver: Driver::Graph,
-            workflow_fingerprint: workflow.workflow().fingerprint(),
-            workflow: Box::new(workflow),
+            driver: Driver::Workflow(Box::new(workflow)),
             origin: Origin::Handoff {
                 run: graph_key("impl", 2),
             },
@@ -788,7 +784,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
         PatchCommand::Open {
             name: patch_name(),
             patch: patch_id(),
-            workflow: feature(),
+            driver: Driver::Workflow(Box::new(feature())),
             brief: Brief::new("Rate-limit the API"),
             workdir: worktree_spec(),
             branch: branch(),

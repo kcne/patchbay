@@ -162,7 +162,7 @@ impl PatchState {
         }
         // Typed into its live terminal, the comments are there already.
         let typed = reply.via == Via::Terminal && matches!(run.state, RunState::Live { .. });
-        if !typed && run.session.is_none() && run.fork.is_none() {
+        if !typed && run.session.is_none() && run.resumes.is_none() {
             return Err(PatchError::NoSessionToContinue(key.clone()));
         }
         Ok(vec![PatchEvent::RunContinued {

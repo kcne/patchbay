@@ -25,9 +25,9 @@ pub enum Action {
     Rerun { from_start: bool },
     /// The next run of `step`, picked by hand, the text as its note.
     GoToStep { step: StepId },
-    /// `workflow` in a new phase, from the patch's newest handoff, the text
+    /// `driver` in a new phase, from the patch's newest handoff, the text
     /// as its first run's first message.
-    FollowUp { workflow: Box<ValidWorkflow> },
+    FollowUp { driver: Driver },
     /// The patch ends.
     Close {
         resolution: Resolution,
@@ -84,8 +84,8 @@ impl From<&Action> for ActionTaken {
                 from_start: *from_start,
             },
             Action::GoToStep { step } => Self::GoToStep { step: step.clone() },
-            Action::FollowUp { workflow } => Self::FollowUp {
-                workflow: workflow.workflow().id.clone(),
+            Action::FollowUp { driver } => Self::FollowUp {
+                workflow: driver.id(),
             },
             Action::Close {
                 resolution,
@@ -127,6 +127,8 @@ const HANDOFF_MISSING: &str =
 /// where the workdir goes back to first.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Answering {
+    /// A person sent the message; a run spawned with none is automatic.
+    pub(super) person: bool,
     pub(super) text: Option<String>,
     pub(super) restore_to: Option<CommitSha>,
 }
@@ -234,9 +236,9 @@ impl PatchState {
                     return Err(PatchError::WorkdirNotReady);
                 }
             }
-            Action::FollowUp { workflow } => {
+            Action::FollowUp { driver } => {
                 then.extend(self.leave_phase(open, now)?);
-                then.extend(self.follow_up(workflow, Some(ask), &reply, now)?);
+                then.extend(self.follow_up(driver, Some(ask), &reply, now)?);
             }
             Action::Close {
                 resolution,
@@ -301,13 +303,13 @@ impl PatchState {
         let mut then = Vec::new();
         match &reply.action {
             Some(Action::Continue) => then.push(self.continue_run(&key, None, &reply, now)?),
-            Some(Action::FollowUp { workflow }) => {
+            Some(Action::FollowUp { driver }) => {
                 then.push(PatchEvent::PhaseEnded {
                     phase,
                     answer: None,
                     at: now,
                 });
-                then.extend(self.follow_up(workflow, None, &reply, now)?);
+                then.extend(self.follow_up(driver, None, &reply, now)?);
             }
             Some(Action::Close {
                 resolution,
@@ -348,7 +350,7 @@ impl PatchState {
     /// bound session with the text as its next message (afresh, the text as
     /// a note, when it never bound one), or as its shell
     /// command run again. A done run never runs again, so its step gets a
-    /// new run: an agent's forks its session, a shell step's starts fresh.
+    /// new run: an agent's resumes its session, a shell step's starts fresh.
     fn continue_run(
         &self,
         key: &RunKey,
@@ -361,9 +363,9 @@ impl PatchState {
         if shell && reply.text.is_some() {
             return Err(PatchError::TextOnShellStep(key.clone()));
         }
-        // A fork that exited before its own session bound still has the
-        // session it forked. An exited run with neither starts afresh.
-        let session = match (shell, run.session.as_ref().or(run.fork.as_ref())) {
+        // A resumed run that exited before its own session bound still has
+        // the session it resumed. An exited run with neither starts afresh.
+        let session = match (shell, run.session.as_ref().or(run.resumes.as_ref())) {
             (true, _) => None,
             (false, Some(session)) => Some(session.clone()),
             (false, None) if run.state == RunState::Exited => None,
@@ -405,7 +407,13 @@ impl PatchState {
             let key = RunKey::graph(phase.number, step.clone(), phase.next_run(step));
             return Err(PatchError::TextOnShellStep(key));
         }
-        let past_cap = phase.next_run(step).get() > phase.workflow.max_runs(step);
+        let cap = phase.workflow.max_runs(step);
+        // A session's cap counts the runs not started by a person's message.
+        let past_cap = if phase.session {
+            phase.automatic_runs >= cap
+        } else {
+            phase.next_run(step).get() > cap
+        };
         if past_cap && reply.by != By::Person {
             return Err(PatchError::CapNeedsPerson(step.clone()));
         }
@@ -428,40 +436,41 @@ impl PatchState {
         Ok(events)
     }
 
-    /// Follow up: `workflow` in the next phase, pinned in full, from the
-    /// patch's newest handoff, with fresh run caps; its start step's first
-    /// run takes the text as its first message. Past the workflow's
-    /// `max_phases`, or the patch's 10 phases, only a person starts one.
+    /// Follow up: `driver` in the next phase, pinned in full, from the
+    /// patch's newest handoff, with fresh run caps; its first run takes the
+    /// text as its first message. Past the workflow's `max_phases`, or the
+    /// patch's 10 phases, only a person starts one.
     fn follow_up(
         &self,
-        workflow: &ValidWorkflow,
+        driver: &Driver,
         ask: Option<AskId>,
         reply: &Reply,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        let graph = driver.graph();
         // Checked now, as on Open, so no run starts a phase that can't end.
-        for step in &workflow.workflow().steps {
-            enterable_step(workflow, step.id())?;
+        for step in &graph.workflow().steps {
+            enterable_step(&graph, step.id())?;
         }
         if reply.by != By::Person {
-            self.check_phase_caps(workflow)?;
+            self.check_phase_caps(&graph)?;
         }
         let phase = OpenPhase {
             number: self.phase()?.number.next(),
-            workflow: Box::new(workflow.clone()),
+            session: matches!(driver, Driver::Session { .. }),
+            workflow: Box::new(graph.clone()),
+            automatic_runs: 0,
             runs_per_step: Default::default(),
             input: reply.text.clone(),
         };
-        let start = &workflow.workflow().start;
-        if reply.text.is_some() && step_in(workflow, start)?.kind() == StepKind::Shell {
+        let start = &graph.workflow().start;
+        if reply.text.is_some() && step_in(&graph, start)?.kind() == StepKind::Shell {
             let key = RunKey::graph(phase.number, start.clone(), phase.next_run(start));
             return Err(PatchError::TextOnShellStep(key));
         }
         let mut events = vec![PatchEvent::PhaseStarted {
             phase: phase.number,
-            driver: Driver::Graph,
-            workflow: phase.workflow.clone(),
-            workflow_fingerprint: workflow.workflow().fingerprint(),
+            driver: driver.clone(),
             origin: self.origin(),
             input: reply.text.clone(),
             at: now,
@@ -597,6 +606,7 @@ impl PatchState {
             _ => text.clone(),
         };
         self.answering = Some(Answering {
+            person: by == By::Person,
             text: first_message,
             restore_to,
         });

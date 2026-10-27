@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, HandoffRef, HandoffSha,
-    HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey, SessionId, SpawnedBy, TerminalId,
-    ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, Driver, HandoffRef,
+    HandoffSha, HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey, SessionId, SpawnedBy,
+    TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -93,7 +93,7 @@ fn open() -> PatchCommand {
     PatchCommand::Open {
         name: ok(pb_core::PatchName::new("rate-limit")),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
-        workflow: workflow("loop"),
+        driver: Driver::Workflow(Box::new(workflow("loop"))),
         brief: Brief::new("brief"),
         workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
@@ -166,7 +166,7 @@ fn answer(a: u128, text: Option<&str>, action: Action, by: By) -> PatchCommand {
 
 fn follow_up(id: &str) -> Action {
     Action::FollowUp {
-        workflow: Box::new(workflow(id)),
+        driver: Driver::Workflow(Box::new(workflow(id))),
     }
 }
 
@@ -537,10 +537,10 @@ proptest! {
             };
 
             // Bounded automatic work, checked against the log before it.
-            if let PatchCommand::Answer { by: By::Patchbay, action: Some(Action::FollowUp { workflow }), .. } = &command {
-                let id = &workflow.workflow().id;
-                let swept: Vec<&WorkflowId> = log.iter().filter_map(|event| match event {
-                    PatchEvent::PhaseStarted { workflow, .. } => Some(&workflow.workflow().id),
+            if let PatchCommand::Answer { by: By::Patchbay, action: Some(Action::FollowUp { driver }), .. } = &command {
+                let id = driver.id();
+                let swept: Vec<WorkflowId> = log.iter().filter_map(|event| match event {
+                    PatchEvent::PhaseStarted { driver, .. } => Some(driver.id()),
                     _ => None,
                 }).collect();
                 prop_assert!(!swept.contains(&id), "Patchbay swept {id} again");
