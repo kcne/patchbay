@@ -575,6 +575,62 @@ fn continue_on_a_done_run_resumes_its_session() {
     assert_ne!(keys[0], keys[1], "a new run: {keys:?}");
 }
 
+/// `impl` goes to the shell step `tc`, which fails back into `impl` on the
+/// same session.
+const CONTINUE_EDGE: &str = r#"
+name = "Loop"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+max_runs = 2
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "echo typecheck broke; false"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "tc"
+to = "done"
+
+[[edge]]
+from = "tc"
+to = "impl"
+on = "fail"
+session = "continue"
+"#;
+
+#[test]
+fn a_continue_edge_resumes_the_session_with_the_handoff_that_sent_it_back() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "success")
+    ));
+
+    let output = fixture.start(CONTINUE_EDGE, "");
+
+    assert_eq!(fixture.calls(), 2, "{}", stderr(&output));
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    let message = &argv[argv.len() - 1];
+    assert!(message.contains("typecheck broke"), "{message}");
+    assert!(message.contains("run: p1/tc#1"), "{message}");
+}
+
 #[test]
 fn stop_during_a_headless_turn_records_no_end() {
     let fixture = Fixture::new();
