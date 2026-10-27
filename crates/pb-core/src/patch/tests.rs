@@ -547,23 +547,15 @@ fn outcome_without_edge_opens_next_ask() {
 }
 
 #[test]
-fn success_at_a_step_without_edges_opens_next_ask() {
+fn success_at_a_step_without_edges_finishes_the_phase() {
     let when = given::<Patch>(start_live(AGENT, "impl")).when(terminal_exited(
         "impl",
         1,
         Outcome::Success,
     ));
 
-    when.then([
-        done("impl", 1, Outcome::Success),
-        next_ask(
-            "impl",
-            1,
-            Why::Ended(Outcome::Success),
-            "run `p1/impl#1` ended with `success`, and no edge leaves `impl` on it",
-        ),
-    ])
-    .then_wants([PatchWant::Ask { ask: ask_id() }]);
+    when.then([done("impl", 1, Outcome::Success)])
+        .then_wants([]);
 }
 
 #[test]
@@ -1072,7 +1064,19 @@ proptest! {
                         Action::Continue if shell_run => None,
                         _ => text,
                     };
-                    PatchCommand::Proceed { text, action, by: By::Person, via: Via::App, now: at(6) }
+                    let proceed = PatchCommand::Proceed { text, action, by: By::Person, via: Via::App, now: at(6) };
+                    // A run that never bound a session can't be continued: close instead.
+                    if Patch::decide(&state, &proceed).is_ok() {
+                        proceed
+                    } else {
+                        PatchCommand::Proceed {
+                            text: None,
+                            action: Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep },
+                            by: By::Person,
+                            via: Via::App,
+                            now: at(6),
+                        }
+                    }
                 }
                 _ => {
                     let Some(open) = state.asks.first() else { break };
@@ -1752,8 +1756,18 @@ fn go_to(id: &str) -> Option<Action> {
 }
 
 /// AGENT's impl#1, whose first terminal started at `started_at`, with
-/// session 1, ended with `success`: no edge leaves impl, so a `next` ask.
+/// session 1, ended with `fail`: no edge leaves impl, so a `next` ask.
 fn impl_ended_from(started_at: Option<CommitSha>) -> Vec<PatchEvent> {
+    let mut history = impl_ran_from(started_at);
+    history.extend([
+        done("impl", 1, Outcome::Fail),
+        next_ask("impl", 1, Why::Ended(Outcome::Fail), "ended"),
+    ]);
+    history
+}
+
+/// AGENT's impl#1, live from `started_at` on session 1.
+fn impl_ran_from(started_at: Option<CommitSha>) -> Vec<PatchEvent> {
     let mut history = with_workdir(AGENT);
     history.extend([
         spawned("impl", 1, 1, 1),
@@ -1764,8 +1778,6 @@ fn impl_ended_from(started_at: Option<CommitSha>) -> Vec<PatchEvent> {
             at: at(2),
         },
         session_bound("impl", 1, session(1)),
-        done("impl", 1, Outcome::Success),
-        next_ask("impl", 1, Why::Ended(Outcome::Success), "ended"),
     ]);
     history
 }
@@ -2541,12 +2553,6 @@ fn shell_run_done_carries_patchbay_handoff() {
             restore_point: Some(restore_point()),
             at: at(3),
         },
-        next_ask(
-            "tc",
-            1,
-            Why::Ended(Outcome::Success),
-            "run `p1/tc#1` ended with `success`, and no edge leaves `tc` on it",
-        ),
     ]);
 }
 
@@ -2687,19 +2693,7 @@ fn agent_step_without_required_sections_needs_only_the_file() {
                 Some(Outcome::Success),
                 Some(handoff_ref("impl", 1)),
             ),
-            no_report_ask_ended(),
         ]);
-}
-
-/// AGENT's impl#1 ended with `success` at second 4, and no edge leaves impl.
-fn no_report_ask_ended() -> PatchEvent {
-    ask_about(
-        "impl",
-        1,
-        Why::Ended(Outcome::Success),
-        "run `p1/impl#1` ended with `success`, and no edge leaves `impl` on it",
-        4,
-    )
 }
 
 #[test]
@@ -3580,7 +3574,7 @@ fn replay_of_follow_up_close_and_reopen_equals_live_state() {
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: terminal_id(),
-            outcome: Some(Outcome::Success),
+            outcome: Some(Outcome::Fail),
             handoff: None,
             restore_point: None,
             ask: ask_id(),
@@ -5933,7 +5927,8 @@ proptest! {
             }
             let wants = Patch::wants(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
-            prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
+            let finished = state.status() == Some(PatchStatus::Finished);
+            prop_assert!(closed || finished || !wants.is_empty(), "no wants after {:?}", events);
             let nexts = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
             prop_assert!(nexts <= 1, "{nexts} next asks after {events:?}");
             for open in state.asks.iter().filter(|open| open.holds_run()) {
@@ -6370,7 +6365,8 @@ proptest! {
             prop_assert!(state.automatic_retries <= 3);
             let wants = Patch::wants(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
-            prop_assert!(closed || !wants.is_empty(), "no wants after {:?}", events);
+            let finished = state.status() == Some(PatchStatus::Finished);
+            prop_assert!(closed || finished || !wants.is_empty(), "no wants after {:?}", events);
             let nexts = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
             prop_assert!(nexts <= 1, "{nexts} next asks after {events:?}");
             for open in state.asks.iter().filter(|open| open.holds_run()) {
@@ -6429,7 +6425,7 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_phases_start() {
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: other_terminal_id(),
-            outcome: Some(Outcome::Success),
+            outcome: Some(Outcome::Fail),
             handoff: None,
             restore_point: Some(restore_point()),
             ask: ask_id(),
@@ -7673,8 +7669,8 @@ proptest! {
 /// AGENT's impl#1 ended with `success`, which no edge routes on: the phase
 /// finished.
 fn impl_finished() -> Vec<PatchEvent> {
-    let mut history = impl_ended();
-    history.pop();
+    let mut history = impl_ran_from(Some(base()));
+    history.push(done("impl", 1, Outcome::Success));
     history
 }
 

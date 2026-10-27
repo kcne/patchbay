@@ -722,6 +722,9 @@ pub enum PatchError {
     /// A Proceed needs a finished phase.
     #[error("the phase hasn't finished")]
     NotFinished,
+    /// A finished phase takes only Continue, Follow up and Close.
+    #[error("a finished phase takes only Continue, Follow up and Close")]
+    ActionNotForFinished,
     /// The patch already has its workdir.
     #[error("the patch already has its workdir")]
     WorkdirAlreadyReady,
@@ -1041,7 +1044,23 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
-            PatchCommand::Proceed { .. } => todo!("a finished phase takes Proceed"),
+            PatchCommand::Proceed {
+                text,
+                action,
+                by,
+                via,
+                now,
+            } => state.proceed(
+                answer::Reply {
+                    choice: None,
+                    text: text.clone(),
+                    action: Some(action.clone()),
+                    review: None,
+                    by: *by,
+                    via: *via,
+                },
+                *now,
+            ),
             PatchCommand::Answer {
                 ask,
                 choice,
@@ -1124,7 +1143,8 @@ impl PatchState {
     }
 
     /// The patch's status: None before `PatchOpened`; Closed once closed;
-    /// Paused while someone has it paused; NeedsYou while an ask is open; else Running.
+    /// Paused while someone has it paused; NeedsYou while an ask is open;
+    /// Finished once its phase ended with `success`; else Running.
     pub fn status(&self) -> Option<PatchStatus> {
         if !self.opened {
             return None;
@@ -1135,10 +1155,12 @@ impl PatchState {
         if self.paused {
             return Some(PatchStatus::Paused);
         }
-        if self.asks.is_empty() {
-            Some(PatchStatus::Running)
-        } else {
+        if !self.asks.is_empty() {
             Some(PatchStatus::NeedsYou)
+        } else if self.phase_finished() {
+            Some(PatchStatus::Finished)
+        } else {
+            Some(PatchStatus::Running)
         }
     }
 
@@ -1256,12 +1278,17 @@ impl PatchState {
         if by != By::Person && self.automatic_reopens >= MAX_AUTOMATIC_REOPENS {
             return Err(PatchError::ReopenCapNeedsPerson);
         }
+        let reopened = PatchEvent::PatchReopened {
+            phase: self.phase()?.number,
+            by,
+            at: now,
+        };
+        // A phase that had finished is finished again: nothing to ask.
+        if self.phase_finished() {
+            return Ok(vec![reopened]);
+        }
         Ok(vec![
-            PatchEvent::PatchReopened {
-                phase: self.phase()?.number,
-                by,
-                at: now,
-            },
+            reopened,
             PatchEvent::AskOpened {
                 ask,
                 kind: AskKind::Next,
@@ -1740,8 +1767,11 @@ impl PatchState {
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let phase = self.phase()?;
         let Some((edge, next)) = phase.workflow.outgoing_edge(step, outcome) else {
-            let text =
-                format!("run `{key}` ended with `{outcome}`, and no edge leaves `{step}` on it");
+            // A success end finishes the phase: nothing to answer (D36).
+            if *outcome == Outcome::Success {
+                return Ok(vec![]);
+            }
+            let text = format!("run `{key}` ended with `{outcome}`");
             let why = Why::Ended(outcome.clone());
             return Ok(vec![next_ask(ask, key.clone(), why, text, now)]);
         };
