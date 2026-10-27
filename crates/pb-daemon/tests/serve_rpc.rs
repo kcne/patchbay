@@ -28,8 +28,10 @@ const SESSION: &str = "44444444-4444-4444-8444-444444444444";
 /// One agent step `work`, no edges.
 const AGENT: &str = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
 
-/// Shell that writes a handoff with a filled section to `$PATCHBAY_HANDOFF`.
-const WRITE_HANDOFF: &str = "mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"";
+/// Shell that writes a handoff with a filled section to `$PATCHBAY_HANDOFF`
+/// and reports `fail`: a success end only finishes the phase, and these tests
+/// need the `next` ask.
+const WRITE_HANDOFF: &str = "mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\nprintf '{\"run\":\"%s\",\"outcome\":\"fail\"}' \"$PATCHBAY_RUN\" > \"$PATCHBAY_HANDOFF.outcome.json\"";
 
 /// A temp dir holding `repo/` (a git repo with one commit), `home/` (the
 /// `PATCHBAY_HOME`), `login/` (the `HOME` the daemon sees), the fake `claude`
@@ -219,7 +221,7 @@ impl Fixture {
     /// first step leaves it: the foreground `start` carried it, then died.
     fn patch_cut_off(&self, name: &str) -> String {
         let file = self.root.join(format!("{name}.toml"));
-        let flow = "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1'''\n".to_string();
+        let flow = "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1\nexit 1'''\n".to_string();
         or_panic(fs::write(&file, flow), "workflow file");
         let mut child = or_panic(
             self.command(&["start", file.to_str().unwrap_or_default(), name])
@@ -1527,7 +1529,7 @@ fn pausing_a_patch_a_foreground_start_carries_is_an_error_and_it_goes_on() {
     let done = fixture.root.join("done");
     let file = fixture.root.join("fg.toml");
     let flow = format!(
-        "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1; touch {}'''\n",
+        "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1; touch {}\nexit 1'''\n",
         done.display()
     );
     or_panic(fs::write(&file, flow), "workflow file");
@@ -1855,7 +1857,7 @@ fn a_client_that_never_reads_its_replies_doesnt_hold_a_stopping_daemon_up() {
 /// One shell step `work` with no edges: its run ends and a `next` ask opens.
 fn shell_flow(command: &str) -> String {
     format!(
-        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+        "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
     )
 }
 
@@ -3234,7 +3236,7 @@ fn qa_a_subscriber_that_hangs_up_leaves_the_others_served() {
 
 /// Two shell steps joined by an edge: `first` ends, `second` runs, then an ask.
 fn two_steps() -> String {
-    "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"second\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n".to_string()
+    "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"second\"\nkind = \"shell\"\ncommand = \"exit 1\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n".to_string()
 }
 
 #[test]

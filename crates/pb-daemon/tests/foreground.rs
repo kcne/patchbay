@@ -139,7 +139,8 @@ fn fold(events: &[PatchEvent]) -> PatchState {
     events.iter().fold(Patch::initial(), Patch::evolve)
 }
 
-/// One shell step `id` running `command`, with no edges.
+/// One shell step `id` running `command` and then failing, with no edges: a
+/// success end only finishes the phase, and these tests need the `next` ask.
 fn one_step(id: &str, command: &str) -> String {
     format!(
         r#"name = "Check"
@@ -148,7 +149,8 @@ start = "{id}"
 [[step]]
 id = "{id}"
 kind = "shell"
-command = '''{command}'''
+command = '''{command}
+exit 1'''
 "#
     )
 }

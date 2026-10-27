@@ -63,7 +63,7 @@ impl Fixture {
     /// A workflow file's one shell step `test`.
     fn workflow(command: &str) -> String {
         format!(
-            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
         )
     }
 

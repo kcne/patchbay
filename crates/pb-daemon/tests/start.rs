@@ -57,7 +57,8 @@ fn handoff(log: &[Value]) -> (String, Value) {
     (text, written[0].clone())
 }
 
-/// One shell step `id` running `command`, with no edges.
+/// One shell step `id` running `command` and then failing, with no edges: a
+/// success end only finishes the phase, and these tests need the `next` ask.
 fn one_step(id: &str, command: &str) -> String {
     format!(
         r#"name = "Check"
@@ -66,7 +67,8 @@ start = "{id}"
 [[step]]
 id = "{id}"
 kind = "shell"
-command = '''{command}'''
+command = '''{command}
+exit 1'''
 "#
     )
 }
@@ -103,7 +105,7 @@ command = "exit 1"
 [[step]]
 id = "fix"
 kind = "shell"
-command = "true"
+command = "exit 1"
 
 [[edge]]
 from = "test"
@@ -199,7 +201,7 @@ fn shell_workflow_stops_at_its_first_ask() {
     assert_eq!(started.open[0].kind, AskKind::Next, "{started:?}");
     assert_eq!(
         started.open[0].why.as_deref(),
-        Some("ended(success)"),
+        Some("ended(fail)"),
         "{started:?}"
     );
     let state = fold(&fixture.events());
@@ -430,7 +432,7 @@ command = "echo first"
 [[step]]
 id = "fix"
 kind = "shell"
-command = "echo second"
+command = "echo second; exit 1"
 
 [[edge]]
 from = "test"
@@ -511,11 +513,8 @@ fn handoff_of_a_silent_run_has_an_empty_output() {
     let (text, _) = handoff(&fixture.log());
     assert!(text.contains("## Output"), "{text}");
     assert!(output_lines(&text).is_empty(), "{text}");
-    assert!(text.lines().any(|line| line == "exit: 0"), "{text}");
-    assert!(
-        text.lines().any(|line| line == "outcome: success"),
-        "{text}"
-    );
+    assert!(text.lines().any(|line| line == "exit: 1"), "{text}");
+    assert!(text.lines().any(|line| line == "outcome: fail"), "{text}");
 }
 
 #[test]
@@ -1257,7 +1256,7 @@ fn failed_workdir_opens_next_ask_and_continue_retries() {
     let result = fixture.reply("continue");
     assert!(result.is_ok(), "{result:?}");
     let asks = fixture.open_asks();
-    assert_eq!(asks[0].why.as_deref(), Some("ended(success)"), "{asks:?}");
+    assert_eq!(asks[0].why.as_deref(), Some("ended(fail)"), "{asks:?}");
     let log = fixture.log();
     let types: Vec<&str> = log
         .iter()
@@ -1340,7 +1339,7 @@ fn rejected_answer_asks_again() {
 #[test]
 fn review_ask_takes_approve_and_changes() {
     let cases = [
-        ("approve\n", Outcome::Success, ReviewAnswer::Approve, None),
+        ("approve\n", Outcome::Fail, ReviewAnswer::Approve, None),
         (
             "changes rename the flag\n",
             Outcome::Changes,
@@ -1655,7 +1654,7 @@ command = "true"
 [[step]]
 id = "other"
 kind = "shell"
-command = "true"
+command = "exit 1"
 
 [[edge]]
 from = "test"
@@ -1862,7 +1861,7 @@ fn goto_on_a_failed_workdir_ask_starts_that_step_once_ready() {
     let result = fixture.reply("goto other");
     assert!(result.is_ok(), "{result:?}");
     let asks = fixture.open_asks();
-    assert_eq!(asks[0].why.as_deref(), Some("ended(success)"), "{asks:?}");
+    assert_eq!(asks[0].why.as_deref(), Some("ended(fail)"), "{asks:?}");
     let result = fixture.reply("close");
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(done_keys(&fixture.log()), ["p1/other#1"]);
@@ -2070,7 +2069,7 @@ fn followup_then_close_in_the_second_phase_ends_both_phases() {
 #[test]
 fn log_after_answers_replays_to_the_live_state() {
     let fixture = Fixture::new();
-    let command = "test -f made && exit 0; touch made; exit 1";
+    let command = "touch made";
 
     let started = fixture.answer(
         &one_step("test", command),
