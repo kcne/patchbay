@@ -78,6 +78,7 @@ approve, or changes needed
 
 ## Never
 
+- Run every command in the foreground. Never start a background job or use Monitor: a headless run exits at the end of its turn and gets no notifications, so the stage would stop on a `no handoff` ask.
 - Read `.work/logs/`: the runner's transcripts, for humans only. Hand over through the `.work/*.md` reports.
 - Edit code or tests, commit, or push.
 - Comment on GitHub.
