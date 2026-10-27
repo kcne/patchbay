@@ -431,7 +431,8 @@ impl CarriedPatch {
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
-            // Only a closed patch, its workdir kept or removed, wants nothing.
+            // A closed patch, its workdir kept or removed, or one whose phase
+            // finished wants nothing.
             if waits || wants.is_empty() {
                 return Ok(Carried::Waits(
                     wants.iter().filter_map(|want| self.ask(want)).collect(),

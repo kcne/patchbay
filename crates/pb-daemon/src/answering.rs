@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use pb_core::{Action, Cleanup, PatchCommand, Resolution, ReviewAnswer, ValidWorkflow, Via};
+use pb_core::{
+    Action, Cleanup, PatchCommand, PatchStatus, Resolution, ReviewAnswer, ValidWorkflow, Via,
+};
 use pb_git::UnfinishedWork;
 use pb_proto::{AnswerAction, LineAction, read_answer};
 
@@ -40,11 +42,14 @@ pub(crate) fn carry_answering(
                 return Ok(());
             }
         };
-        // Only a closed patch waits on nothing (D43).
+        // A closed patch, or one whose phase finished, waits on nothing (D43).
         let Some(ask) = asks.into_iter().next() else {
-            world
-                .ending
-                .say_last(|| say(&format!("patch {patch} is closed.")));
+            let line = if carried.state().status() == Some(PatchStatus::Finished) {
+                format!("patch {patch} finished.")
+            } else {
+                format!("patch {patch} is closed.")
+            };
+            world.ending.say_last(|| say(&line));
             return Ok(());
         };
         say(&ask_text(&ask));
