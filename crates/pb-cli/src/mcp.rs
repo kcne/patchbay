@@ -330,10 +330,12 @@ fn patch_named(client: &mut Client, word: &str) -> Result<pb_proto::PatchId, Str
 
 const ACTIONS: [&str; 6] = ["start", "answer", "pause", "resume", "close", "reopen"];
 
-/// Whether an agent in a patch runs this server. Until scopes (#301) a run's
-/// token is only a sign that it is no operator.
+/// Whether an agent in a patch runs this server. Every run's env holds its
+/// run key; until scopes (#301) a token too is only a sign that it is no operator.
 fn inside_a_run() -> bool {
-    std::env::var_os("PATCHBAY_TOKEN").is_some_and(|token| !token.is_empty())
+    ["PATCHBAY_RUN", "PATCHBAY_TOKEN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
