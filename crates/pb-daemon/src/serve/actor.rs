@@ -161,9 +161,9 @@ pub(super) async fn outlive(
         );
         None
     });
-    // TODO(#259): hand the log over
-    drop(log);
-    let _ = inbox.send(Inbox::Ended(patch, None));
+    // A log handed back is still locked; any other is unlocked now, so the
+    // registry may start another actor for the patch either way.
+    let _ = inbox.send(Inbox::Ended(patch, log));
 }
 
 fn panic_text(error: JoinError) -> String {
