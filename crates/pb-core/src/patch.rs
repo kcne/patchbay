@@ -141,6 +141,8 @@ struct OpenAsk {
     /// ask's, or the pending workdir of a patch reopened before it was
     /// ready, so at most one `next` ask is open (D38).
     holds: Option<WantKind>,
+    /// Why a `next` ask opened.
+    why: Option<Why>,
 }
 
 /// One run: the step it carries out and where it is (D37).
@@ -1963,6 +1965,7 @@ impl PatchState {
                     kind: *kind,
                     run: run.clone(),
                     holds,
+                    why: why.clone(),
                 });
             }
             PatchEvent::Answered {
