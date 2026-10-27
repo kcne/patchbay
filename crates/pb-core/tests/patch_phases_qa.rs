@@ -212,8 +212,8 @@ fn replayed(log: &[PatchEvent]) -> PatchState {
 }
 
 /// Phase `s`'s impl#1 runs in terminal `t` and ends `success` with no
-/// handoff, then tc#1 and done#1 run and end `success`: the `next` ask
-/// `a` is `ended(success)` about done#1.
+/// handoff, then tc#1 runs and ends `success` and done#1 ends `fail`: the
+/// `next` ask `a` is `ended(fail)` about done#1.
 fn phase_to_ask(s: u32, t: u128, a: u128) -> Vec<PatchCommand> {
     vec![
         started(key(s, "impl", 1), t),
@@ -222,7 +222,7 @@ fn phase_to_ask(s: u32, t: u128, a: u128) -> Vec<PatchCommand> {
         started(key(s, "tc", 1), t + 1),
         exited(key(s, "tc", 1), t + 1, Some(Outcome::Success), None, a),
         started(key(s, "done", 1), t + 2),
-        exited(key(s, "done", 1), t + 2, Some(Outcome::Success), None, a),
+        exited(key(s, "done", 1), t + 2, Some(Outcome::Fail), None, a),
     ]
 }
 
@@ -271,7 +271,7 @@ fn qa_follow_up_starts_from_an_earlier_phases_handoff_when_the_latest_phase_has_
             1,
         ),
         started(key(1, "done", 1), 3),
-        exited(key(1, "done", 1), 3, Some(Outcome::Success), None, 1),
+        exited(key(1, "done", 1), 3, Some(Outcome::Fail), None, 1),
         answer(1, None, follow_up("ship"), By::Person),
     ];
     let (state, mut log) = drive(&commands);
@@ -570,7 +570,11 @@ proptest! {
                     "a closed patch wants {wants:?}"
                 );
             } else {
-                prop_assert!(!wants.is_empty(), "an open patch wants nothing; log {log:?}");
+                // A finished phase waits for the next message, not for work.
+                prop_assert!(
+                    live.status() == Some(PatchStatus::Finished) || !wants.is_empty(),
+                    "an open patch wants nothing; log {log:?}"
+                );
             }
         }
 

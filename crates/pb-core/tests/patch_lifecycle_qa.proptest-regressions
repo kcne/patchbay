@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 96eaf784e72d9f16c0aea56c024068d053c466ba87133f62417eb2db61fa8a29 # shrinks to text = "name = \"random\"\nstart = \"s0\"\n\n[[step]]\nid = \"s0\"\nkind = \"agent\"\nharness = \"claude-code\"\nmax_runs = 1\n", picks = [0, 0, 28, 0]
+cc 8f11b2d4078575872e6e340f63d39830ea0081af5e3ef696888fe754941b6487 # shrinks to text = "name = \"random\"\nstart = \"s0\"\n\n[[step]]\nid = \"s0\"\nkind = \"agent\"\nharness = \"claude-code\"\nmax_runs = 1\n\n[[step]]\nid = \"s1\"\nkind = \"agent\"\nharness = \"claude-code\"\nmax_runs = 1\n\n[[step]]\nid = \"s2\"\nkind = \"agent\"\nharness = \"claude-code\"\nmax_runs = 1\n\n[[edge]]\nfrom = \"s0\"\nto = \"s2\"\n\n[[edge]]\nfrom = \"s2\"\nto = \"s1\"\n", picks = [0, 0, 7, 0, 0, 4, 0, 16, 0, 4, 0]

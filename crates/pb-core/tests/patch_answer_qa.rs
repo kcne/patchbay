@@ -615,7 +615,10 @@ proptest! {
             let back = replayed(&log);
             prop_assert_eq!(&back, &state);
             prop_assert_eq!(Patch::wants(&back), Patch::wants(&state));
-            prop_assert!(!Patch::wants(&state).is_empty());
+            // A finished phase waits for the next message, not for work.
+            prop_assert!(
+                state.status() == Some(PatchStatus::Finished) || !Patch::wants(&state).is_empty()
+            );
         }
     }
 }
