@@ -539,7 +539,7 @@ fn outcome_without_edge_opens_next_ask() {
             "plan",
             1,
             Why::Ended(Outcome::Fail),
-            "run `p1/plan#1` ended with `fail`, and no edge leaves `plan` on it",
+            "run `p1/plan#1` ended with `fail`",
         ),
     ]);
 
@@ -941,7 +941,13 @@ proptest! {
             let wants = Patch::wants(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
             let paused = state.status() == Some(PatchStatus::Paused);
-            prop_assert!(closed || paused || !wants.is_empty(), "no wants after {:?}", events);
+            let finished = state.status() == Some(PatchStatus::Finished);
+            prop_assert!(
+                closed || paused || finished || !wants.is_empty(),
+                "no wants after {:?}",
+                events
+            );
+            prop_assert!(!finished || wants.is_empty(), "a finished patch wants {:?}", wants);
             prop_assert!(
                 !paused || wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
                 "a paused patch wants {:?}",
@@ -1051,6 +1057,23 @@ proptest! {
                 },
                 // Only asks are left: a person continues the `next` ask's
                 // run, or reruns it when it can't be continued.
+                _ if finished => {
+                    // A finished phase takes the next message with no ask.
+                    let start = &workflow.workflow().start;
+                    let start_is_shell = workflow.workflow().step(start).unwrap().kind() == StepKind::Shell;
+                    let (text, action) = match pick % 3 {
+                        0 => (Some("Next".to_string()), Action::FollowUp { workflow: Box::new(workflow.clone()) }),
+                        1 => (None, Action::Close { resolution: Resolution::Done, cleanup: Cleanup::Keep }),
+                        _ => (Some("Go on".to_string()), Action::Continue),
+                    };
+                    let shell_run = state.last_run.as_ref().is_some_and(|key| kind_of(key) == StepKind::Shell);
+                    let text = match action {
+                        Action::FollowUp { .. } if start_is_shell => None,
+                        Action::Continue if shell_run => None,
+                        _ => text,
+                    };
+                    PatchCommand::Proceed { text, action, by: By::Person, via: Via::App, now: at(6) }
+                }
                 _ => {
                     let Some(open) = state.asks.first() else { break };
                     let shell = open.run.as_ref().is_some_and(|key| kind_of(key) == StepKind::Shell);
@@ -1677,7 +1700,7 @@ fn answered(text: Option<&str>, action: Option<Action>) -> PatchEvent {
 
 fn answered_by(text: Option<&str>, action: Option<Action>, by: By) -> PatchEvent {
     PatchEvent::Answered {
-        ask: ask_id(),
+        ask: Some(ask_id()),
         choice: None,
         text: text.map(str::to_string),
         action: action.as_ref().map(ActionTaken::from),
@@ -1699,7 +1722,9 @@ fn answer_spawned(
     PatchEvent::RunSpawned {
         key: key(id, n),
         parent: None,
-        by: SpawnedBy::Answer { ask: ask_id() },
+        by: SpawnedBy::Answer {
+            ask: Some(ask_id()),
+        },
         seq,
         note: note.map(str::to_string),
         session,
@@ -2929,7 +2954,9 @@ fn phase_spawned(s: u32, id: &str, seq: u32) -> PatchEvent {
     PatchEvent::RunSpawned {
         key: key_in(s, id, 1),
         parent: None,
-        by: SpawnedBy::Answer { ask: ask_id() },
+        by: SpawnedBy::Answer {
+            ask: Some(ask_id()),
+        },
         seq,
         note: None,
         session: None,
@@ -3733,7 +3760,7 @@ fn review_answer(review: ReviewAnswer, text: Option<&str>, by: By, via: Via) -> 
 
 fn review_answered(review: ReviewAnswer, text: Option<&str>, by: By, via: Via) -> PatchEvent {
     PatchEvent::Answered {
-        ask: ask_id(),
+        ask: Some(ask_id()),
         choice: None,
         text: text.map(str::to_string),
         action: None,
@@ -3893,8 +3920,7 @@ fn approve_finishes_with_the_runs_outcome() {
                 kind: AskKind::Next,
                 run: Some(key("impl", 1)),
                 why: Some(Why::Ended(Outcome::Fail)),
-                text: "run `p1/impl#1` ended with `fail`, and no edge leaves `impl` on it"
-                    .to_string(),
+                text: "run `p1/impl#1` ended with `fail`".to_string(),
                 choices: vec![],
                 at: at(6),
             },
@@ -3957,8 +3983,7 @@ fn rounds_used_up_end_the_run_with_changes() {
             kind: AskKind::Next,
             run: Some(key("impl", 1)),
             why: Some(Why::Ended(Outcome::Changes)),
-            text: "run `p1/impl#1` ended with `changes`, and no edge leaves `impl` on it"
-                .to_string(),
+            text: "run `p1/impl#1` ended with `changes`".to_string(),
             choices: vec![],
             at: at(6),
         },
@@ -4372,10 +4397,7 @@ to = "tc"
 "#;
 
 fn ended_after_review(id: &str, n: u32, outcome: Outcome) -> PatchEvent {
-    let text = format!(
-        "run `{}` ended with `{outcome}`, and no edge leaves `{id}` on it",
-        key(id, n)
-    );
+    let text = format!("run `{}` ended with `{outcome}`", key(id, n));
     PatchEvent::AskOpened {
         ask: later_ask_id(),
         kind: AskKind::Next,
@@ -4885,7 +4907,9 @@ fn go_to_step_on_a_failed_workdir_retries_and_starts_that_step() {
             PatchEvent::RunSpawned {
                 key: key("impl", 1),
                 parent: None,
-                by: SpawnedBy::Answer { ask: ask_id() },
+                by: SpawnedBy::Answer {
+                    ask: Some(ask_id()),
+                },
                 seq: 1,
                 note: Some("t".to_string()),
                 session: None,
@@ -4926,7 +4950,9 @@ fn held_text_is_the_first_runs_note(action: Option<Action>) {
             PatchEvent::RunSpawned {
                 key: key("impl", 1),
                 parent: None,
-                by: SpawnedBy::Answer { ask: ask_id() },
+                by: SpawnedBy::Answer {
+                    ask: Some(ask_id()),
+                },
                 seq: 1,
                 note: Some("t".to_string()),
                 session: None,
@@ -5213,7 +5239,9 @@ fn qa_go_to_step_after_a_follow_up_on_a_failed_workdir_starts_in_the_new_phase()
         PatchEvent::RunSpawned {
             key: key_in(2, "impl", 1),
             parent: None,
-            by: SpawnedBy::Answer { ask: ask_id() },
+            by: SpawnedBy::Answer {
+                ask: Some(ask_id()),
+            },
             seq: 1,
             note: Some("t".to_string()),
             session: None,
@@ -5405,7 +5433,9 @@ fn qa_continue_with_text_after_a_follow_up_is_the_new_phases_first_note() {
         PatchEvent::RunSpawned {
             key: key_in(2, "impl", 1),
             parent: None,
-            by: SpawnedBy::Answer { ask: ask_id() },
+            by: SpawnedBy::Answer {
+                ask: Some(ask_id()),
+            },
             seq: 1,
             note: Some("x\n\nt".to_string()),
             session: None,
@@ -5455,7 +5485,12 @@ fn qa_continue_with_text_on_a_reopened_patch_without_a_workdir_is_the_first_runs
         spawned_key.path.last().map(|s| s.step.clone()),
         Some(step("impl"))
     );
-    assert_eq!(by, SpawnedBy::Answer { ask: ask_id() });
+    assert_eq!(
+        by,
+        SpawnedBy::Answer {
+            ask: Some(ask_id())
+        }
+    );
     assert_eq!(note, Some("t".to_string()));
 }
 
@@ -7628,6 +7663,197 @@ proptest! {
                 let expected = if cleanup == Cleanup::Delete { vec![PatchWant::Cleanup] } else { vec![] };
                 prop_assert_eq!(wants, expected);
             }
+        }
+    }
+}
+
+// A success end finishes the phase (#310): no `next` ask, and the next
+// message needs none.
+
+/// AGENT's impl#1 ended with `success`, which no edge routes on: the phase
+/// finished.
+fn impl_finished() -> Vec<PatchEvent> {
+    let mut history = impl_ended();
+    history.pop();
+    history
+}
+
+/// A person sends the next message through the app, at second 6.
+fn proceed(text: Option<&str>, action: Action) -> PatchCommand {
+    PatchCommand::Proceed {
+        text: text.map(str::to_string),
+        action,
+        by: By::Person,
+        via: Via::App,
+        now: at(6),
+    }
+}
+
+/// What `proceed` records: an answer with no ask.
+fn proceeded(text: Option<&str>, action: &Action) -> PatchEvent {
+    PatchEvent::Answered {
+        ask: None,
+        choice: None,
+        text: text.map(str::to_string),
+        action: Some(ActionTaken::from(action)),
+        review: None,
+        by: By::Person,
+        via: Via::App,
+        at: at(6),
+    }
+}
+
+fn phase_ended_unasked(n: u32) -> PatchEvent {
+    PatchEvent::PhaseEnded {
+        phase: phase(n),
+        answer: None,
+        at: at(6),
+    }
+}
+
+/// REVIEWED, but no edge leaves impl.
+const REVIEWED_END: &str = r#"
+name = "reviewed-end"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+review = { by = "human" }
+"#;
+
+#[test]
+fn a_success_end_finishes_the_phase_without_an_ask() {
+    let mut history = start_live(AGENT, "impl");
+
+    let events = act(&mut history, terminal_exited("impl", 1, Outcome::Success));
+
+    assert_eq!(events, [done("impl", 1, Outcome::Success)]);
+    let state = fold(&history);
+    assert_eq!(state.status(), Some(PatchStatus::Finished));
+    assert_eq!(Patch::wants(&state), []);
+}
+
+#[test]
+fn a_fail_end_still_opens_a_next_ask() {
+    let mut history = start_live(AGENT, "impl");
+
+    let events = act(&mut history, terminal_exited("impl", 1, Outcome::Fail));
+
+    assert_eq!(
+        events,
+        [
+            done("impl", 1, Outcome::Fail),
+            next_ask(
+                "impl",
+                1,
+                Why::Ended(Outcome::Fail),
+                "run `p1/impl#1` ended with `fail`",
+            ),
+        ]
+    );
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn continue_on_a_finished_phase_needs_no_ask() {
+    let when = given::<Patch>(impl_finished()).when(proceed(Some("Go on"), Action::Continue));
+
+    when.then([
+        proceeded(Some("Go on"), &Action::Continue),
+        PatchEvent::RunSpawned {
+            key: key("impl", 2),
+            parent: None,
+            by: SpawnedBy::Answer { ask: None },
+            seq: 2,
+            note: None,
+            session: Some(session(1)),
+            at: at(6),
+        },
+    ]);
+}
+
+#[test]
+fn follow_up_and_close_on_a_finished_phase_need_no_ask() {
+    let follow = follow_up("agent", AGENT).unwrap();
+    let close = close(Resolution::Done, Cleanup::Keep).unwrap();
+
+    given::<Patch>(impl_finished())
+        .when(proceed(Some("t"), follow.clone()))
+        .then([
+            proceeded(Some("t"), &follow),
+            phase_ended_unasked(1),
+            phase_started(2, "agent", AGENT, Origin::Brief, Some("t")),
+            PatchEvent::RunSpawned {
+                key: key_in(2, "impl", 1),
+                parent: None,
+                by: SpawnedBy::Answer { ask: None },
+                seq: 2,
+                note: None,
+                session: None,
+                at: at(6),
+            },
+        ]);
+    given::<Patch>(impl_finished())
+        .when(proceed(None, close.clone()))
+        .then([
+            proceeded(None, &close),
+            phase_ended_unasked(1),
+            closed(Resolution::Done, Cleanup::Keep),
+        ]);
+}
+
+#[test]
+fn proceed_before_the_phase_finished_is_refused() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(proceed(Some("Go on"), Action::Continue))
+        .then_err(PatchError::NotFinished);
+    given::<Patch>(impl_ended())
+        .when(proceed(Some("Go on"), Action::Continue))
+        .then_err(PatchError::NotFinished);
+}
+
+#[test]
+fn a_reviewed_step_waits_on_review_before_it_finishes() {
+    let mut history = start_live(REVIEWED_END, "impl");
+    history.push(session_bound("impl", 1, session(1)));
+
+    act(&mut history, valid_stop("impl", 1));
+
+    assert_eq!(fold(&history).status(), Some(PatchStatus::NeedsYou));
+    let events = act(&mut history, approve());
+    assert_eq!(
+        events,
+        [approved(), reviewed_done("impl", 1, Some(Outcome::Success))]
+    );
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Finished));
+}
+
+#[test]
+fn reopening_a_finished_patch_shows_it_finished_again() {
+    let close = close(Resolution::Done, Cleanup::Keep).unwrap();
+    let mut history = impl_finished();
+    act(&mut history, proceed(None, close));
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Closed));
+
+    let events = act(&mut history, reopen());
+
+    assert_eq!(events, [reopened()]);
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Finished));
+}
+
+proptest! {
+    /// A finished patch wants nothing that acts, paused or not (D43).
+    #[test]
+    fn a_finished_patch_wants_nothing_that_acts(
+        picks in prop::collection::vec(any::<bool>(), 0..20),
+    ) {
+        let mut history = impl_finished();
+        for pausing in picks {
+            act(&mut history, if pausing { pause() } else { resume() });
+            let state = fold(&history);
+            prop_assert!(Patch::wants(&state).is_empty(), "{:?}", Patch::wants(&state));
         }
     }
 }

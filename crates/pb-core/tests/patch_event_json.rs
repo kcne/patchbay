@@ -215,7 +215,7 @@ fn next_ask_events() -> Vec<PatchEvent> {
         at: at(13),
     };
     let answered = |action: Option<ActionTaken>, via: Via| PatchEvent::Answered {
-        ask: ask_id(5),
+        ask: Some(ask_id(5)),
         choice: None,
         text: Some("Use the cache".to_string()),
         action,
@@ -270,7 +270,7 @@ fn next_ask_events() -> Vec<PatchEvent> {
             Via::App,
         ),
         PatchEvent::Answered {
-            ask: ask_id(6),
+            ask: Some(ask_id(6)),
             choice: Some("SQLite".to_string()),
             text: None,
             action: None,
@@ -282,7 +282,9 @@ fn next_ask_events() -> Vec<PatchEvent> {
         PatchEvent::RunSpawned {
             key: graph_key("impl", 3),
             parent: None,
-            by: SpawnedBy::Answer { ask: ask_id(5) },
+            by: SpawnedBy::Answer {
+                ask: Some(ask_id(5)),
+            },
             seq: 4,
             note: Some("Smaller steps".to_string()),
             session: None,
@@ -291,7 +293,9 @@ fn next_ask_events() -> Vec<PatchEvent> {
         PatchEvent::RunSpawned {
             key: graph_key("impl", 3),
             parent: None,
-            by: SpawnedBy::Answer { ask: ask_id(5) },
+            by: SpawnedBy::Answer {
+                ask: Some(ask_id(5)),
+            },
             seq: 4,
             note: None,
             session: Some(session()),

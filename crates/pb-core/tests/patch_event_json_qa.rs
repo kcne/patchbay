@@ -112,7 +112,7 @@ fn ask_opened(why: Option<Why>) -> PatchEvent {
 
 fn answered(action: Option<ActionTaken>) -> PatchEvent {
     PatchEvent::Answered {
-        ask: ask(1),
+        ask: Some(ask(1)),
         choice: Some("yes".to_string()),
         text: Some("Go on".to_string()),
         action,
@@ -145,7 +145,7 @@ fn one_of_each() -> Vec<PatchEvent> {
         PatchEvent::RunSpawned {
             key: key("impl", 2),
             parent: None,
-            by: SpawnedBy::Answer { ask: ask(1) },
+            by: SpawnedBy::Answer { ask: Some(ask(1)) },
             seq: 1,
             note: Some("Smaller steps".to_string()),
             session: Some(ok(SessionId::new("session-1"))),

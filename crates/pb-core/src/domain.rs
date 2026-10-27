@@ -206,6 +206,9 @@ impl JsonSchema for Outcome {
 pub enum PatchStatus {
     /// Patchbay is working on it: a workdir or a run is under way.
     Running,
+    /// Its phase ended with `success`: open, nothing asked. A person reads the
+    /// output when they like, then sends the next message.
+    Finished,
     /// It can't continue until a person answers an ask.
     NeedsYou,
     /// It waits on a wake-up, a limit or the orchestrator.
@@ -220,6 +223,7 @@ impl fmt::Display for PatchStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::Running => "running",
+            Self::Finished => "finished",
             Self::NeedsYou => "needs-you",
             Self::Waiting => "waiting",
             Self::Paused => "paused",

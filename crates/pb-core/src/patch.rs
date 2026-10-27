@@ -363,6 +363,15 @@ pub enum PatchCommand {
         via: Via,
         now: Timestamp,
     },
+    /// `by` sends the next message on the finished phase, with no ask: Continue,
+    /// Follow up or Close (D38). Refused unless the phase has finished.
+    Proceed {
+        text: Option<String>,
+        action: Action,
+        by: By,
+        via: Via,
+        now: Timestamp,
+    },
     /// Run `key`'s harness started or forked `session`.
     SessionStarted {
         key: RunKey,
@@ -555,7 +564,8 @@ pub enum PatchEvent {
     },
     /// `by` answered ask `ask` through `via`; the ask is closed.
     Answered {
-        ask: AskId,
+        /// None when a finished phase took the answer (D38).
+        ask: Option<AskId>,
         choice: Option<String>,
         text: Option<String>,
         action: Option<ActionTaken>,
@@ -651,7 +661,7 @@ pub enum SpawnedBy {
     /// The phase's graph, entering a step.
     Graph,
     /// An answer to ask `ask`.
-    Answer { ask: AskId },
+    Answer { ask: Option<AskId> },
 }
 
 /// Why a `next` ask opened (D38).
@@ -709,6 +719,9 @@ pub enum PatchError {
     /// The patch hasn't been opened yet.
     #[error("the patch hasn't been opened")]
     NotOpened,
+    /// A Proceed needs a finished phase.
+    #[error("the phase hasn't finished")]
+    NotFinished,
     /// The patch already has its workdir.
     #[error("the patch already has its workdir")]
     WorkdirAlreadyReady,
@@ -1028,6 +1041,7 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
+            PatchCommand::Proceed { .. } => todo!("a finished phase takes Proceed"),
             PatchCommand::Answer {
                 ask,
                 choice,
@@ -1317,7 +1331,9 @@ impl PatchState {
                     note: pending.note.clone(),
                     session: None,
                 };
-                let by = SpawnedBy::Answer { ask: pending.ask };
+                let by = SpawnedBy::Answer {
+                    ask: Some(pending.ask),
+                };
                 self.spawn_run(phase, &pending.step, by, fresh, now)?
             }
             None => self.first_run(phase, now)?,

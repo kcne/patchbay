@@ -185,7 +185,7 @@ impl PatchState {
                 // text as its note.
                 if reply.text.is_some() {
                     let start = self.phase()?.workflow.workflow().start.clone();
-                    self.spawn_answered(&start, ask, &reply, Fresh::noting(&reply), now)?;
+                    self.spawn_answered(&start, Some(ask), &reply, Fresh::noting(&reply), now)?;
                 }
                 return Ok(vec![answered(ask, reply, now)]);
             }
@@ -194,7 +194,7 @@ impl PatchState {
         match &action {
             Action::Continue => {
                 let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
-                then.push(self.continue_run(key, ask, &reply, now)?);
+                then.push(self.continue_run(key, Some(ask), &reply, now)?);
             }
             Action::Rerun { from_start } => {
                 let key = open.run.as_ref().ok_or(PatchError::AnswerDoesntFit(ask))?;
@@ -209,7 +209,7 @@ impl PatchState {
                 then.extend(left_behind(key, run, open.holds_run(), now)?);
                 then.push(self.spawn_answered(
                     &run.step,
-                    ask,
+                    Some(ask),
                     &reply,
                     Fresh::noting(&reply),
                     now,
@@ -219,7 +219,8 @@ impl PatchState {
                 if let Some(key) = &open.run {
                     then.extend(left_behind(key, self.run(key)?, open.holds_run(), now)?);
                 }
-                let spawned = self.spawn_answered(step, ask, &reply, Fresh::noting(&reply), now)?;
+                let spawned =
+                    self.spawn_answered(step, Some(ask), &reply, Fresh::noting(&reply), now)?;
                 // Checked now; WorkdirReady spawns it once the held workdir
                 // is made.
                 if self.workdir_ready {
@@ -230,7 +231,7 @@ impl PatchState {
             }
             Action::FollowUp { workflow } => {
                 then.extend(self.leave_phase(open, now)?);
-                then.extend(self.follow_up(workflow, ask, &reply, now)?);
+                then.extend(self.follow_up(workflow, Some(ask), &reply, now)?);
             }
             Action::Close {
                 resolution,
@@ -270,7 +271,7 @@ impl PatchState {
     fn continue_run(
         &self,
         key: &RunKey,
-        ask: AskId,
+        ask: Option<AskId>,
         reply: &Reply,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
@@ -313,7 +314,7 @@ impl PatchState {
     pub(super) fn spawn_answered(
         &self,
         step: &StepId,
-        ask: AskId,
+        ask: Option<AskId>,
         reply: &Reply,
         fresh: Fresh,
         now: Timestamp,
@@ -353,7 +354,7 @@ impl PatchState {
     fn follow_up(
         &self,
         workflow: &ValidWorkflow,
-        ask: AskId,
+        ask: Option<AskId>,
         reply: &Reply,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
@@ -458,12 +459,12 @@ impl PatchState {
     /// for a Continue or Rerun with text, after a Follow up's input.
     pub(super) fn answered(
         &mut self,
-        ask: AskId,
+        ask: Option<AskId>,
         text: &Option<String>,
         action: &Option<ActionTaken>,
         by: By,
     ) {
-        let open = self.asks.iter().find(|open| open.ask == ask);
+        let open = ask.and_then(|ask| self.asks.iter().find(|open| open.ask == ask));
         let holds = open.and_then(|open| open.holds);
         let run = open.and_then(|open| open.run.clone());
         if holds.is_some() && is_retry(action.as_ref()) && by != By::Person {
@@ -488,7 +489,10 @@ impl PatchState {
                 }
                 _ => None,
             };
-            self.pending_step = pending.map(|(step, note)| PendingStep { step, ask, note });
+            self.pending_step =
+                pending
+                    .zip(ask)
+                    .map(|((step, note), ask)| PendingStep { step, ask, note });
         }
         let never_started = matches!(holds, Some(WantKind::Restore | WantKind::Run));
         let restore_to = match (action, run) {
@@ -503,7 +507,7 @@ impl PatchState {
             }
             _ => None,
         };
-        self.asks.retain(|open| open.ask != ask);
+        self.asks.retain(|open| Some(open.ask) != ask);
         self.answering = Some(Answering {
             text: text.clone(),
             restore_to,
@@ -549,7 +553,7 @@ impl Fresh {
 
 pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
     PatchEvent::Answered {
-        ask,
+        ask: Some(ask),
         choice: reply.choice,
         text: reply.text,
         action: reply.action.as_ref().map(ActionTaken::from),

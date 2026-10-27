@@ -28,7 +28,14 @@ fn enum_names<T: JsonSchema>() -> Value {
 fn patch_status_schema_lists_its_serde_names() {
     assert_eq!(
         enum_names::<PatchStatus>(),
-        json!(["running", "needs-you", "waiting", "paused", "closed"])
+        json!([
+            "running",
+            "finished",
+            "needs-you",
+            "waiting",
+            "paused",
+            "closed"
+        ])
     );
 }
 
