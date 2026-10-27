@@ -1057,11 +1057,19 @@ impl StoredEvent {
                         harness,
                         model,
                         effort,
-                    } => Driver::Session {
-                        harness,
-                        model,
-                        effort,
-                    },
+                    } => {
+                        if workflow.is_some() || workflow_fingerprint.is_some() {
+                            return Err(EventReadError::Malformed {
+                                event_type: Some("PhaseStarted".to_string()),
+                                message: "workflow: a session phase has none".to_string(),
+                            });
+                        }
+                        Driver::Session {
+                            harness,
+                            model,
+                            effort,
+                        }
+                    }
                 },
                 origin: match origin {
                     StoredOrigin::Brief {} => Origin::Brief,
