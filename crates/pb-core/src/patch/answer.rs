@@ -127,8 +127,10 @@ const HANDOFF_MISSING: &str =
 /// where the workdir goes back to first.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Answering {
-    /// A person sent the message; a run spawned with none is automatic.
-    pub(super) person: bool,
+    /// Patchbay answered with a Continue, Rerun or Go to step: the run it
+    /// spawns spends a session's cap. A person's answer and a Follow up's
+    /// first run never do.
+    pub(super) automatic: bool,
     pub(super) text: Option<String>,
     pub(super) restore_to: Option<CommitSha>,
 }
@@ -408,7 +410,8 @@ impl PatchState {
             return Err(PatchError::TextOnShellStep(key));
         }
         let cap = phase.workflow.max_runs(step);
-        // A session's cap counts the runs not started by a person's message.
+        // A session's cap counts its automatic Continues, not its first run
+        // or a person's messages (D22, D43).
         let past_cap = if phase.session {
             phase.automatic_runs >= cap
         } else {
@@ -606,7 +609,7 @@ impl PatchState {
             _ => text.clone(),
         };
         self.answering = Some(Answering {
-            person: by == By::Person,
+            automatic: by != By::Person && !matches!(action, Some(ActionTaken::FollowUp { .. })),
             text: first_message,
             restore_to,
         });
