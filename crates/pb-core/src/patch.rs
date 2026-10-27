@@ -666,7 +666,7 @@ impl Driver {
     pub fn id(&self) -> WorkflowId {
         match self {
             Self::Workflow(workflow) => workflow.workflow().id.clone(),
-            Self::Session { .. } => todo!("session driver"),
+            Self::Session { .. } => WorkflowId::session(),
         }
     }
 
@@ -683,7 +683,11 @@ impl Driver {
     fn graph(&self) -> ValidWorkflow {
         match self {
             Self::Workflow(workflow) => (**workflow).clone(),
-            Self::Session { .. } => todo!("session driver"),
+            Self::Session {
+                harness,
+                model,
+                effort,
+            } => ValidWorkflow::session(harness.clone(), model.clone(), *effort),
         }
     }
 }
@@ -1835,19 +1839,28 @@ impl PatchState {
             let capped = RunKey::graph(phase.number, next.to.clone(), latest);
             next_ask(ask, capped, Why::Cap, text, now)
         } else {
-            self.spawn(phase, &next.to, now)?
+            // `session = "continue"` resumes the session of the entered
+            // step's latest run, else the run starts a new one.
+            let session = (!next.session.is_fresh())
+                .then(|| self.latest_session(phase, &next.to))
+                .flatten();
+            let fresh = Fresh {
+                note: None,
+                session,
+            };
+            self.spawn_run(phase, &next.to, SpawnedBy::Graph, fresh, now)?
         };
         Ok(vec![taken, then])
     }
 
-    /// The graph spawns the next run of `step` in the phase.
-    fn spawn(
-        &self,
-        phase: &OpenPhase,
-        step: &StepId,
-        now: Timestamp,
-    ) -> Result<PatchEvent, PatchError> {
-        self.spawn_run(phase, step, SpawnedBy::Graph, Fresh::default(), now)
+    /// The session of `step`'s latest run in the phase that has one: the
+    /// one it bound, else the one it resumed.
+    fn latest_session(&self, phase: &OpenPhase, step: &StepId) -> Option<SessionId> {
+        self.runs
+            .iter()
+            .filter(|(key, run)| key.phase == phase.number && &run.step == step)
+            .max_by_key(|(_, run)| run.seq)
+            .and_then(|(_, run)| run.session.clone().or_else(|| run.resumes.clone()))
     }
 
     /// Spawns the next run of `step` in the phase, `by` the graph or an
