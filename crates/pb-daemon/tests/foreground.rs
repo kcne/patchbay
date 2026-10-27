@@ -397,7 +397,11 @@ command = "true"
         Some(PatchStatus::Finished)
     );
     assert!(stdout(&output).contains("finished."), "{}", stdout(&output));
-    assert!(!stdout(&output).contains("is closed"), "{}", stdout(&output));
+    assert!(
+        !stdout(&output).contains("is closed"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]
