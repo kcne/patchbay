@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, Autonomy, Branch, Brief, CustomOutcome, Decider, Outcome, Patch, PatchCommand,
-    PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, PhaseNumber, RunKey,
-    RunNumber, StepId, StepKind, TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow, WorkflowId,
+    AskId, AskKind, Autonomy, Branch, Brief, CustomOutcome, Decider, Driver, Outcome, Patch,
+    PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, PhaseNumber,
+    RunKey, RunNumber, StepId, StepKind, TerminalId, ValidWorkflow, Why, WorkdirSpec, Workflow,
+    WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -52,7 +53,7 @@ fn open(text: &str) -> PatchCommand {
     PatchCommand::Open {
         name: ok(pb_core::PatchName::new("rate-limit")),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
-        workflow: workflow(text),
+        driver: Driver::Workflow(Box::new(workflow(text))),
         brief: Brief::new("brief"),
         workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),

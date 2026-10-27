@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Cleanup, Driver, HandoffRef, Origin, PatchEvent, PatchName,
-    Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    ActionTaken, Branch, Brief, By, Cleanup, Driver, Effort, HandoffRef, Origin, PatchEvent,
+    PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -202,9 +202,12 @@ enum StoredEvent {
     PhaseStarted {
         phase: NonZeroU32,
         driver: StoredDriver,
-        /// The `Workflow` in full, re-validated on read.
-        workflow: Value,
-        workflow_fingerprint: WorkflowFingerprint,
+        /// The `Workflow` in full, re-validated on read; only a workflow
+        /// driver has one.
+        #[serde(deserialize_with = "Option::deserialize")]
+        workflow: Option<Value>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        workflow_fingerprint: Option<WorkflowFingerprint>,
         origin: StoredOrigin,
         #[serde(deserialize_with = "Option::deserialize")]
         input: Option<String>,
@@ -413,7 +416,14 @@ enum StoredWorkdir {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredDriver {
-    Graph {},
+    Workflow {},
+    Session {
+        harness: HarnessId,
+        #[serde(deserialize_with = "Option::deserialize")]
+        model: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        effort: Option<Effort>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -758,18 +768,29 @@ impl From<&PatchEvent> for StoredEvent {
             PatchEvent::PhaseStarted {
                 phase,
                 driver,
-                workflow,
-                workflow_fingerprint,
                 origin,
                 input,
                 at,
             } => Self::PhaseStarted {
                 phase: phase.as_non_zero(),
+                workflow: driver
+                    .workflow()
+                    .map(|workflow| workflow.workflow().to_json()),
+                workflow_fingerprint: driver
+                    .workflow()
+                    .map(|workflow| workflow.workflow().fingerprint()),
                 driver: match driver {
-                    Driver::Graph => StoredDriver::Graph {},
+                    Driver::Workflow(_) => StoredDriver::Workflow {},
+                    Driver::Session {
+                        harness,
+                        model,
+                        effort,
+                    } => StoredDriver::Session {
+                        harness: harness.clone(),
+                        model: model.clone(),
+                        effort: *effort,
+                    },
                 },
-                workflow: workflow.workflow().to_json(),
-                workflow_fingerprint: workflow_fingerprint.clone(),
                 origin: match origin {
                     Origin::Brief => StoredOrigin::Brief {},
                     Origin::Handoff { run } => StoredOrigin::Handoff {
@@ -1022,10 +1043,26 @@ impl StoredEvent {
             } => PatchEvent::PhaseStarted {
                 phase: PhaseNumber::new(phase),
                 driver: match driver {
-                    StoredDriver::Graph {} => Driver::Graph,
+                    StoredDriver::Workflow {} => {
+                        let (Some(workflow), Some(fingerprint)) = (workflow, workflow_fingerprint)
+                        else {
+                            return Err(EventReadError::Malformed {
+                                event_type: Some("PhaseStarted".to_string()),
+                                message: "workflow: a workflow phase has none".to_string(),
+                            });
+                        };
+                        Driver::Workflow(Box::new(read_workflow(workflow, &fingerprint)?))
+                    }
+                    StoredDriver::Session {
+                        harness,
+                        model,
+                        effort,
+                    } => Driver::Session {
+                        harness,
+                        model,
+                        effort,
+                    },
                 },
-                workflow: Box::new(read_workflow(workflow, &workflow_fingerprint)?),
-                workflow_fingerprint,
                 origin: match origin {
                     StoredOrigin::Brief {} => Origin::Brief,
                     StoredOrigin::Handoff { run } => Origin::Handoff { run: run.0 },

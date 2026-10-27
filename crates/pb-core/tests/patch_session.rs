@@ -1,0 +1,370 @@
+//! A patch driven by a session (#311): one agent conversation, each message
+//! after a run is done a new run on the same harness session.
+
+use std::fmt::Debug;
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use pb_core::{
+    Action, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver, HarnessId, Outcome,
+    Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, PhaseNumber,
+    RunKey, RunNumber, SessionId, StepId, TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow,
+    WorkflowId,
+};
+use uuid::Uuid;
+
+fn ok<T, E: Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn at(second: i64) -> Timestamp {
+    ok(Timestamp::from_second(1_800_000_000 + second))
+}
+
+fn terminal(n: u128) -> TerminalId {
+    TerminalId::from_uuid(Uuid::from_u128(1000 + n))
+}
+
+fn ask(n: u128) -> AskId {
+    AskId::from_uuid(Uuid::from_u128(2000 + n))
+}
+
+fn session() -> SessionId {
+    ok(SessionId::new("session-1"))
+}
+
+fn key_in(phase: PhaseNumber, step: &str, n: u32) -> RunKey {
+    RunKey::graph(phase, ok(StepId::new(step)), ok(RunNumber::new(n)))
+}
+
+fn key(step: &str, n: u32) -> RunKey {
+    key_in(PhaseNumber::FIRST, step, n)
+}
+
+fn claude() -> Driver {
+    Driver::Session {
+        harness: HarnessId::ClaudeCode,
+        model: None,
+        effort: None,
+    }
+}
+
+fn open(driver: Driver) -> PatchCommand {
+    PatchCommand::Open {
+        name: ok(pb_core::PatchName::new("rate-limit")),
+        patch: PatchId::from_uuid(Uuid::from_u128(1)),
+        driver,
+        brief: Brief::new("Rate-limit the API"),
+        workdir: WorkdirSpec::Worktree {
+            repo: PathBuf::from("/repo"),
+            path: PathBuf::from("/worktrees/rate-limit"),
+        },
+        branch: Branch::new("pb/rate-limit"),
+        autonomy: Autonomy::Manual,
+        now: at(0),
+    }
+}
+
+fn workdir_ready() -> PatchCommand {
+    PatchCommand::WorkdirReady {
+        path: PathBuf::from("/worktrees/rate-limit"),
+        branch: Branch::new("pb/rate-limit"),
+        base: None,
+        now: at(1),
+    }
+}
+
+fn started(key: RunKey, t: u128) -> PatchCommand {
+    PatchCommand::TerminalStarted {
+        key,
+        terminal: terminal(t),
+        restore_point: None,
+        now: at(2),
+    }
+}
+
+fn session_started(key: RunKey) -> PatchCommand {
+    PatchCommand::SessionStarted {
+        key,
+        session: session(),
+        harness: HarnessId::ClaudeCode,
+        version: "2.1.0".to_string(),
+        cwd: PathBuf::from("/worktrees/rate-limit"),
+        now: at(2),
+    }
+}
+
+/// The agent's turn ends with no handoff file, in a terminal that can block it.
+fn turn_ended(key: RunKey, t: u128) -> PatchCommand {
+    PatchCommand::TurnEnded {
+        key,
+        terminal: terminal(t),
+        handoff: None,
+        can_block: true,
+        restore_point: None,
+        ask: ask(t),
+        now: at(3),
+    }
+}
+
+fn exited(key: RunKey, t: u128, outcome: Outcome) -> PatchCommand {
+    PatchCommand::TerminalExited {
+        exit: None,
+        key,
+        terminal: terminal(t),
+        outcome: Some(outcome),
+        handoff: None,
+        restore_point: None,
+        ask: ask(t),
+        now: at(3),
+    }
+}
+
+fn proceed(text: Option<&str>, action: Action, by: By) -> PatchCommand {
+    PatchCommand::Proceed {
+        text: text.map(str::to_string),
+        action,
+        by,
+        via: Via::App,
+        now: at(6),
+    }
+}
+
+/// Decides and folds each command, like the daemon's loop.
+fn drive(commands: &[PatchCommand]) -> (PatchState, Vec<PatchEvent>) {
+    let mut state = Patch::initial();
+    let mut log = Vec::new();
+    for command in commands {
+        let events = match Patch::decide(&state, command) {
+            Ok(events) => events,
+            Err(error) => panic!("{command:?} rejected: {error:?}"),
+        };
+        for event in &events {
+            state = Patch::evolve(state, event);
+        }
+        log.extend(events);
+    }
+    (state, log)
+}
+
+/// A session patch whose first run answered once and is done.
+fn first_run_done() -> Vec<PatchCommand> {
+    vec![
+        open(claude()),
+        workdir_ready(),
+        started(key("session", 1), 1),
+        session_started(key("session", 1)),
+        turn_ended(key("session", 1), 1),
+    ]
+}
+
+/// Run `n` of a session patch, answered and done.
+fn run_answered(n: u32) -> [PatchCommand; 3] {
+    let key = key("session", n);
+    [
+        started(key.clone(), u128::from(n)),
+        session_started(key.clone()),
+        turn_ended(key, u128::from(n)),
+    ]
+}
+
+fn spawned_keys(events: &[PatchEvent]) -> Vec<RunKey> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PatchEvent::RunSpawned { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_patch_opened_on_a_session_runs_its_brief() {
+    let (state, log) = drive(&[open(claude()), workdir_ready()]);
+
+    assert!(matches!(
+        log.as_slice(),
+        [
+            PatchEvent::PatchOpened { .. },
+            PatchEvent::PhaseStarted {
+                driver: Driver::Session { .. },
+                ..
+            },
+            PatchEvent::WorkdirReady { .. },
+            PatchEvent::RunSpawned { .. },
+        ]
+    ));
+    assert_eq!(spawned_keys(&log), [key("session", 1)]);
+    assert!(Patch::wants(&state).contains(&PatchWant::Run {
+        key: key("session", 1),
+        continuation: None,
+        message: None,
+    }));
+}
+
+#[test]
+fn a_message_on_a_finished_session_resumes_the_same_session() {
+    let (state, _) = drive(&first_run_done());
+
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(Some("Now the docs"), Action::Continue, By::Person),
+    ));
+
+    assert_eq!(spawned_keys(&events), [key("session", 2)]);
+    let state = events.iter().fold(state, Patch::evolve);
+    assert!(Patch::wants(&state).contains(&PatchWant::Run {
+        key: key("session", 2),
+        continuation: Some(Continuation::Resume(session())),
+        message: Some("Now the docs".to_string()),
+    }));
+}
+
+#[test]
+fn a_session_run_needs_no_handoff_file() {
+    let mut commands = first_run_done();
+    let last = ok(commands.pop().ok_or("no turn"));
+    let (state, _) = drive(&commands);
+
+    let events = ok(Patch::decide(&state, &last));
+
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            PatchEvent::RunDone {
+                outcome: Some(Outcome::Success),
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        PatchEvent::StopBlocked { .. } | PatchEvent::AskOpened { .. }
+    )));
+}
+
+#[test]
+fn only_automatic_continues_spend_a_session_cap() {
+    // The cap is 3: the first run and two automatic Continues spend it; the
+    // person's message in between doesn't, so a third Continue still goes.
+    let mut commands = first_run_done();
+    commands.push(proceed(Some("Mine"), Action::Continue, By::Person));
+    commands.extend(run_answered(2));
+    commands.push(proceed(None, Action::Continue, By::Patchbay));
+    commands.extend(run_answered(3));
+    commands.push(proceed(None, Action::Continue, By::Patchbay));
+    commands.extend(run_answered(4));
+    let (state, _) = drive(&commands);
+
+    let automatic = Patch::decide(&state, &proceed(None, Action::Continue, By::Patchbay));
+    let person = Patch::decide(&state, &proceed(Some("Mine"), Action::Continue, By::Person));
+
+    assert!(
+        matches!(automatic, Err(PatchError::CapNeedsPerson(_))),
+        "{automatic:?}"
+    );
+    assert_eq!(spawned_keys(&ok(person)), [key("session", 5)]);
+}
+
+#[test]
+fn a_continue_edge_resumes_the_session_instead_of_forking() {
+    let id = ok(WorkflowId::new("loop"));
+    let workflow: ValidWorkflow = ok(ok(Workflow::from_toml(
+        id,
+        r#"
+name = "loop"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+max_runs = 2
+
+[[step]]
+id = "tc"
+kind = "shell"
+command = "cargo test"
+
+[[step]]
+id = "done"
+kind = "shell"
+command = "true"
+
+[[edge]]
+from = "impl"
+to = "tc"
+
+[[edge]]
+from = "tc"
+to = "done"
+
+[[edge]]
+from = "tc"
+to = "impl"
+on = "fail"
+session = "continue"
+"#,
+    ))
+    .validate());
+    let (state, _) = drive(&[
+        open(Driver::Workflow(Box::new(workflow))),
+        workdir_ready(),
+        started(key("impl", 1), 1),
+        session_started(key("impl", 1)),
+        exited(key("impl", 1), 1, Outcome::Success),
+        started(key("tc", 1), 2),
+    ]);
+
+    let events = ok(Patch::decide(
+        &state,
+        &exited(key("tc", 1), 2, Outcome::Fail),
+    ));
+
+    let state = events.iter().fold(state, Patch::evolve);
+    assert_eq!(spawned_keys(&events), [key("impl", 2)]);
+    assert!(Patch::wants(&state).contains(&PatchWant::Run {
+        key: key("impl", 2),
+        continuation: Some(Continuation::Resume(session())),
+        message: None,
+    }));
+}
+
+#[test]
+fn follow_up_with_a_prompt_starts_a_fresh_session_phase() {
+    let (state, _) = drive(&first_run_done());
+    let follow_up = Action::FollowUp { driver: claude() };
+
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(Some("Fix the docs"), follow_up, By::Person),
+    ));
+
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PatchEvent::PhaseStarted {
+                phase,
+                driver: Driver::Session { .. },
+                input,
+                ..
+            } => Some((*phase, input.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{events:?}");
+    let (second, input) = started[0].clone();
+    assert_eq!(second.get(), 2);
+    assert_eq!(input.as_deref(), Some("Fix the docs"));
+    assert_eq!(spawned_keys(&events), [key_in(second, "session", 1)]);
+    let state = events.iter().fold(state, Patch::evolve);
+    assert!(Patch::wants(&state).contains(&PatchWant::Run {
+        key: key_in(second, "session", 1),
+        continuation: None,
+        message: Some("Fix the docs".to_string()),
+    }));
+}

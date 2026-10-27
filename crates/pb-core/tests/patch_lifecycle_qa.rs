@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, Continuation, CustomOutcome, Decider,
-    HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
+    Driver, HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
     PatchStatus, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, StepKind,
     TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
 };
@@ -116,7 +116,7 @@ fn open(text: &str) -> PatchCommand {
     PatchCommand::Open {
         name: ok(pb_core::PatchName::new("rate-limit")),
         patch: PatchId::from_uuid(Uuid::from_u128(1)),
-        workflow: workflow(text),
+        driver: Driver::Workflow(Box::new(workflow(text))),
         brief: Brief::new("brief"),
         workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),

@@ -89,9 +89,7 @@ fn phase_started(text: &str) -> PatchEvent {
     let workflow = workflow(text);
     PatchEvent::PhaseStarted {
         phase: PhaseNumber::FIRST,
-        driver: Driver::Graph,
-        workflow_fingerprint: workflow.workflow().fingerprint(),
-        workflow: Box::new(workflow),
+        driver: Driver::Workflow(Box::new(workflow)),
         origin: Origin::Brief,
         input: None,
         at: at(0),
@@ -372,9 +370,7 @@ fn phase_started_round_trips_every_fixture_workflow() {
         read += 1;
         let event = PatchEvent::PhaseStarted {
             phase: PhaseNumber::FIRST,
-            driver: Driver::Graph,
-            workflow_fingerprint: valid.workflow().fingerprint(),
-            workflow: Box::new(valid),
+            driver: Driver::Workflow(Box::new(valid)),
             origin: Origin::Brief,
             input: None,
             at: at(0),
@@ -584,7 +580,7 @@ proptest! {
         let mut command = PatchCommand::Open {
             name: ok(pb_core::PatchName::new("rate-limit")),
             patch: PatchId::from_uuid(Uuid::from_u128(1)),
-            workflow: valid.clone(),
+            driver: Driver::Workflow(Box::new(valid.clone())),
             brief: Brief::new("brief"),
             workdir: worktree_spec(),
                 branch: Branch::new("pb/qa"),

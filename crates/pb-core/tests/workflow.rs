@@ -937,15 +937,16 @@ fn json_roundtrip(workflow: &Workflow) -> Workflow {
     };
     let event = PatchEvent::PhaseStarted {
         phase: PhaseNumber::FIRST,
-        driver: Driver::Graph,
-        workflow_fingerprint: valid.workflow().fingerprint(),
-        workflow: Box::new(valid),
+        driver: Driver::Workflow(Box::new(valid)),
         origin: Origin::Brief,
         input: None,
         at,
     };
     match PatchEvent::from_json(event.to_json()) {
-        Ok(PatchEvent::PhaseStarted { workflow, .. }) => workflow.workflow().clone(),
+        Ok(PatchEvent::PhaseStarted {
+            driver: Driver::Workflow(workflow),
+            ..
+        }) => workflow.workflow().clone(),
         other => panic!("expected PhaseStarted back, got {other:?}"),
     }
 }

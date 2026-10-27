@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, HandoffSha, HarnessId, Outcome,
+    AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, Effort, HandoffSha, HarnessId, Outcome,
     ParseError, PatchId, PatchStatus, PhaseNumber, ReviewScope, RunKey, RunNumber, SessionId, Step,
-    StepId, StepKind, TerminalId, ValidWorkflow, WorkflowFingerprint, WorkflowId,
+    StepId, StepKind, TerminalId, ValidWorkflow, WorkflowId,
 };
 
 /// How many phases a patch has before only a person starts another (D43).
@@ -122,8 +122,14 @@ struct Closed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenPhase {
     number: PhaseNumber,
-    /// Boxed: a workflow dwarfs the rest of the state.
+    /// Boxed: a workflow dwarfs the rest of the state. A session's is its
+    /// one `session` step.
     workflow: Box<ValidWorkflow>,
+    /// The driver is a session: no handoff file, and only runs not started
+    /// by a person spend the cap.
+    session: bool,
+    /// The runs of this phase not started by a person's message.
+    automatic_runs: u32,
     /// The latest run of each step entered in this phase; run caps count these (D22).
     runs_per_step: BTreeMap<StepId, RunNumber>,
     /// A Follow up's text, kept for the start step's run when the workdir
@@ -152,8 +158,9 @@ struct Run {
     state: RunState,
     /// The harness session its next terminal continues; the latest bound wins.
     session: Option<SessionId>,
-    /// The earlier run's session its first terminal forks (Continue on a done run).
-    fork: Option<SessionId>,
+    /// The earlier run's session its first terminal resumes (Continue on a
+    /// done run, a `continue` edge).
+    resumes: Option<SessionId>,
     /// The terminals it had before its current one, and the one it was done
     /// in; their reports and exits change nothing.
     left: Vec<TerminalId>,
@@ -263,11 +270,11 @@ pub struct RunSummary {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchCommand {
-    /// Open a patch on `workflow`, from `brief`.
+    /// Open a patch on `driver`, from `brief`.
     Open {
         patch: PatchId,
         name: PatchName,
-        workflow: ValidWorkflow,
+        driver: Driver,
         brief: Brief,
         workdir: WorkdirSpec,
         branch: Branch,
@@ -414,13 +421,11 @@ pub enum PatchEvent {
         autonomy: Autonomy,
         at: Timestamp,
     },
-    /// A phase started, its workflow pinned in full (D38).
+    /// A phase started, its driver pinned in full: a workflow's whole graph
+    /// (D38).
     PhaseStarted {
         phase: PhaseNumber,
         driver: Driver,
-        /// Boxed: a workflow dwarfs every other event.
-        workflow: Box<ValidWorkflow>,
-        workflow_fingerprint: WorkflowFingerprint,
         origin: Origin,
         /// A Follow up's text, which its first run takes as its first message.
         input: Option<String>,
@@ -617,7 +622,10 @@ pub enum PatchWant {
 pub enum Continuation {
     /// On the harness session bound to the run.
     Session(SessionId),
-    /// On a fork of an earlier run's session.
+    /// On the harness session an earlier run of the same step bound, as a
+    /// new run (a Continue on a done run, an edge with `session = "continue"`).
+    Resume(SessionId),
+    /// On a fork of an earlier run's session; fan-out's, none runs today.
     Fork(SessionId),
 }
 
@@ -640,10 +648,44 @@ pub enum WorkdirSpec {
 
 /// What decides a phase's next run (D44). `script` is M2.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Driver {
-    /// The phase's workflow graph.
-    Graph,
+    /// The phase's workflow graph, pinned in full.
+    Workflow(Box<ValidWorkflow>),
+    /// One agent conversation on the workdir: each message after a run is
+    /// done is a new run on the same harness session.
+    Session {
+        harness: HarnessId,
+        model: Option<String>,
+        effort: Option<Effort>,
+    },
+}
+
+impl Driver {
+    /// The id the phase caps count: the workflow's, else `session`.
+    pub fn id(&self) -> WorkflowId {
+        match self {
+            Self::Workflow(workflow) => workflow.workflow().id.clone(),
+            Self::Session { .. } => todo!("session driver"),
+        }
+    }
+
+    /// The workflow of a workflow driver.
+    pub fn workflow(&self) -> Option<&ValidWorkflow> {
+        match self {
+            Self::Workflow(workflow) => Some(workflow),
+            Self::Session { .. } => None,
+        }
+    }
+
+    /// The graph the phase's steps, caps and edges come from: the workflow,
+    /// or a session's single `session` step.
+    fn graph(&self) -> ValidWorkflow {
+        match self {
+            Self::Workflow(workflow) => (**workflow).clone(),
+            Self::Session { .. } => todo!("session driver"),
+        }
+    }
 }
 
 /// What a phase starts from.
@@ -941,7 +983,7 @@ impl Decider for Patch {
             PatchCommand::Open {
                 patch,
                 name,
-                workflow,
+                driver,
                 brief,
                 workdir,
                 branch,
@@ -957,7 +999,7 @@ impl Decider for Patch {
                     autonomy: *autonomy,
                     at: *now,
                 };
-                open(workflow, opened, *now)
+                open(driver, opened, *now)
             }
             PatchCommand::WorkdirReady {
                 path,
@@ -1869,16 +1911,18 @@ impl PatchState {
             PatchEvent::EffectFailed { .. } => {}
             PatchEvent::PhaseStarted {
                 phase,
-                workflow,
+                driver,
                 input,
                 ..
             } => {
                 self.pending_step = None;
                 self.edges.clear();
-                self.phases.push(workflow.workflow().id.clone());
+                self.phases.push(driver.id());
                 self.phase = Some(OpenPhase {
                     number: *phase,
-                    workflow: workflow.clone(),
+                    session: matches!(driver, Driver::Session { .. }),
+                    workflow: Box::new(driver.graph()),
+                    automatic_runs: 0,
                     runs_per_step: BTreeMap::new(),
                     input: input.clone(),
                 });
@@ -2034,7 +2078,7 @@ impl PatchState {
         seq: u32,
         by: SpawnedBy,
         note: &Option<String>,
-        fork: &Option<SessionId>,
+        resumes: &Option<SessionId>,
     ) {
         self.seq = seq;
         self.last_run = Some(key.clone());
@@ -2045,6 +2089,7 @@ impl PatchState {
             SpawnedBy::Answer { .. } => self.answering.take().unwrap_or_default(),
             SpawnedBy::Graph => Answering::default(),
         };
+        let answering_person = answering.person;
         self.runs.insert(
             key.clone(),
             Run {
@@ -2054,7 +2099,7 @@ impl PatchState {
                     open: None,
                 },
                 session: None,
-                fork: fork.clone(),
+                resumes: resumes.clone(),
                 left: Vec::new(),
                 started_at: None,
                 restore_to: answering.restore_to,
@@ -2070,6 +2115,9 @@ impl PatchState {
         );
         if let Some(phase) = self.phase.as_mut() {
             phase.runs_per_step.insert(segment.step.clone(), segment.n);
+            if !answering_person {
+                phase.automatic_runs = phase.automatic_runs.saturating_add(1);
+            }
         }
     }
 
@@ -2215,14 +2263,14 @@ impl Run {
 
     /// A terminal while the run is pending or live, after a restore if it
     /// is a Rerun from start that hasn't started. A pending run's next
-    /// terminal continues its bound session, else forks the session it was
+    /// terminal continues its bound session, else resumes the session it was
     /// spawned on; a live one already has its terminal.
     fn wants(&self, key: &RunKey) -> Vec<PatchWant> {
         let (continuation, message) = match &self.state {
             RunState::Pending { message, .. } => {
-                let continuation = match (&self.session, &self.fork) {
+                let continuation = match (&self.session, &self.resumes) {
                     (Some(session), _) => Some(Continuation::Session(session.clone())),
-                    (None, Some(fork)) => Some(Continuation::Fork(fork.clone())),
+                    (None, Some(resumed)) => Some(Continuation::Resume(resumed.clone())),
                     (None, None) => None,
                 };
                 (continuation, message.clone())
@@ -2330,22 +2378,21 @@ fn next_ask(ask: AskId, run: RunKey, why: Why, text: String, now: Timestamp) -> 
 
 /// Opens a patch and starts its first phase, pinning the workflow.
 fn open(
-    workflow: &ValidWorkflow,
+    driver: &Driver,
     opened: PatchEvent,
     now: Timestamp,
 ) -> Result<Vec<PatchEvent>, PatchError> {
     // Checked now, for every step and not only the start, so no workdir is
     // made and no run spends anything on a patch that can't reach its end.
-    for step in &workflow.workflow().steps {
-        enterable_step(workflow, step.id())?;
+    let graph = driver.graph();
+    for step in &graph.workflow().steps {
+        enterable_step(&graph, step.id())?;
     }
     Ok(vec![
         opened,
         PatchEvent::PhaseStarted {
             phase: PhaseNumber::FIRST,
-            driver: Driver::Graph,
-            workflow: Box::new(workflow.clone()),
-            workflow_fingerprint: workflow.workflow().fingerprint(),
+            driver: driver.clone(),
             origin: Origin::Brief,
             input: None,
             at: now,
