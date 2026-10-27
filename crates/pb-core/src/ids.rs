@@ -446,6 +446,20 @@ pub struct RunKey {
     pub path: Vec<RunSegment>,
 }
 
+impl StepId {
+    /// The one step of a session phase, which runs as `session#1`, `#2`...
+    pub(crate) fn session() -> Self {
+        Self("session".to_string())
+    }
+}
+
+impl WorkflowId {
+    /// What the phase caps count a session phase as.
+    pub(crate) fn session() -> Self {
+        Self("session".to_string())
+    }
+}
+
 impl RunKey {
     /// The key of run `n` of `step`, spawned by the phase's graph.
     pub fn graph(phase: PhaseNumber, step: StepId, n: RunNumber) -> Self {

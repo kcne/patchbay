@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 
-use super::{Edge, EdgeSession, FanoutMode, Join, Step, Workflow};
-use crate::{EdgeId, Outcome, StepId};
+use super::{AgentStep, Edge, EdgeSession, Effort, FanoutMode, Join, Layout, Step, Workflow};
+use crate::{EdgeId, HarnessId, Outcome, StepId, WorkflowId};
 
 /// A step's run cap when neither it nor its workflow sets one (D22).
 const DEFAULT_MAX_RUNS: u32 = 3;
@@ -106,6 +106,43 @@ impl Workflow {
 }
 
 impl ValidWorkflow {
+    /// A session phase's graph: its one agent step, `session`, with no
+    /// edges, so a success ends the phase and a message starts the next run.
+    pub(crate) fn session(
+        harness: HarnessId,
+        model: Option<String>,
+        effort: Option<Effort>,
+    ) -> Self {
+        let id = StepId::session();
+        let step = Step::Agent(AgentStep {
+            id: id.clone(),
+            label: None,
+            harness,
+            model,
+            effort,
+            skill: None,
+            prompt: None,
+            handoff: None,
+            devices: None,
+            permissions: None,
+            max_runs: None,
+            review: None,
+        });
+        Self {
+            workflow: Workflow {
+                id: WorkflowId::session(),
+                name: "session".to_string(),
+                start: id,
+                max_runs: None,
+                max_phases: None,
+                steps: vec![step],
+                edges: Vec::new(),
+                layout: Layout::default(),
+            },
+            diagnostics: Vec::new(),
+        }
+    }
+
     /// The workflow that was validated.
     pub fn workflow(&self) -> &Workflow {
         &self.workflow

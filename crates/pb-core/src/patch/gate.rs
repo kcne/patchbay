@@ -133,7 +133,16 @@ impl PatchState {
     /// What `run`'s stop lacks with `handoff` as its file; empty when it
     /// lacks nothing.
     fn missing(&self, run: &Run, handoff: Option<&HandoffCheck>) -> Result<Missing, PatchError> {
-        let workflow = &self.phase()?.workflow;
+        let phase = self.phase()?;
+        // A session's handoff is the run's last reply: nothing to write.
+        if phase.session {
+            return Ok(Missing {
+                file: false,
+                sections: Vec::new(),
+                outcomes: None,
+            });
+        }
+        let workflow = &phase.workflow;
         let step = super::step_in(workflow, &run.step)?;
         let required = step.required_sections();
         let sections = match handoff {
