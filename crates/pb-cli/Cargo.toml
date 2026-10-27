@@ -18,7 +18,10 @@ pb-client.workspace = true
 pb-tui.workspace = true
 clap.workspace = true
 serde_json.workspace = true
-rmcp = { version = "3.8.0", default-features = false, features = ["server", "transport-io"] }
+rmcp.workspace = true
+serde.workspace = true
+schemars.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
