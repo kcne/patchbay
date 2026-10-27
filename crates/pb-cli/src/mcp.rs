@@ -1,10 +1,16 @@
-//! `patchbay mcp`: the operator's read tools over MCP on stdio (D47). Each
-//! tool is one daemon call; the result is the daemon's JSON beside a short
+//! `patchbay mcp`: the operator's tools over MCP on stdio (D47): reads, and the
+//! actions an owner takes (refused for an agent in a patch). Each tool is one
+//! daemon call; the result is the daemon's JSON beside a short
 //! text Claude can quote, and that JSON again as text for a host that forwards
 //! only `content`.
 
-use pb_client::Client;
-use pb_proto::{AskList, Handoff, Method, PatchList, PatchStatus, PatchView, RunKey};
+use std::path::Path;
+
+use pb_client::{CallError, Client};
+use pb_proto::{
+    AskAnswer, AskId, AskKind, AskList, Empty, Handoff, Method, PatchClose, PatchList, PatchStart,
+    PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey, code,
+};
 use rmcp::ServiceExt;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
@@ -17,7 +23,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{naming, show};
+use crate::{Failure, answer, naming, show, workflow};
 
 /// `patches`' input.
 #[derive(Deserialize, JsonSchema)]
@@ -116,7 +122,7 @@ struct Tools;
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Patchbay's patches and ask queue, read-only.")
+            .with_instructions("Patchbay's patches and ask queue: read them, start patches, answer asks, pause, resume, close and reopen.")
     }
 
     async fn list_tools(
@@ -192,18 +198,27 @@ fn tool_list() -> Vec<Tool> {
             schema_for_type::<AnswerInput>(),
         ),
         Tool::new("pause", "Pauses a patch.", schema_for_type::<PatchInput>()),
-        Tool::new("resume", "Resumes a patch.", schema_for_type::<PatchInput>()),
         Tool::new(
-            "close",
-            "Closes a patch.",
-            schema_for_type::<CloseInput>(),
+            "resume",
+            "Resumes a patch.",
+            schema_for_type::<PatchInput>(),
         ),
-        Tool::new("reopen", "Reopens a patch.", schema_for_type::<PatchInput>()),
+        Tool::new("close", "Closes a patch.", schema_for_type::<CloseInput>()),
+        Tool::new(
+            "reopen",
+            "Reopens a patch.",
+            schema_for_type::<PatchInput>(),
+        ),
     ]
 }
 
 /// Runs the tool `name` against the daemon; the message says why it can't.
 fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Result<Answer, String> {
+    if ACTIONS.contains(&name) && inside_a_run() {
+        return Err(format!(
+            "`{name}` is refused: an agent in a patch can't act as the owner"
+        ));
+    }
     let arguments = Value::Object(arguments);
     match name {
         "patches" => patches(client, read(arguments)?),
@@ -212,7 +227,15 @@ fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Resul
         "handoff" => handoff(client, read(arguments)?),
         "start" => start(client, read(arguments)?),
         "answer" => answer(client, read(arguments)?),
-        "pause" | "resume" | "reopen" => todo!("{name}"),
+        "pause" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
+            Method::PatchPause { patch }
+        }),
+        "resume" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
+            Method::PatchResume { patch }
+        }),
+        "reopen" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
+            Method::PatchReopen { patch }
+        }),
         "close" => close(client, read(arguments)?),
         other => Err(format!(
             "no tool `{other}`; tools: patches, patch, asks, handoff, start, answer, pause, resume, close, reopen"
@@ -305,33 +328,150 @@ fn patch_named(client: &mut Client, word: &str) -> Result<pb_proto::PatchId, Str
         .map_err(|not_one| not_one.0)
 }
 
-fn start(_client: &mut Client, _input: StartInput) -> Result<Answer, String> {
-    todo!("start")
+const ACTIONS: [&str; 6] = ["start", "answer", "pause", "resume", "close", "reopen"];
+
+/// Whether an agent in a patch runs this server. Until scopes (#301) a run's
+/// token is only a sign that it is no operator.
+fn inside_a_run() -> bool {
+    std::env::var_os("PATCHBAY_TOKEN").is_some_and(|token| !token.is_empty())
 }
 
-fn answer(_client: &mut Client, _input: AnswerInput) -> Result<Answer, String> {
-    todo!("answer")
+fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
+    let repo = match input.repo {
+        Some(repo) => std::path::PathBuf::from(repo),
+        None => {
+            std::env::current_dir().map_err(|error| format!("no current directory: {error}"))?
+        }
+    };
+    let repo = repo
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", repo.display()))?;
+    let workflow = match input.workflow {
+        Some(named) => workflow::source(&named, &repo)?,
+        None => pb_tui::prompt_workflow(),
+    };
+    let started: PatchStarted = client
+        .call(Method::PatchStart(PatchStart {
+            repo: repo.display().to_string(),
+            workflow,
+            brief: input.brief,
+            name: input.name,
+            branch: None,
+            autonomy: None,
+        }))
+        .map_err(|e| e.to_string())?;
+    Ok(Answer {
+        text: format!("started {}", started.patch),
+        json: json_of(&started)?,
+    })
 }
 
-fn close(_client: &mut Client, _input: CloseInput) -> Result<Answer, String> {
-    todo!("close")
+fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
+    let patches: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
+    let asks: AskList = client.call(Method::AskList).map_err(|e| e.to_string())?;
+    let open =
+        naming::ask(&asks.asks, &patches.patches, &input.ask).map_err(|not_one| not_one.0)?;
+    let repo = patches
+        .patches
+        .iter()
+        .find(|patch| patch.id == open.patch)
+        .map_or_else(std::path::PathBuf::default, |patch| {
+            std::path::PathBuf::from(&patch.repo)
+        });
+    let answer = answer_of(open.id, open.kind, &input, &repo)?;
+    client
+        .call::<Empty>(Method::AskAnswer(answer))
+        .map_err(|error| refusal(error, open.id))?;
+    Ok(Answer {
+        text: format!("answered {}", open.id),
+        json: json_of(&Empty {})?,
+    })
+}
+
+fn close(client: &mut Client, input: CloseInput) -> Result<Answer, String> {
+    let patch = patch_named(client, &input.patch)?;
+    let summary: PatchSummary = client
+        .call(Method::PatchClose(PatchClose {
+            patch,
+            resolution: input.resolution,
+            cleanup: input.cleanup,
+            confirm: input.confirm,
+        }))
+        .map_err(|error| refusal(error, patch))?;
+    summary_answer(&summary)
+}
+
+/// Pauses, resumes or reopens the patch `word` names.
+fn patch_action(
+    client: &mut Client,
+    word: &str,
+    method: impl FnOnce(pb_proto::PatchId) -> Method,
+) -> Result<Answer, String> {
+    let patch = patch_named(client, word)?;
+    let summary: PatchSummary = client
+        .call(method(patch))
+        .map_err(|error| refusal(error, patch))?;
+    summary_answer(&summary)
+}
+
+fn summary_answer(summary: &PatchSummary) -> Result<Answer, String> {
+    Ok(Answer {
+        text: show::status(&[summary]),
+        json: json_of(summary)?,
+    })
+}
+
+/// The daemon's reason; for unfinished work what closing would lose, and how
+/// to go on anyway.
+fn refusal(error: CallError, subject: impl std::fmt::Display) -> String {
+    let CallError::Rpc(error) = error else {
+        return error.to_string();
+    };
+    if error.code == code::ASK_CLOSED {
+        return format!("{subject} is closed: it was answered already");
+    }
+    match error.data {
+        Some(pb_proto::ErrorData::UnfinishedWork {
+            changed,
+            commits,
+            tip,
+            locked,
+        }) if error.code == code::UNFINISHED_WORK => format!(
+            "{}\nnothing changed; to delete anyway, call again with `confirm`: true",
+            answer::lost_text(&changed, commits, tip.as_deref(), locked.as_deref())
+        ),
+        _ => error.message,
+    }
 }
 
 /// The answer `input` gives to the open ask `ask` of `kind`.
 fn answer_of(
-    _ask: pb_proto::AskId,
-    _kind: pb_proto::AskKind,
-    _input: &AnswerInput,
-    _repo: &std::path::Path,
-) -> Result<pb_proto::AskAnswer, String> {
-    todo!("answer_of")
+    ask: AskId,
+    kind: AskKind,
+    input: &AnswerInput,
+    repo: &Path,
+) -> Result<AskAnswer, String> {
+    let mut answer = match &input.line {
+        Some(line) => {
+            answer::request(ask, kind, line, repo, input.confirm).map_err(Failure::into_message)?
+        }
+        None if input.choice.is_some() => AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: None,
+            review: None,
+            confirm: input.confirm,
+        },
+        None => return Err("answer needs a `line` or a `choice`".to_string()),
+    };
+    answer.choice.clone_from(&input.choice);
+    Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pb_proto::{AskId, AskKind};
-    use std::path::Path;
 
     #[test]
     fn answer_allows_a_permission_ask() {
@@ -341,10 +481,9 @@ mod tests {
             choice: Some("allow".into()),
             confirm: false,
         };
-        let ask: AskId = serde_json::from_value(Value::String(
-            "00000000-0000-0000-0000-000000000001".into(),
-        ))
-        .expect("an ask id");
+        let ask: AskId =
+            serde_json::from_value(Value::String("00000000-0000-0000-0000-000000000001".into()))
+                .expect("an ask id");
 
         let answer = answer_of(ask, AskKind::Permission, &input, Path::new("/repo"));
 

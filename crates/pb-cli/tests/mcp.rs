@@ -52,6 +52,8 @@ impl Fixture {
             .env("PATCHBAY_HOME", &self.home)
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")
+            // An agent step's `claude` that fails at once, so no real session runs.
+            .env("PATCHBAY_CLAUDE", "/usr/bin/false")
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_TOKEN");
         command
@@ -452,7 +454,9 @@ fn start_with_only_a_brief_runs_the_one_prompt_workflow() {
     let fixture = Fixture::new();
     let mut host = fixture.host();
 
-    let (started, _) = host.tool("start", json!({"brief": "add a --json flag"}));
+    let started = host.tool_result("start", json!({"brief": "add a --json flag"}));
+    assert_ne!(started["isError"], true, "{started}");
+    let started = started["structuredContent"].clone();
 
     let id = started["patch"].as_str().unwrap_or_default();
     assert!(!id.is_empty(), "{started}");
@@ -511,10 +515,13 @@ fn actions_are_refused_inside_a_run() {
 #[test]
 fn answer_continues_a_next_ask_with_text() {
     let fixture = Fixture::new();
-    fixture.start("check");
-    an_ask_opens(&fixture);
     let mut host = fixture.host();
-    let ask = open_asks(&mut host).remove(0);
+    // A shell step takes no text; the one-prompt workflow's agent step does. No
+    // Its `claude` fails at once, so a `next` ask opens.
+    host.tool("start", json!({"brief": "add a --json flag"}));
+    let ask = eventually("the failed run opens an ask", || {
+        open_asks(&mut host).into_iter().next()
+    });
 
     let result = host.tool_result("answer", json!({"ask": ask, "line": "continue try again"}));
 
@@ -532,7 +539,10 @@ fn pause_resume_close_and_reopen_a_patch() {
     let mut host = fixture.host();
     let status = |host: &mut Host| {
         let (view, _) = host.tool("patch", json!({"patch": "check"}));
-        view["summary"]["status"].as_str().unwrap_or_default().to_string()
+        view["summary"]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
     };
 
     host.tool("pause", json!({"patch": "check"}));
@@ -554,9 +564,7 @@ fn close_refused_for_unfinished_work_explains_why() {
     fixture.start_running("check", "echo x > unfinished.txt");
     an_ask_opens(&fixture);
     let mut host = fixture.host();
-    let close = |confirm: bool| {
-        json!({"patch": "check", "resolution": "dropped", "cleanup": "delete", "confirm": confirm})
-    };
+    let close = |confirm: bool| json!({"patch": "check", "resolution": "dropped", "cleanup": "delete", "confirm": confirm});
 
     let refused = host.tool_result("close", close(false));
 

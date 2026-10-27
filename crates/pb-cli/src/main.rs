@@ -111,6 +111,14 @@ enum Failure {
     Daemon(String),
 }
 
+impl Failure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Usage(message) | Self::Daemon(message) => message,
+        }
+    }
+}
+
 impl From<CallError> for Failure {
     fn from(error: CallError) -> Self {
         Self::Daemon(error.to_string())
