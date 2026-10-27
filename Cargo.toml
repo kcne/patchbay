@@ -59,6 +59,8 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 clap = { version = "4", features = ["derive"] }
 # `patchbay tui` (pb-tui): the full-screen terminal UI, tested on a TestBackend. crossterm comes through ratatui.
 ratatui = "=0.30.2"
+# `patchbay mcp` (pb-cli): the Rust MCP SDK, serving the operator's tools on stdio.
+rmcp = { version = "3.8.0", default-features = false, features = ["server", "transport-io"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

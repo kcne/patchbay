@@ -1223,8 +1223,11 @@ dependencies = [
  "pb-proto",
  "pb-tui",
  "rmcp",
+ "schemars",
+ "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
