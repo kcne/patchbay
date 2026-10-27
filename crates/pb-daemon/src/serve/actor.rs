@@ -741,13 +741,14 @@ mod tests {
         ));
     }
 
-    /// Every step exits 0.
+    /// Every step exits 1: a success end only finishes the phase, and these
+    /// tests need the `next` ask a failed one opens.
     struct Passes;
 
     impl ShellRuns for Passes {
         fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
             ShellDone {
-                end: ShellEnd::Exit(0),
+                end: ShellEnd::Exit(1),
                 tail: Vec::new(),
             }
         }

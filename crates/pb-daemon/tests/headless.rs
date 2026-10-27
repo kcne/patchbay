@@ -534,7 +534,11 @@ fn continue_on_an_exited_run_resumes_its_session() {
 #[test]
 fn continue_on_a_done_run_forks_its_session() {
     let fixture = Fixture::new();
-    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "fail")
+    ));
 
     let output = fixture.start(AGENT, "continue\n");
 
@@ -1384,7 +1388,11 @@ fn qa_continue_on_an_exited_skill_run_passes_its_plugin_again() {
 #[test]
 fn qa_fork_of_a_done_skill_run_gets_a_plugin_of_its_own() {
     let fixture = Fixture::new();
-    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "fail")
+    ));
     fixture.committed_skill("review");
 
     let output = fixture.start(&skill_flow("project:review"), "continue\n");
@@ -1519,7 +1527,7 @@ fn qa_follow_up_takes_a_skill_the_patch_made_in_its_workdir() {
         fs::write(&impl_flow, skill_flow("project:fix")),
         "impl.toml",
     );
-    let flow = "name = \"Make\"\nstart = \"make\"\n\n[[step]]\nid = \"make\"\nkind = \"shell\"\ncommand = \"mkdir -p .claude/skills/fix && echo '# fix' > .claude/skills/fix/SKILL.md\"\n";
+    let flow = "name = \"Make\"\nstart = \"make\"\n\n[[step]]\nid = \"make\"\nkind = \"shell\"\ncommand = \"mkdir -p .claude/skills/fix && echo '# fix' > .claude/skills/fix/SKILL.md; exit 1\"\n";
 
     let output = fixture.start(flow, &format!("followup {}\nclose\n", impl_flow.display()));
 
@@ -1628,7 +1636,7 @@ fn qa_follow_up_from_a_subfolder_start_finds_the_repo_workflow_and_skill() {
     );
     let sub = fixture.repo.join("crates");
     or_panic(fs::create_dir(&sub), "subfolder");
-    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"exit 1\"\n";
     let mut command = fixture.start_command(flow);
     command.current_dir(&sub);
 
@@ -1701,7 +1709,7 @@ fn qa_follow_up_into_a_library_skill_with_home_unset_is_refused() {
         fs::write(&impl_flow, skill_flow("library:tidy")),
         "impl.toml",
     );
-    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"true\"\n";
+    let flow = "name = \"S\"\nstart = \"s\"\n\n[[step]]\nid = \"s\"\nkind = \"shell\"\ncommand = \"exit 1\"\n";
     let mut command = fixture.start_command(flow);
     command.env_remove("HOME");
 
@@ -1938,8 +1946,9 @@ fn qa_stopped_fork_before_its_init_carries_on_its_forked_session() {
     let fixture = Fixture::new();
     // Call 1 ends done; call 2 is the fork, stopped before its init line.
     fixture.fake(&format!(
-        "if [ $n = 2 ]; then echo working; exec sleep 30; fi\n{}\n{WRITE_HANDOFF}",
-        init_line(SESSION)
+        "if [ $n = 2 ]; then echo working; exec sleep 30; fi\n{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "fail")
     ));
     let mut running = fixture.spawn_start(AGENT);
     running.write("continue\n");
