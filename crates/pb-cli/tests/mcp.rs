@@ -92,8 +92,18 @@ impl Fixture {
 
     /// `patchbay mcp`, initialized.
     fn host(&self) -> Host {
+        self.host_with(&[])
+    }
+
+    /// `patchbay mcp` run by an agent in a patch: `PATCHBAY_TOKEN` is set.
+    fn host_in_run(&self) -> Host {
+        self.host_with(&[("PATCHBAY_TOKEN", "a-run-token")])
+    }
+
+    fn host_with(&self, env: &[(&str, &str)]) -> Host {
         let mut child = or_panic(
             self.command(&["mcp"])
+                .envs(env.iter().copied())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -263,7 +273,13 @@ fn mcp_lists_its_tools_with_schemas() {
     let tools = listed["tools"].as_array().cloned().unwrap_or_default();
     let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     names.sort_unstable();
-    assert_eq!(names, vec!["asks", "handoff", "patch", "patches"]);
+    assert_eq!(
+        names,
+        vec![
+            "answer", "asks", "close", "handoff", "patch", "patches", "pause", "reopen", "resume",
+            "start"
+        ]
+    );
     for tool in &tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         assert!(tool["description"].is_string(), "{tool}");
@@ -409,4 +425,144 @@ fn a_bad_run_key_is_named_once() {
     assert_eq!(result["isError"], true, "{result}");
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     assert_eq!(text.matches("`x`").count(), 1, "{text}");
+}
+
+/// The ask ids open now.
+fn open_asks(host: &mut Host) -> Vec<String> {
+    let (asks, _) = host.tool("asks", json!({}));
+    asks["asks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|ask| ask["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn error_text(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "{result}");
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn start_with_only_a_brief_runs_the_one_prompt_workflow() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+
+    let (started, _) = host.tool("start", json!({"brief": "add a --json flag"}));
+
+    let id = started["patch"].as_str().unwrap_or_default();
+    assert!(!id.is_empty(), "{started}");
+    let (view, _) = host.tool("patch", json!({"patch": id}));
+    assert_eq!(view["steps"][0]["id"], "agent", "{view}");
+    assert_eq!(view["summary"]["brief"], "add a --json flag", "{view}");
+    // The session's cwd is the repo.
+    let repo = view["summary"]["repo"].as_str().unwrap_or_default();
+    assert_eq!(Path::new(repo), fixture.repo, "{view}");
+}
+
+#[test]
+fn start_with_a_workflow_name_uses_that_workflow() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    let mut host = fixture.host();
+
+    let (started, _) = host.tool("start", json!({"brief": "go", "workflow": "check"}));
+    let refused = host.tool_result("start", json!({"brief": "go", "workflow": "nowhere"}));
+
+    let id = started["patch"].as_str().unwrap_or_default();
+    let (view, _) = host.tool("patch", json!({"patch": id}));
+    assert_eq!(view["steps"][0]["id"], "work", "{view}");
+    let text = error_text(&refused);
+    assert!(text.contains("nowhere") && text.contains("check"), "{text}");
+}
+
+#[test]
+fn actions_are_refused_inside_a_run() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host_in_run();
+    let ask = open_asks(&mut host).remove(0);
+    let calls = [
+        ("start", json!({"brief": "x"})),
+        ("answer", json!({"ask": ask, "line": "continue"})),
+        ("pause", json!({"patch": "check"})),
+        ("resume", json!({"patch": "check"})),
+        (
+            "close",
+            json!({"patch": "check", "resolution": "done", "cleanup": "keep"}),
+        ),
+        ("reopen", json!({"patch": "check"})),
+    ];
+
+    for (name, arguments) in calls {
+        let result = host.tool_result(name, arguments);
+
+        let text = error_text(&result);
+        assert!(text.contains("agent in a patch"), "{name}: {text}");
+    }
+    assert_eq!(open_asks(&mut host), vec![ask]);
+}
+
+#[test]
+fn answer_continues_a_next_ask_with_text() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host();
+    let ask = open_asks(&mut host).remove(0);
+
+    let result = host.tool_result("answer", json!({"ask": ask, "line": "continue try again"}));
+
+    assert_ne!(result["isError"], true, "{result}");
+    eventually("the answered ask is closed", || {
+        (!open_asks(&mut host).contains(&ask)).then_some(())
+    });
+}
+
+#[test]
+fn pause_resume_close_and_reopen_a_patch() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host();
+    let status = |host: &mut Host| {
+        let (view, _) = host.tool("patch", json!({"patch": "check"}));
+        view["summary"]["status"].as_str().unwrap_or_default().to_string()
+    };
+
+    host.tool("pause", json!({"patch": "check"}));
+    assert_eq!(status(&mut host), "paused");
+    host.tool("resume", json!({"patch": "check"}));
+    assert_ne!(status(&mut host), "paused");
+    host.tool(
+        "close",
+        json!({"patch": "check", "resolution": "done", "cleanup": "keep"}),
+    );
+    assert_eq!(status(&mut host), "closed");
+    host.tool("reopen", json!({"patch": "check"}));
+    assert_ne!(status(&mut host), "closed");
+}
+
+#[test]
+fn close_refused_for_unfinished_work_explains_why() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let mut host = fixture.host();
+    let close = |confirm: bool| {
+        json!({"patch": "check", "resolution": "dropped", "cleanup": "delete", "confirm": confirm})
+    };
+
+    let refused = host.tool_result("close", close(false));
+
+    let text = error_text(&refused);
+    assert!(text.contains("unfinished.txt"), "{text}");
+    assert!(text.contains("confirm"), "{text}");
+    let confirmed = host.tool_result("close", close(true));
+    assert_ne!(confirmed["isError"], true, "{confirmed}");
 }
