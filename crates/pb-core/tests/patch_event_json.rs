@@ -9,10 +9,10 @@ use uuid::Uuid;
 
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
-    EdgeId, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome, Patch,
-    PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey, RunNumber,
-    RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind, Why,
-    WorkdirSpec, Workflow, WorkflowId,
+    EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome,
+    Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey,
+    RunNumber, RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind,
+    Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -120,6 +120,36 @@ fn phase_started() -> PatchEvent {
         input: None,
         at: at(0),
     }
+}
+
+/// Phases on a session: with a model and effort, and with neither.
+fn session_events() -> Vec<PatchEvent> {
+    vec![
+        PatchEvent::PhaseStarted {
+            phase: PhaseNumber::FIRST,
+            driver: Driver::Session {
+                harness: HarnessId::ClaudeCode,
+                model: Some("opus".to_string()),
+                effort: Some(Effort::High),
+            },
+            origin: Origin::Brief,
+            input: None,
+            at: at(0),
+        },
+        PatchEvent::PhaseStarted {
+            phase: PhaseNumber::FIRST,
+            driver: Driver::Session {
+                harness: HarnessId::ClaudeCode,
+                model: None,
+                effort: None,
+            },
+            origin: Origin::Handoff {
+                run: graph_key("session", 1),
+            },
+            input: Some("Fix the docs".to_string()),
+            at: at(1),
+        },
+    ]
 }
 
 fn run_spawned() -> PatchEvent {
@@ -421,6 +451,7 @@ fn every_event() -> Vec<PatchEvent> {
     events.extend(handoff_events());
     events.extend(close_events());
     events.extend(pause_events());
+    events.extend(session_events());
     events
 }
 
@@ -749,6 +780,36 @@ fn phase_started_rechecks_workflow_and_fingerprint() {
         }
         other => panic!("expected FingerprintMismatch, got {other:?}"),
     }
+}
+
+#[test]
+fn session_events_snapshot() {
+    let log: Vec<Value> = session_events().iter().map(PatchEvent::to_json).collect();
+
+    insta::assert_json_snapshot!(log);
+}
+
+#[test]
+fn a_workflow_phase_without_its_workflow_is_malformed() {
+    let mut json = phase_started().to_json();
+    object(&mut json).insert("workflow".to_string(), Value::Null);
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("workflow"), "{message}");
+}
+
+#[test]
+fn a_session_phase_with_a_workflow_is_malformed() {
+    let workflow = phase_started().to_json();
+    let mut json = session_events()[0].to_json();
+    for field in ["workflow", "workflow_fingerprint"] {
+        object(&mut json).insert(field.to_string(), workflow[field].clone());
+    }
+
+    let message = malformed_message(read_error(json));
+
+    assert!(message.contains("workflow"), "{message}");
 }
 
 #[test]
