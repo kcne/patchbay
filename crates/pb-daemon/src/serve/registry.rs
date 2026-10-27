@@ -38,9 +38,10 @@ pub(super) enum Inbox {
     Workdir(PatchId, PathBuf),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
-    /// A patch's actor ended and let go of its log; true when a command
-    /// that raced its end left the patch to carry.
-    Ended(PatchId, bool),
+    /// A patch's actor ended. When a command that raced its end left the
+    /// patch to carry, it hands over its log, still locked, for the next one;
+    /// otherwise it let go of it.
+    Ended(PatchId, Option<PatchLog>),
     /// A client wants every patch.
     List(oneshot::Sender<Vec<PatchSummary>>),
     /// A client starts a patch.
@@ -355,7 +356,7 @@ pub(super) async fn keep(
                     summary.stuck = Some(Stuck { error });
                 }
             }
-            Inbox::Ended(patch, carry_on) => registry.ended(patch, carry_on),
+            Inbox::Ended(patch, log) => registry.ended(patch, log),
             Inbox::List(reply) => {
                 let _ = reply.send(registry.patches.values().cloned().collect());
             }
@@ -897,13 +898,16 @@ impl Registry {
         self.deferred.entry(patch).or_default().push(ask);
     }
 
-    /// `patch`'s actor let go of its log: what waited for that happens now.
-    /// One that ended on a patch left to carry is followed by another, which
-    /// gets what waited, so a pause that waited pauses it.
-    fn ended(&mut self, patch: PatchId, carry_on: bool) {
+    /// `patch`'s actor ended: what waited for that happens now. One that
+    /// ended on a patch left to carry handed over its `log`, and is followed
+    /// by another, which gets the log and what waited, so a pause that
+    /// waited pauses it.
+    fn ended(&mut self, patch: PatchId, log: Option<PatchLog>) {
         self.live.remove(&patch);
-        if carry_on && !self.stopping {
-            self.spawn_actor(patch, None, None);
+        if let Some(log) = log
+            && !self.stopping
+        {
+            self.spawn_actor(patch, None, Some(log));
         }
         for ask in self.deferred.remove(&patch).unwrap_or_default() {
             match ask {
@@ -1218,7 +1222,7 @@ mod tests {
             registry.answer(continue_on(ask), reply);
 
             // The pause's actor lets go; the answer's actor finds no log.
-            registry.ended(patch, false);
+            registry.ended(patch, None);
             let replied = replied.await.expect("the answer got its reply");
 
             assert!(replied.is_err(), "{replied:?}");
@@ -1248,7 +1252,7 @@ mod tests {
             registry.answer(continue_on(ask), first);
             registry.answer(continue_on(ask), second);
 
-            registry.ended(patch, false);
+            registry.ended(patch, None);
             let first_replied = first_replied.await.expect("the first got its reply");
             // What the registry's task would do with its inbox, until the
             // second answer has its reply.
@@ -1258,7 +1262,7 @@ mod tests {
                 }
                 match received.recv().await.expect("the inbox is open") {
                     Inbox::Answered(answered, recorded) => registry.answered(answered, recorded),
-                    Inbox::Ended(ended, carry_on) => registry.ended(ended, carry_on),
+                    Inbox::Ended(ended, log) => registry.ended(ended, log),
                     _ => {}
                 }
             };
@@ -1343,7 +1347,7 @@ mod tests {
             let (reply, _replied) = oneshot::channel();
             registry.answer(continue_on(ask), reply);
 
-            registry.ended(patch, false);
+            registry.ended(patch, None);
             let (reply, _resumed) = oneshot::channel();
             registry.resume(patch, reply);
             registry.answered(ask, false);
@@ -1409,7 +1413,7 @@ mod tests {
         runtime().block_on(async {
             let mut registry = pausing(data.path(), inbox, patch, ask);
 
-            registry.ended(patch, true);
+            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
 
             assert!(
                 registry.live.contains_key(&patch),
@@ -1457,8 +1461,8 @@ mod tests {
                     break resumed;
                 }
                 // An actor reports its end after its replies.
-                if let Some(Inbox::Ended(ended, carry_on)) = received.recv().await {
-                    registry.ended(ended, carry_on);
+                if let Some(Inbox::Ended(ended, log)) = received.recv().await {
+                    registry.ended(ended, log);
                 }
             };
 
@@ -1552,7 +1556,7 @@ mod tests {
             registry.answer(continue_on(ask), reply);
             registry.stopping = true;
 
-            registry.ended(patch, false);
+            registry.ended(patch, None);
             let replied = replied.await.expect("the answer got its reply");
 
             assert_eq!(replied, Err(shutting_down()));
@@ -1573,7 +1577,7 @@ mod tests {
             let mut registry = pausing(data.path(), inbox, patch, ask);
             registry.stopping = true;
 
-            registry.ended(patch, true);
+            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
 
             assert!(registry.live.is_empty(), "an actor started during a stop");
             assert!(registry.actors.is_empty());
@@ -1609,7 +1613,7 @@ mod tests {
             let (reply, mut paused) = oneshot::channel();
             registry.pause(patch, reply);
 
-            registry.ended(patch, true);
+            registry.ended(patch, Some(PatchLog::create(data.path(), patch).expect("log")));
 
             assert!(
                 registry.live.get(&patch).is_some_and(|live| live.pausing),

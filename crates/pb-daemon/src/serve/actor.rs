@@ -69,14 +69,15 @@ pub(super) enum Command {
 pub(super) type Reply = oneshot::Sender<Result<PatchSummary, RpcError>>;
 
 /// Carries `patch` until it closes, waits on an ask, is paused, or the daemon
-/// stops. A carry that fails makes this patch stuck and nothing else.
+/// stops. A carry that fails makes this patch stuck and nothing else. Gives
+/// back the log, still locked, when the patch is left for another actor.
 pub(super) fn run(
     patch: PatchId,
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
     log: Option<PatchLog>,
-) -> bool {
+) -> Option<PatchLog> {
     let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
     // A signal before the registration found nobody to end.
@@ -87,7 +88,7 @@ pub(super) fn run(
     let carried = info_span!("patch", id = %patch)
         .in_scope(|| carry(patch, ending, &mut commands, tools, log));
     match carried {
-        Ok(carry_on) => carry_on,
+        Ok(log) => log,
         Err(error) => {
             let error = format!("{error:#}");
             // Nobody else answers what was asked of an actor that couldn't start.
@@ -96,7 +97,7 @@ pub(super) fn run(
                 fail(command, &error);
             }
             stuck(patch, error, &tools.inbox);
-            false
+            None
         }
     }
 }
@@ -149,19 +150,20 @@ impl Drop for Registered<'_> {
 /// patch stuck, never the daemon's exit code.
 pub(super) async fn outlive(
     patch: PatchId,
-    actor: JoinHandle<bool>,
+    actor: JoinHandle<Option<PatchLog>>,
     inbox: mpsc::UnboundedSender<Inbox>,
 ) {
-    let carry_on = actor.await.unwrap_or_else(|error| {
+    let log = actor.await.unwrap_or_else(|error| {
         stuck(
             patch,
             format!("the carry panicked: {}", panic_text(error)),
             &inbox,
         );
-        false
+        None
     });
-    // Its log is unlocked now: the registry may start another for the patch.
-    let _ = inbox.send(Inbox::Ended(patch, carry_on));
+    // TODO(#259): hand the log over
+    drop(log);
+    let _ = inbox.send(Inbox::Ended(patch, None));
 }
 
 fn panic_text(error: JoinError) -> String {
@@ -187,7 +189,7 @@ fn carry(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     tools: &Actors,
     opened: Option<PatchLog>,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<PatchLog>> {
     // A log handed over is still locked from its opening (#259).
     let mut log = match opened {
         Some(log) => log,
@@ -279,7 +281,8 @@ fn carry(
         &tools.inbox,
         late,
     )?;
-    Ok(handed_over || carry_on)
+    // Kept locked for the next actor, so no forked child can take it between (#259).
+    Ok((handed_over || carry_on).then_some(log))
 }
 
 /// Answers what raced the end of the actor. True when that left the patch
@@ -707,6 +710,35 @@ mod tests {
             }
             _ => panic!("the patch wasn't listed stuck"),
         }
+    }
+
+    /// An actor that leaves its patch to carry hands its log to the registry
+    /// still locked, so a child forked before the next actor can't take it.
+    #[test]
+    fn an_actor_that_leaves_its_patch_to_carry_hands_over_its_log_locked() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
+        let log = PatchLog::create(data.path(), patch).unwrap();
+        let (inbox, mut received) = mpsc::unbounded_channel();
+
+        runtime.block_on(async {
+            let actor = tokio::task::spawn_blocking(move || Some(log));
+            outlive(patch, actor, inbox).await;
+        });
+
+        let Ok(Inbox::Ended(ended, Some(log))) = received.try_recv() else {
+            panic!("the actor's log wasn't handed over");
+        };
+        assert_eq!(ended, patch);
+        // Another handle on the log file, as a forked child's would be.
+        let other = fs::File::open(log.path()).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
     }
 
     /// Every step exits 0.
