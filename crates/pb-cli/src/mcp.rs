@@ -220,7 +220,10 @@ fn asks(client: &mut Client) -> Result<Answer, String> {
 
 fn handoff(client: &mut Client, input: HandoffInput) -> Result<Answer, String> {
     let patch = patch_named(client, &input.patch)?;
-    let run: RunKey = input.run.parse().map_err(|error| error.to_string())?;
+    let run = input
+        .run
+        .parse::<RunKey>()
+        .map_err(|error| error.to_string())?;
     let handoff: Handoff = client
         .call(Method::PatchHandoff { patch, run })
         .map_err(|e| e.to_string())?;
