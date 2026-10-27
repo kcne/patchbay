@@ -1,0 +1,43 @@
+---
+source: crates/pb-core/tests/patch_event_json.rs
+expression: log
+---
+[
+  {
+    "at": "2027-01-15T08:00:00Z",
+    "driver": {
+      "effort": "high",
+      "harness": "claude-code",
+      "kind": "session",
+      "model": "opus"
+    },
+    "input": null,
+    "origin": {
+      "kind": "brief"
+    },
+    "phase": 1,
+    "type": "PhaseStarted",
+    "v": 1,
+    "workflow": null,
+    "workflow_fingerprint": null
+  },
+  {
+    "at": "2027-01-15T08:00:01Z",
+    "driver": {
+      "effort": null,
+      "harness": "claude-code",
+      "kind": "session",
+      "model": null
+    },
+    "input": "Fix the docs",
+    "origin": {
+      "kind": "handoff",
+      "run": "p1/session#1"
+    },
+    "phase": 1,
+    "type": "PhaseStarted",
+    "v": 1,
+    "workflow": null,
+    "workflow_fingerprint": null
+  }
+]
