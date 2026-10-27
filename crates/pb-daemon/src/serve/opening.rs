@@ -73,6 +73,16 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
     })
 }
 
+/// Like [`open`], and hands over the log with its lock held, so the lock is
+/// never let go between the opening and the patch's actor (#259).
+pub(super) fn open_held(
+    _data: &Path,
+    _checked: Checked,
+    _taken: Taken<'_>,
+) -> Result<(PatchSummary, Shape, PatchLog), RpcError> {
+    todo!("hand the opened log's lock to the actor")
+}
+
 /// Names a checked start and opens it; the row and shape of the opened patch. Run in
 /// the registry's order, so two starts see each other's names and branches.
 pub(super) fn open(
@@ -138,5 +148,56 @@ fn invalid(message: String) -> RpcError {
         code: code::INVALID_PARAMS,
         message,
         data: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use pb_proto::WorkflowSource;
+
+    use super::*;
+    use crate::workflow_file::load;
+
+    #[test]
+    fn an_opened_patchs_log_stays_locked_until_its_actor_has_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("check.toml");
+        let text = "name = \"Check\"\nstart = \"check\"\n\n[[step]]\nid = \"check\"\nkind = \"shell\"\ncommand = \"true\"\n";
+        std::fs::write(&file, text).expect("workflow");
+        let checked = Checked {
+            params: PatchStart {
+                repo: dir.path().display().to_string(),
+                workflow: WorkflowSource {
+                    text: text.to_string(),
+                    path: file.display().to_string(),
+                },
+                brief: "check".to_string(),
+                name: None,
+                branch: None,
+                autonomy: None,
+            },
+            wanted: PatchName::new("check").expect("name"),
+            checked: start::Checked {
+                workflow: load(&file).expect("valid workflow"),
+                repo: dir.path().to_path_buf(),
+                program: "claude".into(),
+                home: None,
+            },
+        };
+        let taken = Taken {
+            names: &[],
+            branches: &[],
+        };
+
+        let (_, _, log) = open_held(dir.path(), checked, taken).expect("opens");
+
+        // Another handle on the log file, as a forked child's would be.
+        let other = File::open(log.path()).expect("log file");
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
     }
 }
