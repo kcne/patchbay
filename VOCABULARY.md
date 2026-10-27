@@ -15,7 +15,7 @@ A phase's plan written as code instead of a graph (M2), its calls replayed from 
 Code: `driver = "script"`.
 
 **Driver**
-What decides a phase's next run: a `session` (one agent conversation, no graph), a `graph` (a workflow) or a `script`. Later topologies (teams, the orchestrator, A2A) plug in here or as capabilities, never forced through a graph.
+What decides a phase's next run: a `session` (one agent conversation, no graph), a `workflow` (a graph) or a `script`. Later topologies (teams, the orchestrator, A2A) plug in here or as capabilities, never forced through a graph.
 Code: `Driver::{Session, Workflow}`. _Avoid:_ runner, conductor, plan (that's the Plan view).
 
 **Workflow id**

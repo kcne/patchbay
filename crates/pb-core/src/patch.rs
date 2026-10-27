@@ -125,8 +125,8 @@ struct OpenPhase {
     /// Boxed: a workflow dwarfs the rest of the state. A session's is its
     /// one `session` step.
     workflow: Box<ValidWorkflow>,
-    /// The driver is a session: no handoff file, and only runs not started
-    /// by a person spend the cap.
+    /// The driver is a session: no handoff file, and only automatic
+    /// Continues (and Patchbay's Rerun or Go to step) spend the cap.
     session: bool,
     /// The runs of this phase an automatic Continue, Rerun or Go to step
     /// spawned: a session's cap counts these.
