@@ -55,7 +55,9 @@ impl Fixture {
             // An agent step's `claude` that fails at once, so no real session runs.
             .env("PATCHBAY_CLAUDE", "/usr/bin/false")
             .env_remove("PATCHBAY_SOCKET")
-            .env_remove("PATCHBAY_TOKEN");
+            .env_remove("PATCHBAY_TOKEN")
+            // These tests run inside Patchbay patches too.
+            .env_remove("PATCHBAY_RUN");
         command
     }
 
@@ -489,7 +491,22 @@ fn actions_are_refused_inside_a_run() {
     let fixture = Fixture::new();
     fixture.start("check");
     an_ask_opens(&fixture);
-    let mut host = fixture.host_in_run();
+
+    actions_are_refused(fixture.host_in_run());
+}
+
+#[test]
+fn actions_are_refused_in_a_run_without_a_token() {
+    let fixture = Fixture::new();
+    fixture.start("check");
+    an_ask_opens(&fixture);
+
+    // Every harness sets the run key; none sets a token before scopes (#301).
+    actions_are_refused(fixture.host_with(&[("PATCHBAY_RUN", "01-check")]));
+}
+
+/// Each action tool fails on `host` and the open ask stays open.
+fn actions_are_refused(mut host: Host) {
     let ask = open_asks(&mut host).remove(0);
     let calls = [
         ("start", json!({"brief": "x"})),
@@ -516,7 +533,7 @@ fn actions_are_refused_inside_a_run() {
 fn answer_continues_a_next_ask_with_text() {
     let fixture = Fixture::new();
     let mut host = fixture.host();
-    // A shell step takes no text; the one-prompt workflow's agent step does. No
+    // A shell step takes no text; the one-prompt workflow's agent step does.
     // Its `claude` fails at once, so a `next` ask opens.
     host.tool("start", json!({"brief": "add a --json flag"}));
     let ask = eventually("the failed run opens an ask", || {
