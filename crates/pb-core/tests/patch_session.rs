@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver, HarnessId, Outcome,
     Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, PhaseNumber,
-    RunKey, RunNumber, SessionId, StepId, TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow,
-    WorkflowId,
+    RunKey, RunNumber, SessionId, StepId, TerminalId, ValidWorkflow, Via, WantKind, WorkdirSpec,
+    Workflow, WorkflowId,
 };
 use uuid::Uuid;
 
@@ -249,15 +249,16 @@ fn a_session_run_needs_no_handoff_file() {
 
 #[test]
 fn only_automatic_continues_spend_a_session_cap() {
-    // The cap is 3: the first run and two automatic Continues spend it; the
-    // person's message in between doesn't, so a third Continue still goes.
+    // The cap is 3 automatic Continues; the first run and the person's
+    // message in between don't spend it, so a fourth automatic one is refused
+    // and the person's still goes.
     let mut commands = first_run_done();
     commands.push(proceed(Some("Mine"), Action::Continue, By::Person));
     commands.extend(run_answered(2));
-    commands.push(proceed(None, Action::Continue, By::Patchbay));
-    commands.extend(run_answered(3));
-    commands.push(proceed(None, Action::Continue, By::Patchbay));
-    commands.extend(run_answered(4));
+    for n in 3..=5 {
+        commands.push(proceed(None, Action::Continue, By::Patchbay));
+        commands.extend(run_answered(n));
+    }
     let (state, _) = drive(&commands);
 
     let automatic = Patch::decide(&state, &proceed(None, Action::Continue, By::Patchbay));
@@ -267,7 +268,67 @@ fn only_automatic_continues_spend_a_session_cap() {
         matches!(automatic, Err(PatchError::CapNeedsPerson(_))),
         "{automatic:?}"
     );
-    assert_eq!(spawned_keys(&ok(person)), [key("session", 5)]);
+    assert_eq!(spawned_keys(&ok(person)), [key("session", 6)]);
+}
+
+#[test]
+fn a_session_phase_started_before_its_workdir_spends_no_cap_on_its_first_run() {
+    // The workdir fails, the person follows up into a session, and only then
+    // is the workdir made: its first run is the graph's, not a Continue.
+    let (state, _) = drive(&[
+        open(claude()),
+        PatchCommand::EffectFailed {
+            want: WantKind::Workdir,
+            error: "disk full".to_string(),
+            ask: ask(9),
+            now: at(1),
+        },
+    ]);
+    let follow_up = Action::FollowUp { driver: claude() };
+    let answer = PatchCommand::Answer {
+        ask: ask(9),
+        choice: None,
+        text: None,
+        action: Some(follow_up),
+        review: None,
+        next: ask(10),
+        by: By::Person,
+        via: Via::App,
+        now: at(1),
+    };
+    let events = ok(Patch::decide(&state, &answer));
+    let mut state = events.iter().fold(state, Patch::evolve);
+    let Some(second) = events.iter().find_map(|event| match event {
+        PatchEvent::PhaseStarted { phase, .. } => Some(*phase),
+        _ => None,
+    }) else {
+        panic!("no phase started: {events:?}");
+    };
+    let run = |n| {
+        let key = key_in(second, "session", n);
+        [
+            started(key.clone(), u128::from(n)),
+            session_started(key.clone()),
+            turn_ended(key, u128::from(n)),
+        ]
+    };
+    let mut commands = vec![workdir_ready()];
+    commands.extend(run(1));
+    for n in 2..=4 {
+        commands.push(proceed(None, Action::Continue, By::Patchbay));
+        commands.extend(run(n));
+    }
+    for command in &commands {
+        let events = ok(Patch::decide(&state, command));
+        state = events.iter().fold(state, Patch::evolve);
+    }
+
+    let automatic = Patch::decide(&state, &proceed(None, Action::Continue, By::Patchbay));
+
+    assert!(
+        matches!(automatic, Err(PatchError::CapNeedsPerson(_))),
+        "{automatic:?}"
+    );
 }
 
 #[test]
