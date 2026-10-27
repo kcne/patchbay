@@ -80,7 +80,7 @@ impl Fixture {
 
     fn start_with(&self, name: &str, command: &str, env: &[(&str, &str)]) -> String {
         let flow = format!(
-            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
         );
         let path = self.root.join(format!("{name}.toml"));
         or_panic(fs::write(&path, flow), "workflow file");
