@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    Action, AskKind, By, Decider, Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState,
-    PatchStatus, RunKey, ValidWorkflow, Via,
+    Action, AskKind, By, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchStatus, RunKey, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -570,7 +570,9 @@ fn record_answer(
     // A follow-up's warnings are logged only once the answer is recorded,
     // so a refused one says nothing about a workflow that never runs.
     let followup_warnings = match &action {
-        Some(Action::FollowUp { workflow }) => warnings(workflow),
+        Some(Action::FollowUp {
+            driver: Driver::Workflow(workflow),
+        }) => warnings(workflow),
         _ => Vec::new(),
     };
     let review = params.review.map(asks::review).transpose()?;
@@ -640,8 +642,10 @@ struct Reporting {
 impl EventSink for Reporting {
     fn event(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(mem::take(&mut self.state), event);
-        if let PatchEvent::PhaseStarted { workflow, .. } = event {
-            self.workflow = Some(workflow.as_ref().clone());
+        if let PatchEvent::PhaseStarted { driver, .. } = event
+            && let Some(workflow) = driver.workflow()
+        {
+            self.workflow = Some(workflow.clone());
         }
         if let PatchEvent::RunSpawned { key, .. } = event {
             self.handoffs.insert(key.clone(), None);
@@ -803,7 +807,7 @@ mod tests {
         let open = PatchCommand::Open {
             patch,
             name: name.clone(),
-            workflow,
+            driver: Driver::Workflow(Box::new(workflow)),
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {
                 repo: repo.clone(),

@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::Args;
-use pb_core::{Autonomy, Branch, Brief, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec};
+use pb_core::{
+    Autonomy, Branch, Brief, Driver, PatchCommand, PatchName, ValidWorkflow, WorkdirSpec,
+};
 use pb_git::{Git, GitCli, GitError, branch_name_is_valid, default_worktree_path, top_level};
 use pb_harness::claude_code::claude_program;
 
@@ -251,7 +253,7 @@ fn open_and_carry(
     let open = PatchCommand::Open {
         patch,
         name: name.clone(),
-        workflow,
+        driver: Driver::Workflow(Box::new(workflow)),
         brief,
         workdir: WorkdirSpec::Worktree {
             repo: repo.to_path_buf(),
@@ -501,7 +503,7 @@ mod tests {
         let open = PatchCommand::Open {
             patch,
             name: name.clone(),
-            workflow,
+            driver: Driver::Workflow(Box::new(workflow)),
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {
                 repo: repo.clone(),
@@ -583,7 +585,7 @@ mod tests {
         let open = PatchCommand::Open {
             patch,
             name: name.clone(),
-            workflow,
+            driver: Driver::Workflow(Box::new(workflow)),
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {
                 repo: repo.clone(),
@@ -762,7 +764,7 @@ mod tests {
         let open = PatchCommand::Open {
             patch,
             name: name.clone(),
-            workflow,
+            driver: Driver::Workflow(Box::new(workflow)),
             brief: Brief::new("qa".to_owned()),
             workdir: WorkdirSpec::Worktree {
                 repo: repo.clone(),

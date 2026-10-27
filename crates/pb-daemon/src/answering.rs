@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use pb_core::{
-    Action, Cleanup, PatchCommand, PatchStatus, Resolution, ReviewAnswer, ValidWorkflow, Via,
+    Action, Cleanup, Driver, PatchCommand, PatchStatus, Resolution, ReviewAnswer, ValidWorkflow,
+    Via,
 };
 use pb_git::UnfinishedWork;
 use pb_proto::{AnswerAction, LineAction, read_answer};
@@ -99,7 +100,10 @@ fn answer(
                     }
                 }
                 if let PatchCommand::Answer {
-                    action: Some(Action::FollowUp { workflow }),
+                    action:
+                        Some(Action::FollowUp {
+                            driver: Driver::Workflow(workflow),
+                        }),
                     ..
                 } = &cmd
                 {
@@ -199,7 +203,9 @@ fn answer_command(
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(core_action(action)?),
         Some(LineAction::FollowUp { workflow }) => Some(Action::FollowUp {
-            workflow: Box::new(follow_up_workflow(repo, workdir, world.home, &workflow)?),
+            driver: Driver::Workflow(Box::new(follow_up_workflow(
+                repo, workdir, world.home, &workflow,
+            )?)),
         }),
         Some(_) => return Err("an action this daemon doesn't know".to_string()),
         None => None,
