@@ -66,10 +66,13 @@ pub struct HeadlessRun<'a> {
     pub claude: &'a Path,
 }
 
+/// The fewest build jobs and test threads a run gets.
+const MIN_JOBS: u32 = 2;
+
 /// A run's share of the machine: `cores` divided by the `running` runs, but
 /// never under 2, so parallel patches don't each start a worker per core.
 pub fn jobs_for(cores: u32, running: u32) -> u32 {
-    todo!("{cores} {running}")
+    (cores / running.max(1)).max(MIN_JOBS)
 }
 
 /// The `claude` program: `PATCHBAY_CLAUDE` when set and not empty, else
@@ -176,6 +179,8 @@ fn launch(run: &HeadlessRun<'_>, args: Vec<String>) -> LaunchSpec {
                 run.handoff.to_string_lossy().into_owned(),
             ),
             ("PATCHBAY_OUTCOMES".to_string(), outcomes.join(",")),
+            ("CARGO_BUILD_JOBS".to_string(), run.jobs.to_string()),
+            ("NEXTEST_TEST_THREADS".to_string(), run.jobs.to_string()),
         ],
         cwd: run.workdir.to_path_buf(),
     }
@@ -346,6 +351,11 @@ pub fn first_message(input: &FirstMessage<'_>) -> String {
         );
     }
     parts.push("Write your handoff to the file at $PATCHBAY_HANDOFF.".to_string());
+    parts.push(
+        "Run every command in the foreground. Never start a background job or use Monitor: \
+         this run exits at the end of your turn and gets no notifications."
+            .to_string(),
+    );
     parts.push(match input.report {
         ReportRule::Agent => "When you are done, run `patchbay report --outcome success`, or \
              report `fail` if you cannot finish."
