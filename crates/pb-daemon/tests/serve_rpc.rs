@@ -1339,7 +1339,11 @@ fn starts_while_another_actor_spawns_leave_no_patch_stuck() {
             let listed = client.listed(patch);
             (listed.status == PatchStatus::NeedsYou || listed.stuck.is_some()).then_some(listed)
         });
-        assert!(listed.stuck.is_none(), "{patch} is stuck: {:?}", listed.stuck);
+        assert!(
+            listed.stuck.is_none(),
+            "{patch} is stuck: {:?}",
+            listed.stuck
+        );
     }
 }
 
