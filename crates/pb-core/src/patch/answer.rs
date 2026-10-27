@@ -6,7 +6,7 @@ use jiff::Timestamp;
 
 use super::{
     By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_PHASES_PER_PATCH, OpenAsk, OpenPhase, Origin,
-    PatchError, PatchEvent, PatchState, PendingStep, ReviewAnswer, Run, RunState, SpawnedBy,
+    PatchError, PatchEvent, PatchState, PendingStep, ReviewAnswer, Run, RunState, SpawnedBy, Why,
     enterable_step, step_in,
 };
 use crate::{
@@ -118,6 +118,10 @@ pub(super) struct Reply {
     pub(super) by: By,
     pub(super) via: Via,
 }
+
+/// What a Continue with no text sends a run that stopped without its handoff.
+const HANDOFF_MISSING: &str =
+    "Your handoff is missing: write it to $PATCHBAY_HANDOFF, then report.";
 
 /// What the latest answer hands the run it spawns: its first message, and
 /// where the workdir goes back to first.
@@ -543,6 +547,9 @@ impl PatchState {
     ) {
         let open = ask.and_then(|ask| self.asks.iter().find(|open| open.ask == ask));
         let holds = open.and_then(|open| open.holds);
+        // A Continue on a run that stopped without its handoff says so, since
+        // "carry on" alone sent the agent to stop again.
+        let no_report = open.is_some_and(|open| open.why == Some(Why::NoReport));
         let run = open.and_then(|open| open.run.clone());
         if holds.is_some() && is_retry(action.as_ref()) && by != By::Person {
             self.automatic_retries = self.automatic_retries.saturating_add(1);
@@ -585,8 +592,12 @@ impl PatchState {
             _ => None,
         };
         self.asks.retain(|open| Some(open.ask) != ask);
+        let first_message = match (no_report, text, action) {
+            (true, None, None | Some(ActionTaken::Continue)) => Some(HANDOFF_MISSING.to_string()),
+            _ => text.clone(),
+        };
         self.answering = Some(Answering {
-            text: text.clone(),
+            text: first_message,
             restore_to,
         });
     }
