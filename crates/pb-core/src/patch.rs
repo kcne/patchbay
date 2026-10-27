@@ -128,7 +128,8 @@ struct OpenPhase {
     /// The driver is a session: no handoff file, and only runs not started
     /// by a person spend the cap.
     session: bool,
-    /// The runs of this phase not started by a person's message.
+    /// The runs of this phase an automatic Continue, Rerun or Go to step
+    /// spawned: a session's cap counts these.
     automatic_runs: u32,
     /// The latest run of each step entered in this phase; run caps count these (D22).
     runs_per_step: BTreeMap<StepId, RunNumber>,
@@ -2102,7 +2103,7 @@ impl PatchState {
             SpawnedBy::Answer { .. } => self.answering.take().unwrap_or_default(),
             SpawnedBy::Graph => Answering::default(),
         };
-        let answering_person = answering.person;
+        let automatic = answering.automatic;
         self.runs.insert(
             key.clone(),
             Run {
@@ -2128,7 +2129,7 @@ impl PatchState {
         );
         if let Some(phase) = self.phase.as_mut() {
             phase.runs_per_step.insert(segment.step.clone(), segment.n);
-            if !answering_person {
+            if automatic {
                 phase.automatic_runs = phase.automatic_runs.saturating_add(1);
             }
         }
