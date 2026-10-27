@@ -78,8 +78,19 @@ impl Fixture {
     fn patch_cut_off(&self, name: &str, command: &str) -> String {
         let (child, patch) = self.patch_carried(name, command);
         let mut child = child;
+        // Killing `start` leaves its step running with no parent, and a step
+        // that ignores TERM would outlive the test run: kill the step too.
+        let steps = or_panic(
+            Command::new("pgrep")
+                .args(["-P", &child.id().to_string()])
+                .output(),
+            "pgrep did not run",
+        );
         or_panic(child.kill(), "kill start");
         or_panic(child.wait(), "wait start");
+        for step in String::from_utf8_lossy(&steps.stdout).split_whitespace() {
+            let _ = Command::new("kill").args(["-KILL", step]).status();
+        }
         patch
     }
 
