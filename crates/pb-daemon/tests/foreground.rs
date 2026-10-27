@@ -378,6 +378,29 @@ fn lines_after_close_are_ignored() {
 }
 
 #[test]
+fn a_success_end_prints_finished_not_closed() {
+    let fixture = ForegroundFixture::new();
+    let workflow = r#"name = "Check"
+start = "test"
+
+[[step]]
+id = "test"
+kind = "shell"
+command = "true"
+"#;
+
+    let output = fixture.answer(workflow, "x", "");
+
+    foreground_waits_on_ask(&output);
+    assert_eq!(
+        fold(&fixture.events()).status(),
+        Some(PatchStatus::Finished)
+    );
+    assert!(stdout(&output).contains("finished."), "{}", stdout(&output));
+    assert!(!stdout(&output).contains("is closed"), "{}", stdout(&output));
+}
+
+#[test]
 fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
     let fixture = ForegroundFixture::new();
     let file = fixture.root.join("check.toml");
