@@ -1,0 +1,307 @@
+//! `patchbay mcp` (#302): the real `patchbay` serving MCP on stdio over a real
+//! `patchbayd` it spawns on a temp `PATCHBAY_HOME`. The test is the MCP host.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// A temp dir holding `repo/` (a git repo with one commit), `home/` (the
+/// `PATCHBAY_HOME`) and `login/` (the `HOME` the daemon sees). Short paths: a
+/// socket's path is at most 104 bytes on macOS.
+struct Fixture {
+    _tmp: TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    home: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        the_daemon_is_built();
+        let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+        let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
+        let (repo, home) = (root.join("repo"), root.join("home"));
+        or_panic(fs::create_dir(&repo), "repo dir");
+        or_panic(fs::create_dir(root.join("login")), "login dir");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        or_panic(
+            fs::create_dir_all(repo.join(".patchbay/workflows")),
+            "workflows dir",
+        );
+        Self {
+            _tmp: tmp,
+            root,
+            repo,
+            home,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
+        command
+            .args(args)
+            .current_dir(&self.repo)
+            .env("PATCHBAY_HOME", &self.home)
+            .env("HOME", self.root.join("login"))
+            .env("SHELL", "/bin/sh")
+            .env_remove("PATCHBAY_SOCKET")
+            .env_remove("PATCHBAY_TOKEN");
+        command
+    }
+
+    /// `patchbay args`, which must exit 0; its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = or_panic(
+            self.command(args).stdin(Stdio::null()).output(),
+            "patchbay did not run",
+        );
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// Starts one shell step `work` named `name`: its run ends and a `next` ask opens.
+    fn start(&self, name: &str) -> String {
+        let path = self.repo.join(format!(".patchbay/workflows/{name}.toml"));
+        let flow = "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''true'''\n";
+        or_panic(fs::write(&path, flow), "workflow file");
+        let path = path.to_str().unwrap_or_default();
+        self.ok(&["start", path, name, "--name", name])
+            .trim()
+            .to_string()
+    }
+
+    /// `patchbay mcp`, initialized.
+    fn host(&self) -> Host {
+        let mut child = or_panic(
+            self.command(&["mcp"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn(),
+            "patchbay mcp did not start",
+        );
+        let stdin = or_panic(child.stdin.take().ok_or("no stdin"), "stdin");
+        let stdout = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
+        let (lines, received) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut host = Host {
+            child,
+            stdin,
+            received,
+            next: 0,
+        };
+        host.call(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test-host", "version": "0"},
+            }),
+        );
+        host.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        host
+    }
+}
+
+/// Ends the daemon the fixture's `patchbay` spawned; detached, so no test reaps it.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let Ok(lock) = fs::read_to_string(self.home.join("patchbayd.lock")) else {
+            return;
+        };
+        let pid = lock.trim();
+        // The pid may be stale and reused: kill only a patchbayd.
+        let command = Command::new("ps")
+            .args(["-o", "command=", "-p", pid])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        if command.contains("patchbayd") {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+    }
+}
+
+/// The MCP host side of a `patchbay mcp` on pipes.
+struct Host {
+    child: Child,
+    stdin: ChildStdin,
+    received: Receiver<String>,
+    next: u64,
+}
+
+impl Host {
+    fn send(&mut self, message: &Value) {
+        or_panic(writeln!(self.stdin, "{message}"), "write to patchbay mcp");
+    }
+
+    /// One request; its `result`, or the whole `error`.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let line = or_panic(
+                self.received.recv_timeout(Duration::from_secs(30)),
+                "patchbay mcp answered nothing",
+            );
+            let message: Value = or_panic(serde_json::from_str(&line), "a JSON-RPC line");
+            if message["id"] == id {
+                return match message.get("result") {
+                    Some(result) => result.clone(),
+                    None => message["error"].clone(),
+                };
+            }
+        }
+    }
+
+    /// A tool call's result: `structuredContent`, and the text beside it.
+    fn tool(&mut self, name: &str, arguments: Value) -> (Value, String) {
+        let result = self.call(
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+        );
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (result["structuredContent"].clone(), text)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn the_daemon_is_built() {
+    let beside = Path::new(env!("CARGO_BIN_EXE_patchbay")).with_file_name("patchbayd");
+    assert!(
+        beside.is_file(),
+        "no {}: build it first with `cargo build -p pb-daemon --bin patchbayd` (`just test-touched` does)",
+        beside.display()
+    );
+}
+
+fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "never: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn or_panic<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error:?}"),
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = or_panic(
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Patchbay Test",
+                "-c",
+                "user.email=test@patchbay.invisible",
+            ])
+            .args(args)
+            .output(),
+        "git did not run",
+    );
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn mcp_lists_its_tools_with_schemas() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+
+    let listed = host.call("tools/list", json!({}));
+
+    let tools = listed["tools"].as_array().cloned().unwrap_or_default();
+    let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["asks", "handoff", "patch", "patches"]);
+    for tool in &tools {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert!(tool["description"].is_string(), "{tool}");
+    }
+    let patch = tools.iter().find(|t| t["name"] == "patch");
+    let required = patch.map(|t| t["inputSchema"]["required"].clone());
+    assert_eq!(required, Some(json!(["patch"])));
+}
+
+#[test]
+fn patches_tool_lists_the_daemons_patches() {
+    let fixture = Fixture::new();
+    let id = fixture.start("check");
+    let mut host = fixture.host();
+
+    let (listed, text) = host.tool("patches", json!({}));
+
+    let patches = listed["patches"].as_array().cloned().unwrap_or_default();
+    assert_eq!(patches.len(), 1, "{listed}");
+    assert_eq!(patches[0]["id"], id);
+    assert_eq!(patches[0]["name"], "check");
+    assert!(text.contains("check"), "{text}");
+}
+
+#[test]
+fn asks_tool_lists_the_open_asks() {
+    let fixture = Fixture::new();
+    let id = fixture.start("check");
+    eventually("the patch has an open ask", || {
+        (!fixture.ok(&["asks"]).contains("no open asks")).then_some(())
+    });
+    let mut host = fixture.host();
+
+    let (listed, text) = host.tool("asks", json!({}));
+
+    let asks = listed["asks"].as_array().cloned().unwrap_or_default();
+    assert_eq!(asks.len(), 1, "{listed}");
+    assert_eq!(asks[0]["patch"], id);
+    assert!(text.contains("check"), "{text}");
+}
+
+#[test]
+fn a_patch_named_by_prefix_is_found() {
+    let fixture = Fixture::new();
+    let id = fixture.start("check");
+    let mut host = fixture.host();
+
+    let (view, _) = host.tool("patch", json!({"patch": &id[..8]}));
+
+    assert_eq!(view["summary"]["id"], id, "{view}");
+}

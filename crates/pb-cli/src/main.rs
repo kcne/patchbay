@@ -4,6 +4,7 @@
 
 mod answer;
 mod daemon;
+mod mcp;
 mod naming;
 mod show;
 mod workflow;
@@ -57,6 +58,8 @@ enum Command {
     },
     /// The patches and the ask queue, live, full-screen.
     Tui,
+    /// Serves the operator's read tools to an MCP host on stdio.
+    Mcp,
     /// Controls the daemon.
     Daemon {
         #[command(subcommand)]
@@ -138,6 +141,10 @@ fn main() -> ExitCode {
         Command::Tui => match pb_tui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failed(1, "tui", &error.to_string()),
+        },
+        Command::Mcp => match mcp::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => failed(1, "mcp", &message),
         },
         Command::Daemon {
             command: DaemonCommand::Restart,
