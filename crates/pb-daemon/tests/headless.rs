@@ -509,6 +509,25 @@ fn start_refuses_agent_steps_without_claude() {
 }
 
 #[test]
+fn a_headless_run_gets_the_cores_for_its_builds_and_tests() {
+    let fixture = Fixture::new();
+    let seen = fixture.root.join("jobs");
+    fixture.fake(&format!(
+        "{}\nprintf '%s %s' \"$CARGO_BUILD_JOBS\" \"$NEXTEST_TEST_THREADS\" > {}\n{WRITE_HANDOFF}",
+        init_line(SESSION),
+        seen.display()
+    ));
+
+    let output = fixture.start(AGENT, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // One patch running has the whole machine, but never under 2.
+    let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get().max(2));
+    let jobs = or_panic(fs::read_to_string(&seen), "jobs");
+    assert_eq!(jobs, format!("{cores} {cores}"));
+}
+
+#[test]
 fn continue_on_an_exited_run_resumes_its_session() {
     let fixture = Fixture::new();
     fixture.fake(&format!(

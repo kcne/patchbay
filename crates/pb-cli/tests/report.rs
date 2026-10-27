@@ -36,7 +36,8 @@ fn report(outcome: &str, env: &[(&str, &Path)]) -> Output {
     }
 }
 
-fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
+/// The run's environment, with no handoff written.
+fn in_run_without_handoff(outcome: &str, run: &str, handoff: &Path) -> Output {
     report(
         outcome,
         &[
@@ -45,6 +46,16 @@ fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
             ("PATCHBAY_OUTCOMES", Path::new("small,big")),
         ],
     )
+}
+
+/// The run's environment; the run has written its handoff, as a run must
+/// before it reports.
+fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
+    if !handoff.exists() {
+        fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+        fs::write(handoff, "## What I did\nit\n").unwrap();
+    }
+    in_run_without_handoff(outcome, run, handoff)
 }
 
 fn read_report(handoff: &Path) -> Value {
@@ -302,4 +313,32 @@ fn report_help_points_at_the_runs_outcomes() {
 
     assert!(help.contains("PATCHBAY_OUTCOMES"), "{help}");
     assert!(!help.contains("or `fail`"), "{help}");
+}
+
+#[test]
+fn report_without_a_handoff_file_refuses_and_names_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+
+    let output = in_run_without_handoff("big", RUN, &handoff);
+
+    assert_ne!(output.status.code(), Some(0));
+    let stderr = stderr(&output);
+    assert!(stderr.contains(&handoff.display().to_string()), "{stderr}");
+    assert!(!report_file(&handoff).exists());
+}
+
+#[test]
+fn report_with_an_empty_handoff_file_refuses_and_names_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = handoff_in(dir.path());
+    fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+    fs::write(&handoff, "  \n").unwrap();
+
+    let output = in_run_without_handoff("big", RUN, &handoff);
+
+    assert_ne!(output.status.code(), Some(0));
+    let stderr = stderr(&output);
+    assert!(stderr.contains(&handoff.display().to_string()), "{stderr}");
+    assert!(!report_file(&handoff).exists());
 }

@@ -2755,6 +2755,30 @@ fn continue_after_no_report_forks_the_run() {
 }
 
 #[test]
+fn continue_after_no_report_without_text_says_what_is_missing() {
+    let mut no_report = start_live(GATED, "impl");
+    no_report.extend([
+        session_bound("impl", 1, session(1)),
+        done_at_stop("impl", 1, None, None),
+        no_report_ask("impl", 1, "no report"),
+    ]);
+
+    let when = given::<Patch>(no_report).when(answer(None, Some(Action::Continue)));
+
+    when.then([
+        answered(None, Some(Action::Continue)),
+        answer_spawned("impl", 2, 2, None, Some(session(1))),
+    ])
+    .then_wants([PatchWant::Run {
+        key: key("impl", 2),
+        continuation: Some(Continuation::Fork(session(1))),
+        message: Some(
+            "Your handoff is missing: write it to $PATCHBAY_HANDOFF, then report.".to_string(),
+        ),
+    }]);
+}
+
+#[test]
 fn report_on_a_run_that_isnt_live_is_rejected() {
     given::<Patch>(impl_pending())
         .when(report("impl", 1, Outcome::Fail))

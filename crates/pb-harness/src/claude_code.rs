@@ -55,12 +55,21 @@ pub struct HeadlessRun<'a> {
     pub handoff: &'a Path,
     /// The outcomes the run may report, `PATCHBAY_OUTCOMES`.
     pub outcomes: &'a [Outcome],
+    /// How many build jobs and test threads the run's commands may use,
+    /// `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS`; see [`jobs_for`].
+    pub jobs: u32,
     /// The per-run plugin folder, see [`run_plugin`]. Give it whenever the step
     /// has a skill: the first message calls `/patchbay:<name>`, which resolves
     /// only through this plugin. Ignored when the step has no skill.
     pub plugin_dir: Option<&'a Path>,
     /// The `claude` program, see [`claude_program`].
     pub claude: &'a Path,
+}
+
+/// A run's share of the machine: `cores` divided by the `running` runs, but
+/// never under 2, so parallel patches don't each start a worker per core.
+pub fn jobs_for(cores: u32, running: u32) -> u32 {
+    todo!("{cores} {running}")
 }
 
 /// The `claude` program: `PATCHBAY_CLAUDE` when set and not empty, else
