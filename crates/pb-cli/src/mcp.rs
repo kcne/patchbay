@@ -1,6 +1,7 @@
 //! `patchbay mcp`: the operator's read tools over MCP on stdio (D47). Each
 //! tool is one daemon call; the result is the daemon's JSON beside a short
-//! text Claude can quote.
+//! text Claude can quote, and that JSON again as text for a host that forwards
+//! only `content`.
 
 use pb_client::Client;
 use pb_proto::{AskList, Handoff, Method, PatchList, PatchStatus, PatchView, RunKey};
@@ -100,7 +101,12 @@ impl ServerHandler for Tools {
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         let result = match done {
             Ok(answer) => {
-                let mut result = CallToolResult::success(vec![ContentBlock::text(answer.text)]);
+                // The MCP spec: structured content SHOULD come as text too.
+                let json = answer.json.to_string();
+                let mut result = CallToolResult::success(vec![
+                    ContentBlock::text(answer.text),
+                    ContentBlock::text(json),
+                ]);
                 result.structured_content = Some(answer.json);
                 result
             }
@@ -176,8 +182,17 @@ fn patch(client: &mut Client, input: PatchInput) -> Result<Answer, String> {
     let view: PatchView = client
         .call(Method::PatchGet { patch: id })
         .map_err(|e| e.to_string())?;
+    let mut lines = vec![show::status(&[&view.summary])];
+    for step in &view.steps {
+        for run in &step.runs {
+            lines.push(show::run(run));
+        }
+    }
+    for ask in &view.asks {
+        lines.push(show::ask(ask, &view.summary.name));
+    }
     Ok(Answer {
-        text: show::status(&[&view.summary]),
+        text: lines.join("\n"),
         json: json_of(&view)?,
     })
 }
@@ -205,10 +220,7 @@ fn asks(client: &mut Client) -> Result<Answer, String> {
 
 fn handoff(client: &mut Client, input: HandoffInput) -> Result<Answer, String> {
     let patch = patch_named(client, &input.patch)?;
-    let run: RunKey = input
-        .run
-        .parse()
-        .map_err(|error| format!("`{}` is not a run key: {error}", input.run))?;
+    let run: RunKey = input.run.parse().map_err(|error| error.to_string())?;
     let handoff: Handoff = client
         .call(Method::PatchHandoff { patch, run })
         .map_err(|e| e.to_string())?;
