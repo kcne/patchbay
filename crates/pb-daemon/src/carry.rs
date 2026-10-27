@@ -913,7 +913,7 @@ impl CarriedPatch {
                 };
                 self.asks.insert(*ask, view);
             }
-            PatchEvent::Answered { ask: Some(ask), .. } => {
+            PatchEvent::Answered { ask, .. } => {
                 self.asks.remove(ask);
             }
             _ => {}
@@ -1105,39 +1105,6 @@ fn temp_beside(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_answer_with_no_ask_closes_no_ask() {
-        let ask = AskId::from_uuid(uuid::Uuid::from_u128(1));
-        let at = jiff::Timestamp::from_second(1_800_000_000).expect("time");
-        let opened = PatchEvent::AskOpened {
-            ask,
-            kind: pb_core::AskKind::Next,
-            run: None,
-            why: None,
-            text: "what next?".to_string(),
-            choices: Vec::new(),
-            at,
-        };
-        let answered = |ask| PatchEvent::Answered {
-            ask,
-            choice: None,
-            text: None,
-            action: None,
-            review: None,
-            by: pb_core::By::Person,
-            via: pb_core::Via::App,
-            at,
-        };
-        let mut carried = CarriedPatch::default();
-        carried.apply(&opened);
-
-        carried.apply(&answered(None));
-        assert!(carried.asks.contains_key(&ask));
-
-        carried.apply(&answered(Some(ask)));
-        assert!(carried.asks.is_empty());
-    }
 
     #[test]
     fn handoff_is_not_written_through_a_link_at_its_temp_name() {

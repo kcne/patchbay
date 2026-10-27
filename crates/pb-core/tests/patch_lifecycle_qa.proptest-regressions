@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 96eaf784e72d9f16c0aea56c024068d053c466ba87133f62417eb2db61fa8a29 # shrinks to text = "name = \"random\"\nstart = \"s0\"\n\n[[step]]\nid = \"s0\"\nkind = \"agent\"\nharness = \"claude-code\"\nmax_runs = 1\n", picks = [0, 0, 28, 0]

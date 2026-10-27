@@ -10,7 +10,8 @@ use super::{
     enterable_step, step_in,
 };
 use crate::{
-    AskId, AskKind, CommitSha, RunKey, StepId, StepKind, ValidWorkflow, WantKind, WorkflowId,
+    AskId, AskKind, CommitSha, Outcome, RunKey, StepId, StepKind, ValidWorkflow, WantKind,
+    WorkflowId,
 };
 
 /// What a `next` ask's answer does (D38). Every one is legal on every `next` ask.
@@ -247,6 +248,82 @@ impl PatchState {
             }
         }
         let mut events = vec![answered(ask, reply, now)];
+        events.extend(then);
+        Ok(events)
+    }
+
+    /// The phase ended with `success` on a step no edge leaves: its last
+    /// run is done, nothing is asked and nothing runs (D36).
+    pub(super) fn phase_finished(&self) -> bool {
+        let (Some(phase), Some(last)) = (&self.phase, &self.last_run) else {
+            return false;
+        };
+        let Some(run) = self.runs.get(last) else {
+            return false;
+        };
+        let all_done = self
+            .runs
+            .iter()
+            .filter(|(key, _)| key.phase == phase.number)
+            .all(|(_, run)| run.state == RunState::Done);
+        last.phase == phase.number
+            && self.asks.is_empty()
+            && all_done
+            && run.ended_with == Some(Outcome::Success)
+            && phase
+                .workflow
+                .outgoing_edge(&run.step, &Outcome::Success)
+                .is_none()
+    }
+
+    /// The next message on a finished phase, with no ask: Continue, Follow
+    /// up or Close, recorded as an answer with no ask id.
+    pub(super) fn proceed(
+        &self,
+        reply: Reply,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        if self.paused && reply.by != By::Person {
+            return Err(PatchError::Paused);
+        }
+        if !self.phase_finished() {
+            return Err(PatchError::NotFinished);
+        }
+        let key = self.last_run.clone().ok_or(PatchError::NotFinished)?;
+        let phase = self.phase()?.number;
+        let mut then = Vec::new();
+        match &reply.action {
+            Some(Action::Continue) => then.push(self.continue_run(&key, None, &reply, now)?),
+            Some(Action::FollowUp { workflow }) => {
+                then.push(PatchEvent::PhaseEnded {
+                    phase,
+                    answer: None,
+                    at: now,
+                });
+                then.extend(self.follow_up(workflow, None, &reply, now)?);
+            }
+            Some(Action::Close {
+                resolution,
+                cleanup,
+            }) => {
+                then.push(PatchEvent::PhaseEnded {
+                    phase,
+                    answer: None,
+                    at: now,
+                });
+                then.push(PatchEvent::PatchClosed {
+                    resolution: *resolution,
+                    cleanup: *cleanup,
+                    by: reply.by,
+                    at: now,
+                });
+            }
+            _ => return Err(PatchError::ActionNotForFinished),
+        }
+        let mut events = vec![answered_unasked(reply, now)];
         events.extend(then);
         Ok(events)
     }
@@ -552,8 +629,17 @@ impl Fresh {
 }
 
 pub(super) fn answered(ask: AskId, reply: Reply, now: Timestamp) -> PatchEvent {
+    answer_event(Some(ask), reply, now)
+}
+
+/// The answer a finished phase took with no ask.
+fn answered_unasked(reply: Reply, now: Timestamp) -> PatchEvent {
+    answer_event(None, reply, now)
+}
+
+fn answer_event(ask: Option<AskId>, reply: Reply, now: Timestamp) -> PatchEvent {
     PatchEvent::Answered {
-        ask: Some(ask),
+        ask,
         choice: reply.choice,
         text: reply.text,
         action: reply.action.as_ref().map(ActionTaken::from),
