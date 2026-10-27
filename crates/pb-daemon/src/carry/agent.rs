@@ -279,7 +279,7 @@ impl CarriedPatch {
         let outcomes = outcomes_of(workflow.workflow(), step);
         // A resumed session keeps its id; a fresh or forked one gets a new one.
         let session = match continuation {
-            Some(Continuation::Session(session)) => session.clone(),
+            Some(Continuation::Session(session) | Continuation::Resume(session)) => session.clone(),
             _ => world.ids.session()?,
         };
         let first = match continuation {
@@ -310,7 +310,9 @@ impl CarriedPatch {
         };
         Ok(match continuation {
             None => headless(&run),
-            Some(Continuation::Session(_)) => continue_session(&run, SessionResume::Same),
+            Some(Continuation::Session(_) | Continuation::Resume(_)) => {
+                continue_session(&run, SessionResume::Same)
+            }
             Some(Continuation::Fork(from)) => continue_session(&run, SessionResume::Fork { from }),
             Some(_) => anyhow::bail!("{key}: patchbayd can't resume that way yet"),
         })

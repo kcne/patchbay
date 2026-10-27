@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pb_core::{Action, AskId, Cleanup, Resolution, ReviewAnswer, Via};
+use pb_core::{Action, AskId, Cleanup, Driver, Resolution, ReviewAnswer, Via};
 use pb_git::UnfinishedWork;
 use pb_proto::{AnswerAction, AskAnswer, ErrorData, RpcError, code};
 use tokio::sync::oneshot;
@@ -89,7 +89,7 @@ pub(super) fn action(
             skills_present(&workflow, carried.workdir().as_deref(), &repo, home)
                 .map_err(|error| refused(error.to_string()))?;
             Action::FollowUp {
-                workflow: Box::new(workflow),
+                driver: Driver::Workflow(Box::new(workflow)),
             }
         }
         AnswerAction::Close {

@@ -5,7 +5,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use pb_core::{
-    Autonomy, Branch, Brief, Decider, Patch, PatchCommand, PatchName, PatchState, WorkdirSpec,
+    Autonomy, Branch, Brief, Decider, Driver, Patch, PatchCommand, PatchName, PatchState,
+    WorkdirSpec,
 };
 use pb_git::default_worktree_path;
 use pb_proto::{PatchStart, PatchSummary, RpcError, code};
@@ -118,7 +119,7 @@ fn write(
         },
         branch,
         name,
-        workflow: checked.workflow.clone(),
+        driver: Driver::Workflow(Box::new(checked.workflow.clone())),
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
         now: SystemClock.now(),

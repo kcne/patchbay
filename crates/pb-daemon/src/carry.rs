@@ -864,8 +864,10 @@ impl CarriedPatch {
                     });
                 }
             }
-            PatchEvent::PhaseStarted { workflow, .. } => {
-                self.workflow = Some(workflow.as_ref().clone());
+            PatchEvent::PhaseStarted { driver, .. } => {
+                if let Some(workflow) = driver.workflow() {
+                    self.workflow = Some(workflow.clone());
+                }
             }
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
             PatchEvent::RunSpawned {
