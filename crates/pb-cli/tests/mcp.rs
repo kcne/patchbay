@@ -175,10 +175,7 @@ impl Host {
 
     /// A tool call's result: `structuredContent`, and the text beside it.
     fn tool(&mut self, name: &str, arguments: Value) -> (Value, String) {
-        let result = self.call(
-            "tools/call",
-            json!({"name": name, "arguments": arguments}),
-        );
+        let result = self.call("tools/call", json!({"name": name, "arguments": arguments}));
         let text = result["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
