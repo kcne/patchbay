@@ -332,7 +332,7 @@ pub(super) async fn keep(
             registry.workdirs.insert(id, workdir);
         }
         if patch.carry {
-            registry.spawn_actor(id, None);
+            registry.spawn_actor(id, None, None);
         }
     }
     registry.publish();
@@ -400,7 +400,7 @@ pub(super) async fn keep(
 impl Registry {
     /// Starts one actor for `patch`, with `first` already asked of it. The
     /// registry is the only place that spawns one: two would fight over the log.
-    fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>) {
+    fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>, log: Option<PatchLog>) {
         reap(&mut self.actors);
         let ending = Ending::new();
         let (commands, received) = mpsc::unbounded_channel();
@@ -411,7 +411,7 @@ impl Registry {
         }
         let actor = tokio::task::spawn_blocking({
             let (tools, ending) = (self.tools.clone(), ending.clone());
-            move || actor::run(patch, &tools, ending, received)
+            move || actor::run(patch, &tools, ending, received, log)
         });
         self.actors
             .spawn(actor::outlive(patch, actor, self.tools.inbox.clone()));
@@ -481,11 +481,11 @@ impl Registry {
         })
         .await
         .map_err(|error| internal(format!("the start broke: {error}")))??;
-        let (opened, shape) = opened;
+        let (opened, shape, log) = opened;
         let patch = opened.id;
         self.patches.insert(patch.to_string(), opened);
         self.shapes.insert(patch, shape);
-        self.spawn_actor(patch, None);
+        self.spawn_actor(patch, None, Some(log));
         Ok(patch)
     }
 
@@ -524,7 +524,7 @@ impl Registry {
             },
             // Stuck: no actor holds the log, so one is started to record the pause.
             None if summary.stuck.is_some() => {
-                self.spawn_actor(patch, Some(Command::Pause(reply)));
+                self.spawn_actor(patch, Some(Command::Pause(reply)), None);
             }
             None => {
                 let _ = reply.send(Ok(summary));
@@ -560,7 +560,7 @@ impl Registry {
                 if let Some(row) = self.patches.get_mut(&patch.to_string()) {
                     row.stuck = None;
                 }
-                self.spawn_actor(patch, Some(Command::Resume(reply)));
+                self.spawn_actor(patch, Some(Command::Resume(reply)), None);
             }
             None => {
                 let _ = reply.send(Ok(summary));
@@ -648,7 +648,7 @@ impl Registry {
                 if let Some(row) = self.patches.get_mut(&patch.to_string()) {
                     row.stuck = None;
                 }
-                self.spawn_actor(patch, Some(Command::Close(params, via, reply)));
+                self.spawn_actor(patch, Some(Command::Close(params, via, reply)), None);
             }
         }
     }
@@ -679,7 +679,7 @@ impl Registry {
                     self.defer(patch, Deferred::Reopen(reply));
                 }
             }
-            None => self.spawn_actor(patch, Some(Command::Reopen(reply))),
+            None => self.spawn_actor(patch, Some(Command::Reopen(reply)), None),
         }
     }
 
@@ -865,7 +865,7 @@ impl Registry {
                 if let Some(row) = self.patches.get_mut(&patch.to_string()) {
                     row.stuck = None;
                 }
-                self.spawn_actor(patch, Some(Command::Answer(answer, send)));
+                self.spawn_actor(patch, Some(Command::Answer(answer, send)), None);
             }
         }
     }
@@ -903,7 +903,7 @@ impl Registry {
     fn ended(&mut self, patch: PatchId, carry_on: bool) {
         self.live.remove(&patch);
         if carry_on && !self.stopping {
-            self.spawn_actor(patch, None);
+            self.spawn_actor(patch, None, None);
         }
         for ask in self.deferred.remove(&patch).unwrap_or_default() {
             match ask {
