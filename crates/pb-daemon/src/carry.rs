@@ -3,7 +3,7 @@
 //! I/O; the patch actor wraps it later (D34). Every event is in the log before
 //! anything acts on it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -308,6 +308,9 @@ pub(crate) struct CarriedPatch {
     /// The runs an edge spawned on an earlier run's session: their first
     /// message is the handoff that sent them back.
     sent_back: BTreeSet<RunKey>,
+    /// The asks a run cap opened: Continue on one goes on where the edge
+    /// that hit the cap would have.
+    cap_asks: HashSet<AskId>,
 }
 
 impl CarriedPatch {
@@ -884,7 +887,8 @@ impl CarriedPatch {
                 self.handoffs.insert(key.clone(), None);
                 if session.is_some() {
                     self.sessions.insert(key.clone());
-                    if *by == SpawnedBy::Graph {
+                    let past_cap = matches!(by, SpawnedBy::Answer { ask: Some(ask) } if self.cap_asks.contains(ask));
+                    if *by == SpawnedBy::Graph || past_cap {
                         self.sent_back.insert(key.clone());
                     }
                 }
@@ -924,6 +928,9 @@ impl CarriedPatch {
                     choices: choices.clone(),
                     opened: *at,
                 };
+                if *why == Some(Why::Cap) {
+                    self.cap_asks.insert(*ask);
+                }
                 self.asks.insert(*ask, view);
             }
             PatchEvent::Answered { ask: Some(ask), .. } => {
