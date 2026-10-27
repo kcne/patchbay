@@ -1,6 +1,6 @@
 //! What `status` and `asks` print.
 
-use pb_proto::{AskView, PatchSummary};
+use pb_proto::{AskView, PatchSummary, RunView};
 
 /// One line per patch, its error under it when it is stuck.
 pub(crate) fn status(patches: &[&PatchSummary]) -> String {
@@ -33,6 +33,23 @@ pub(crate) fn status(patches: &[&PatchSummary]) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// A run of a patch: its key, where it is, and its outcome once it has one.
+pub(crate) fn run(run: &RunView) -> String {
+    // `RunState` has no `Display`; its wire name reads well.
+    let state = serde_json::to_value(run.state)
+        .ok()
+        .and_then(|state| state.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let mut line = format!("run {} · {state}", run.key);
+    if let Some(outcome) = &run.outcome {
+        line.push_str(&format!(" · {outcome}"));
+    }
+    if run.handoff {
+        line.push_str(" · handoff");
+    }
+    line
 }
 
 /// An open ask as the foreground prints it, with its patch's name.
