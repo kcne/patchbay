@@ -913,6 +913,42 @@ fn phase_ended_without_an_answer_round_trips() {
 }
 
 #[test]
+fn an_answer_without_an_ask_leaves_ask_out() {
+    let answered = PatchEvent::Answered {
+        ask: None,
+        choice: None,
+        text: Some("Now the docs".to_string()),
+        action: Some(ActionTaken::Continue),
+        review: None,
+        by: By::Person,
+        via: Via::Cli,
+        at: at(14),
+    };
+    let spawned = PatchEvent::RunSpawned {
+        key: graph_key("impl", 3),
+        parent: None,
+        by: SpawnedBy::Answer { ask: None },
+        seq: 4,
+        note: Some("Now the docs".to_string()),
+        session: None,
+        at: at(14),
+    };
+
+    for event in [answered, spawned] {
+        let json = event.to_json();
+        let mut written = json.clone();
+        let fields = object(&mut written);
+        let ask = match fields.get_mut("by") {
+            Some(by) if by.is_object() => object(by).get("ask"),
+            _ => fields.get("ask"),
+        };
+
+        assert!(ask.is_none(), "{json}");
+        assert_eq!(read(json), event);
+    }
+}
+
+#[test]
 fn old_phase_ended_reads_with_its_answer() {
     let json = json!({
         "type": "PhaseEnded",
