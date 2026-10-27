@@ -10,7 +10,7 @@ mod show;
 mod workflow;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
@@ -287,11 +287,24 @@ fn report(outcome: &str) -> ExitCode {
         }
         Err(error) => return fail(USAGE, &error.to_string()),
     };
+    // A run that reports without a handoff stops the patch on a `no handoff` ask.
+    if !has_content(&handoff) {
+        let message = format!(
+            "{} is missing or empty: write your handoff there, then report",
+            handoff.display()
+        );
+        return fail(1, &message);
+    }
     if let Err(error) = report_file::write(&handoff, &report) {
         return fail(1, &error.to_string());
     }
     println!("reported {} for {}", report.outcome(), report.run());
     ExitCode::SUCCESS
+}
+
+/// Whether `path` is a file with something besides whitespace in it.
+fn has_content(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty())
 }
 
 /// `PATCHBAY_RUN`, `PATCHBAY_HANDOFF` and `PATCHBAY_OUTCOMES` (comma-separated),

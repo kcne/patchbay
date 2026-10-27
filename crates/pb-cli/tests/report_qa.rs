@@ -25,10 +25,24 @@ fn patchbay(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env("PATCHBAY_OUTCOMES", "success,fail,small,big");
     for (name, value) in env {
         command.env(name, value);
+        if *name == "PATCHBAY_HANDOFF" {
+            write_handoff(&dir.join(value));
+        }
     }
     match command.output() {
         Ok(output) => output,
         Err(error) => panic!("patchbay did not run: {error}"),
+    }
+}
+
+/// The handoff a run has written before it reports. Left unwritten when its
+/// folder can't be made, for the test that wants the report to fail.
+fn write_handoff(handoff: &Path) {
+    if let Some(folder) = handoff.parent()
+        && fs::create_dir_all(folder).is_ok()
+        && !handoff.exists()
+    {
+        let _ = fs::write(handoff, "## What I did\nit\n");
     }
 }
 
@@ -217,9 +231,9 @@ fn report_for_a_lane_run() {
 #[test]
 fn report_that_cannot_write_exits_1_and_says_where() {
     let dir = tempfile::tempdir().unwrap();
-    fs::create_dir_all(dir.path().join(".patchbay")).unwrap();
-    fs::write(dir.path().join(".patchbay/handoffs"), "").unwrap();
     let handoff = dir.path().join(".patchbay/handoffs/02-triage-r1.md");
+    // The handoff is there; the report's own file is not writable.
+    fs::create_dir_all(report_file(&handoff)).unwrap();
 
     let output = patchbay(
         dir.path(),
@@ -232,7 +246,7 @@ fn report_that_cannot_write_exits_1_and_says_where() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        text(&output.stderr).contains("handoffs"),
+        text(&output.stderr).contains("outcome.json"),
         "stderr: {}",
         text(&output.stderr)
     );

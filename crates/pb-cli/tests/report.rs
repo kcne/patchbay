@@ -52,8 +52,14 @@ fn in_run_without_handoff(outcome: &str, run: &str, handoff: &Path) -> Output {
 /// before it reports.
 fn in_run(outcome: &str, run: &str, handoff: &Path) -> Output {
     if !handoff.exists() {
-        fs::create_dir_all(handoff.parent().unwrap()).unwrap();
-        fs::write(handoff, "## What I did\nit\n").unwrap();
+        if let Some(folder) = handoff.parent()
+            && let Err(error) = fs::create_dir_all(folder)
+        {
+            panic!("{} not made: {error}", folder.display());
+        }
+        if let Err(error) = fs::write(handoff, "## What I did\nit\n") {
+            panic!("{} not written: {error}", handoff.display());
+        }
     }
     in_run_without_handoff(outcome, run, handoff)
 }
@@ -147,17 +153,6 @@ fn report_rejects_empty_outcome() {
         assert_eq!(output.status.code(), Some(2), "outcome {outcome:?}");
         assert!(!report_file(&handoff).exists());
     }
-}
-
-#[test]
-fn report_creates_missing_handoffs_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let handoff = handoff_in(dir.path());
-
-    let output = in_run("big", RUN, &handoff);
-
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert!(report_file(&handoff).exists());
 }
 
 #[test]
