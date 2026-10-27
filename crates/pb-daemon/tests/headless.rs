@@ -632,6 +632,26 @@ fn a_continue_edge_resumes_the_session_with_the_handoff_that_sent_it_back() {
 }
 
 #[test]
+fn a_continue_past_a_cap_on_a_continue_edge_quotes_the_handoff_that_sent_it_back() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!(
+        "{}\n{WRITE_HANDOFF}\n{}",
+        init_line(SESSION),
+        report_shell("\"$PATCHBAY_RUN\"", "success")
+    ));
+    let flow = CONTINUE_EDGE.replace("max_runs = 2", "max_runs = 1");
+
+    let output = fixture.start(&flow, "continue\n");
+
+    assert_eq!(fixture.calls(), 2, "{}", stderr(&output));
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    let message = &argv[argv.len() - 1];
+    assert!(message.contains("typecheck broke"), "{message}");
+    assert!(message.contains("run: p1/tc#1"), "{message}");
+}
+
+#[test]
 fn stop_during_a_headless_turn_records_no_end() {
     let fixture = Fixture::new();
     let pid = fixture.root.join("pid");
