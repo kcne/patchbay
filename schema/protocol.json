@@ -768,6 +768,11 @@
           "type": "string"
         },
         {
+          "const": "finished",
+          "description": "Its phase ended with `success`: open, nothing asked. A person reads the\noutput when they like, then sends the next message.",
+          "type": "string"
+        },
+        {
           "const": "needs-you",
           "description": "It can't continue until a person answers an ask.",
           "type": "string"
