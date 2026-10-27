@@ -382,7 +382,7 @@ pub enum PatchCommand {
         via: Via,
         now: Timestamp,
     },
-    /// Run `key`'s harness started or forked `session`.
+    /// Run `key`'s harness started or resumed `session`.
     SessionStarted {
         key: RunKey,
         session: SessionId,
@@ -483,7 +483,8 @@ pub enum PatchEvent {
         /// The note a Rerun or Go to step gave it, or the Follow up text a
         /// phase's start step takes once its late workdir is ready.
         note: Option<String>,
-        /// The session it forks (Continue on a done run).
+        /// The session it resumes (Continue on a done run, or a `continue`
+        /// edge).
         session: Option<SessionId>,
         at: Timestamp,
     },
@@ -601,8 +602,9 @@ pub enum PatchWant {
     /// The patch's workdir exists.
     Workdir,
     /// Run `key` has a live terminal: its current one. A pending run wants a
-    /// new terminal, on `continuation` when it has one. `message` is a resumed or
-    /// forked run's next message, or a fresh run's note for its step's prompt.
+    /// new terminal, on `continuation` when it has one. `message` is a resumed
+    /// run's next message (none on a `continue` edge, which goes on from the
+    /// handoff that sent it back), or a fresh run's note for its step's prompt.
     Run {
         key: RunKey,
         continuation: Option<Continuation>,
@@ -2370,7 +2372,8 @@ struct Ending {
     exit: Option<i32>,
 }
 
-/// What a fresh run starts with beyond its step: a note, or a session to fork.
+/// What a fresh run starts with beyond its step: a note, or a session to
+/// resume.
 #[derive(Default)]
 struct Fresh {
     note: Option<String>,

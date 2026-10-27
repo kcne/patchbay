@@ -45,7 +45,7 @@ pub(crate) trait Ids {
     fn patch(&mut self) -> PatchId;
     fn terminal(&mut self) -> TerminalId;
     fn ask(&mut self) -> AskId;
-    /// A harness session id, for a run's fresh or forked session.
+    /// A harness session id, for a run's fresh session.
     fn session(&mut self) -> Result<SessionId, ParseError>;
 }
 
@@ -301,7 +301,7 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
-    /// The runs that have a harness session to continuation: bound, or forked.
+    /// The runs that have a harness session to continue: bound, or resumed.
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,

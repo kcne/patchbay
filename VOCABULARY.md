@@ -16,8 +16,7 @@ Code: `driver = "script"`.
 
 **Driver**
 What decides a phase's next run: a `session` (one agent conversation, no graph), a `graph` (a workflow) or a `script`. Later topologies (teams, the orchestrator, A2A) plug in here or as capabilities, never forced through a graph.
-Code: `Driver::{Session, Workflow}`.
-Code: `Driver`. _Avoid:_ runner, conductor, plan (that's the Plan view).
+Code: `Driver::{Session, Workflow}`. _Avoid:_ runner, conductor, plan (that's the Plan view).
 
 **Workflow id**
 The stable name that says "this is the same workflow" across edits: the file stem, so `feature.toml` is `feature`. The `name =` field is a display label only, so rewording it never splits History.
@@ -71,7 +70,7 @@ Code: `outputs = ["report.md"]`. _Avoid:_ artifact (A2A's word for a remote agen
 
 **Edge**
 A connection from one step to another, taken when the step it leaves ends with a matching outcome (`on`).
-An edge's `session` is `fresh` (the default: the next run starts a new conversation) or `continue` (the next run continues on a fork of the session of that step's latest run).
+An edge's `session` is `fresh` (the default: the next run starts a new conversation) or `continue` (the next run resumes the session of that step's latest run, with the handoff that sent it back as its message).
 Code: `Edge`, `EdgeId`, `[[edge]]`, `session = "continue"` (`EdgeSession`); `EdgeTaken` when a patch follows one. _Avoid:_ wire, link, connection, transition.
 
 **Outcome**
@@ -187,7 +186,7 @@ A person stops an open patch from doing anything for now. A paused patch wants o
 Code: `PatchCommand::{Pause, Resume}`, `PatchPaused`, `PatchResumed`, `PatchStatus::Paused`, `patch.pause`, `patch.resume`. _Avoid:_ stop, halt, suspend, park (for a patch).
 
 **Done**
-A run that is finished for good, with its outcome and its handoff. A done run never runs again: Continue on it spawns a new run on a fork of its session.
+A run that is finished for good, with its outcome and its handoff. A done run never runs again: Continue on it spawns a new run on the same session.
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
