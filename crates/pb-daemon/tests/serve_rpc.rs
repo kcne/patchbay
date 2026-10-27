@@ -1303,6 +1303,46 @@ fn the_daemon_stops_with_waiting_and_paused_patches() {
     assert!(client.listed(&waiting).stuck.is_none());
 }
 
+/// Each start's actor forks (the login shell, the agent) while the other
+/// starts are between their opening and their actor: none of them may lose
+/// its own log's lock to those children and show stuck.
+#[test]
+fn starts_while_another_actor_spawns_leave_no_patch_stuck() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut started = Vec::new();
+    for round in 0..6 {
+        let patches: Vec<String> = thread::scope(|scope| {
+            let starts: Vec<_> = (0..4)
+                .map(|n| {
+                    let fixture = &fixture;
+                    scope.spawn(move || {
+                        let mut client = fixture.connect();
+                        client.start(fixture.start_params(AGENT, &format!("race {round} {n}")))
+                    })
+                })
+                .collect();
+            starts
+                .into_iter()
+                .map(|start| {
+                    let start = or_panic(start.join().map_err(|_| "panic"), "start thread");
+                    or_panic(start, "patch.start")
+                })
+                .collect()
+        });
+        started.extend(patches);
+    }
+    let mut client = fixture.connect();
+    for patch in &started {
+        let listed = eventually("every patch waits on its ask", || {
+            let listed = client.listed(patch);
+            (listed.status == PatchStatus::NeedsYou || listed.stuck.is_some()).then_some(listed)
+        });
+        assert!(listed.stuck.is_none(), "{patch} is stuck: {:?}", listed.stuck);
+    }
+}
+
 #[test]
 fn a_bad_workflow_path_is_refused_and_writes_nothing() {
     let fixture = Fixture::new();
