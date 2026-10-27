@@ -71,7 +71,8 @@ impl Fixture {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
-    /// Starts one shell step `work` named `name`: its run ends and a `next` ask opens.
+    /// Starts one shell step `work` named `name`: its run ends with `fail` (a
+    /// success end only finishes the phase) and a `next` ask opens.
     fn start(&self, name: &str) -> String {
         self.start_running(name, "true")
     }
@@ -80,7 +81,7 @@ impl Fixture {
     fn start_running(&self, name: &str, command: &str) -> String {
         let path = self.repo.join(format!(".patchbay/workflows/{name}.toml"));
         let flow = format!(
-            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
         );
         or_panic(fs::write(&path, flow), "workflow file");
         let path = path.to_str().unwrap_or_default();
