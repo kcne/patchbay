@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -14,7 +15,7 @@ use pb_core::{
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
     FirstMessage, HeadlessRun, LaunchSpec, ReportRule, Resume as SessionResume, Signal, StepRef,
-    continue_session, first_message, headless,
+    continue_session, first_message, headless, jobs_for,
 };
 use pb_harness::report_file;
 use sha2::{Digest, Sha256};
@@ -25,6 +26,35 @@ use super::{
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
+
+/// How many headless runs are going, across every patch the daemon carries.
+/// Each splits the machine's cores with the others (`jobs_for`).
+static RUNNING: AtomicU32 = AtomicU32::new(0);
+
+/// Counts a headless run as going until it is dropped.
+struct Running;
+
+impl Running {
+    fn enter() -> Self {
+        RUNNING.fetch_add(1, Ordering::Relaxed);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The run's share of the cores: its build jobs and test threads.
+fn run_jobs() -> u32 {
+    let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
+    jobs_for(
+        u32::try_from(cores).unwrap_or(u32::MAX),
+        RUNNING.load(Ordering::Relaxed),
+    )
+}
 
 impl CarriedPatch {
     /// Runs agent or route step `step` as run `key`: starts `claude`, records
@@ -51,6 +81,7 @@ impl CarriedPatch {
                 return Ok(RunEnd::Ended);
             }
         };
+        let _running = Running::enter();
         let spec = self.launch_spec(
             world,
             (key, step),
@@ -273,7 +304,7 @@ impl CarriedPatch {
             run: key,
             handoff,
             outcomes: &outcomes,
-            jobs: todo!("the run's share of the cores"),
+            jobs: run_jobs(),
             plugin_dir,
             claude: world.claude,
         };
