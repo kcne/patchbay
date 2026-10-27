@@ -283,6 +283,13 @@ impl CarriedPatch {
             _ => world.ids.session()?,
         };
         let first = match continuation {
+            // An edge's resume has no person's text: it goes on from the
+            // handoff that sent the run back.
+            Some(Continuation::Resume(_)) if message.is_none() && self.sent_back.contains(key) => {
+                self.previous_handoff(world)
+                    .map(|handoff| format!("Previous handoff:\n\n{handoff}"))
+                    .unwrap_or_default()
+            }
             Some(_) => String::new(),
             None => self.first_message(
                 world,
@@ -295,7 +302,7 @@ impl CarriedPatch {
         let run = HeadlessRun {
             step: step_ref,
             message: match continuation {
-                Some(_) => message.as_deref().unwrap_or_default(),
+                Some(_) => message.as_deref().unwrap_or(&first),
                 None => &first,
             },
             workdir,
@@ -328,19 +335,7 @@ impl CarriedPatch {
         outcomes: &[Outcome],
     ) -> String {
         let brief = self.brief.as_ref().map(|brief| brief.as_str());
-        let previous = self.last_handoff.as_ref().and_then(|handoff| {
-            let workdir = self.workdir.as_ref()?;
-            // A link in the way could quote a file from outside the workdir.
-            if let Some(link) = symlink_under(workdir, &handoff.path) {
-                world.warn(&format!(
-                    "handoff {}: {} is a symlink; not quoted",
-                    within(workdir, &handoff.path),
-                    within(workdir, &link)
-                ));
-                return None;
-            }
-            fs::read_to_string(&handoff.path).ok()
-        });
+        let previous = self.previous_handoff(world);
         let (prompt, report) = match step {
             StepRef::Agent(step) => (step.prompt.as_deref(), ReportRule::Agent),
             StepRef::Route(step) => (step.prompt.as_deref(), ReportRule::Route(outcomes)),
@@ -355,6 +350,22 @@ impl CarriedPatch {
             earlier_runs: self.seqs.len() > 1,
             report,
         })
+    }
+
+    /// The text of the newest handoff a run ended with, unless a link in its
+    /// way could quote a file from outside the workdir.
+    fn previous_handoff(&self, world: &mut World<'_>) -> Option<String> {
+        let handoff = self.last_handoff.as_ref()?;
+        let workdir = self.workdir.as_ref()?;
+        if let Some(link) = symlink_under(workdir, &handoff.path) {
+            world.warn(&format!(
+                "handoff {}: {} is a symlink; not quoted",
+                within(workdir, &handoff.path),
+                within(workdir, &link)
+            ));
+            return None;
+        }
+        fs::read_to_string(&handoff.path).ok()
     }
 
     /// A clean exit: the handoff file and any report for this run go to the

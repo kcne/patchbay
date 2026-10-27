@@ -16,8 +16,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
     HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, Step, TerminalId, ValidWorkflow,
-    Via, WantKind, Why, WorkdirSpec, handoff_path,
+    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, TerminalId,
+    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -305,6 +305,9 @@ pub(crate) struct CarriedPatch {
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
+    /// The runs an edge spawned on an earlier run's session: their first
+    /// message is the handoff that sent them back.
+    sent_back: BTreeSet<RunKey>,
 }
 
 impl CarriedPatch {
@@ -871,12 +874,19 @@ impl CarriedPatch {
             }
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
             PatchEvent::RunSpawned {
-                key, seq, session, ..
+                key,
+                seq,
+                session,
+                by,
+                ..
             } => {
                 self.seqs.insert(key.clone(), *seq);
                 self.handoffs.insert(key.clone(), None);
                 if session.is_some() {
                     self.sessions.insert(key.clone());
+                    if *by == SpawnedBy::Graph {
+                        self.sent_back.insert(key.clone());
+                    }
                 }
             }
             PatchEvent::SessionBound { key, .. } => {
