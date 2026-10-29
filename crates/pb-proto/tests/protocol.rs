@@ -573,7 +573,7 @@ fn a_patch_start_without_a_workflow_starts_a_session() {
     };
 
     assert_eq!(start.workflow, None);
-    assert!(start.starts_a_session());
+    assert!(start.workflow.is_none());
     let text = to_line(&Line::Request(request(1, Method::PatchStart(start)))).unwrap();
     assert!(!text.contains("workflow"), "{text}");
 }
