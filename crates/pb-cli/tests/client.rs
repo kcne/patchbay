@@ -748,7 +748,7 @@ fn pause_and_resume_reach_the_daemon() {
 }
 
 #[test]
-fn delete_removes_a_kept_workdir_and_forget_removes_the_patch() {
+fn close_delete_removes_a_kept_workdir_and_forget_removes_the_patch() {
     let fixture = Fixture::new();
     let patch = fixture.start("keep", "true");
     fixture.ask_of(&patch);
@@ -759,7 +759,7 @@ fn delete_removes_a_kept_workdir_and_forget_removes_the_patch() {
     fixture.ok(&["answer", "keep", "close", "done", "keep"]);
     let early = fixture.run(&["forget", "keep"]);
 
-    fixture.ok(&["delete", "keep"]);
+    fixture.ok(&["close", "keep", "done", "delete"]);
 
     assert!(!early.status.success(), "its workdir was still there");
     eventually("the workdir is removed", || {
@@ -767,6 +767,36 @@ fn delete_removes_a_kept_workdir_and_forget_removes_the_patch() {
     });
     fixture.ok(&["forget", "keep"]);
     assert!(!fixture.ok(&["status", "--all"]).contains("keep"));
+}
+
+#[test]
+fn close_closes_a_finished_patch_as_it_is_told() {
+    let fixture = Fixture::new();
+    let patch = finished(&fixture, "green");
+    let workdir = fixture.events(&patch, "WorkdirReady")[0]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let output = fixture.run(&["close", "green", "dropped", "keep"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let closed = fixture.events(&patch, "PatchClosed");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["resolution"], "dropped", "{}", closed[0]);
+    assert_eq!(closed[0]["cleanup"], "keep", "{}", closed[0]);
+    assert!(std::path::Path::new(&workdir).exists());
+}
+
+#[test]
+fn close_refuses_a_resolution_that_is_not_one() {
+    let fixture = Fixture::new();
+    let patch = finished(&fixture, "green");
+
+    let output = fixture.run(&["close", "green", "keep", "done"]);
+
+    assert!(!output.status.success());
+    assert!(fixture.events(&patch, "PatchClosed").is_empty());
 }
 
 #[test]
