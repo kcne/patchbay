@@ -66,6 +66,12 @@ pub trait Git {
         base: Option<&CommitSha>,
     ) -> Result<bool, GitError>;
 
+    /// Fetches the default branch of `repo` from its `origin` into
+    /// `refs/remotes/origin/<name>`, so [`Git::merged`] sees what was merged on the
+    /// remote. Never moves a local branch; fails when there is no `origin` or it
+    /// can't be reached.
+    fn fetch_default_branch(&self, repo: &Path) -> Result<(), GitError>;
+
     /// Removes the worktree `at` and `branch` from `repo`; what is already gone is
     /// fine (D11). `workdirs` is Patchbay's own folder: a folder git forgot is
     /// deleted only under it.

@@ -1,11 +1,12 @@
 //! The server's list of patches: one task owns it, and everything else
 //! talks to it through [`Inbox`] (actors over locks).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
@@ -18,6 +19,7 @@ use pb_proto::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 use tracing::{error, info_span, warn};
 use uuid::Uuid;
 
@@ -28,7 +30,10 @@ use super::{opening, rows};
 use crate::carry::CarriedPatch;
 use crate::log::{LogError, PatchLog};
 use crate::start::Taken;
-use crate::stop::Ending;
+use crate::stop::{self, Ending};
+
+/// How often finished patches are checked for a merge on the remote.
+const LAND_CHECK: Duration = Duration::from_secs(5 * 60);
 
 /// What reaches the task that owns the list.
 pub(super) enum Inbox {
@@ -86,6 +91,9 @@ pub(super) enum Inbox {
     CloseChecked(PatchClose, Via, Reply),
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
+    /// The default branches of the repos of `0`, finished patches, were
+    /// fetched, or failed to be: their actors check whether they landed.
+    Fetched(Vec<PatchId>),
     /// The actor closed a finished patch whose work had landed and removed its
     /// workdir: nothing of it is worth keeping once the actor lets go of its log.
     Landed(PatchId),
@@ -311,6 +319,8 @@ struct Registry {
     answering: HashMap<AskId, Answering>,
     /// Patches that landed and are forgotten once their actor ends.
     landed: HashSet<PatchId>,
+    /// A fetch before a landed check is under way: the next waits for it.
+    fetching: bool,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -341,6 +351,7 @@ pub(super) async fn keep(
         unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
         landed: HashSet::new(),
+        fetching: false,
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -370,7 +381,22 @@ pub(super) async fn keep(
         }
     }
     registry.publish();
-    while let Some(message) = inbox.recv().await {
+    // A merge on the remote shows only after a fetch, so a finished patch is checked again
+    // now and then; the actors run the check, the registry only says when.
+    let period = stop::delay("PATCHBAY_LAND_CHECK_MS", LAND_CHECK);
+    let mut land_check = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    land_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        let message = tokio::select! {
+            message = inbox.recv() => match message {
+                Some(message) => message,
+                None => break,
+            },
+            _ = land_check.tick() => {
+                registry.fetch_for_land_check();
+                continue;
+            }
+        };
         match message {
             Inbox::Summary(summary) => {
                 registry.patches.insert(summary.id.to_string(), summary);
@@ -420,6 +446,7 @@ pub(super) async fn keep(
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
+            Inbox::Fetched(patches) => registry.check_landed(patches),
             Inbox::Landed(patch) => {
                 registry.landed.insert(patch);
             }
@@ -1061,6 +1088,59 @@ impl Registry {
         }
     }
 
+    /// Fetches the default branch of each repo a finished patch is in, off this task,
+    /// then has them checked. A fetch that fails is logged and the check goes on with
+    /// what the repo has: never an ask, and the patch stays finished.
+    fn fetch_for_land_check(&mut self) {
+        let finished: Vec<(PatchId, PathBuf)> = self
+            .patches
+            .values()
+            .filter(|summary| self.waits_finished(summary.id))
+            .map(|summary| (summary.id, PathBuf::from(&summary.repo)))
+            .collect();
+        if self.fetching || self.stopping || finished.is_empty() {
+            return;
+        }
+        self.fetching = true;
+        let inbox = self.tools.inbox.clone();
+        // Not one of `checks`: a stop needn't wait on the network.
+        tokio::task::spawn_blocking(move || {
+            let repos: BTreeSet<&PathBuf> = finished.iter().map(|(_, repo)| repo).collect();
+            for repo in repos {
+                if let Err(error) = GitCli.fetch_default_branch(repo) {
+                    warn!(
+                        "couldn't fetch the default branch of {}: {error}",
+                        repo.display()
+                    );
+                }
+            }
+            let patches = finished.into_iter().map(|(patch, _)| patch).collect();
+            let _ = inbox.send(Inbox::Fetched(patches));
+        });
+    }
+
+    /// Has the actor of each patch still finished check whether it landed: one carry
+    /// of a finished patch closes it if it did, and ends either way.
+    fn check_landed(&mut self, patches: Vec<PatchId>) {
+        self.fetching = false;
+        for patch in patches {
+            if self.waits_finished(patch) && !self.stopping {
+                self.spawn_actor(patch, None, None);
+            }
+        }
+    }
+
+    /// Whether `patch` is finished with no actor on it and nothing stuck: a carry
+    /// of it would only check whether it landed.
+    fn waits_finished(&self, patch: PatchId) -> bool {
+        self.patches.get(&patch.to_string()).is_some_and(|summary| {
+            summary.status == PatchStatus::Finished
+                && summary.stuck.is_none()
+                && summary.open_asks == 0
+        }) && !self.live.contains_key(&patch)
+            && !self.deferred.contains_key(&patch)
+    }
+
     /// Forgets a patch that landed. Failing to is no loss: the closed patch stays listed.
     fn forget_landed(&mut self, patch: PatchId) {
         let Some(summary) = self.patches.get(&patch.to_string()) else {
@@ -1173,6 +1253,7 @@ mod tests {
             live: HashMap::new(),
             deferred: HashMap::new(),
             landed: HashSet::new(),
+            fetching: false,
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
