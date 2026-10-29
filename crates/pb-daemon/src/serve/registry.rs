@@ -1019,11 +1019,11 @@ impl Registry {
     /// waited pauses it.
     fn ended(&mut self, patch: PatchId, log: Option<PatchLog>) {
         self.live.remove(&patch);
-        if self.landed.remove(&patch) && log.is_none() {
+        let landed = self.landed.remove(&patch) && log.is_none();
+        if landed {
+            // What waited is answered below, and finds the patch gone.
             self.forget_landed(patch);
-            return;
-        }
-        if let Some(log) = log
+        } else if let Some(log) = log
             && !self.stopping
         {
             self.spawn_actor(patch, None, Some(log));
