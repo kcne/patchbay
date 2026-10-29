@@ -216,6 +216,7 @@ fn every_method_round_trips() {
             }),
         ),
         ("patch.reopen", Method::PatchReopen { patch: patch_id() }),
+        ("patch.forget", Method::PatchForget { patch: patch_id() }),
         (
             "patch.continue",
             Method::PatchContinue(PatchContinue {
