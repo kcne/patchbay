@@ -1,6 +1,7 @@
 //! Why a git operation failed.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pb_core::Branch;
 
@@ -109,6 +110,20 @@ pub enum GitError {
     RestoreLeftFiles {
         /// The files still there, relative to the workdir.
         paths: Vec<PathBuf>,
+    },
+    /// git ran past its time limit and was killed.
+    #[error("`git {command}` gave no answer in {}s and was killed", after.as_secs())]
+    TimedOut {
+        /// The git subcommand and its arguments.
+        command: String,
+        /// The limit it ran past.
+        after: Duration,
+    },
+    /// The caller stopped, so git was killed before it ended.
+    #[error("`git {command}` was killed: stopping")]
+    Stopped {
+        /// The git subcommand and its arguments.
+        command: String,
     },
     /// Any other git failure.
     #[error("`git {command}` failed: {stderr}")]
