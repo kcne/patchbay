@@ -14,7 +14,7 @@ use tracing::info_span;
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
     HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
     PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, TerminalId,
     ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
@@ -109,6 +109,8 @@ pub(crate) struct ResultLine {
     pub(crate) turns: Option<u32>,
     pub(crate) input_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
+    /// The agent's last reply.
+    pub(crate) reply: Option<String>,
 }
 
 /// How an agent's `claude` ended; `NotStarted` before `Spawned` means it never ran.
@@ -289,6 +291,8 @@ pub(crate) struct CarriedPatch {
     patch: Option<PatchId>,
     branch: Option<Branch>,
     workflow: Option<ValidWorkflow>,
+    /// The current phase is a session: its runs' handoff is their last reply.
+    session: bool,
     plan: Option<WorkdirPlan>,
     workdir: Option<PathBuf>,
     brief: Option<Brief>,
@@ -872,9 +876,8 @@ impl CarriedPatch {
                 }
             }
             PatchEvent::PhaseStarted { driver, .. } => {
-                if let Some(workflow) = driver.workflow() {
-                    self.workflow = Some(workflow.clone());
-                }
+                self.workflow = Some(driver.graph());
+                self.session = matches!(driver, Driver::Session { .. });
             }
             PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
             PatchEvent::RunSpawned {

@@ -18,6 +18,14 @@ pub(super) struct Answer {
     pub(super) via: Via,
 }
 
+/// The next message a client sends a finished phase, with no ask: Continue
+/// or Follow up.
+pub(super) struct Proceeding {
+    pub(super) action: AnswerAction,
+    pub(super) text: String,
+    pub(super) via: Via,
+}
+
 /// Where an answer's result goes: `{}` once it is recorded.
 pub(super) type AnswerReply = oneshot::Sender<Result<(), RpcError>>;
 
@@ -82,7 +90,9 @@ pub(super) fn action(
         AnswerAction::GoToStep { step } => Action::GoToStep { step },
         AnswerAction::FollowUp { workflow } => {
             let Some(workflow) = workflow else {
-                todo!("a fresh session")
+                return Ok(Action::FollowUp {
+                    driver: super::opening::session(),
+                });
             };
             let workflow = parse(&workflow.text, &workflow.path)
                 .map_err(|error| refused(error.to_string()))?;

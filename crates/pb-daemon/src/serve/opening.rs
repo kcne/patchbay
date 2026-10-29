@@ -5,8 +5,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use pb_core::{
-    Autonomy, Branch, Brief, Decider, Driver, Patch, PatchCommand, PatchName, PatchState,
-    WorkdirSpec,
+    Autonomy, Branch, Brief, Decider, Driver, HarnessId, Patch, PatchCommand, PatchName,
+    PatchState, WorkdirSpec,
 };
 use pb_git::default_worktree_path;
 use pb_proto::{PatchStart, PatchSummary, RpcError, code};
@@ -27,6 +27,7 @@ use crate::workflow_file::{WorkflowFileError, parse, warnings};
 pub(super) struct Checked {
     params: PatchStart,
     wanted: PatchName,
+    driver: Driver,
     checked: start::Checked,
 }
 
@@ -42,16 +43,19 @@ impl Checked {
 /// the skills and `claude`. A refusal writes nothing.
 /// `stopping` is the daemon's: its end kills the login shell being read.
 pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, RpcError> {
-    let Some(source) = &params.workflow else {
-        todo!("a session")
+    let driver = match &params.workflow {
+        Some(source) => {
+            let workflow = parse(&source.text, &source.path).map_err(|error| match error {
+                WorkflowFileError::Invalid(message) => invalid(message),
+                other => internal(other.to_string()),
+            })?;
+            for line in warnings(&workflow) {
+                warn!("{}: {line}", source.path);
+            }
+            Driver::Workflow(Box::new(workflow))
+        }
+        None => session(),
     };
-    let workflow = parse(&source.text, &source.path).map_err(|error| match error {
-        WorkflowFileError::Invalid(message) => invalid(message),
-        other => internal(other.to_string()),
-    })?;
-    for line in warnings(&workflow) {
-        warn!("{}: {line}", source.path);
-    }
     let wanted = match &params.name {
         Some(name) => {
             PatchName::new(name.as_str()).map_err(|error| invalid(format!("name: {error}")))?
@@ -68,10 +72,11 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
     }
     // Not tied to the patch's own run: it only reads the login shell.
     let environment = StepEnvironment::new(stopping);
-    let checked = start::check(workflow, repo, (&environment, stopping)).map_err(refusal)?;
+    let checked = start::check(driver.graph(), repo, (&environment, stopping)).map_err(refusal)?;
     Ok(Checked {
         params,
         wanted,
+        driver,
         checked,
     })
 }
@@ -88,6 +93,7 @@ pub(super) fn open(
     let Checked {
         params,
         wanted,
+        driver,
         checked,
     } = checked;
     let name = free_name(data, &checked.repo, &wanted, taken).map_err(refusal)?;
@@ -95,7 +101,18 @@ pub(super) fn open(
         Some(wanted) => free_branch(&checked.repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
     };
-    write(data, params, checked, (name, branch)).map_err(|error| internal(format!("{error:#}")))
+    write(data, params, (driver, checked), (name, branch))
+        .map_err(|error| internal(format!("{error:#}")))
+}
+
+/// What `patch.start` runs with no workflow: Claude Code with the user's
+/// default model.
+pub(super) fn session() -> Driver {
+    Driver::Session {
+        harness: HarnessId::ClaudeCode,
+        model: None,
+        effort: None,
+    }
 }
 
 fn refusal(error: StartError) -> RpcError {
@@ -108,7 +125,7 @@ fn refusal(error: StartError) -> RpcError {
 fn write(
     data: &Path,
     params: PatchStart,
-    checked: start::Checked,
+    (driver, checked): (Driver, start::Checked),
     (name, branch): (PatchName, Branch),
 ) -> anyhow::Result<(PatchSummary, Shape, PatchLog)> {
     let mut ids = RandomIds;
@@ -121,7 +138,7 @@ fn write(
         },
         branch,
         name,
-        driver: Driver::Workflow(Box::new(checked.workflow.clone())),
+        driver,
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
         now: SystemClock.now(),
@@ -187,6 +204,7 @@ mod tests {
                 autonomy: None,
             },
             wanted: PatchName::new("check").expect("name"),
+            driver: Driver::Workflow(Box::new(load(&file).expect("valid workflow"))),
             checked: start::Checked {
                 workflow: load(&file).expect("valid workflow"),
                 repo: dir.path().to_path_buf(),

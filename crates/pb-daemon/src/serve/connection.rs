@@ -6,16 +6,16 @@ use std::task::Poll;
 
 use pb_core::{PatchId, RunKey, TerminalId};
 use pb_proto::{
-    AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame, Handoff,
-    InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList, PatchStarted,
-    PatchSummary, PatchView, Request, RequestId, Response, RpcError, Subscribe, Topic,
-    check_version, code,
+    AnswerAction, AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame,
+    Handoff, InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList,
+    PatchStarted, PatchSummary, PatchView, Request, RequestId, Response, RpcError, Subscribe,
+    Topic, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::asks::{Answer, refused, via};
+use super::asks::{Answer, Proceeding, refused, via};
 use super::registry::{ConnectionId, Inbox, Subscriber};
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
@@ -270,6 +270,21 @@ async fn answer(
     pb_proto::to_line(&line).ok()
 }
 
+/// Sends `patch` its next message and answers with the patch's row.
+async fn proceed(
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    id: RequestId,
+    patch: PatchId,
+    proceeding: Proceeding,
+) -> Result<Response, RpcError> {
+    let (send, receive) = oneshot::channel();
+    inbox
+        .send(Inbox::Proceed(patch, proceeding, send))
+        .map_err(|_| internal())?;
+    let summary = receive.await.map_err(|_| internal())??;
+    Response::new(id, &summary).map_err(|_| internal())
+}
+
 async fn call(
     request: Request,
     (inbox, recordings): (&mpsc::UnboundedSender<Inbox>, &Recordings),
@@ -353,6 +368,24 @@ async fn call(
                 .map_err(|_| internal())?;
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
+        }
+        Method::PatchContinue(params) => {
+            let proceeding = Proceeding {
+                action: AnswerAction::Continue,
+                text: params.text,
+                via: via(session.client.as_deref()),
+            };
+            proceed(inbox, id, params.patch, proceeding).await
+        }
+        Method::PatchFollowUp(params) => {
+            let proceeding = Proceeding {
+                action: AnswerAction::FollowUp {
+                    workflow: params.workflow,
+                },
+                text: params.text,
+                via: via(session.client.as_deref()),
+            };
+            proceed(inbox, id, params.patch, proceeding).await
         }
         Method::PatchReopen { patch } => {
             let (send, receive) = oneshot::channel();
