@@ -135,13 +135,6 @@ pub struct PatchStart {
     pub autonomy: Option<Autonomy>,
 }
 
-impl PatchStart {
-    /// Whether the patch starts as a session rather than a workflow.
-    pub fn starts_a_session(&self) -> bool {
-        self.workflow.is_none()
-    }
-}
-
 /// `patch.continue` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatchContinue {
