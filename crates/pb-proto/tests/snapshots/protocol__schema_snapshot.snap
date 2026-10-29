@@ -1166,6 +1166,31 @@ expression: protocol_schema()
           "type": "object"
         },
         {
+          "description": "Forgets a closed patch whose workdir is gone: its log, recordings and\nrestore points are removed. Result: `Empty`.",
+          "properties": {
+            "method": {
+              "const": "patch.forget",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The next message of a finished phase, with no ask: Continue with a\ntext. Result: `PatchSummary`.",
           "properties": {
             "method": {
