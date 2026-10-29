@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Cleanup, Driver, Effort, HandoffRef, Origin, PatchEvent,
+    ActionTaken, Branch, Brief, By, Cleanup, Driver, DriverKind, Effort, HandoffRef, Origin, PatchEvent,
     PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
@@ -415,6 +415,13 @@ enum StoredWorkdir {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum StoredDriverKind {
+    Workflow { workflow: WorkflowId },
+    Session {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredDriver {
     Workflow {},
     Session {
@@ -491,7 +498,7 @@ enum StoredAction {
         step: StepId,
     },
     FollowUp {
-        workflow: WorkflowId,
+        driver: StoredDriverKind,
     },
     Close {
         resolution: StoredResolution,
@@ -649,8 +656,13 @@ fn stored_action(action: &ActionTaken) -> StoredAction {
             from_start: *from_start,
         },
         ActionTaken::GoToStep { step } => StoredAction::GoToStep { step: step.clone() },
-        ActionTaken::FollowUp { workflow } => StoredAction::FollowUp {
-            workflow: workflow.clone(),
+        ActionTaken::FollowUp { driver } => StoredAction::FollowUp {
+            driver: match driver {
+                DriverKind::Workflow(workflow) => StoredDriverKind::Workflow {
+                    workflow: workflow.clone(),
+                },
+                DriverKind::Session => StoredDriverKind::Session {},
+            },
         },
         ActionTaken::Close {
             resolution,
@@ -667,7 +679,12 @@ fn action(action: StoredAction) -> ActionTaken {
         StoredAction::Continue {} => ActionTaken::Continue,
         StoredAction::Rerun { from_start } => ActionTaken::Rerun { from_start },
         StoredAction::GoToStep { step } => ActionTaken::GoToStep { step },
-        StoredAction::FollowUp { workflow } => ActionTaken::FollowUp { workflow },
+        StoredAction::FollowUp { driver } => ActionTaken::FollowUp {
+            driver: match driver {
+                StoredDriverKind::Workflow { workflow } => DriverKind::Workflow(workflow),
+                StoredDriverKind::Session {} => DriverKind::Session,
+            },
+        },
         StoredAction::Close {
             resolution,
             cleanup,

@@ -5,13 +5,12 @@
 use jiff::Timestamp;
 
 use super::{
-    By, Driver, Fresh, MAX_AUTOMATIC_RETRIES, MAX_PHASES_PER_PATCH, OpenAsk, OpenPhase, Origin,
+    By, Driver, DriverKind, Fresh, MAX_AUTOMATIC_RETRIES, MAX_PHASES_PER_PATCH, OpenAsk, OpenPhase, Origin,
     PatchError, PatchEvent, PatchState, PendingStep, ReviewAnswer, Run, RunState, SpawnedBy, Why,
     enterable_step, step_in,
 };
 use crate::{
     AskId, AskKind, CommitSha, Outcome, RunKey, StepId, StepKind, ValidWorkflow, WantKind,
-    WorkflowId,
 };
 
 /// What a `next` ask's answer does (D38). Every one is legal on every `next` ask.
@@ -36,7 +35,7 @@ pub enum Action {
 }
 
 /// What `Answered` records of a `next` ask's action: a Follow up by its
-/// workflow's id, since `PhaseStarted` pins the workflow in full.
+/// driver's kind, since `PhaseStarted` pins the driver in full.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionTaken {
@@ -48,7 +47,7 @@ pub enum ActionTaken {
         step: StepId,
     },
     FollowUp {
-        workflow: WorkflowId,
+        driver: DriverKind,
     },
     Close {
         resolution: Resolution,
@@ -85,7 +84,7 @@ impl From<&Action> for ActionTaken {
             },
             Action::GoToStep { step } => Self::GoToStep { step: step.clone() },
             Action::FollowUp { driver } => Self::FollowUp {
-                workflow: driver.id(),
+                driver: driver.kind(),
             },
             Action::Close {
                 resolution,
@@ -456,7 +455,7 @@ impl PatchState {
             enterable_step(&graph, step.id())?;
         }
         if reply.by != By::Person {
-            self.check_phase_caps(&graph)?;
+            self.check_phase_caps(driver, &graph)?;
         }
         let phase = OpenPhase {
             number: self.phase()?.number.next(),
@@ -486,13 +485,13 @@ impl PatchState {
         Ok(events)
     }
 
-    /// Automatic work stays bounded (D43): `workflow` may phase the patch
-    /// `max_phases` times, and the patch has at most 10 phases.
-    fn check_phase_caps(&self, workflow: &ValidWorkflow) -> Result<(), PatchError> {
-        let id = &workflow.workflow().id;
-        let of_workflow = self.phases.iter().filter(|swept| *swept == id).count();
-        if of_workflow >= usize::try_from(workflow.max_phases()).unwrap_or(usize::MAX) {
-            return Err(PatchError::PhaseCapNeedsPerson(id.clone()));
+    /// Automatic work stays bounded (D43): a driver of one kind may phase the
+    /// patch `max_phases` times, and the patch has at most 10 phases.
+    fn check_phase_caps(&self, driver: &Driver, graph: &ValidWorkflow) -> Result<(), PatchError> {
+        let kind = driver.kind();
+        let of_kind = self.phases.iter().filter(|swept| **swept == kind).count();
+        if of_kind >= usize::try_from(graph.max_phases()).unwrap_or(usize::MAX) {
+            return Err(PatchError::PhaseCapNeedsPerson(kind));
         }
         if self.phases.len() >= usize::try_from(MAX_PHASES_PER_PATCH).unwrap_or(usize::MAX) {
             return Err(PatchError::PatchPhaseCapNeedsPerson);

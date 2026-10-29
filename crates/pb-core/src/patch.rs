@@ -63,7 +63,7 @@ pub struct PatchState {
     phase: Option<OpenPhase>,
     /// The workflow id of every phase the patch has had, in order; the phase
     /// caps count these (D43).
-    phases: Vec<WorkflowId>,
+    phases: Vec<DriverKind>,
     /// The run spawned last, which Reopen asks about.
     last_run: Option<RunKey>,
     /// Every run spawned, by key.
@@ -664,13 +664,29 @@ pub enum Driver {
     },
 }
 
-impl Driver {
-    /// The id the phase caps count: the workflow's, else `session`.
-    pub fn id(&self) -> WorkflowId {
+/// Which driver a phase had, as the phase caps count it and `Answered`
+/// records a Follow up: a workflow by its id, a session apart from every
+/// workflow whatever its id.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverKind {
+    Workflow(WorkflowId),
+    Session,
+}
+
+impl std::fmt::Display for DriverKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Workflow(workflow) => workflow.workflow().id.clone(),
-            Self::Session { .. } => WorkflowId::session(),
+            Self::Workflow(id) => write!(f, "workflow `{id}`"),
+            Self::Session => write!(f, "a session"),
         }
+    }
+}
+
+impl Driver {
+    /// The kind the phase caps count and `Answered` records.
+    pub fn kind(&self) -> DriverKind {
+        todo!()
     }
 
     /// The workflow of a workflow driver.
@@ -837,8 +853,8 @@ pub enum PatchError {
     NoRestorePoint(RunKey),
     /// Only a person starts one more phase of the workflow than its
     /// `max_phases` allows (D22, D43).
-    #[error("only a person starts another phase of `{0}` past its max_phases")]
-    PhaseCapNeedsPerson(WorkflowId),
+    #[error("only a person starts another phase of {0} past its max_phases")]
+    PhaseCapNeedsPerson(DriverKind),
     /// Only a person starts a phase past the patch's 10.
     #[error("only a person starts a phase past the patch's {MAX_PHASES_PER_PATCH}")]
     PatchPhaseCapNeedsPerson,
@@ -1933,7 +1949,7 @@ impl PatchState {
             } => {
                 self.pending_step = None;
                 self.edges.clear();
-                self.phases.push(driver.id());
+                self.phases.push(driver.kind());
                 self.phase = Some(OpenPhase {
                     number: *phase,
                     session: matches!(driver, Driver::Session { .. }),

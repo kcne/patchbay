@@ -3144,7 +3144,7 @@ fn follow_up_records_the_workflows_id_in_its_answer() {
     assert_eq!(
         *action,
         Some(ActionTaken::FollowUp {
-            workflow: WorkflowId::new("ship").unwrap()
+            driver: DriverKind::Workflow(WorkflowId::new("ship").unwrap())
         })
     );
 }
@@ -3275,9 +3275,9 @@ fn automatic_follow_up_refused_past_max_phases() {
     };
     let twice = format!("max_phases = 2\n{AGENT}");
 
-    by_patchbay(plan_failed(), AGENT).then_err(PatchError::PhaseCapNeedsPerson(
+    by_patchbay(plan_failed(), AGENT).then_err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(
         WorkflowId::new("test").unwrap(),
-    ));
+    )));
     given::<Patch>(plan_failed())
         .when(answer(None, follow_up("test", AGENT)))
         .then([
@@ -3296,9 +3296,9 @@ fn automatic_follow_up_refused_past_max_phases() {
     };
     assert_eq!(*started, phase(2));
     let second = followed_up_into(plan_failed(), &["test"]);
-    by_patchbay(second, &twice).then_err(PatchError::PhaseCapNeedsPerson(
+    by_patchbay(second, &twice).then_err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(
         WorkflowId::new("test").unwrap(),
-    ));
+    )));
 }
 
 #[test]
@@ -3329,9 +3329,9 @@ fn phase_counts_survive_reopen() {
 
     given::<Patch>(history)
         .when(answer_by(None, follow_up("test", AGENT), By::Patchbay))
-        .then_err(PatchError::PhaseCapNeedsPerson(
+        .then_err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(
             WorkflowId::new("test").unwrap(),
-        ));
+        )));
 }
 
 #[test]

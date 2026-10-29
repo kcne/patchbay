@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
+    DriverKind,
     EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome,
     Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey,
     RunNumber, RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind,
@@ -279,9 +280,15 @@ fn next_ask_events() -> Vec<PatchEvent> {
         answered(Some(ActionTaken::GoToStep { step: step("plan") }), Via::App),
         answered(
             Some(ActionTaken::FollowUp {
-                workflow: workflow_id("ship"),
+                driver: DriverKind::Workflow(workflow_id("ship")),
             }),
             Via::App,
+        ),
+        answered(
+            Some(ActionTaken::FollowUp {
+                driver: DriverKind::Session,
+            }),
+            Via::Cli,
         ),
         answered(
             Some(ActionTaken::Close {
