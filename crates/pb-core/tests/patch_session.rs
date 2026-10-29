@@ -490,7 +490,16 @@ fn an_automatic_follow_up_into_a_second_session_phase_needs_a_person() {
         &state,
         &proceed(None, Action::FollowUp { driver: claude() }, By::Person),
     ));
-    let state = events.iter().fold(state, Patch::evolve);
+    let second = spawned_keys(&events)[0].clone();
+    let mut state = events.iter().fold(state, Patch::evolve);
+    for command in [
+        started(second.clone(), 2),
+        session_started(second.clone()),
+        turn_ended(second, 2),
+    ] {
+        let events = ok(Patch::decide(&state, &command));
+        state = events.iter().fold(state, Patch::evolve);
+    }
 
     let automatic = Patch::decide(
         &state,
