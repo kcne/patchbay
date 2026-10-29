@@ -1337,6 +1337,84 @@ mod tests {
         registry
     }
 
+    /// What `log` writes for `fetches`, captured at debug level.
+    fn logged(seen: &mut Fetches, fetches: Vec<(PathBuf, Result<Fetched, GitError>)>) -> String {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Arc::clone(&written);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .without_time()
+            .with_writer(move || Captured(Arc::clone(&writer)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || seen.log(fetches));
+        let bytes = written.lock().expect("captured").clone();
+        String::from_utf8(bytes).expect("utf-8")
+    }
+
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("captured").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The land check runs every 5 minutes: a repo with no remote is said once
+    /// per daemon run, quietly, and a second repo with none is said once too.
+    #[test]
+    fn a_repo_without_a_remote_is_said_once_per_daemon_run() {
+        let mut seen = Fetches::default();
+        let first = PathBuf::from("/repos/first");
+        let second = PathBuf::from("/repos/second");
+
+        let said = logged(&mut seen, vec![(first.clone(), Ok(Fetched::NoRemote))]);
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(said.contains("DEBUG"), "{said}");
+        assert!(said.contains("/repos/first has no remote to fetch from"), "{said}");
+
+        let again = logged(&mut seen, vec![(first.clone(), Ok(Fetched::NoRemote))]);
+        assert_eq!(again, "");
+
+        let other = logged(
+            &mut seen,
+            vec![
+                (first, Ok(Fetched::NoRemote)),
+                (second, Ok(Fetched::NoRemote)),
+            ],
+        );
+        assert_eq!(other.lines().count(), 1, "{other}");
+        assert!(other.contains("/repos/second has no remote to fetch from"), "{other}");
+    }
+
+    /// A remote that fails is a warning at every check, not only the first.
+    #[test]
+    fn a_failing_fetch_is_a_warning_each_time() {
+        let mut seen = Fetches::default();
+        let repo = PathBuf::from("/repos/remote");
+        let failed = || GitError::Stopped {
+            command: "fetch".to_string(),
+        };
+        let stopped = logged(&mut seen, vec![(repo.clone(), Err(failed()))]);
+        assert_eq!(stopped, "", "a stopped fetch is not logged");
+
+        for _ in 0..2 {
+            let said = logged(
+                &mut seen,
+                vec![(repo.clone(), Err(GitError::GitMissing {
+                        source: io::Error::other("refused"),
+                    }))],
+            );
+            assert_eq!(said.lines().count(), 1, "{said}");
+            assert!(said.contains("WARN"), "{said}");
+            assert!(said.contains("couldn't fetch the default branch of /repos/remote"), "{said}");
+        }
+    }
+
     /// A subscriber that hangs up is forgotten at the next change.
     #[test]
     fn a_client_that_hangs_up_is_forgotten() {
