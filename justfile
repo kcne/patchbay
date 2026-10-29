@@ -100,7 +100,14 @@ install-plugin:
     mkdir -p "$data"
     cp -R "{{justfile_directory()}}/plugin" "$data/plugin"
     echo "plugin: $data/plugin (add it once in Claude Code: /plugin, from that path)"
-    echo "statusline: set statusLine to {\"type\": \"command\", \"command\": \"patchbay statusline --then-user\"} in your settings to see open asks"
+    # A plugin can't set the statusline or allow tools, and Patchbay never
+    # edits ~/.claude (D20): the owner adds these once.
+    echo 'statusline: to see open asks, set "statusLine": {"type": "command", "command": "patchbay statusline --then-user"}'
+    echo '  in ~/.claude/settings.json if you have no statusline of your own, or else in a repo'"'"'s .claude/settings.local.json:'
+    echo '  --then-user runs your own ~/.claude/settings.json statusline after ours'
+    echo 'tools: to read and answer asks without a prompt each call, add to "permissions": {"allow": [...]} in ~/.claude/settings.json:'
+    echo '  "mcp__plugin_patchbay_patchbay__patches", "mcp__plugin_patchbay_patchbay__patch", "mcp__plugin_patchbay_patchbay__asks",'
+    echo '  "mcp__plugin_patchbay_patchbay__handoff", "mcp__plugin_patchbay_patchbay__answer"'
 
 # Put the binaries `just install` replaced back, and restart the daemon
 rollback:
