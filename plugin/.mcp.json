@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "patchbay": {
+      "command": "patchbay",
+      "args": ["mcp"]
+    }
+  }
+}

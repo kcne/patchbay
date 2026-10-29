@@ -7,6 +7,7 @@ mod daemon;
 mod mcp;
 mod naming;
 mod show;
+mod statusline;
 mod workflow;
 
 use std::env;
@@ -199,8 +200,11 @@ fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) ->
     }
 }
 
-fn statusline(_then_user: bool) -> ExitCode {
-    todo!()
+/// Prints the statusline; it always exits 0, so Claude Code never shows an error for it.
+fn statusline(then_user: bool) -> ExitCode {
+    let line = statusline::line(then_user, &statusline::read_stdin());
+    println!("{line}");
+    ExitCode::SUCCESS
 }
 
 fn failed(code: u8, command: &str, message: &str) -> ExitCode {

@@ -89,6 +89,18 @@ install:
     # The daemon and its runs inherit its environment: without the build stamp,
     # builds inside patches stay `dev`.
     env -u PATCHBAY_BUILD "$bin/patchbay" daemon restart
+    just --justfile "$root/justfile" install-plugin
+
+# Copy the Claude Code plugin to <data dir>/plugin; add it once in Claude Code with `/plugin` from that path
+install-plugin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data="${PATCHBAY_HOME:-$HOME/Library/Application Support/Patchbay}"
+    rm -rf "$data/plugin"
+    mkdir -p "$data"
+    cp -R "{{justfile_directory()}}/plugin" "$data/plugin"
+    echo "plugin: $data/plugin (add it once in Claude Code: /plugin, from that path)"
+    echo "statusline: set statusLine to {\"type\": \"command\", \"command\": \"patchbay statusline --then-user\"} in your settings to see open asks"
 
 # Put the binaries `just install` replaced back, and restart the daemon
 rollback:
