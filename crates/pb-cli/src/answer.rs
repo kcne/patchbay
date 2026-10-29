@@ -138,10 +138,22 @@ fn message(line: &str) -> Result<Message, Failure> {
                     workflow: None,
                     text: text.trim().to_string(),
                 },
-                _ => Message::FollowUp {
-                    workflow: Some(named.to_string()),
-                    text: text.trim().trim_start_matches("-- ").trim().to_string(),
-                },
+                _ => {
+                    // A lone `--` before the text is the separator, not text.
+                    let text = text.trim();
+                    let text = match text.strip_prefix("--") {
+                        Some(after)
+                            if after.is_empty() || after.starts_with(char::is_whitespace) =>
+                        {
+                            after
+                        }
+                        _ => text,
+                    };
+                    Message::FollowUp {
+                        workflow: Some(named.to_string()),
+                        text: text.trim().to_string(),
+                    }
+                }
             }
         }
         "continue" => Message::Continue(rest.trim().to_string()),
