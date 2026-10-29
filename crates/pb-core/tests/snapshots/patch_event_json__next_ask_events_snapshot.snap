@@ -1,5 +1,6 @@
 ---
 source: crates/pb-core/tests/patch_event_json.rs
+assertion_line: 654
 expression: log
 ---
 [
@@ -204,8 +205,11 @@ expression: log
   },
   {
     "action": {
-      "kind": "follow-up",
-      "workflow": "ship"
+      "driver": {
+        "kind": "workflow",
+        "workflow": "ship"
+      },
+      "kind": "follow-up"
     },
     "ask": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:14Z",
@@ -217,6 +221,24 @@ expression: log
     "type": "Answered",
     "v": 1,
     "via": "app"
+  },
+  {
+    "action": {
+      "driver": {
+        "kind": "session"
+      },
+      "kind": "follow-up"
+    },
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "at": "2027-01-15T08:00:14Z",
+    "by": {
+      "kind": "person"
+    },
+    "choice": null,
+    "text": "Use the cache",
+    "type": "Answered",
+    "v": 1,
+    "via": "cli"
   },
   {
     "action": {

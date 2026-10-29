@@ -686,7 +686,10 @@ impl std::fmt::Display for DriverKind {
 impl Driver {
     /// The kind the phase caps count and `Answered` records.
     pub fn kind(&self) -> DriverKind {
-        todo!()
+        match self {
+            Self::Workflow(workflow) => DriverKind::Workflow(workflow.workflow().id.clone()),
+            Self::Session { .. } => DriverKind::Session,
+        }
     }
 
     /// The workflow of a workflow driver.
