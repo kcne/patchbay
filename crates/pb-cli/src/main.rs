@@ -80,10 +80,16 @@ enum Command {
         /// A patch's name or a unique prefix of its id.
         patch: String,
     },
-    /// Deletes the workdir a closed patch kept.
-    Delete {
+    /// Closes a patch, or deletes the workdir a closed patch kept: `close <patch> done delete`.
+    Close {
         /// A patch's name or a unique prefix of its id.
         patch: String,
+        /// `done` or `dropped`.
+        #[arg(value_parser = resolution)]
+        resolution: Resolution,
+        /// `keep` or `delete` the workdir.
+        #[arg(value_parser = cleanup)]
+        cleanup: Cleanup,
         /// Delete it even with unfinished work in it.
         #[arg(long)]
         yes: bool,
@@ -191,12 +197,17 @@ fn main() -> ExitCode {
         Command::Pause { patch } => talk("pause", |client| {
             patch_call(client, &patch, |patch| Method::PatchPause { patch })
         }),
-        Command::Delete { patch, yes } => talk("delete", |client| {
+        Command::Close {
+            patch,
+            resolution,
+            cleanup,
+            yes,
+        } => talk("close", |client| {
             patch_call(client, &patch, |patch| {
                 Method::PatchClose(PatchClose {
                     patch,
-                    resolution: Resolution::Done,
-                    cleanup: Cleanup::Delete,
+                    resolution,
+                    cleanup,
                     confirm: yes,
                 })
             })
@@ -313,6 +324,22 @@ fn asks(client: &mut Client) -> Result<(), Failure> {
 }
 
 /// Pauses or resumes the patch `word` names, and prints where it is.
+fn resolution(word: &str) -> Result<Resolution, String> {
+    match word {
+        "done" => Ok(Resolution::Done),
+        "dropped" => Ok(Resolution::Dropped),
+        _ => Err("`done` or `dropped`".to_string()),
+    }
+}
+
+fn cleanup(word: &str) -> Result<Cleanup, String> {
+    match word {
+        "keep" => Ok(Cleanup::Keep),
+        "delete" => Ok(Cleanup::Delete),
+        _ => Err("`keep` or `delete`".to_string()),
+    }
+}
+
 fn patch_call(
     client: &mut Client,
     word: &str,
