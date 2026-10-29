@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
-use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, RunKey, Via};
+use pb_core::{
+    AskId, Branch, By, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus, RunKey, Via,
+};
 use pb_git::{Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
     AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
@@ -129,6 +131,9 @@ pub(super) struct Found {
     pub(super) workdir: Option<PathBuf>,
     /// Whether it is open and unpaused: its actor carries it.
     pub(super) carry: bool,
+    /// Whether it closed itself on a landed branch and is cleaned up: a stop
+    /// came before it was forgotten, so it is forgotten now.
+    pub(super) landed: bool,
     /// Why a closed patch's log no longer loads: it is left out of the list,
     /// and reopening it is refused with this.
     pub(super) unreadable_closed: Option<String>,
@@ -153,8 +158,10 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    landed,
                 }) => Found {
                     carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
+                    landed,
                     unreadable_closed: None,
                     summary,
                     asks,
@@ -180,6 +187,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                         shape: Shape::default(),
                         workdir: None,
                         carry: false,
+                        landed: false,
                         unreadable_closed: closed.then(|| format!("{error:#}")),
                     }
                 }
@@ -218,6 +226,7 @@ struct Folded {
     asks: Vec<AskView>,
     shape: Shape,
     workdir: Option<PathBuf>,
+    landed: bool,
 }
 
 fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
@@ -231,11 +240,20 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .workflow()
         .map(|workflow| rows::shape(workflow, carried.state(), carried.handoffs()))
         .unwrap_or_default();
+    let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
+        && Patch::wants(carried.state()).is_empty();
+    // Only the close on a landed branch is Patchbay's own.
+    let landed = cleaned_up
+        && log.read()?.iter().rev().find_map(|event| match event {
+            PatchEvent::PatchClosed { by, .. } => Some(*by == By::Patchbay),
+            _ => None,
+        }) == Some(true);
     Ok(Folded {
         summary: rows::summary(patch, &folded),
         asks: carried.open_asks(),
         shape,
         workdir: carried.workdir(),
+        landed,
     })
 }
 
@@ -346,6 +364,9 @@ pub(super) async fn keep(
         }
         if patch.carry {
             registry.spawn_actor(id, None, None);
+        }
+        if patch.landed {
+            registry.forget_landed(id);
         }
     }
     registry.publish();
