@@ -15,6 +15,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct FakeGit {
     created: Mutex<Vec<Worktree>>,
+    merged: Mutex<Vec<Branch>>,
 }
 
 impl FakeGit {
@@ -27,8 +28,9 @@ impl FakeGit {
     }
 
     /// Makes [`Git::merged`] say `branch` has landed.
-    pub fn merge(&self, _branch: &Branch) {
-        todo!()
+    pub fn merge(&self, branch: &Branch) {
+        let mut merged = self.merged.lock().unwrap_or_else(PoisonError::into_inner);
+        merged.push(branch.clone());
     }
 
     /// The worktrees created so far, oldest first.
@@ -75,10 +77,11 @@ impl Git for FakeGit {
     fn merged(
         &self,
         _repo: &Path,
-        _branch: &Branch,
+        branch: &Branch,
         _base: Option<&CommitSha>,
     ) -> Result<bool, GitError> {
-        todo!()
+        let merged = self.merged.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(merged.contains(branch))
     }
 
     fn unfinished_work(

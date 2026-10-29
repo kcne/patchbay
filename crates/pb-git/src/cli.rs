@@ -93,11 +93,32 @@ impl Git for GitCli {
 
     fn merged(
         &self,
-        _repo: &Path,
-        _branch: &Branch,
-        _base: Option<&CommitSha>,
+        repo: &Path,
+        branch: &Branch,
+        base: Option<&CommitSha>,
     ) -> Result<bool, GitError> {
-        todo!()
+        let reference = format!("refs/heads/{}", branch.as_str());
+        let tip = git(repo, &["rev-parse", "--verify", "--quiet", &reference])?;
+        // Without a base, a branch that never moved can't be told from a merged one.
+        let Some(base) = base else {
+            return Ok(false);
+        };
+        if !tip.success || tip.stdout == base.as_str() {
+            return Ok(false);
+        }
+        let target = default_branch_ref(repo)?;
+        let ancestor = git(repo, &["merge-base", "--is-ancestor", &tip.stdout, &target])?;
+        if ancestor.success {
+            return Ok(true);
+        }
+        // A squash or rebase merge leaves no ancestry: merging the branch in again
+        // changes nothing when its diff is already there. Conflicts mean it is not.
+        let merge = git(repo, &["merge-tree", "--write-tree", &target, &tip.stdout])?;
+        if !merge.success {
+            return Ok(false);
+        }
+        let target_tree = git_ok(repo, &["rev-parse", &format!("{target}^{{tree}}")])?;
+        Ok(merge.stdout.lines().next() == Some(target_tree.as_str()))
     }
 
     fn unfinished_work(
@@ -582,6 +603,21 @@ fn append_once(path: &Path) -> io::Result<()> {
         .append(true)
         .open(path)?;
     writeln!(file, "{separator}{HANDOFFS_EXCLUDE}")
+}
+
+/// The ref the repo's default branch is at: `origin/HEAD`'s target, else a local
+/// `main` or `master`, else what the repo has checked out.
+fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
+    let remote = git(repo, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?;
+    if remote.success && !remote.stdout.is_empty() {
+        return Ok(remote.stdout);
+    }
+    for name in ["main", "master"] {
+        if branch_exists(repo, &Branch::new(name))? {
+            return Ok(format!("refs/heads/{name}"));
+        }
+    }
+    git_ok(repo, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
 fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
