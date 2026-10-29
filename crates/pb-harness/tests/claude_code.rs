@@ -257,7 +257,7 @@ fn first_message_has_skill_or_prompt_brief_handoff_and_note() {
     });
 
     let order = [
-        "/patchbay:review",
+        "/patchbay-worker:review",
         "Add a rate limit",
         "PREVIOUS HANDOFF",
         "MIND THE TESTS",
@@ -289,7 +289,7 @@ fn first_message_passes_the_prompt_as_the_skills_arguments() {
     });
 
     assert!(
-        text.starts_with("/patchbay:review the auth module"),
+        text.starts_with("/patchbay-worker:review the auth module"),
         "{text}"
     );
 }
@@ -351,7 +351,7 @@ fn skill_runs_through_the_run_plugin() {
     assert!(plugin.files.iter().any(|file| matches!(file,
         PluginFile::Text { path, text }
             if path == Path::new(".claude-plugin/plugin.json")
-                && serde_json::from_str::<Value>(text).map(|v| v["name"] == "patchbay").unwrap_or(false))));
+                && serde_json::from_str::<Value>(text).map(|v| v["name"] == "patchbay-worker").unwrap_or(false))));
     assert!(plugin.files.contains(&PluginFile::Link {
         path: PathBuf::from("skills/review"),
         target: folder.to_path_buf(),
