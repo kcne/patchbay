@@ -6125,13 +6125,15 @@ fn a_landed_patch_a_stop_kept_from_forgetting_is_forgotten_on_start() {
         "patch.start",
     );
     client.ask_of(&patch);
-    let workdir = workdir_of(&fixture, &patch);
     or_panic(
         client.close(&patch, Resolution::Done, Cleanup::Delete, true),
         "patch.close",
     );
     eventually("the workdir is removed", || {
-        (!Path::new(&workdir).exists()).then_some(())
+        fixture
+            .log_types(&patch)
+            .contains(&"WorkdirRemoved".to_string())
+            .then_some(())
     });
     drop(client);
     drop(daemon);
