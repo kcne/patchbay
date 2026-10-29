@@ -3361,13 +3361,24 @@ fn reopen_after_workdir_removed_is_rejected() {
 }
 
 #[test]
+fn a_kept_workdir_can_be_removed_later_and_then_the_patch_cannot_reopen() {
+    let mut history = closed_with(plan_failed(), Cleanup::Keep);
+
+    given::<Patch>(history.clone())
+        .when(workdir_removed())
+        .then([removed()])
+        .then_wants([]);
+    history.push(removed());
+    given::<Patch>(history)
+        .when(reopen())
+        .then_err(PatchError::WorkdirRemoved);
+}
+
+#[test]
 fn workdir_removed_on_an_open_patch_is_rejected() {
     given::<Patch>(plan_failed())
         .when(workdir_removed())
         .then_err(PatchError::PatchNotClosed);
-    given::<Patch>(closed_with(plan_failed(), Cleanup::Keep))
-        .when(workdir_removed())
-        .then_err(PatchError::WorkdirKept);
     given::<Patch>([])
         .when(workdir_removed())
         .then_err(PatchError::NotOpened);
