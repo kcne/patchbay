@@ -6034,6 +6034,39 @@ fn a_finished_patch_squash_merged_closes_though_its_commits_are_on_no_other_ref(
 }
 
 #[test]
+fn a_finished_patch_whose_repo_cannot_say_if_it_landed_stays_finished() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo.display();
+    // Landed, but the repo is left with no default branch to tell it by.
+    fixture.fake_session_that_commits_then(&format!(
+        "git -C {repo} merge -q --ff-only \"$(git rev-parse HEAD)\"\n\
+         git -C {repo} checkout -q --detach\n\
+         git -C {repo} branch -q -m main trunk"
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(
+        client.start(fixture.start_session("no default")),
+        "patch.start",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    eventually("the daemon warns", || {
+        fixture
+            .daemon_log()
+            .contains("couldn't tell if the patch landed")
+            .then_some(())
+    });
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"PatchClosed".to_string())
+    );
+}
+
+#[test]
 fn a_finished_patch_nobody_merged_stays() {
     let fixture = Fixture::new();
     fixture.fake_session_that_commits(false);
