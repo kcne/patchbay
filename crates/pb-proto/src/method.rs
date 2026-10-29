@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 12] = [
+pub(crate) const METHOD_NAMES: [&str; 14] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -19,6 +19,8 @@ pub(crate) const METHOD_NAMES: [&str; 12] = [
     "patch.resume",
     "patch.close",
     "patch.reopen",
+    "patch.continue",
+    "patch.follow_up",
     "ask.list",
     "ask.answer",
     "subscribe",
@@ -61,6 +63,14 @@ pub enum Method {
     /// Reopens a closed patch that kept its workdir. Result: `PatchSummary`.
     #[serde(rename = "patch.reopen")]
     PatchReopen { patch: PatchId },
+    /// The next message of a finished phase, or the answer to the open
+    /// `next` ask with Continue and a text. Result: `PatchSummary`.
+    #[serde(rename = "patch.continue")]
+    PatchContinue(PatchContinue),
+    /// Starts the next phase from the patch's newest handoff: the workflow
+    /// named, else a fresh session. Result: `PatchSummary`.
+    #[serde(rename = "patch.follow_up")]
+    PatchFollowUp(PatchFollowUp),
     /// The open asks. Result: `AskList`.
     #[serde(rename = "ask.list")]
     AskList,
@@ -110,7 +120,9 @@ pub struct Handoff {
 pub struct PatchStart {
     /// The repo's path on the daemon's disk.
     pub repo: String,
-    pub workflow: WorkflowSource,
+    /// Else a session on Claude Code with the user's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowSource>,
     pub brief: String,
     /// Else the daemon names the patch from its brief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +133,30 @@ pub struct PatchStart {
     /// Else the daemon's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
+}
+
+impl PatchStart {
+    /// Whether the patch starts as a session rather than a workflow.
+    pub fn starts_a_session(&self) -> bool {
+        todo!()
+    }
+}
+
+/// `patch.continue` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchContinue {
+    pub patch: PatchId,
+    pub text: String,
+}
+
+/// `patch.follow_up` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchFollowUp {
+    pub patch: PatchId,
+    /// Else a fresh session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowSource>,
+    pub text: String,
 }
 
 /// `patch.start` result.
@@ -186,7 +222,9 @@ pub enum AnswerAction {
         step: StepId,
     },
     FollowUp {
-        workflow: WorkflowSource,
+        /// Else a fresh session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<WorkflowSource>,
     },
     Close {
         resolution: Resolution,

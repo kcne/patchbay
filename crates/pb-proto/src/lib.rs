@@ -19,8 +19,8 @@ pub use line::{
 };
 pub use method::{
     AnswerAction, AskAnswer, AskList, Cleanup, Empty, Handoff, InitializeParams, InitializeResult,
-    Method, PatchClose, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer,
-    WorkflowSource,
+    Method, PatchClose, PatchContinue, PatchFollowUp, PatchList, PatchStart, PatchStarted,
+    Resolution, ReviewAnswer, WorkflowSource,
 };
 pub use pb_core::{AskId, AskKind, PatchId, PatchStatus, RunKey, TerminalId};
 pub use schema::protocol_schema;
