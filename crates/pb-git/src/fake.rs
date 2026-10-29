@@ -2,12 +2,15 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use pb_core::{Branch, CommitSha, PatchId};
 
 use crate::{
-    Diff, Git, GitError, Removed, RestorePointName, RestorePoints, UnfinishedWork, Worktree,
+    Diff, Fetched, Git, GitError, Removed, RestorePointName, RestorePoints, UnfinishedWork,
+    Worktree,
 };
 
 /// Records the worktrees it is asked to create; touches no disk and runs no git.
@@ -75,8 +78,13 @@ impl Git for FakeGit {
     }
 
     /// A fake has no remote to fetch from, so there is nothing new.
-    fn fetch_default_branch(&self, _repo: &Path) -> Result<(), GitError> {
-        Ok(())
+    fn fetch_default_branch(
+        &self,
+        _repo: &Path,
+        _limit: Duration,
+        _stopped: &AtomicBool,
+    ) -> Result<Fetched, GitError> {
+        Ok(Fetched::NoRemote)
     }
 
     fn merged(

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -13,14 +14,14 @@ use pb_core::{
     AskId, Branch, CloseReason, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus,
     RunKey, Via,
 };
-use pb_git::{Git, GitCli, GitError, common_dir, remove_restore_points};
+use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
     AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
-use tracing::{error, info_span, warn};
+use tracing::{debug, error, info_span, warn};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
@@ -34,6 +35,9 @@ use crate::stop::{self, Ending};
 
 /// How often finished patches are checked for a merge on the remote.
 const LAND_CHECK: Duration = Duration::from_secs(5 * 60);
+
+/// How long one fetch before that check may take before git is killed.
+const FETCH_LIMIT: Duration = Duration::from_secs(60);
 
 /// What reaches the task that owns the list.
 pub(super) enum Inbox {
@@ -92,8 +96,9 @@ pub(super) enum Inbox {
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
     /// The default branches of the repos of `0`, finished patches, were
-    /// fetched, or failed to be: their actors check whether they landed.
-    Fetched(Vec<PatchId>),
+    /// fetched, or failed to be, as `1` says per repo: their actors check
+    /// whether they landed.
+    Fetched(Vec<PatchId>, Vec<(PathBuf, Result<Fetched, GitError>)>),
     /// The actor closed a finished patch whose work had landed and removed its
     /// workdir: nothing of it is worth keeping once the actor lets go of its log.
     Landed(PatchId),
@@ -319,8 +324,11 @@ struct Registry {
     answering: HashMap<AskId, Answering>,
     /// Patches that landed and are forgotten once their actor ends.
     landed: HashSet<PatchId>,
-    /// A fetch before a landed check is under way: the next waits for it.
-    fetching: bool,
+    /// A fetch before a landed check is under way, and what stops it: the next
+    /// waits for it, and a stop kills it.
+    fetching: Option<Arc<AtomicBool>>,
+    /// Repos found with no remote to fetch from, said once per daemon run.
+    no_remote: HashSet<PathBuf>,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -351,7 +359,8 @@ pub(super) async fn keep(
         unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
         landed: HashSet::new(),
-        fetching: false,
+        fetching: None,
+        no_remote: HashSet::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -446,7 +455,10 @@ pub(super) async fn keep(
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
-            Inbox::Fetched(patches) => registry.check_landed(patches),
+            Inbox::Fetched(patches, fetches) => {
+                registry.fetched(fetches);
+                registry.check_landed(patches);
+            }
             Inbox::Landed(patch) => {
                 registry.landed.insert(patch);
             }
@@ -1098,31 +1110,52 @@ impl Registry {
             .filter(|summary| self.waits_finished(summary.id))
             .map(|summary| (summary.id, PathBuf::from(&summary.repo)))
             .collect();
-        if self.fetching || self.stopping || finished.is_empty() {
+        if self.fetching.is_some() || self.stopping || finished.is_empty() {
             return;
         }
-        self.fetching = true;
+        let stopped = Arc::new(AtomicBool::new(false));
+        self.fetching = Some(Arc::clone(&stopped));
         let inbox = self.tools.inbox.clone();
-        // Not one of `checks`: a stop needn't wait on the network.
+        // Not one of `checks`: a stop kills it rather than wait on the network.
         tokio::task::spawn_blocking(move || {
-            let repos: BTreeSet<&PathBuf> = finished.iter().map(|(_, repo)| repo).collect();
+            let repos: BTreeSet<PathBuf> = finished.iter().map(|(_, repo)| repo.clone()).collect();
+            let mut fetches = Vec::new();
             for repo in repos {
-                if let Err(error) = GitCli.fetch_default_branch(repo) {
-                    warn!(
-                        "couldn't fetch the default branch of {}: {error}",
-                        repo.display()
-                    );
+                if stopped.load(Ordering::SeqCst) {
+                    break;
                 }
+                let fetched = GitCli.fetch_default_branch(&repo, FETCH_LIMIT, &stopped);
+                fetches.push((repo, fetched));
             }
             let patches = finished.into_iter().map(|(patch, _)| patch).collect();
-            let _ = inbox.send(Inbox::Fetched(patches));
+            let _ = inbox.send(Inbox::Fetched(patches, fetches));
         });
+    }
+
+    /// Logs what each fetch found: a repo with no remote is no failure, so it is
+    /// said once, quietly; a remote that fails is a warning each time.
+    fn fetched(&mut self, fetches: Vec<(PathBuf, Result<Fetched, GitError>)>) {
+        for (repo, fetched) in fetches {
+            match fetched {
+                Ok(Fetched::NoRemote) => {
+                    if self.no_remote.insert(repo.clone()) {
+                        debug!("{} has no remote to fetch from", repo.display());
+                    }
+                }
+                Ok(_) => {}
+                Err(GitError::Stopped { .. }) => {}
+                Err(error) => warn!(
+                    "couldn't fetch the default branch of {}: {error}",
+                    repo.display()
+                ),
+            }
+        }
     }
 
     /// Has the actor of each patch still finished check whether it landed: one carry
     /// of a finished patch closes it if it did, and ends either way.
     fn check_landed(&mut self, patches: Vec<PatchId>) {
-        self.fetching = false;
+        self.fetching = None;
         for patch in patches {
             if self.waits_finished(patch) && !self.stopping {
                 self.spawn_actor(patch, None, None);
@@ -1156,6 +1189,9 @@ impl Registry {
     /// Ends every actor, a waiting one too, and waits for them.
     async fn stop(&mut self) {
         self.stopping = true;
+        if let Some(fetching) = &self.fetching {
+            fetching.store(true, Ordering::SeqCst);
+        }
         for live in self.live.values() {
             let _ = live.commands.send(Command::Stop);
         }
@@ -1253,7 +1289,8 @@ mod tests {
             live: HashMap::new(),
             deferred: HashMap::new(),
             landed: HashSet::new(),
-            fetching: false,
+            fetching: None,
+            no_remote: HashSet::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),

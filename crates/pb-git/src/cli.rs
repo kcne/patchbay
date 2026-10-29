@@ -6,11 +6,16 @@ use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 
 use pb_core::{Branch, CommitSha};
 
-use crate::{Git, GitError, HANDOFFS_EXCLUDE, Removed, UnfinishedWork, Worktree};
+use crate::{Fetched, Git, GitError, HANDOFFS_EXCLUDE, Removed, UnfinishedWork, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -126,7 +131,15 @@ impl Git for GitCli {
         Ok(merge.stdout.lines().next() == Some(target_tree.as_str()))
     }
 
-    fn fetch_default_branch(&self, repo: &Path) -> Result<(), GitError> {
+    fn fetch_default_branch(
+        &self,
+        repo: &Path,
+        limit: Duration,
+        stopped: &AtomicBool,
+    ) -> Result<Fetched, GitError> {
+        if !git(repo, &["config", "--get", "remote.origin.url"])?.success {
+            return Ok(Fetched::NoRemote);
+        }
         let target = default_branch_ref(repo)?;
         let name = target
             .strip_prefix("refs/remotes/origin/")
@@ -134,20 +147,25 @@ impl Git for GitCli {
             .unwrap_or(&target);
         let refspec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
         let args = ["fetch", "--quiet", "--no-tags", "origin", &refspec];
-        // A daemon has no one to type a password: a remote that wants one fails.
         let mut command = Command::new("git");
         command
             .arg("-C")
             .arg(repo)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0");
-        let output = run(&mut command, &[])?;
+            // A daemon has no one to type a password: a remote that wants one fails.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Its messages are read below, so in the one language they are matched in.
+            .env("LC_ALL", "C");
+        let output = run_killable(&mut command, &args.join(" "), limit, stopped)?;
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if output.status.success() {
-            Ok(())
+            Ok(Fetched::Updated)
+        } else if stderr.contains("couldn't find remote ref") {
+            Ok(Fetched::NoRemote)
         } else {
             Err(GitError::Failed {
                 command: args.join(" "),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                stderr,
             })
         }
     }
@@ -479,6 +497,66 @@ pub(crate) fn run(command: &mut Command, stdin: &[u8]) -> Result<Output, GitErro
         child.wait_with_output()
     })
     .map_err(git_missing)
+}
+
+/// Runs `command` with no stdin, killing it and all it started once it runs past
+/// `limit` or `stopped` is set. `name` names it in the error.
+fn run_killable(
+    command: &mut Command,
+    name: &str,
+    limit: Duration,
+    stopped: &AtomicBool,
+) -> Result<Output, GitError> {
+    let git_missing = |source| GitError::GitMissing { source };
+    let mut child = command
+        // Its own process group, so a kill reaches the transport git started too.
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(git_missing)?;
+    let mut stderr = child.stderr.take();
+    // Read off this thread, so a git that prints a lot can't fill the pipe and stall.
+    let reader = thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(pipe) = stderr.as_mut() {
+            let _ = io::Read::read_to_end(pipe, &mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + limit;
+    let gave_up = loop {
+        if let Some(status) = child.try_wait().map_err(git_missing)? {
+            let stderr = reader.join().unwrap_or_default();
+            return Ok(Output {
+                status,
+                stdout: Vec::new(),
+                stderr,
+            });
+        }
+        if stopped.load(Ordering::SeqCst) {
+            break GitError::Stopped {
+                command: name.to_owned(),
+            };
+        }
+        if Instant::now() >= deadline {
+            break GitError::TimedOut {
+                command: name.to_owned(),
+                after: limit,
+            };
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let group = i32::try_from(child.id()).map(Pid::from_raw);
+    if let Ok(group) = group {
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // The group is dead, so the pipe is closed; nothing is left to wait on.
+    let _ = reader.join();
+    Err(gave_up)
 }
 
 /// Runs git and returns its trimmed stdout, or [`GitError::Failed`].

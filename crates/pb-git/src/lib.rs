@@ -14,6 +14,8 @@ mod path;
 mod restore;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use pb_core::{Branch, CommitSha};
 
@@ -68,9 +70,16 @@ pub trait Git {
 
     /// Fetches the default branch of `repo` from its `origin` into
     /// `refs/remotes/origin/<name>`, so [`Git::merged`] sees what was merged on the
-    /// remote. Never moves a local branch; fails when there is no `origin` or it
-    /// can't be reached.
-    fn fetch_default_branch(&self, repo: &Path) -> Result<(), GitError>;
+    /// remote. Never moves a local branch. [`Fetched::NoRemote`] when there is no
+    /// `origin` or it has no such branch; fails when it can't be reached. Kills git
+    /// after `limit` ([`GitError::TimedOut`]) or once `stopped` is set
+    /// ([`GitError::Stopped`]), so a remote that never answers holds up no one.
+    fn fetch_default_branch(
+        &self,
+        repo: &Path,
+        limit: Duration,
+        stopped: &AtomicBool,
+    ) -> Result<Fetched, GitError>;
 
     /// Removes the worktree `at` and `branch` from `repo`; what is already gone is
     /// fine (D11). `workdirs` is Patchbay's own folder: a folder git forgot is
@@ -82,6 +91,16 @@ pub trait Git {
         branch: &Branch,
         workdirs: &Path,
     ) -> Result<Removed, GitError>;
+}
+
+/// What [`Git::fetch_default_branch`] found.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetched {
+    /// The default branch came from `origin`.
+    Updated,
+    /// Nothing to fetch from: no `origin`, or one without the default branch.
+    NoRemote,
 }
 
 /// What removing a worktree would lose.
