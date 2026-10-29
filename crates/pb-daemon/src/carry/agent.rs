@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     AgentRun, AgentSignal, CarriedPatch, RunEnd, RunRecording, ShellEnd, World, exit_code,
-    symlink_under, take_restore_point, within,
+    symlink_under, take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -381,7 +381,7 @@ impl CarriedPatch {
     ) -> anyhow::Result<()> {
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         if self.session {
-            write_reply(world, handoff);
+            write_reply(world, &workdir, handoff);
         }
         let check = read_handoff(world, &workdir, handoff);
         match report_file::read(handoff) {
@@ -414,8 +414,9 @@ impl CarriedPatch {
 }
 
 /// A session run's handoff is its last reply, which the agent never wrote to
-/// a file: the daemon does, so a Follow up starts from it.
-fn write_reply(world: &mut World<'_>, handoff: &Path) {
+/// a file: the daemon does, so a Follow up starts from it. The agent owns the
+/// workdir, so the write never follows a link it left on the way.
+fn write_reply(world: &mut World<'_>, workdir: &Path, handoff: &Path) {
     let reply = world
         .run
         .as_ref()
@@ -425,12 +426,8 @@ fn write_reply(world: &mut World<'_>, handoff: &Path) {
     let Some(reply) = reply else {
         return;
     };
-    let written = handoff
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::write(handoff, format!("{}\n", reply.trim_end())));
-    if let Err(error) = written {
-        world.warn(&format!("handoff {}: {error}", handoff.display()));
+    if let Err(error) = write_handoff(workdir, handoff, &format!("{}\n", reply.trim_end())) {
+        world.warn(&format!("handoff {}: {error}", within(workdir, handoff)));
     }
 }
 
