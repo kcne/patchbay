@@ -7,10 +7,10 @@ use pb_core::{
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, Empty, ErrorData, ErrorResponse, Event,
     EventBody, Frame, FrameKind, InitializeParams, InitializeResult, Line, Method, Notification,
-    PROTOCOL_VERSION, PatchClose, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView,
-    ProtocolVersion, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError,
-    RunDoneSummary, RunState, RunView, StepView, Stuck, Subscribe, Topic, WorkflowSource,
-    check_version, code, from_line, protocol_schema, to_line,
+    PROTOCOL_VERSION, PatchClose, PatchContinue, PatchFollowUp, PatchList, PatchStart,
+    PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId, Resolution,
+    Response, ReviewAnswer, RpcError, RunDoneSummary, RunState, RunView, StepView, Stuck,
+    Subscribe, Topic, WorkflowSource, check_version, code, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -188,7 +188,7 @@ fn every_method_round_trips() {
             "patch.start",
             Method::PatchStart(PatchStart {
                 repo: "/Users/me/dev/app".into(),
-                workflow: workflow(),
+                workflow: Some(workflow()),
                 brief: "Fix it".into(),
                 name: Some("fix-it".into()),
                 branch: None,
@@ -216,6 +216,21 @@ fn every_method_round_trips() {
             }),
         ),
         ("patch.reopen", Method::PatchReopen { patch: patch_id() }),
+        (
+            "patch.continue",
+            Method::PatchContinue(PatchContinue {
+                patch: patch_id(),
+                text: "And the docs".into(),
+            }),
+        ),
+        (
+            "patch.follow_up",
+            Method::PatchFollowUp(PatchFollowUp {
+                patch: patch_id(),
+                workflow: Some(workflow()),
+                text: "Ship it".into(),
+            }),
+        ),
         ("ask.list", Method::AskList),
         (
             "ask.answer",
@@ -544,5 +559,45 @@ fn build_is_the_crate_version_and_the_commit_or_dev() {
     assert_eq!(
         pb_proto::build(),
         format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn a_patch_start_without_a_workflow_starts_a_session() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"method":"patch.start","params":{"repo":"/Users/me/dev/app","brief":"Fix it"}}"#;
+    let Line::Request(parsed) = from_line(text).unwrap() else {
+        panic!("not a request");
+    };
+    let Method::PatchStart(start) = parsed.method else {
+        panic!("not patch.start");
+    };
+
+    assert_eq!(start.workflow, None);
+    assert!(start.starts_a_session());
+    let text = to_line(&Line::Request(request(1, Method::PatchStart(start)))).unwrap();
+    assert!(!text.contains("workflow"), "{text}");
+}
+
+#[test]
+fn a_follow_up_without_a_workflow_omits_it() {
+    let follow_up = PatchFollowUp {
+        patch: patch_id(),
+        workflow: None,
+        text: "Next".into(),
+    };
+
+    let text = to_line(&Line::Request(request(
+        1,
+        Method::PatchFollowUp(follow_up.clone()),
+    )))
+    .unwrap();
+
+    assert!(!text.contains("workflow"), "{text}");
+    assert_eq!(
+        through_line(Line::Request(request(
+            1,
+            Method::PatchFollowUp(follow_up.clone())
+        ))),
+        Line::Request(request(1, Method::PatchFollowUp(follow_up)))
     );
 }

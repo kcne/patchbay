@@ -359,10 +359,10 @@ fn start(brief: String, path: String) -> Line {
         id: RequestId::Number(1),
         method: Method::PatchStart(PatchStart {
             repo: "/repo".into(),
-            workflow: WorkflowSource {
+            workflow: Some(WorkflowSource {
                 text: "[[step]]\r\nid = \"a\"\u{2028}\n".into(),
                 path,
-            },
+            }),
             brief,
             name: None,
             branch: None,

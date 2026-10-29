@@ -1,0 +1,1690 @@
+---
+source: crates/pb-proto/tests/protocol.rs
+assertion_line: 432
+expression: protocol_schema()
+---
+{
+  "$defs": {
+    "AnswerAction": {
+      "description": "What a `next` ask's answer does (D38).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "continue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "from_start": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "rerun",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "from_start"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "go_to_step",
+              "type": "string"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            }
+          },
+          "required": [
+            "kind",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "follow_up",
+              "type": "string"
+            },
+            "workflow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowSource"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Else a fresh session."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cleanup": {
+              "$ref": "#/$defs/Cleanup"
+            },
+            "kind": {
+              "const": "close",
+              "type": "string"
+            },
+            "resolution": {
+              "$ref": "#/$defs/Resolution"
+            }
+          },
+          "required": [
+            "kind",
+            "resolution",
+            "cleanup"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AskAnswer": {
+      "description": "`ask.answer` params. Which fields an ask takes depends on its kind (D38).",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnswerAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ask": {
+          "$ref": "#/$defs/AskId"
+        },
+        "choice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirm": {
+          "default": false,
+          "description": "Resent `true` after an `unfinished_work` refusal.",
+          "type": "boolean"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ask"
+      ],
+      "type": "object"
+    },
+    "AskId": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "AskKind": {
+      "description": "Why a patch asks a person for something.",
+      "oneOf": [
+        {
+          "const": "permission",
+          "description": "An agent wants to use a tool that no permission rule decides.",
+          "type": "string"
+        },
+        {
+          "const": "question",
+          "description": "An agent asks the person something.",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "A reviewed run waits for a person to approve it or ask for changes.",
+          "type": "string"
+        },
+        {
+          "const": "pick",
+          "description": "A fan-out's pick join waits for a person to pick a take.",
+          "type": "string"
+        },
+        {
+          "const": "next",
+          "description": "A decision point: the phase can't go on until someone says what next.",
+          "type": "string"
+        },
+        {
+          "const": "overlap",
+          "description": "Two open patches changed the same file.",
+          "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "An account ran out of a limit window.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "The agent sits at its prompt doing nothing.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "A run went past its step's time limit.",
+          "type": "string"
+        }
+      ]
+    },
+    "AskList": {
+      "description": "`ask.list` result.",
+      "properties": {
+        "asks": {
+          "items": {
+            "$ref": "#/$defs/AskView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "asks"
+      ],
+      "type": "object"
+    },
+    "AskView": {
+      "description": "An open ask in the queue.",
+      "properties": {
+        "choices": {
+          "description": "The agent's choices for a `question` ask.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/AskId"
+        },
+        "kind": {
+          "$ref": "#/$defs/AskKind"
+        },
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "description": "The steps a `next` ask can go to.",
+          "items": {
+            "$ref": "#/$defs/StepId"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "For a `next` ask, why it opened (`failed(workdir)`, `reopened`…).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "patch",
+        "kind",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "Autonomy": {
+      "description": "How much a patch may do without asking, chosen when it starts.",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "Ask for every permission that no permission rule explicitly allows.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "The harness's own auto mode: it decides what is safe. Claude Code's `auto` for now.",
+          "type": "string"
+        },
+        {
+          "const": "bypass",
+          "description": "Allow everything except what a permission rule explicitly denies.",
+          "type": "string"
+        }
+      ]
+    },
+    "Cleanup": {
+      "description": "What closing does with the workdir (D39).",
+      "enum": [
+        "keep",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "EdgeId": {
+      "description": "An edge's position in the workflow's `[[edge]]` list. Stable for a\npatch because the patch pins the workflow's fingerprint.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Empty": {
+      "description": "The result of a method that returns nothing: `{}`.",
+      "type": "object"
+    },
+    "ErrorData": {
+      "description": "What an error carries, tagged by the error's name.",
+      "oneOf": [
+        {
+          "description": "The ask was answered already.",
+          "properties": {
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
+            "name": {
+              "const": "ask_closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "ask"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What closing with delete would lose; mirrors `pb_git::UnfinishedWork`.",
+          "properties": {
+            "changed": {
+              "description": "Files with uncommitted changes.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "commits": {
+              "description": "Commits on the branch that no other branch has.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "locked": {
+              "description": "Why the workdir is locked, if it is.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "const": "unfinished_work",
+              "type": "string"
+            },
+            "tip": {
+              "description": "The branch's tip, so the work can be found again.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "changed",
+            "commits"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The subscription to `topic` was dropped.",
+          "properties": {
+            "name": {
+              "const": "resubscribe",
+              "type": "string"
+            },
+            "topic": {
+              "$ref": "#/$defs/Topic"
+            }
+          },
+          "required": [
+            "name",
+            "topic"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The two sides speak another major.",
+          "properties": {
+            "client": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "daemon": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "name": {
+              "const": "version_mismatch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "daemon",
+            "client"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A name this build doesn't know, sent by a newer compatible peer; the\ncode and message still tell the client what failed.",
+          "properties": {
+            "name": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ErrorResponse": {
+      "description": "The answer to a request that failed. `id` is `None` when the request's\nown id couldn't be read.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/RpcError"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "Event": {
+      "description": "The params of an `event` notification.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EventBody"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic",
+        "body"
+      ],
+      "type": "object"
+    },
+    "EventBody": {
+      "description": "What changed. Snapshots, not deltas: a missed one loses nothing.",
+      "oneOf": [
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/PatchSummary"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "patches",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/AskView"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "asks",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/PatchView"
+            },
+            "kind": {
+              "const": "patch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Frame"
+            },
+            "kind": {
+              "const": "terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Frame": {
+      "description": "One chunk of a terminal's output.",
+      "properties": {
+        "bytes_b64": {
+          "description": "The text shown, so a client that knows nothing of `kind` can print it.",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the frame is beyond output: none for plain output."
+        },
+        "seq": {
+          "description": "Counts per terminal, from 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t": {
+          "description": "Milliseconds since the recording began.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "t",
+        "bytes_b64"
+      ],
+      "type": "object"
+    },
+    "FrameKind": {
+      "description": "A frame that isn't plain output.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "A warning about the run, also in the daemon's log.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The run ended; the recording's last frame.",
+          "properties": {
+            "done": {
+              "$ref": "#/$defs/RunDoneSummary"
+            }
+          },
+          "required": [
+            "done"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InitializeParams": {
+      "description": "`initialize` params.",
+      "properties": {
+        "client": {
+          "description": "Who is calling: `patchbay-app`, `patchbay-cli`.",
+          "type": "string"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "token": {
+          "description": "For a daemon reached over a network.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "client",
+        "protocol_version"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "`initialize` result.",
+      "properties": {
+        "daemon_version": {
+          "description": "The daemon's build; a client only warns when it differs from its own.",
+          "type": "string"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        }
+      },
+      "required": [
+        "daemon_version",
+        "protocol_version"
+      ],
+      "type": "object"
+    },
+    "Notification": {
+      "description": "A push from the daemon; no answer is expected.",
+      "oneOf": [
+        {
+          "description": "A change on a subscribed topic.",
+          "properties": {
+            "method": {
+              "const": "event",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Event"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "`success`, `fail`, `changes` (from a review), or a route step's custom outcome.",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "type": "string"
+    },
+    "PatchClose": {
+      "description": "`patch.close` params.",
+      "properties": {
+        "cleanup": {
+          "$ref": "#/$defs/Cleanup"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Resent `true` after an `unfinished_work` refusal.",
+          "type": "boolean"
+        },
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        }
+      },
+      "required": [
+        "patch",
+        "resolution",
+        "cleanup"
+      ],
+      "type": "object"
+    },
+    "PatchContinue": {
+      "description": "`patch.continue` params.",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "patch",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PatchFollowUp": {
+      "description": "`patch.follow_up` params.",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else a fresh session."
+        }
+      },
+      "required": [
+        "patch",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PatchId": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "PatchList": {
+      "description": "`patch.list` result.",
+      "properties": {
+        "patches": {
+          "items": {
+            "$ref": "#/$defs/PatchSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "patches"
+      ],
+      "type": "object"
+    },
+    "PatchStart": {
+      "description": "`patch.start` params.",
+      "properties": {
+        "autonomy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Autonomy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else the daemon's default."
+        },
+        "branch": {
+          "description": "Else `pb/<patch-name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brief": {
+          "type": "string"
+        },
+        "name": {
+          "description": "Else the daemon names the patch from its brief.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "description": "The repo's path on the daemon's disk.",
+          "type": "string"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else a session on Claude Code with the user's default model."
+        }
+      },
+      "required": [
+        "repo",
+        "brief"
+      ],
+      "type": "object"
+    },
+    "PatchStarted": {
+      "description": "`patch.start` result.",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        }
+      },
+      "required": [
+        "patch"
+      ],
+      "type": "object"
+    },
+    "PatchStatus": {
+      "description": "Where a patch stands, as its badge in the Patches view shows, computed\nfrom the patch's state.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Patchbay is working on it: a workdir or a run is under way.",
+          "type": "string"
+        },
+        {
+          "const": "finished",
+          "description": "Its phase ended with `success`: open, nothing asked. A person reads the\noutput when they like, then sends the next message.",
+          "type": "string"
+        },
+        {
+          "const": "needs-you",
+          "description": "It can't continue until a person answers an ask.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "It waits on a wake-up, a limit or the orchestrator.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "Someone paused it; nothing moves until it is resumed.",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "Someone closed it.",
+          "type": "string"
+        }
+      ]
+    },
+    "PatchSummary": {
+      "description": "One row of the Patches view.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "open_asks": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repo": {
+          "description": "The repo's path, on the daemon's disk.",
+          "type": "string"
+        },
+        "run_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/PatchStatus"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The step the patch is in."
+        },
+        "stuck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stuck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while the daemon can't carry the patch on."
+        },
+        "workdir": {
+          "description": "Where the workdir is, on the daemon's disk.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "brief",
+        "repo",
+        "workdir",
+        "branch",
+        "open_asks",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PatchView": {
+      "description": "A patch with its steps, runs and asks.",
+      "properties": {
+        "asks": {
+          "items": {
+            "$ref": "#/$defs/AskView"
+          },
+          "type": "array"
+        },
+        "edges_taken": {
+          "items": {
+            "$ref": "#/$defs/EdgeId"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepView"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/PatchSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "steps",
+        "edges_taken",
+        "asks"
+      ],
+      "type": "object"
+    },
+    "ProtocolVersion": {
+      "description": "Semver, `major.minor.patch`; compatible as cargo has it: below 1.0 the minor breaks.",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "type": "string"
+    },
+    "Request": {
+      "description": "A call from a client: `{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"patch.list\"}`.",
+      "oneOf": [
+        {
+          "description": "The first call of every connection. Result: `InitializeResult`.",
+          "properties": {
+            "method": {
+              "const": "initialize",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/InitializeParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates the workdir and starts the first phase. Result: `PatchStarted`.",
+          "properties": {
+            "method": {
+              "const": "patch.start",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchStart"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every patch. Result: `PatchList`.",
+          "properties": {
+            "method": {
+              "const": "patch.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One patch with its steps, runs and asks. Result: `PatchView`.",
+          "properties": {
+            "method": {
+              "const": "patch.get",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A run's handoff text, read by the daemon (D48): a read, so operators\nand observers may call it (D47). Result: `Handoff`.",
+          "properties": {
+            "method": {
+              "const": "patch.handoff",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                },
+                "run": {
+                  "$ref": "#/$defs/RunKey"
+                }
+              },
+              "required": [
+                "patch",
+                "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Anyone may pause a patch. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.pause",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Restores a paused patch's wants. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.resume",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closes a patch: the answer to its open `next` ask, else a close with no\nask (D39). Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchClose"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopens a closed patch that kept its workdir. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.reopen",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "patch": {
+                  "$ref": "#/$defs/PatchId"
+                }
+              },
+              "required": [
+                "patch"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The next message of a finished phase, or the answer to the open\n`next` ask with Continue and a text. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.continue",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchContinue"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts the next phase from the patch's newest handoff: the workflow\nnamed, else a fresh session. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.follow_up",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchFollowUp"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The open asks. Result: `AskList`.",
+          "properties": {
+            "method": {
+              "const": "ask.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answers an ask. Result: `Empty`.",
+          "properties": {
+            "method": {
+              "const": "ask.answer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/AskAnswer"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts pushing `event` notifications. Result: `Empty`.",
+          "properties": {
+            "method": {
+              "const": "subscribe",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Subscribe"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "description": "A number.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "A string.",
+          "type": "string"
+        }
+      ],
+      "description": "What a request is called, so its response can say which it answers."
+    },
+    "Resolution": {
+      "description": "How a closed patch ended (D39).",
+      "enum": [
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "ReviewAnswer": {
+      "description": "A person's answer to a `review` ask (D46).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "approve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Asks for changes; the answer's text says which. `fresh` starts a new session.",
+          "properties": {
+            "fresh": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "changes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fresh"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RpcError": {
+      "description": "A JSON-RPC error object.",
+      "properties": {
+        "code": {
+          "description": "See [`code`].",
+          "format": "int64",
+          "type": "integer"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a client can act on, tagged by `name`."
+        },
+        "message": {
+          "description": "For people reading a log.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RunDoneSummary": {
+      "description": "How a run ended, as its recording's last frame tells it. Fields are\nabsent when unknown.",
+      "properties": {
+        "cost_usd": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunEnded"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the run didn't finish; absent when it did."
+        },
+        "exit": {
+          "description": "The exit code, when the process exited.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "The signal that ended the process, if one did.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turns": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "RunEnded": {
+      "description": "How a run that didn't finish ended.",
+      "oneOf": [
+        {
+          "const": "paused",
+          "description": "Its patch was paused, or the daemon stopped, while it ran.",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "Its patch was closed while it ran.",
+          "type": "string"
+        },
+        {
+          "const": "not_started",
+          "description": "Its process never ran.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The daemon lost track of it: its end couldn't be read, or carrying\nit failed.",
+          "type": "string"
+        }
+      ]
+    },
+    "RunKey": {
+      "pattern": "^s[1-9][0-9]*(/[a-z0-9_-]+(\\.[0-9]+)?#[1-9][0-9]*)*$",
+      "type": "string"
+    },
+    "RunState": {
+      "description": "Where a run is in its life.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Wants a terminal.",
+          "type": "string"
+        },
+        {
+          "const": "live",
+          "description": "Its terminal is running.",
+          "type": "string"
+        },
+        {
+          "const": "exited",
+          "description": "Its terminal ended with no outcome.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "It ended with an outcome.",
+          "type": "string"
+        }
+      ]
+    },
+    "RunView": {
+      "description": "One run of a step.",
+      "properties": {
+        "handoff": {
+          "description": "Whether the run wrote a handoff.",
+          "type": "boolean"
+        },
+        "key": {
+          "$ref": "#/$defs/RunKey"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs_used": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "terminal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "state",
+        "runs_used",
+        "handoff"
+      ],
+      "type": "object"
+    },
+    "StepId": {
+      "pattern": "^[a-z0-9_-]+$",
+      "type": "string"
+    },
+    "StepKind": {
+      "description": "What a step does when a patch enters it.",
+      "oneOf": [
+        {
+          "const": "agent",
+          "description": "A harness works on the workdir from a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "shell",
+          "description": "A shell command runs in the workdir.",
+          "type": "string"
+        },
+        {
+          "const": "route",
+          "description": "An agent sends the patch down one of the step's custom outcomes.",
+          "type": "string"
+        },
+        {
+          "const": "fanout",
+          "description": "Runs several lanes at once, each in its own workdir, and joins them.",
+          "type": "string"
+        }
+      ]
+    },
+    "StepView": {
+      "description": "A step with the runs it has had.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/StepId"
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/RunView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "Stuck": {
+      "description": "Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.",
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "Subscribe": {
+      "description": "`subscribe` params. The daemon sends each topic's snapshot first, then changes.",
+      "properties": {
+        "since": {
+          "description": "For terminal topics: replay frames after this `seq` from the recording.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "topics": {
+          "items": {
+            "$ref": "#/$defs/Topic"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "topics"
+      ],
+      "type": "object"
+    },
+    "TerminalId": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "Topic": {
+      "description": "What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.",
+      "pattern": "^(patches|asks|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$",
+      "type": "string"
+    },
+    "WorkflowSource": {
+      "description": "A workflow's text and where it was read, so a remote daemon never reads\nthe client's disk.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every type that crosses the wire, one property each.",
+  "properties": {
+    "ask_list": {
+      "$ref": "#/$defs/AskList"
+    },
+    "empty": {
+      "$ref": "#/$defs/Empty"
+    },
+    "error": {
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    "id": {
+      "$ref": "#/$defs/RequestId"
+    },
+    "initialize_result": {
+      "$ref": "#/$defs/InitializeResult"
+    },
+    "notification": {
+      "$ref": "#/$defs/Notification"
+    },
+    "patch_list": {
+      "$ref": "#/$defs/PatchList"
+    },
+    "patch_started": {
+      "$ref": "#/$defs/PatchStarted"
+    },
+    "patch_summary": {
+      "$ref": "#/$defs/PatchSummary"
+    },
+    "patch_view": {
+      "$ref": "#/$defs/PatchView"
+    },
+    "request": {
+      "$ref": "#/$defs/Request"
+    },
+    "rpc_error": {
+      "$ref": "#/$defs/RpcError"
+    }
+  },
+  "required": [
+    "id",
+    "request",
+    "notification",
+    "error",
+    "rpc_error",
+    "initialize_result",
+    "patch_started",
+    "patch_list",
+    "patch_view",
+    "patch_summary",
+    "ask_list",
+    "empty"
+  ],
+  "title": "Protocol",
+  "type": "object"
+}
