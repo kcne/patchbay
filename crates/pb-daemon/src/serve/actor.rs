@@ -503,8 +503,19 @@ fn close_if_landed(
     log: &mut PatchLog,
     world: &mut World<'_>,
 ) -> anyhow::Result<bool> {
-    if carried.state().status() != Some(PatchStatus::Finished) || !carried.landed(world)? {
+    if carried.state().status() != Some(PatchStatus::Finished) {
         return Ok(false);
+    }
+    // A repo that can't say leaves the patch finished: closing is the person's call then.
+    match carried.landed(world) {
+        Ok(true) => {}
+        Ok(false) => return Ok(false),
+        Err(error) => {
+            world
+                .events
+                .warning(&format!("couldn't tell if the patch landed: {error:#}"));
+            return Ok(false);
+        }
     }
     let cmd = PatchCommand::Close {
         resolution: Resolution::Done,
