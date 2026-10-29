@@ -299,8 +299,8 @@ fn mcp_lists_its_tools_with_schemas() {
     assert_eq!(
         names,
         vec![
-            "answer", "asks", "close", "handoff", "patch", "patches", "pause", "reopen", "resume",
-            "start"
+            "answer", "asks", "close", "continue", "handoff", "patch", "patches", "pause",
+            "reopen", "resume", "start"
         ]
     );
     for tool in &tools {

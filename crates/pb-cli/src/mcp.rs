@@ -8,8 +8,8 @@ use std::path::Path;
 
 use pb_client::{CallError, Client};
 use pb_proto::{
-    AskAnswer, AskId, AskKind, AskList, Empty, Handoff, Method, PatchClose, PatchList, PatchStart,
-    PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey, code,
+    AskAnswer, AskId, AskKind, AskList, Empty, Handoff, Method, PatchClose, PatchContinue,
+    PatchList, PatchStart, PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey, code,
 };
 use rmcp::ServiceExt;
 use rmcp::handler::server::common::schema_for_type;
@@ -64,6 +64,15 @@ struct StartInput {
     repo: Option<String>,
     /// The patch's name; a slug of the brief otherwise.
     name: Option<String>,
+}
+
+/// `continue`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct ContinueInput {
+    /// A patch's name or a unique prefix of its id.
+    patch: String,
+    /// The next message, sent in the same conversation.
+    text: String,
 }
 
 /// `answer`'s input: the shapes of `patchbay answer`.
@@ -194,6 +203,11 @@ fn tool_list() -> Vec<Tool> {
             schema_for_type::<StartInput>(),
         ),
         Tool::new(
+            "continue",
+            "Sends the next message to a finished patch, in the same conversation.",
+            schema_for_type::<ContinueInput>(),
+        ),
+        Tool::new(
             "answer",
             "Answers an open ask.",
             schema_for_type::<AnswerInput>(),
@@ -227,6 +241,7 @@ fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Resul
         "asks" => asks(client),
         "handoff" => handoff(client, read(arguments)?),
         "start" => start(client, read(arguments)?),
+        "continue" => continue_patch(client, read(arguments)?),
         "answer" => answer(client, read(arguments)?),
         "pause" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
             Method::PatchPause { patch }
@@ -239,7 +254,7 @@ fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Resul
         }),
         "close" => close(client, read(arguments)?),
         other => Err(format!(
-            "no tool `{other}`; tools: patches, patch, asks, handoff, start, answer, pause, resume, close, reopen"
+            "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen"
         )),
     }
 }
@@ -329,7 +344,9 @@ fn patch_named(client: &mut Client, word: &str) -> Result<pb_proto::PatchId, Str
         .map_err(|not_one| not_one.0)
 }
 
-const ACTIONS: [&str; 6] = ["start", "answer", "pause", "resume", "close", "reopen"];
+const ACTIONS: [&str; 7] = [
+    "start", "continue", "answer", "pause", "resume", "close", "reopen",
+];
 
 /// Whether an agent in a patch runs this server. Every run's env holds its
 /// run key; until scopes (#301) a token too is only a sign that it is no operator.
@@ -367,6 +384,17 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
         text: format!("started {}", started.patch),
         json: json_of(&started)?,
     })
+}
+
+fn continue_patch(client: &mut Client, input: ContinueInput) -> Result<Answer, String> {
+    let patch = patch_named(client, &input.patch)?;
+    let summary: PatchSummary = client
+        .call(Method::PatchContinue(PatchContinue {
+            patch,
+            text: input.text,
+        }))
+        .map_err(|error| refusal(error, patch))?;
+    summary_answer(&summary)
 }
 
 fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
