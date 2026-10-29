@@ -106,6 +106,11 @@ impl Git for GitCli {
         if !tip.success || tip.stdout == base.as_str() {
             return Ok(false);
         }
+        // Commits that undo each other leave nothing to land.
+        let changes = git(repo, &["diff", "--quiet", base.as_str(), &tip.stdout])?;
+        if changes.success {
+            return Ok(false);
+        }
         let target = default_branch_ref(repo)?;
         let ancestor = git(repo, &["merge-base", "--is-ancestor", &tip.stdout, &target])?;
         if ancestor.success {
@@ -605,8 +610,10 @@ fn append_once(path: &Path) -> io::Result<()> {
     writeln!(file, "{separator}{HANDOFFS_EXCLUDE}")
 }
 
-/// The ref the repo's default branch is at: `origin/HEAD`'s target, else a local
-/// `main` or `master`, else what the repo has checked out.
+/// The ref the repo's default branch is at: `origin/HEAD`'s target, else
+/// `origin/main` or `origin/master` (a remote added after the clone has no
+/// `origin/HEAD`, and a fetch moves these before the local branches), else a
+/// local `main` or `master`, else what the repo has checked out.
 fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
     let remote = git(
         repo,
@@ -614,6 +621,12 @@ fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
     )?;
     if remote.success && !remote.stdout.is_empty() {
         return Ok(remote.stdout);
+    }
+    for name in ["main", "master"] {
+        let reference = format!("refs/remotes/origin/{name}");
+        if git(repo, &["show-ref", "--verify", "--quiet", &reference])?.success {
+            return Ok(reference);
+        }
     }
     for name in ["main", "master"] {
         if branch_exists(repo, &Branch::new(name))? {
