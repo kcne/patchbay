@@ -1,12 +1,13 @@
-//! `patchbay answer`: a typed line becomes an `ask.answer`; closing with
-//! delete over unfinished work is confirmed first (D47).
+//! `patchbay answer`: a typed line becomes an `ask.answer`, or the next
+//! message of a finished patch; closing with delete over unfinished work is
+//! confirmed first (D47).
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskList, Empty, ErrorData, LineAction, Method,
-    PatchList, code, read_answer,
+    PatchContinue, PatchFollowUp, PatchList, PatchStatus, PatchSummary, code, read_answer,
 };
 
 use crate::{Failure, naming, workflow};
@@ -35,6 +36,13 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
     let asks: AskList = client.call(Method::AskList)?;
     let open = match naming::ask(&asks.asks, &patches.patches, word) {
         Ok(open) => open,
+        // A finished patch takes its next message with no ask (D38).
+        Err(_)
+            if let Ok(patch) = naming::patch(&patches.patches, word)
+                && patch.status == PatchStatus::Finished =>
+        {
+            return proceed(client, patch, line);
+        }
         // A whole id that isn't open names an ask answered by now.
         Err(not_one) => match whole_id(word) {
             Some(ask) => return Err(closed(ask)),
@@ -79,6 +87,77 @@ pub(crate) fn run(client: &mut Client, word: &str, line: &str, yes: bool) -> Res
     }
     println!("answered {ask}");
     Ok(())
+}
+
+/// Sends `line` to the finished `patch`: `followup -- <text>` starts a fresh
+/// session, `followup <workflow> <text>` that workflow, and any other line
+/// carries on its phase.
+fn proceed(client: &mut Client, patch: &PatchSummary, line: &str) -> Result<(), Failure> {
+    let method = match message(line)? {
+        Message::Continue(text) => Method::PatchContinue(PatchContinue {
+            patch: patch.id,
+            text,
+        }),
+        Message::FollowUp { workflow, text } => {
+            let repo = PathBuf::from(&patch.repo);
+            let workflow = workflow
+                .map(|named| workflow::source(&named, &repo))
+                .transpose()
+                .map_err(Failure::Usage)?;
+            Method::PatchFollowUp(PatchFollowUp {
+                patch: patch.id,
+                workflow,
+                text,
+            })
+        }
+    };
+    client.call::<PatchSummary>(method)?;
+    println!("sent to {}", patch.name);
+    Ok(())
+}
+
+/// The next message a finished patch takes.
+#[derive(Debug, PartialEq, Eq)]
+enum Message {
+    Continue(String),
+    FollowUp {
+        workflow: Option<String>,
+        text: String,
+    },
+}
+
+fn message(line: &str) -> Result<Message, Failure> {
+    let line = line.trim();
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let read = match word {
+        "followup" => {
+            let rest = rest.trim_start();
+            let (named, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            match named {
+                "" | "--" => Message::FollowUp {
+                    workflow: None,
+                    text: text.trim().to_string(),
+                },
+                _ => Message::FollowUp {
+                    workflow: Some(named.to_string()),
+                    text: text.trim().trim_start_matches("-- ").trim().to_string(),
+                },
+            }
+        }
+        "continue" => Message::Continue(rest.trim().to_string()),
+        _ => Message::Continue(line.to_string()),
+    };
+    match &read {
+        // A workflow's first step may take no text; a session needs a message.
+        Message::Continue(text)
+        | Message::FollowUp {
+            workflow: None,
+            text,
+        } if text.is_empty() => Err(Failure::Usage(
+            "type the next message: `<text>` or `followup [workflow] -- <text>`".into(),
+        )),
+        _ => Ok(read),
+    }
 }
 
 /// The `ask.answer` that `line` makes for the ask `ask` of `kind`; a follow-up

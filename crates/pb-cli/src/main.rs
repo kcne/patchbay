@@ -50,7 +50,7 @@ enum Command {
         /// Delete a workdir with unfinished work without asking; also read anywhere before `--`.
         #[arg(long)]
         yes: bool,
-        /// A patch's name when it has one open ask, else an ask id or a unique prefix of one.
+        /// A patch's name when it has one open ask or has finished, else an ask id or a unique prefix of one.
         ask: String,
         /// What to answer, as the foreground reads it.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
