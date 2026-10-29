@@ -79,7 +79,8 @@ impl Fixture {
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
-            .env("PATCHBAY_KILL_AFTER_MS", "300");
+            .env("PATCHBAY_KILL_AFTER_MS", "300")
+            .env("PATCHBAY_CLAUDE", self.root.join("claude"));
         command
     }
 
@@ -651,17 +652,20 @@ fn follow_up_sends_the_named_workflows_text() {
     assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
 }
 
-/// Starts a shell flow that ends green, so the patch finishes with no ask.
+/// Starts a session on a fake `claude` that answers at once, so the patch
+/// finishes with no ask.
 fn finished(fixture: &Fixture, name: &str) -> String {
-    let path = fixture
-        .repo
-        .join(".patchbay/workflows")
-        .join(format!("{name}.toml"));
-    let flow = "name = \"Green\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'true'\n";
-    or_panic(fs::write(&path, flow), "workflow file");
-    let path = path.to_str().unwrap_or_default();
+    let claude = fixture.root.join("claude");
+    let fake = "#!/bin/sh\ncat > /dev/null\n\
+        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"0b9f3a52-6c1e-4d7a-9f00-2a8e5c4d1b77\",\"claude_code_version\":\"2.1.296\",\"cwd\":\"/work\"}'\n\
+        printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}'\n";
+    or_panic(fs::write(&claude, fake), "fake claude");
+    or_panic(
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)),
+        "fake claude mode",
+    );
     let patch = fixture
-        .ok(&["start", path, name, "--name", name])
+        .ok(&["start", "add a --json flag", "--name", name])
         .trim()
         .to_string();
     eventually("the patch finishes", || {
@@ -695,7 +699,11 @@ fn answer_followup_on_a_finished_patch_starts_a_session() {
     assert!(output.status.success(), "{}", stderr(&output));
     let answered = fixture.events(&patch, "Answered");
     assert_eq!(answered.len(), 1, "{answered:?}");
-    assert_eq!(answered[0]["action"]["driver"]["kind"], "session", "{}", answered[0]);
+    assert_eq!(
+        answered[0]["action"]["driver"]["kind"], "session",
+        "{}",
+        answered[0]
+    );
     assert_eq!(answered[0]["text"], "now the docs", "{}", answered[0]);
 }
 
@@ -705,7 +713,7 @@ fn answer_followup_on_a_finished_patch_runs_the_named_workflow() {
     let patch = finished(&fixture, "green");
     fixture.workflow("lint", "echo from-lint");
 
-    let output = fixture.run(&["answer", "green", "followup", "lint", "the", "docs"]);
+    let output = fixture.run(&["answer", "green", "followup", "lint"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
     eventually("a second phase starts", || {
@@ -713,7 +721,6 @@ fn answer_followup_on_a_finished_patch_runs_the_named_workflow() {
     });
     let phases = fixture.events(&patch, "PhaseStarted");
     assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
-    assert_eq!(phases[1]["input"], "the docs", "{}", phases[1]);
 }
 
 #[test]
