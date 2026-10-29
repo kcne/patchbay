@@ -1401,7 +1401,8 @@ fn followup_by_name_starts_a_new_phase() {
     let answered = of_type(&log, "Answered");
     assert_eq!(answered.len(), 2, "{log:?}");
     assert_eq!(answered[0]["action"]["kind"], "follow-up");
-    assert_eq!(answered[0]["action"]["workflow"], "lint");
+    assert_eq!(answered[0]["action"]["driver"]["kind"], "workflow");
+    assert_eq!(answered[0]["action"]["driver"]["workflow"], "lint");
     let types: Vec<&str> = log
         .iter()
         .map(|event| event["type"].as_str().unwrap_or_default())

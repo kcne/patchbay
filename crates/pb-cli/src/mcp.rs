@@ -349,14 +349,14 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
     let repo = repo
         .canonicalize()
         .map_err(|error| format!("{}: {error}", repo.display()))?;
-    let workflow = match input.workflow {
-        Some(named) => workflow::source(&named, &repo)?,
-        None => pb_tui::prompt_workflow(),
-    };
+    let workflow = input
+        .workflow
+        .map(|named| workflow::source(&named, &repo))
+        .transpose()?;
     let started: PatchStarted = client
         .call(Method::PatchStart(PatchStart {
             repo: repo.display().to_string(),
-            workflow: Some(workflow),
+            workflow,
             brief: input.brief,
             name: input.name,
             branch: None,

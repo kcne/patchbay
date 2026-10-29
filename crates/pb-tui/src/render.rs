@@ -1236,7 +1236,9 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
         ) => {
             format!("follow up with {}", workflow_name(&workflow.path))
         }
-        (Some(AnswerAction::FollowUp { workflow: None }), _) => todo!("a fresh session"),
+        (Some(AnswerAction::FollowUp { workflow: None }), _) => {
+            "follow up with a fresh session".to_string()
+        }
         (
             Some(AnswerAction::Close {
                 resolution,

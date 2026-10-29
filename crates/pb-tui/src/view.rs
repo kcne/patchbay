@@ -16,19 +16,6 @@ use crate::output::{Outputs, ending};
 use crate::page::{PatchPage, Row, Tab};
 use crate::palette::{self, Command};
 
-/// The workflow a patch started with one prompt runs: one headless Claude
-/// Code session whose task is the prompt.
-const PROMPT_WORKFLOW: &str = include_str!("prompt.toml");
-/// Names [`PROMPT_WORKFLOW`] in the daemon's errors; its stem is the id.
-const PROMPT_WORKFLOW_PATH: &str = "built-in/prompt.toml";
-
-pub(crate) fn prompt_workflow() -> WorkflowSource {
-    WorkflowSource {
-        text: PROMPT_WORKFLOW.to_string(),
-        path: PROMPT_WORKFLOW_PATH.to_string(),
-    }
-}
-
 /// A key the TUI understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Key {
@@ -1051,7 +1038,7 @@ impl View {
                 };
                 return Flow::Start(PatchStart {
                     repo,
-                    workflow: Some(prompt_workflow()),
+                    workflow: None,
                     brief,
                     name: None,
                     branch: None,

@@ -95,16 +95,6 @@ fn diagnostic_line(diagnostic: &Diagnostic) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_tuis_one_prompt_workflow_validates_without_warnings() {
-        let text = include_str!("../../pb-tui/src/prompt.toml");
-
-        let workflow = parse(text, "built-in/prompt.toml").expect("it validates");
-
-        assert!(runs_claude(&workflow));
-        assert_eq!(warnings(&workflow), Vec::<String>::new());
-    }
-
     // The repo's own workflows: `/ship`'s later stages, light to full.
     const SHIP_WORKFLOWS: [&str; 3] = ["ship-light", "ship", "ship-full"];
 
