@@ -6143,11 +6143,7 @@ fn a_landed_close_is_forgotten_after_restart_but_an_asked_one_stays() {
     // As the close on a landed branch records it, the stop came before the forget;
     // the other close is Patchbay's too, but asked for, as a rule's would be.
     fixture.rewrite_close(&landed, "\"reason\":\"asked\"", "\"reason\":\"landed\"");
-    fixture.rewrite_close(
-        &asked,
-        "{\"kind\":\"person\"}",
-        "{\"kind\":\"patchbay\"}",
-    );
+    fixture.rewrite_close(&asked, "{\"kind\":\"person\"}", "{\"kind\":\"patchbay\"}");
 
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
