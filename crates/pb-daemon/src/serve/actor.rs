@@ -383,9 +383,19 @@ fn answer(
                 if carried.state().status() == Some(PatchStatus::Closed) =>
             {
                 // A kept workdir deleted later: the close was checked for unfinished work.
-                let removed = carried.cleanup(log, world).map_err(|error| {
-                    Rejected::Client(failed(&format!("couldn't delete the workdir: {error:#}")))
-                });
+                // A patch closed with delete is being cleaned up already.
+                let probe = PatchCommand::WorkdirRemoved {
+                    now: world.clock.now(),
+                };
+                let removed = if finished(carried) && carried.decide(&probe).is_ok() {
+                    carried.cleanup(log, world).map_err(|error| {
+                        Rejected::Client(failed(&format!("couldn't delete the workdir: {error:#}")))
+                    })
+                } else {
+                    Err(Rejected::Client(asks::refused(
+                        "the patch is closed".to_string(),
+                    )))
+                };
                 settle(patch, carried, inbox, removed, reply, &mut commands)?;
                 closing = true;
                 continue;
