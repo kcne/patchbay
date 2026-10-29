@@ -16,7 +16,10 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use pb_harness::report_file::{self, Report, ReportError};
-use pb_proto::{AskList, Method, PatchList, PatchStart, PatchStarted, PatchStatus, PatchSummary};
+use pb_proto::{
+    AskList, Cleanup, Empty, Method, PatchClose, PatchList, PatchStart, PatchStarted, PatchStatus,
+    PatchSummary, Resolution,
+};
 
 use pb_client::{CallError, Client};
 
@@ -74,6 +77,19 @@ enum Command {
     },
     /// Pauses a patch.
     Pause {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+    },
+    /// Deletes the workdir a closed patch kept.
+    Delete {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+        /// Delete it even with unfinished work in it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Forgets a closed patch whose workdir is gone: its log, recordings and restore points.
+    Forget {
         /// A patch's name or a unique prefix of its id.
         patch: String,
     },
@@ -174,6 +190,23 @@ fn main() -> ExitCode {
         },
         Command::Pause { patch } => talk("pause", |client| {
             patch_call(client, &patch, |patch| Method::PatchPause { patch })
+        }),
+        Command::Delete { patch, yes } => talk("delete", |client| {
+            patch_call(client, &patch, |patch| {
+                Method::PatchClose(PatchClose {
+                    patch,
+                    resolution: Resolution::Done,
+                    cleanup: Cleanup::Delete,
+                    confirm: yes,
+                })
+            })
+        }),
+        Command::Forget { patch } => talk("forget", |client| {
+            let list: PatchList = client.call(Method::PatchList)?;
+            let id = naming::patch(&list.patches, &patch)?.id;
+            let _: Empty = client.call(Method::PatchForget { patch: id })?;
+            println!("forgot {patch}");
+            Ok(())
         }),
         Command::Resume { patch } => talk("resume", |client| {
             patch_call(client, &patch, |patch| Method::PatchResume { patch })
