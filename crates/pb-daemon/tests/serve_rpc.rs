@@ -398,6 +398,16 @@ impl Client {
         })
     }
 
+    fn forget(&mut self, patch: &str) -> Result<(), RpcError> {
+        match self.call(Method::PatchForget {
+            patch: patch_id(patch),
+        }) {
+            Line::Response(_) => Ok(()),
+            Line::Error(error) => Err(error.error),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
     fn summary(&mut self, method: Method) -> Result<PatchSummary, RpcError> {
         match self.call(method) {
             Line::Response(response) => Ok(or_panic(response.result_as(), "PatchSummary")),
@@ -5909,4 +5919,173 @@ fn continue_on_a_patch_with_a_run_going_is_refused() {
 
     assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
     or_panic(fs::write(&release, ""), "release");
+}
+
+impl Fixture {
+    /// A fake `claude` whose session commits a file in its workdir, and lands
+    /// the commit on `main` when `land` is true.
+    fn fake_session_that_commits(&self, land: bool) {
+        let landing = if land {
+            format!(
+                "git -C {} merge -q --ff-only \"$(git rev-parse HEAD)\"",
+                self.repo.display()
+            )
+        } else {
+            String::new()
+        };
+        self.fake(&format!(
+            "echo x > landed.txt\n\
+             git add landed.txt\n\
+             git -c user.name=t -c user.email=t@t.invalid commit -q -m landed\n\
+             {landing}\n\
+             {}\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"num_turns\":1}}'",
+            Fixture::init_line()
+        ));
+    }
+
+    /// Whether the patch is still listed, its folder still there.
+    fn remembers(&self, client: &mut Client, patch: &str) -> bool {
+        client.list().iter().any(|s| s.id.to_string() == patch)
+            || self.home.join("patches").join(patch).exists()
+    }
+
+    /// The entries under `dir`, none when it doesn't exist.
+    fn entries(&self, dir: &str) -> usize {
+        fs::read_dir(self.home.join(dir)).map_or(0, Iterator::count)
+    }
+
+    /// The restore-point refs of any patch in the repo.
+    fn restore_refs(&self) -> String {
+        let out = or_panic(
+            Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(["for-each-ref", "refs/patchbay"])
+                .output(),
+            "git for-each-ref",
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+}
+
+#[test]
+fn a_finished_patch_whose_branch_landed_closes_and_forgets_itself() {
+    let fixture = Fixture::new();
+    fixture.fake_session_that_commits(true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(client.start(fixture.start_session("land it")), "patch.start");
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert_eq!(fixture.entries("worktrees"), 0);
+    assert_eq!(fixture.entries("recordings"), 0);
+    assert_eq!(fixture.restore_refs(), "");
+}
+
+#[test]
+fn a_finished_patch_nobody_merged_stays() {
+    let fixture = Fixture::new();
+    fixture.fake_session_that_commits(false);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(client.start(fixture.start_session("not yet")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+    assert!(!fixture.log_types(&patch).contains(&"PatchClosed".to_string()));
+}
+
+#[test]
+fn a_patch_merged_while_the_daemon_was_down_closes_when_it_starts() {
+    let fixture = Fixture::new();
+    fixture.fake_session_that_commits(false);
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("later")), "patch.start");
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    drop(client);
+    drop(daemon);
+    let branch = fixture.log(&patch)[0]["workdir"]["branch"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    git(&fixture.repo, &["merge", "-q", "--ff-only", &branch]);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert_eq!(fixture.entries("worktrees"), 0);
+}
+
+#[test]
+fn a_closed_patch_that_kept_its_workdir_can_delete_it_later() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "keep")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close keep",
+    );
+    assert!(Path::new(&workdir).exists());
+
+    let deleted = client.close(&patch, Resolution::Done, Cleanup::Delete, false);
+
+    assert_eq!(or_panic(deleted, "patch.close delete").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+    assert!(client.reopen(&patch).is_err());
+}
+
+#[test]
+fn a_closed_patch_is_forgotten_on_command_once_its_workdir_is_gone() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let open = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "open")),
+        "patch.start",
+    );
+    client.ask_of(&open);
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "forget")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, false),
+        "patch.close keep",
+    );
+
+    let open_refused = client.forget(&open).expect_err("still open");
+    let kept_refused = client.forget(&patch).expect_err("workdir kept");
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Delete, false),
+        "patch.close delete",
+    );
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+    or_panic(client.forget(&patch), "patch.forget");
+
+    assert_eq!(open_refused.code, code::INVALID_PARAMS, "{open_refused:?}");
+    assert_eq!(kept_refused.code, code::INVALID_PARAMS, "{kept_refused:?}");
+    assert!(!fixture.remembers(&mut client, &patch));
+    assert!(fixture.remembers(&mut client, &open));
+    assert_eq!(fixture.restore_refs().matches(&patch).count(), 0);
 }

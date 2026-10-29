@@ -10,7 +10,7 @@ use anyhow::Context;
 use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, RunKey, Via};
 use pb_git::{Git, GitCli};
 use pb_proto::{
-    AskView, Cleanup, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
+    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -82,6 +82,8 @@ pub(super) enum Inbox {
     CloseChecked(PatchClose, Via, Reply),
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
+    /// A client forgets a closed patch whose workdir is gone.
+    Forget(PatchId, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client sends a finished phase its next message.
     Proceed(PatchId, Proceeding, Reply),
     /// The daemon stops: end every actor, wait for them, then answer.
@@ -390,6 +392,7 @@ pub(super) async fn keep(
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
+            Inbox::Forget(patch, reply) => registry.forget(patch, reply),
             Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
             Inbox::Shutdown(done) => {
                 registry.stop().await;
@@ -656,6 +659,11 @@ impl Registry {
                 self.spawn_actor(patch, Some(Command::Close(params, via, reply)), None);
             }
         }
+    }
+
+    /// Forgets `patch`: removes its log, recordings and restore points.
+    fn forget(&mut self, _patch: PatchId, _reply: oneshot::Sender<Result<Empty, RpcError>>) {
+        todo!()
     }
 
     /// Reopens `patch`; its actor, started if it has none, records it and

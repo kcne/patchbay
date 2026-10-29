@@ -63,6 +63,10 @@ pub enum Method {
     /// Reopens a closed patch that kept its workdir. Result: `PatchSummary`.
     #[serde(rename = "patch.reopen")]
     PatchReopen { patch: PatchId },
+    /// Forgets a closed patch whose workdir is gone: its log, recordings and
+    /// restore points are removed. Result: `Empty`.
+    #[serde(rename = "patch.forget")]
+    PatchForget { patch: PatchId },
     /// The next message of a finished phase, with no ask: Continue with a
     /// text. Result: `PatchSummary`.
     #[serde(rename = "patch.continue")]

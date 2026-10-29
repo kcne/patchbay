@@ -395,6 +395,14 @@ async fn call(
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
         }
+        Method::PatchForget { patch } => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Forget(patch, send))
+                .map_err(|_| internal())?;
+            receive.await.map_err(|_| internal())??;
+            Response::new(id, &Empty {}).map_err(|_| internal())
+        }
         Method::PatchResume { patch } => {
             let (send, receive) = oneshot::channel();
             inbox
