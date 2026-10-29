@@ -6115,6 +6115,102 @@ fn a_patch_merged_while_the_daemon_was_down_closes_when_it_starts() {
     assert_eq!(fixture.worktrees(), 0);
 }
 
+/// How often a finished patch is checked in the tests that wait for it.
+const LAND_CHECK: (&str, &str) = ("PATCHBAY_LAND_CHECK_MS", "100");
+
+impl Fixture {
+    /// Gives the repo an `origin` at `url`, fetched from when it is there.
+    fn with_origin(&self, url: &Path) {
+        let url = url.display().to_string();
+        git(&self.repo, &["remote", "add", "origin", &url]);
+        if url.ends_with("origin.git") {
+            git(
+                &self.root,
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    &self.repo.display().to_string(),
+                    &url,
+                ],
+            );
+            git(&self.repo, &["fetch", "-q", "origin"]);
+        }
+    }
+
+    /// The branch the patch's workdir is on.
+    fn branch_of(&self, patch: &str) -> String {
+        self.log(patch)
+            .iter()
+            .find(|event| event["type"] == "WorkdirReady")
+            .and_then(|event| event["branch"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+#[test]
+fn a_branch_merged_on_the_remote_closes_its_patch_on_the_next_check() {
+    let fixture = Fixture::new();
+    let origin = fixture.root.join("origin.git");
+    fixture.with_origin(&origin);
+    fixture.fake_session_that_commits(false);
+    let _daemon = fixture.serve_with(&[(LAND_CHECK.0, Path::new(LAND_CHECK.1))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("on github")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+
+    // Merged on the remote only: the repo's own `main` never moves.
+    let branch = fixture.branch_of(&patch);
+    git(
+        &fixture.repo,
+        &[
+            "push",
+            "-q",
+            &origin.display().to_string(),
+            &format!("{branch}:main"),
+        ],
+    );
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert_eq!(fixture.worktrees(), 0);
+}
+
+#[test]
+fn a_failed_fetch_leaves_the_patch_finished() {
+    let fixture = Fixture::new();
+    fixture.with_origin(&fixture.root.join("offline.git"));
+    fixture.fake_session_that_commits(false);
+    let _daemon = fixture.serve_with(&[(LAND_CHECK.0, Path::new(LAND_CHECK.1))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("offline")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    eventually("the daemon logs the failed fetch", || {
+        fixture
+            .daemon_log()
+            .contains("couldn't fetch")
+            .then_some(())
+    });
+    let listed = client.listed(&patch);
+    assert_eq!(listed.status, PatchStatus::Finished);
+    assert_eq!(listed.open_asks, 0);
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"PatchClosed".to_string())
+    );
+}
+
 #[test]
 fn a_landed_close_is_forgotten_after_restart_but_an_asked_one_stays() {
     let fixture = Fixture::new();
