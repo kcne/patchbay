@@ -5734,6 +5734,10 @@ fn continue_on_a_finished_patch_resumes_its_session() {
     let argv = fixture.argv(2);
     assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
     assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
+    assert!(
+        argv.iter().any(|arg| arg.contains("and the docs")),
+        "{argv:?}"
+    );
     // One phase, a second run of the one `session` step.
     let phases = fixture
         .log_types(&patch)
@@ -5837,6 +5841,51 @@ fn follow_up_from_a_session_starts_from_its_last_reply() {
     assert_eq!(second["origin"]["run"], "p1/session#1");
     let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
     assert!(handoff.text.contains("Added the flag."), "{handoff:?}");
+}
+
+#[test]
+fn a_session_reply_never_goes_through_a_linked_handoff() {
+    let fixture = Fixture::new();
+    let secret = fixture.root.join("secret");
+    or_panic(fs::write(&secret, "keep me\n"), "secret");
+    fixture.fake(&format!(
+        "{}\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$PATCHBAY_HANDOFF\"\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}}'",
+        Fixture::init_line(),
+        secret.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    assert_eq!(or_panic(fs::read_to_string(&secret), "secret"), "keep me\n");
+}
+
+#[test]
+fn a_session_reply_never_goes_through_a_linked_handoffs_folder() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("outside");
+    or_panic(fs::create_dir(&outside), "outside dir");
+    fixture.fake(&format!(
+        "{}\nmkdir -p \"$(dirname \"$(dirname \"$PATCHBAY_HANDOFF\")\")\"\nrm -rf \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}}'",
+        Fixture::init_line(),
+        outside.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let written: Vec<_> = or_panic(fs::read_dir(&outside), "outside dir").collect();
+    assert!(written.is_empty(), "{written:?}");
 }
 
 #[test]
