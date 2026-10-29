@@ -1296,7 +1296,7 @@ fn run_plugin_is_written_to_the_run_folder_and_passed() {
         fs::read_to_string(plugin.join(".claude-plugin/plugin.json")),
         "plugin.json",
     );
-    assert!(manifest.contains("patchbay"), "{manifest}");
+    assert!(manifest.contains("patchbay-worker"), "{manifest}");
     let linked = or_panic(fs::read_link(plugin.join("skills/review")), "skill link");
     assert!(linked.ends_with(".claude/skills/review"), "{linked:?}");
     assert!(linked.join("SKILL.md").is_file());
@@ -1310,7 +1310,7 @@ fn run_plugin_is_written_to_the_run_folder_and_passed() {
     assert_eq!(argv[at + 1], plugin.display().to_string(), "{argv:?}");
     let message = &argv[argv.len() - 1];
     assert!(
-        message.starts_with("/patchbay:review the diff"),
+        message.starts_with("/patchbay-worker:review the diff"),
         "{message}"
     );
 }
@@ -1456,7 +1456,7 @@ fn qa_retry_after_the_skill_is_put_back_runs_it() {
     let linked = or_panic(fs::read_link(plugin.join("skills/tidy")), "skill link");
     assert_eq!(linked, skill);
     let message = &argv[argv.len() - 1];
-    assert!(message.starts_with("/patchbay:tidy"), "{message}");
+    assert!(message.starts_with("/patchbay-worker:tidy"), "{message}");
 }
 
 #[test]
@@ -1545,7 +1545,7 @@ fn qa_route_step_skill_runs_through_the_plugin() {
     let plugin = or_panic(plugin_arg(&argv).ok_or("no --plugin-dir"), "argv");
     assert!(fs::read_link(plugin.join("skills/triage")).is_ok());
     let message = &argv[argv.len() - 1];
-    assert!(message.starts_with("/patchbay:triage"), "{message}");
+    assert!(message.starts_with("/patchbay-worker:triage"), "{message}");
 }
 
 #[test]
