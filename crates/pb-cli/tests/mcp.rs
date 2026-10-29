@@ -452,7 +452,7 @@ fn error_text(result: &Value) -> String {
 }
 
 #[test]
-fn start_with_only_a_brief_runs_the_one_prompt_workflow() {
+fn start_with_only_a_brief_runs_a_session() {
     let fixture = Fixture::new();
     let mut host = fixture.host();
 
@@ -463,7 +463,7 @@ fn start_with_only_a_brief_runs_the_one_prompt_workflow() {
     let id = started["patch"].as_str().unwrap_or_default();
     assert!(!id.is_empty(), "{started}");
     let (view, _) = host.tool("patch", json!({"patch": id}));
-    assert_eq!(view["steps"][0]["id"], "agent", "{view}");
+    assert_eq!(view["steps"][0]["id"], "session", "{view}");
     assert_eq!(view["summary"]["brief"], "add a --json flag", "{view}");
     // The session's cwd is the repo.
     let repo = view["summary"]["repo"].as_str().unwrap_or_default();

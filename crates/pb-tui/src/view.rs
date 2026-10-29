@@ -1051,7 +1051,7 @@ impl View {
                 };
                 return Flow::Start(PatchStart {
                     repo,
-                    workflow: prompt_workflow(),
+                    workflow: Some(prompt_workflow()),
                     brief,
                     name: None,
                     branch: None,
@@ -1314,7 +1314,13 @@ impl View {
             }
             Prompt::Workflows { ask, found, at } => {
                 if let Some(workflow) = found.get(at).cloned() {
-                    self.ask_note(ask, Some(AnswerAction::FollowUp { workflow }), None);
+                    self.ask_note(
+                        ask,
+                        Some(AnswerAction::FollowUp {
+                            workflow: Some(workflow),
+                        }),
+                        None,
+                    );
                 }
                 Flow::Go
             }
@@ -2145,7 +2151,7 @@ mod tests {
 
         assert_eq!(read, Flow::ReadWorkflows(PathBuf::from("/r")));
         let action = AnswerAction::FollowUp {
-            workflow: source("ship"),
+            workflow: Some(source("ship")),
         };
         let sent = answer(a.id, Some("go"), Some(action));
         assert_eq!(flow, Flow::Call(Method::AskAnswer(sent)));
@@ -4565,7 +4571,7 @@ mod tests {
         }
 
         #[test]
-        fn n_starts_a_patch_from_one_prompt_with_the_prompt_workflow() {
+        fn the_tui_starts_a_prompt_patch_without_a_workflow() {
             let mut view = in_repo();
 
             assert_eq!(view.key(Key::Char('n')), Flow::Go);
@@ -4577,8 +4583,7 @@ mod tests {
             };
             assert_eq!(start.repo, "/Users/me/repo");
             assert_eq!(start.brief, "fix the flaky test");
-            assert_eq!(start.workflow.text, PROMPT_WORKFLOW);
-            assert_eq!(start.workflow.path, "built-in/prompt.toml");
+            assert_eq!(start.workflow, None);
             assert_eq!(
                 (start.name, start.branch, start.autonomy),
                 (None, None, None)

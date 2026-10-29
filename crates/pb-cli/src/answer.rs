@@ -95,7 +95,9 @@ pub(crate) fn request(
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow: named }) => {
             let source = workflow::source(&named, repo).map_err(Failure::Usage)?;
-            Some(AnswerAction::FollowUp { workflow: source })
+            Some(AnswerAction::FollowUp {
+                workflow: Some(source),
+            })
         }
         Some(_) => {
             return Err(Failure::Usage(

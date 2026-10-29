@@ -1228,9 +1228,15 @@ fn words(answer: &pb_proto::AskAnswer) -> String {
         }
         (Some(AnswerAction::Rerun { .. }), _) => "rerun".to_string(),
         (Some(AnswerAction::GoToStep { step }), _) => format!("go to {step}"),
-        (Some(AnswerAction::FollowUp { workflow }), _) => {
+        (
+            Some(AnswerAction::FollowUp {
+                workflow: Some(workflow),
+            }),
+            _,
+        ) => {
             format!("follow up with {}", workflow_name(&workflow.path))
         }
+        (Some(AnswerAction::FollowUp { workflow: None }), _) => todo!("a fresh session"),
         (
             Some(AnswerAction::Close {
                 resolution,

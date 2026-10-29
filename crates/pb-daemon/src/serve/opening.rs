@@ -42,13 +42,15 @@ impl Checked {
 /// the skills and `claude`. A refusal writes nothing.
 /// `stopping` is the daemon's: its end kills the login shell being read.
 pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, RpcError> {
-    let workflow =
-        parse(&params.workflow.text, &params.workflow.path).map_err(|error| match error {
-            WorkflowFileError::Invalid(message) => invalid(message),
-            other => internal(other.to_string()),
-        })?;
+    let Some(source) = &params.workflow else {
+        todo!("a session")
+    };
+    let workflow = parse(&source.text, &source.path).map_err(|error| match error {
+        WorkflowFileError::Invalid(message) => invalid(message),
+        other => internal(other.to_string()),
+    })?;
     for line in warnings(&workflow) {
-        warn!("{}: {line}", params.workflow.path);
+        warn!("{}: {line}", source.path);
     }
     let wanted = match &params.name {
         Some(name) => {
@@ -175,10 +177,10 @@ mod tests {
         let checked = Checked {
             params: PatchStart {
                 repo: dir.path().display().to_string(),
-                workflow: WorkflowSource {
+                workflow: Some(WorkflowSource {
                     text: text.to_string(),
                     path: file.display().to_string(),
-                },
+                }),
                 brief: "check".to_string(),
                 name: None,
                 branch: None,
