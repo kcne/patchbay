@@ -5933,6 +5933,11 @@ impl Fixture {
         } else {
             String::new()
         };
+        self.fake_session_that_commits_then(&landing);
+    }
+
+    /// A fake `claude` whose session commits a file in its workdir and then runs `landing`.
+    fn fake_session_that_commits_then(&self, landing: &str) {
         self.fake(&format!(
             "echo x > landed.txt\n\
              git add landed.txt\n\
@@ -6004,6 +6009,28 @@ fn a_finished_patch_whose_branch_landed_closes_and_forgets_itself() {
     assert_eq!(fixture.worktrees(), 0);
     assert_eq!(fixture.entries("recordings"), 0);
     assert_eq!(fixture.restore_refs(), "");
+}
+
+#[test]
+fn a_finished_patch_squash_merged_closes_though_its_commits_are_on_no_other_ref() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo.display();
+    fixture.fake_session_that_commits_then(&format!(
+        "git -C {repo} merge -q --squash \"$(git rev-parse HEAD)\"\n\
+         git -C {repo} -c user.name=t -c user.email=t@t.invalid commit -q -m squashed"
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(
+        client.start(fixture.start_session("squash it")),
+        "patch.start",
+    );
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert_eq!(fixture.worktrees(), 0);
 }
 
 #[test]
