@@ -208,7 +208,7 @@ fn start_request(args: StartArgs) -> Result<PatchStart, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", repo.display()))?;
     let (workflow, brief) = match args.words.as_slice() {
-        [_] => todo!("a session"),
+        [brief] => (None, brief.clone()),
         [workflow, brief] => (Some(workflow::source(workflow, &repo)?), brief.clone()),
         _ => return Err("start takes `[workflow] <brief>`".to_string()),
     };

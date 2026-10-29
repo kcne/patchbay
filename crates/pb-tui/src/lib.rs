@@ -29,9 +29,3 @@ pub enum TuiError {
 pub fn run() -> Result<(), TuiError> {
     shell::run()
 }
-
-/// The workflow a patch started with one prompt runs: one headless Claude Code
-/// session, whose task is the prompt. `patchbay mcp` starts bare briefs with it.
-pub fn prompt_workflow() -> pb_proto::WorkflowSource {
-    view::prompt_workflow()
-}
