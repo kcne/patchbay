@@ -20,6 +20,8 @@ struct Fixture {
     root: PathBuf,
     repo: PathBuf,
     home: PathBuf,
+    /// The `claude` a session runs.
+    claude: PathBuf,
 }
 
 impl Fixture {
@@ -41,7 +43,25 @@ impl Fixture {
             root,
             repo,
             home,
+            // An agent step's `claude` that fails at once, so no real session runs.
+            claude: PathBuf::from("/usr/bin/false"),
         }
+    }
+
+    /// [`Self::new`], with a `claude` that answers at once: a session finishes with no ask.
+    fn finishing() -> Self {
+        let mut fixture = Self::new();
+        let claude = fixture.root.join("claude");
+        let fake = "#!/bin/sh\ncat > /dev/null\n\
+        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"0b9f3a52-6c1e-4d7a-9f00-2a8e5c4d1b77\",\"claude_code_version\":\"2.1.296\",\"cwd\":\"/work\"}'\n\
+        printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}'\n";
+        or_panic(fs::write(&claude, fake), "fake claude");
+        or_panic(
+            fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
+            "fake claude mode",
+        );
+        fixture.claude = claude;
+        fixture
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -52,8 +72,7 @@ impl Fixture {
             .env("PATCHBAY_HOME", &self.home)
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")
-            // An agent step's `claude` that fails at once, so no real session runs.
-            .env("PATCHBAY_CLAUDE", "/usr/bin/false")
+            .env("PATCHBAY_CLAUDE", &self.claude)
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_TOKEN")
             // These tests run inside Patchbay patches too.
@@ -518,6 +537,7 @@ fn actions_are_refused(mut host: Host) {
             json!({"patch": "check", "resolution": "done", "cleanup": "keep"}),
         ),
         ("reopen", json!({"patch": "check"})),
+        ("continue", json!({"patch": "check", "text": "more"})),
     ];
 
     for (name, arguments) in calls {
@@ -590,4 +610,61 @@ fn close_refused_for_unfinished_work_explains_why() {
     assert!(text.contains("confirm"), "{text}");
     let confirmed = host.tool_result("close", close(true));
     assert_ne!(confirmed["isError"], true, "{confirmed}");
+}
+
+/// Starts a session on the fake `claude` through `host` and waits until the
+/// patch is finished; its id.
+fn finished(host: &mut Host) -> String {
+    let (started, _) = host.tool(
+        "start",
+        json!({"brief": "add a --json flag", "name": "alpha"}),
+    );
+    let id = started["patch"].as_str().unwrap_or_default().to_string();
+    eventually("the patch finishes", || {
+        let (list, _) = host.tool("patches", json!({}));
+        list["patches"]
+            .as_array()?
+            .iter()
+            .any(|patch| patch["id"] == id.as_str() && patch["status"] == "finished")
+            .then_some(())
+    });
+    id
+}
+
+#[test]
+fn continue_sends_the_next_message_to_a_finished_patch() {
+    let fixture = Fixture::finishing();
+    let mut host = fixture.host();
+    let id = finished(&mut host);
+
+    let result = host.tool_result(
+        "continue",
+        json!({"patch": "alpha", "text": "and the docs"}),
+    );
+
+    assert_ne!(result["isError"], true, "{result}");
+    let log = or_panic(
+        fs::read_to_string(fixture.home.join("patches").join(&id).join("log.jsonl")),
+        "log.jsonl",
+    );
+    let answered: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|event: &Value| event["type"] == "Answered")
+        .collect();
+    assert_eq!(answered.len(), 1, "{log}");
+    assert_eq!(answered[0]["action"]["kind"], "continue", "{}", answered[0]);
+    assert_eq!(answered[0]["text"], "and the docs", "{}", answered[0]);
+}
+
+#[test]
+fn continue_on_a_running_patch_explains_why_not() {
+    let fixture = Fixture::new();
+    fixture.start_running("slow", "sleep 30");
+    let mut host = fixture.host();
+
+    let result = host.tool_result("continue", json!({"patch": "slow", "text": "more"}));
+
+    let text = error_text(&result);
+    assert!(text.contains("finished"), "{text}");
 }
