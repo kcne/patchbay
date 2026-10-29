@@ -123,3 +123,27 @@ fn the_fake_merges_the_branches_it_is_told_to() {
     assert!(git.merged(repo, &Branch::new("pb/a"), None).unwrap());
     assert!(!git.merged(repo, &Branch::new("pb/b"), None).unwrap());
 }
+
+#[test]
+fn a_branch_whose_commits_undo_each_other_is_not_merged() {
+    let (_tmp, repo, base) = repo_with_branch().unwrap();
+    commit_on_branch(&repo, "a.txt").unwrap();
+    git(&repo, &["checkout", "-q", "pb/a"]).unwrap();
+    git(&repo, &["rm", "-q", "a.txt"]).unwrap();
+    git(&repo, &["commit", "-q", "-m", "undo"]).unwrap();
+    git(&repo, &["checkout", "-q", "main"]).unwrap();
+
+    assert!(!merged(&repo, &base).unwrap());
+}
+
+#[test]
+fn a_merge_on_origin_main_is_seen_without_origin_head() {
+    let (_tmp, repo, base) = repo_with_branch().unwrap();
+    commit_on_branch(&repo, "a.txt").unwrap();
+    // A remote added after the clone has no `origin/HEAD`; a fetch moved
+    // `origin/main` past the merge, and the local `main` is behind.
+    let tip = git(&repo, &["rev-parse", "pb/a"]).unwrap();
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &tip]).unwrap();
+
+    assert!(merged(&repo, &base).unwrap());
+}
