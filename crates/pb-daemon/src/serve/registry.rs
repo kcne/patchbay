@@ -304,6 +304,35 @@ enum Deferred {
     Answer(Answer, AnswerReply),
 }
 
+/// What the land check's fetches found: the repos with no remote to fetch
+/// from, remembered for the daemon run.
+#[derive(Default)]
+struct Fetches {
+    no_remote: HashSet<PathBuf>,
+}
+
+impl Fetches {
+    /// Logs what each fetch found: a repo with no remote is no failure, so it is
+    /// said once, quietly; a remote that fails is a warning each time.
+    fn log(&mut self, fetches: Vec<(PathBuf, Result<Fetched, GitError>)>) {
+        for (repo, fetched) in fetches {
+            match fetched {
+                Ok(Fetched::NoRemote) => {
+                    if self.no_remote.insert(repo.clone()) {
+                        debug!("{} has no remote to fetch from", repo.display());
+                    }
+                }
+                Ok(_) => {}
+                Err(GitError::Stopped { .. }) => {}
+                Err(error) => warn!(
+                    "couldn't fetch the default branch of {}: {error}",
+                    repo.display()
+                ),
+            }
+        }
+    }
+}
+
 /// The list of patches and their live actors; one task owns it.
 struct Registry {
     patches: BTreeMap<String, PatchSummary>,
@@ -327,8 +356,8 @@ struct Registry {
     /// A fetch before a landed check is under way, and what stops it: the next
     /// waits for it, and a stop kills it.
     fetching: Option<Arc<AtomicBool>>,
-    /// Repos found with no remote to fetch from, said once per daemon run.
-    no_remote: HashSet<PathBuf>,
+    /// What the fetches found so far.
+    fetches: Fetches,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -360,7 +389,7 @@ pub(super) async fn keep(
         answering: HashMap::new(),
         landed: HashSet::new(),
         fetching: None,
-        no_remote: HashSet::new(),
+        fetches: Fetches::default(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -456,7 +485,7 @@ pub(super) async fn keep(
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
             Inbox::Fetched(patches, fetches) => {
-                registry.fetched(fetches);
+                registry.fetches.log(fetches);
                 registry.check_landed(patches);
             }
             Inbox::Landed(patch) => {
@@ -1132,26 +1161,6 @@ impl Registry {
         });
     }
 
-    /// Logs what each fetch found: a repo with no remote is no failure, so it is
-    /// said once, quietly; a remote that fails is a warning each time.
-    fn fetched(&mut self, fetches: Vec<(PathBuf, Result<Fetched, GitError>)>) {
-        for (repo, fetched) in fetches {
-            match fetched {
-                Ok(Fetched::NoRemote) => {
-                    if self.no_remote.insert(repo.clone()) {
-                        debug!("{} has no remote to fetch from", repo.display());
-                    }
-                }
-                Ok(_) => {}
-                Err(GitError::Stopped { .. }) => {}
-                Err(error) => warn!(
-                    "couldn't fetch the default branch of {}: {error}",
-                    repo.display()
-                ),
-            }
-        }
-    }
-
     /// Has the actor of each patch still finished check whether it landed: one carry
     /// of a finished patch closes it if it did, and ends either way.
     fn check_landed(&mut self, patches: Vec<PatchId>) {
@@ -1290,7 +1299,7 @@ mod tests {
             deferred: HashMap::new(),
             landed: HashSet::new(),
             fetching: None,
-            no_remote: HashSet::new(),
+            fetches: Fetches::default(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
@@ -1375,7 +1384,10 @@ mod tests {
         let said = logged(&mut seen, vec![(first.clone(), Ok(Fetched::NoRemote))]);
         assert_eq!(said.lines().count(), 1, "{said}");
         assert!(said.contains("DEBUG"), "{said}");
-        assert!(said.contains("/repos/first has no remote to fetch from"), "{said}");
+        assert!(
+            said.contains("/repos/first has no remote to fetch from"),
+            "{said}"
+        );
 
         let again = logged(&mut seen, vec![(first.clone(), Ok(Fetched::NoRemote))]);
         assert_eq!(again, "");
@@ -1388,7 +1400,10 @@ mod tests {
             ],
         );
         assert_eq!(other.lines().count(), 1, "{other}");
-        assert!(other.contains("/repos/second has no remote to fetch from"), "{other}");
+        assert!(
+            other.contains("/repos/second has no remote to fetch from"),
+            "{other}"
+        );
     }
 
     /// A remote that fails is a warning at every check, not only the first.
@@ -1405,13 +1420,19 @@ mod tests {
         for _ in 0..2 {
             let said = logged(
                 &mut seen,
-                vec![(repo.clone(), Err(GitError::GitMissing {
+                vec![(
+                    repo.clone(),
+                    Err(GitError::GitMissing {
                         source: io::Error::other("refused"),
-                    }))],
+                    }),
+                )],
             );
             assert_eq!(said.lines().count(), 1, "{said}");
             assert!(said.contains("WARN"), "{said}");
-            assert!(said.contains("couldn't fetch the default branch of /repos/remote"), "{said}");
+            assert!(
+                said.contains("couldn't fetch the default branch of /repos/remote"),
+                "{said}"
+            );
         }
     }
 
