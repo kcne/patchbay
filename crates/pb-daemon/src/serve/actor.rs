@@ -534,7 +534,9 @@ fn record_proceed(
         _ => Vec::new(),
     };
     let cmd = PatchCommand::Proceed {
-        text: Some(text),
+        // A blank message is none, so a workflow whose first step takes no
+        // text can still be the Follow up.
+        text: Some(text).filter(|text| !text.trim().is_empty()),
         action,
         by: By::Person,
         via,
