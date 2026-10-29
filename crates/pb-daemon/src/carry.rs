@@ -548,7 +548,11 @@ impl CarriedPatch {
         if !world.git.merged(&plan.repo, branch, self.base.as_ref())? {
             return Ok(false);
         }
-        Ok(self.unfinished_work(world)?.is_none())
+        // A squash or rebase merge leaves the branch's own commits on no other ref, and
+        // they are in the default branch all the same: only files and a lock still count.
+        Ok(self
+            .unfinished_work(world)?
+            .is_none_or(|work| work.changed.is_empty() && work.locked.is_none()))
     }
 
     /// Removes the workdir a Close with delete leaves wanted gone, and records it. Each step
