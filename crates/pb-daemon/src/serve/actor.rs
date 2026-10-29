@@ -1099,7 +1099,10 @@ mod tests {
                 matches!(second_replied.try_recv(), Ok(Err(_))),
                 "the second delete wasn't refused"
             );
-            assert!(!finished(carried), "the workdir was removed outside the close's cleanup");
+            assert!(
+                !finished(carried),
+                "the workdir was removed outside the close's cleanup"
+            );
         });
     }
 
