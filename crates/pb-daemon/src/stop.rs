@@ -366,7 +366,8 @@ fn escalation() -> (Duration, Duration) {
     )
 }
 
-fn delay(variable: &str, default: Duration) -> Duration {
+/// `default`, or the milliseconds `variable` holds (tests make delays short).
+pub(crate) fn delay(variable: &str, default: Duration) -> Duration {
     env::var(variable)
         .ok()
         .and_then(|text| text.parse().ok())

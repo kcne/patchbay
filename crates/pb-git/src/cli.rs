@@ -126,6 +126,32 @@ impl Git for GitCli {
         Ok(merge.stdout.lines().next() == Some(target_tree.as_str()))
     }
 
+    fn fetch_default_branch(&self, repo: &Path) -> Result<(), GitError> {
+        let target = default_branch_ref(repo)?;
+        let name = target
+            .strip_prefix("refs/remotes/origin/")
+            .or_else(|| target.strip_prefix("refs/heads/"))
+            .unwrap_or(&target);
+        let refspec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
+        let args = ["fetch", "--quiet", "--no-tags", "origin", &refspec];
+        // A daemon has no one to type a password: a remote that wants one fails.
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        let output = run(&mut command, &[])?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(GitError::Failed {
+                command: args.join(" "),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            })
+        }
+    }
+
     fn unfinished_work(
         &self,
         repo: &Path,

@@ -74,6 +74,11 @@ impl Git for FakeGit {
         Ok(created.iter().any(|w| &w.branch == branch))
     }
 
+    /// A fake has no remote to fetch from, so there is nothing new.
+    fn fetch_default_branch(&self, _repo: &Path) -> Result<(), GitError> {
+        Ok(())
+    }
+
     fn merged(
         &self,
         _repo: &Path,
