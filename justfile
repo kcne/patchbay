@@ -138,6 +138,66 @@ gallery:
 e2e:
     @echo "e2e: arrives with the E2E epic (#13)" && exit 1
 
+# Real Claude Code, one agent step and one shell step, through a background daemon on a temp data dir; costs a little
+smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    cargo build --quiet --manifest-path "$root/Cargo.toml" -p pb-cli -p pb-daemon --bin patchbay --bin patchbayd
+    bin="$(cargo metadata --manifest-path "$root/Cargo.toml" --format-version 1 --no-deps | sed -n 's|.*"target_directory":"\([^"]*\)".*|\1|p')/debug"
+    # Short, so the socket path stays under macOS's limit.
+    home=$(mktemp -d /tmp/pbsmoke.XXXXXX)
+    repo="$home/repo"
+    export PATCHBAY_HOME="$home/data"
+    log="$PATCHBAY_HOME/patches"
+    mkdir -p "$PATCHBAY_HOME" "$repo/.patchbay/workflows"
+    cleanup() {
+        pid=$(lsof -t "$PATCHBAY_HOME/patchbayd.sock" 2>/dev/null | head -1 || true)
+        if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+    }
+    trap cleanup EXIT
+    fail() { echo "smoke: FAILED: $1 (logs: $log, daemon: $PATCHBAY_HOME/patchbayd.log)" >&2; exit 1; }
+    git -C "$repo" init -q -b main
+    git -C "$repo" -c user.name=smoke -c user.email=smoke@example.com commit -q --allow-empty -m init
+    cat > "$repo/.patchbay/workflows/smoke.toml" <<'TOML'
+    name = "Smoke"
+    start = "write"
+    max_runs = 1
+
+    [[step]]
+    id = "write"
+    kind = "agent"
+    harness = "claude-code"
+    model = "haiku"
+    prompt = "Create the file hello.txt containing exactly the word hello. Then write your handoff with `## What I did` and `## For the next step` sections. Do nothing else."
+
+    [[step]]
+    id = "check"
+    kind = "shell"
+    command = "test \"$(cat hello.txt)\" = hello"
+
+    [[edge]]
+    from = "write"
+    to = "check"
+    TOML
+    started=$(date +%s)
+    patch=$("$bin/patchbay" start smoke "write hello" --repo "$repo" --name smoke --autonomy auto) || fail "start"
+    echo "smoke: patch $patch"
+    # A success end finishes the patch (D36); anything else needs a person.
+    while true; do
+        status=$("$bin/patchbay" status --all)
+        case "$status" in
+            *" finished"*) break ;;
+            *" needs-you"*|*" closed"*) echo "$status" >&2; "$bin/patchbay" asks >&2 || true; fail "the patch did not finish" ;;
+        esac
+        if (( $(date +%s) - started > 600 )); then fail "no end after 10 minutes"; fi
+        sleep 2
+    done
+    echo "$status"
+    # The agent run's recording ends with its cost.
+    cost=$(grep -rhoE '"cost_usd":[0-9.]+' "$PATCHBAY_HOME/recordings" 2>/dev/null | tail -1 | sed 's/.*://' || true)
+    echo "smoke: ok in $(( $(date +%s) - started ))s, cost \$${cost:-unknown}"
+
 # Worktree for issue <issue> at .worktrees/<issue>-<slug>, branched from origin/main. Prints its path.
 wt-new issue slug="":
     #!/usr/bin/env bash
