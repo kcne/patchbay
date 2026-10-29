@@ -1162,7 +1162,7 @@
           "type": "object"
         },
         {
-          "description": "The next message of a finished phase, or the answer to the open\n`next` ask with Continue and a text. Result: `PatchSummary`.",
+          "description": "The next message of a finished phase, with no ask: Continue with a\ntext. Result: `PatchSummary`.",
           "properties": {
             "method": {
               "const": "patch.continue",

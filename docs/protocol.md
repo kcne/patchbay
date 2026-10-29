@@ -17,7 +17,7 @@ Protocol version 0.3.1. JSON-RPC 2.0, one JSON object per line. Every connection
 | `patch.resume` | `{patch}` | Restores a paused patch's wants. Result: `PatchSummary`. |
 | `patch.close` | `PatchClose` | Closes a patch: the answer to its open `next` ask, else a close with no ask (D39). Result: `PatchSummary`. |
 | `patch.reopen` | `{patch}` | Reopens a closed patch that kept its workdir. Result: `PatchSummary`. |
-| `patch.continue` | `PatchContinue` | The next message of a finished phase, or the answer to the open `next` ask with Continue and a text. Result: `PatchSummary`. |
+| `patch.continue` | `PatchContinue` | The next message of a finished phase, with no ask: Continue with a text. Result: `PatchSummary`. |
 | `patch.follow_up` | `PatchFollowUp` | Starts the next phase from the patch's newest handoff: the workflow named, else a fresh session. Result: `PatchSummary`. |
 | `ask.list` | none | The open asks. Result: `AskList`. |
 | `ask.answer` | `AskAnswer` | Answers an ask. Result: `Empty`. |
