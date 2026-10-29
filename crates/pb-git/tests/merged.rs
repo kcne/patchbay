@@ -51,10 +51,8 @@ fn commit_on_branch(repo: &Path, file: &str) -> Setup<()> {
     Ok(())
 }
 
-fn merged(repo: &Path, base: &CommitSha) -> bool {
-    GitCli
-        .merged(repo, &Branch::new("pb/a"), Some(base))
-        .unwrap()
+fn merged(repo: &Path, base: &CommitSha) -> Result<bool, pb_git::GitError> {
+    GitCli.merged(repo, &Branch::new("pb/a"), Some(base))
 }
 
 #[test]
@@ -63,7 +61,7 @@ fn a_fast_forward_merge_is_merged() {
     commit_on_branch(&repo, "a.txt").unwrap();
     git(&repo, &["merge", "-q", "--ff-only", "pb/a"]).unwrap();
 
-    assert!(merged(&repo, &base));
+    assert!(merged(&repo, &base).unwrap());
 }
 
 #[test]
@@ -75,7 +73,7 @@ fn a_merge_commit_is_merged() {
     git(&repo, &["commit", "-q", "-m", "main moves on"]).unwrap();
     git(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "pb/a"]).unwrap();
 
-    assert!(merged(&repo, &base));
+    assert!(merged(&repo, &base).unwrap());
 }
 
 #[test]
@@ -86,7 +84,7 @@ fn a_squash_merge_of_several_commits_is_merged() {
     git(&repo, &["merge", "-q", "--squash", "pb/a"]).unwrap();
     git(&repo, &["commit", "-q", "-m", "squashed"]).unwrap();
 
-    assert!(merged(&repo, &base));
+    assert!(merged(&repo, &base).unwrap());
 }
 
 #[test]
@@ -98,7 +96,7 @@ fn a_rebase_merge_is_merged() {
     git(&repo, &["commit", "-q", "-m", "main moves on"]).unwrap();
     git(&repo, &["cherry-pick", "pb/a"]).unwrap();
 
-    assert!(merged(&repo, &base));
+    assert!(merged(&repo, &base).unwrap());
 }
 
 #[test]
@@ -106,14 +104,14 @@ fn a_branch_main_has_not_taken_is_not_merged() {
     let (_tmp, repo, base) = repo_with_branch().unwrap();
     commit_on_branch(&repo, "a.txt").unwrap();
 
-    assert!(!merged(&repo, &base));
+    assert!(!merged(&repo, &base).unwrap());
 }
 
 #[test]
 fn a_branch_with_no_commits_of_its_own_is_not_merged() {
     let (_tmp, repo, base) = repo_with_branch().unwrap();
 
-    assert!(!merged(&repo, &base));
+    assert!(!merged(&repo, &base).unwrap());
 }
 
 #[test]

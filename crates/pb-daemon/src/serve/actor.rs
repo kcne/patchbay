@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    Action, AskKind, By, Cleanup, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
+    Action, AskKind, By, Cleanup, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent,
+    PatchId, PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -379,7 +379,9 @@ fn answer(
                 }
                 continue;
             }
-            Command::Close(_, _, reply) if carried.state().status() == Some(PatchStatus::Closed) => {
+            Command::Close(_, _, reply)
+                if carried.state().status() == Some(PatchStatus::Closed) =>
+            {
                 // A kept workdir deleted later: the close was checked for unfinished work.
                 let removed = carried.cleanup(log, world).map_err(|error| {
                     Rejected::Client(failed(&format!("couldn't delete the workdir: {error:#}")))

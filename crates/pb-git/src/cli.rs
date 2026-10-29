@@ -608,7 +608,10 @@ fn append_once(path: &Path) -> io::Result<()> {
 /// The ref the repo's default branch is at: `origin/HEAD`'s target, else a local
 /// `main` or `master`, else what the repo has checked out.
 fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
-    let remote = git(repo, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?;
+    let remote = git(
+        repo,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )?;
     if remote.success && !remote.stdout.is_empty() {
         return Ok(remote.stdout);
     }

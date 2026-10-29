@@ -5993,7 +5993,10 @@ fn a_finished_patch_whose_branch_landed_closes_and_forgets_itself() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
 
-    let patch = or_panic(client.start(fixture.start_session("land it")), "patch.start");
+    let patch = or_panic(
+        client.start(fixture.start_session("land it")),
+        "patch.start",
+    );
 
     eventually("the patch is forgotten", || {
         (!fixture.remembers(&mut client, &patch)).then_some(())
@@ -6010,11 +6013,18 @@ fn a_finished_patch_nobody_merged_stays() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
 
-    let patch = or_panic(client.start(fixture.start_session("not yet")), "patch.start");
+    let patch = or_panic(
+        client.start(fixture.start_session("not yet")),
+        "patch.start",
+    );
 
     wait_for_runs_done(&fixture, &mut client, &patch, 1);
     assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
-    assert!(!fixture.log_types(&patch).contains(&"PatchClosed".to_string()));
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"PatchClosed".to_string())
+    );
 }
 
 #[test]
@@ -6064,7 +6074,10 @@ fn a_closed_patch_that_kept_its_workdir_can_delete_it_later() {
 
     let deleted = client.close(&patch, Resolution::Done, Cleanup::Delete, false);
 
-    assert_eq!(or_panic(deleted, "patch.close delete").status, PatchStatus::Closed);
+    assert_eq!(
+        or_panic(deleted, "patch.close delete").status,
+        PatchStatus::Closed
+    );
     eventually("the workdir is removed", || {
         (!Path::new(&workdir).exists()).then_some(())
     });
