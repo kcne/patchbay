@@ -873,9 +873,6 @@ pub enum PatchError {
     /// Only a person reopens a patch already reopened automatically 3 times (D43).
     #[error("only a person reopens a patch after {MAX_AUTOMATIC_REOPENS} automatic reopens")]
     ReopenCapNeedsPerson,
-    /// The closed patch keeps its workdir, so the daemon removes none.
-    #[error("the closed patch keeps its workdir")]
-    WorkdirKept,
     /// The patch's workdir was removed, so it can't be reopened.
     #[error("the patch's workdir was removed")]
     WorkdirRemoved,
@@ -1371,14 +1368,12 @@ impl PatchState {
         ])
     }
 
-    /// The daemon removed the workdir of a patch closed with `delete`.
+    /// The daemon removed the workdir of a closed patch: at once after a `delete`,
+    /// or later, on a person's word, after a `keep`.
     fn remove_workdir(&self, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
-        let closed = self.closed()?;
+        self.closed()?;
         if self.workdir_removed {
             return Err(PatchError::WorkdirRemoved);
-        }
-        if closed.cleanup == Cleanup::Keep {
-            return Err(PatchError::WorkdirKept);
         }
         Ok(vec![PatchEvent::WorkdirRemoved { at: now }])
     }
