@@ -81,6 +81,7 @@ enum Command {
         patch: String,
     },
     /// Closes a patch, or deletes the workdir a closed patch kept: `close <patch> done delete`.
+    /// A closed patch keeps the resolution it closed with.
     Close {
         /// A patch's name or a unique prefix of its id.
         patch: String,
@@ -323,7 +324,7 @@ fn asks(client: &mut Client) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Pauses or resumes the patch `word` names, and prints where it is.
+/// Parses the resolution a patch closes with.
 fn resolution(word: &str) -> Result<Resolution, String> {
     match word {
         "done" => Ok(Resolution::Done),
@@ -332,6 +333,7 @@ fn resolution(word: &str) -> Result<Resolution, String> {
     }
 }
 
+/// Parses what a close does with the workdir.
 fn cleanup(word: &str) -> Result<Cleanup, String> {
     match word {
         "keep" => Ok(Cleanup::Keep),
@@ -340,6 +342,7 @@ fn cleanup(word: &str) -> Result<Cleanup, String> {
     }
 }
 
+/// Calls `method` on the patch `word` names, and prints where it is.
 fn patch_call(
     client: &mut Client,
     word: &str,

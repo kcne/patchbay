@@ -242,7 +242,9 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .unwrap_or_default();
     let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
         && Patch::wants(carried.state()).is_empty();
-    // Only the close on a landed branch is Patchbay's own.
+    // Only the close on a landed branch is Patchbay's own, so `by: patchbay`
+    // stands for "landed". Once rules or the orchestrator close patches too
+    // (#149, D35), `PatchClosed` must say why it closed and this must read that.
     let landed = cleaned_up
         && log.read()?.iter().rev().find_map(|event| match event {
             PatchEvent::PatchClosed { by, .. } => Some(*by == By::Patchbay),
