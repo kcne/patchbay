@@ -3275,9 +3275,9 @@ fn automatic_follow_up_refused_past_max_phases() {
     };
     let twice = format!("max_phases = 2\n{AGENT}");
 
-    by_patchbay(plan_failed(), AGENT).then_err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(
-        WorkflowId::new("test").unwrap(),
-    )));
+    by_patchbay(plan_failed(), AGENT).then_err(PatchError::PhaseCapNeedsPerson(
+        DriverKind::Workflow(WorkflowId::new("test").unwrap()),
+    ));
     given::<Patch>(plan_failed())
         .when(answer(None, follow_up("test", AGENT)))
         .then([

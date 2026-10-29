@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, Driver, DriverKind, HandoffRef,
-    HandoffSha, HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey, SessionId, SpawnedBy,
-    TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, Driver, DriverKind,
+    HandoffRef, HandoffSha, HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError,
+    PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey,
+    SessionId, SpawnedBy, TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -316,7 +316,9 @@ fn qa_reopen_then_follow_up_starts_the_next_phase_and_counts_the_first() {
     // `loop` swept the patch once already: Patchbay can't follow up into it.
     assert_eq!(
         Patch::decide(&state, &answer(2, None, follow_up("loop"), By::Patchbay)),
-        Err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(ok(WorkflowId::new("loop")))))
+        Err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(ok(
+            WorkflowId::new("loop")
+        ))))
     );
     let events = ok(Patch::decide(
         &state,

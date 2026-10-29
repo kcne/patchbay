@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, ActionTaken, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver, DriverKind, HarnessId, Outcome,
-    Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, PhaseNumber,
-    RunKey, RunNumber, SessionId, StepId, TerminalId, ValidWorkflow, Via, WantKind, WorkdirSpec,
-    Workflow, WorkflowId,
+    Action, ActionTaken, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver,
+    DriverKind, HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, TerminalId,
+    ValidWorkflow, Via, WantKind, WorkdirSpec, Workflow, WorkflowId,
 };
 use uuid::Uuid;
 
@@ -510,4 +510,18 @@ fn an_automatic_follow_up_into_a_second_session_phase_needs_a_person() {
         automatic,
         Err(PatchError::PhaseCapNeedsPerson(DriverKind::Session))
     );
+}
+
+#[test]
+fn a_sessions_graph_is_its_one_session_step() {
+    let graph = claude().graph();
+
+    let steps: Vec<_> = graph
+        .workflow()
+        .steps
+        .iter()
+        .map(|step| step.id().clone())
+        .collect();
+
+    assert_eq!(steps, [ok(StepId::new("session"))]);
 }

@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Cleanup, Driver, DriverKind, Effort, HandoffRef, Origin, PatchEvent,
-    PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    ActionTaken, Branch, Brief, By, Cleanup, Driver, DriverKind, Effort, HandoffRef, Origin,
+    PatchEvent, PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
