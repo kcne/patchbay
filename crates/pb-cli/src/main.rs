@@ -60,6 +60,12 @@ enum Command {
     Tui,
     /// Serves the operator's read tools to an MCP host on stdio.
     Mcp,
+    /// Claude Code's statusline: the open asks, then the user's own statusline with `--then-user`.
+    Statusline {
+        /// Run the statusLine command from the user's settings after ours.
+        #[arg(long)]
+        then_user: bool,
+    },
     /// Controls the daemon.
     Daemon {
         #[command(subcommand)]
@@ -150,6 +156,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failed(1, "tui", &error.to_string()),
         },
+        Command::Statusline { then_user } => statusline(then_user),
         Command::Mcp => match mcp::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => failed(1, "mcp", &message),
@@ -190,6 +197,10 @@ fn talk(name: &str, command: impl FnOnce(&mut Client) -> Result<(), Failure>) ->
         Err(Failure::Usage(message)) => failed(USAGE, name, &message),
         Err(Failure::Daemon(message)) => failed(1, name, &message),
     }
+}
+
+fn statusline(_then_user: bool) -> ExitCode {
+    todo!()
 }
 
 fn failed(code: u8, command: &str, message: &str) -> ExitCode {
