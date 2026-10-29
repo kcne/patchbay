@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, Driver, HandoffRef,
+    Action, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, Decider, Driver, DriverKind, HandoffRef,
     HandoffSha, HarnessId, Origin, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
     PatchState, PatchStatus, PatchWant, PhaseNumber, Resolution, RunKey, SessionId, SpawnedBy,
     TerminalId, ValidWorkflow, Via, WorkdirSpec, Workflow, WorkflowId,
@@ -316,7 +316,7 @@ fn qa_reopen_then_follow_up_starts_the_next_phase_and_counts_the_first() {
     // `loop` swept the patch once already: Patchbay can't follow up into it.
     assert_eq!(
         Patch::decide(&state, &answer(2, None, follow_up("loop"), By::Patchbay)),
-        Err(PatchError::PhaseCapNeedsPerson(ok(WorkflowId::new("loop"))))
+        Err(PatchError::PhaseCapNeedsPerson(DriverKind::Workflow(ok(WorkflowId::new("loop")))))
     );
     let events = ok(Patch::decide(
         &state,
@@ -538,12 +538,12 @@ proptest! {
 
             // Bounded automatic work, checked against the log before it.
             if let PatchCommand::Answer { by: By::Patchbay, action: Some(Action::FollowUp { driver }), .. } = &command {
-                let id = driver.id();
-                let swept: Vec<WorkflowId> = log.iter().filter_map(|event| match event {
-                    PatchEvent::PhaseStarted { driver, .. } => Some(driver.id()),
+                let id = driver.kind();
+                let swept: Vec<DriverKind> = log.iter().filter_map(|event| match event {
+                    PatchEvent::PhaseStarted { driver, .. } => Some(driver.kind()),
                     _ => None,
                 }).collect();
-                prop_assert!(!swept.contains(&id), "Patchbay swept {id} again");
+                prop_assert!(!swept.contains(&id), "Patchbay swept {id:?} again");
                 prop_assert!(swept.len() < 10, "Patchbay started phase {}", swept.len() + 1);
             }
             if let PatchCommand::Reopen { by: By::Patchbay, .. } = &command {

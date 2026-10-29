@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver, HarnessId, Outcome,
+    Action, ActionTaken, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver, DriverKind, HarnessId, Outcome,
     Patch, PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchWant, PhaseNumber,
     RunKey, RunNumber, SessionId, StepId, TerminalId, ValidWorkflow, Via, WantKind, WorkdirSpec,
     Workflow, WorkflowId,
@@ -428,4 +428,77 @@ fn follow_up_with_a_prompt_starts_a_fresh_session_phase() {
         continuation: None,
         message: Some("Fix the docs".to_string()),
     }));
+}
+
+/// A workflow of one agent step whose file stem is `session`.
+fn workflow_named_session() -> ValidWorkflow {
+    let id = ok(WorkflowId::new("session"));
+    ok(ok(Workflow::from_toml(
+        id,
+        "name = \"session\"\nstart = \"agent\"\n\n[[step]]\nid = \"agent\"\nkind = \"agent\"\nharness = \"claude-code\"\n",
+    ))
+    .validate())
+}
+
+fn answered_action(events: &[PatchEvent]) -> Option<ActionTaken> {
+    events.iter().find_map(|event| match event {
+        PatchEvent::Answered { action, .. } => action.clone(),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_session_follow_up_is_recorded_by_its_driver_kind() {
+    let (state, _) = drive(&first_run_done());
+
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(None, Action::FollowUp { driver: claude() }, By::Person),
+    ));
+
+    assert_eq!(
+        answered_action(&events),
+        Some(ActionTaken::FollowUp {
+            driver: DriverKind::Session
+        })
+    );
+}
+
+#[test]
+fn a_workflow_named_session_does_not_share_a_session_phases_cap() {
+    let workflow = workflow_named_session();
+    let (state, _) = drive(&[
+        open(Driver::Workflow(Box::new(workflow))),
+        workdir_ready(),
+        started(key("agent", 1), 1),
+        session_started(key("agent", 1)),
+        exited(key("agent", 1), 1, Outcome::Success),
+    ]);
+
+    let automatic = Patch::decide(
+        &state,
+        &proceed(None, Action::FollowUp { driver: claude() }, By::Patchbay),
+    );
+
+    assert!(automatic.is_ok(), "{automatic:?}");
+}
+
+#[test]
+fn an_automatic_follow_up_into_a_second_session_phase_needs_a_person() {
+    let (state, _) = drive(&first_run_done());
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(None, Action::FollowUp { driver: claude() }, By::Person),
+    ));
+    let state = events.iter().fold(state, Patch::evolve);
+
+    let automatic = Patch::decide(
+        &state,
+        &proceed(None, Action::FollowUp { driver: claude() }, By::Patchbay),
+    );
+
+    assert_eq!(
+        automatic,
+        Err(PatchError::PhaseCapNeedsPerson(DriverKind::Session))
+    );
 }
