@@ -636,7 +636,10 @@ impl Registry {
         let summary = self.row(patch)?;
         // Closed already, its cleanup perhaps still running: nothing to close.
         if summary.status == PatchStatus::Closed {
-            let kept = self.workdirs.get(&patch).is_some_and(|workdir| workdir.exists());
+            let kept = self
+                .workdirs
+                .get(&patch)
+                .is_some_and(|workdir| workdir.exists());
             if cleanup != Cleanup::Delete || !kept {
                 return Err(refused("the patch is closed".to_string()));
             }
@@ -689,7 +692,11 @@ impl Registry {
         if summary.status != PatchStatus::Closed || self.live.contains_key(&patch) {
             return Err(refused("only a closed patch can be forgotten".to_string()));
         }
-        if self.workdirs.get(&patch).is_some_and(|workdir| workdir.exists()) {
+        if self
+            .workdirs
+            .get(&patch)
+            .is_some_and(|workdir| workdir.exists())
+        {
             return Err(refused(
                 "its workdir is still there: close it with delete first".to_string(),
             ));
