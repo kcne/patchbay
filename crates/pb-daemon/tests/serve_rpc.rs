@@ -5679,9 +5679,11 @@ fn runs_done(fixture: &Fixture, patch: &str) -> usize {
         .count()
 }
 
-fn wait_for_runs_done(fixture: &Fixture, patch: &str, runs: usize) {
+/// Waits until `runs` runs are done and the patch is listed finished.
+fn wait_for_runs_done(fixture: &Fixture, client: &mut Client, patch: &str, runs: usize) {
     eventually("the runs are done", || {
-        (runs_done(fixture, patch) >= runs).then_some(())
+        (runs_done(fixture, patch) >= runs && client.listed(patch).status == PatchStatus::Finished)
+            .then_some(())
     });
 }
 
@@ -5697,7 +5699,7 @@ fn start_without_a_workflow_runs_a_session() {
         "patch.start",
     );
 
-    wait_for_runs_done(&fixture, &patch, 1);
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
     let started = &fixture.log(&patch)[1];
     assert_eq!(started["type"], "PhaseStarted");
     assert_eq!(started["driver"]["kind"], "session");
@@ -5720,7 +5722,7 @@ fn continue_on_a_finished_patch_resumes_its_session() {
         client.start(fixture.start_session("add a --json flag")),
         "patch.start",
     );
-    wait_for_runs_done(&fixture, &patch, 1);
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
 
     let summary = or_panic(
         client.continue_with(&patch, "and the docs"),
@@ -5728,7 +5730,7 @@ fn continue_on_a_finished_patch_resumes_its_session() {
     );
 
     assert_ne!(summary.status, PatchStatus::Closed);
-    wait_for_runs_done(&fixture, &patch, 2);
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
     let argv = fixture.argv(2);
     assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
     assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
@@ -5752,14 +5754,14 @@ fn follow_up_without_a_workflow_starts_a_fresh_session() {
         client.start(fixture.start_session("add a --json flag")),
         "patch.start",
     );
-    wait_for_runs_done(&fixture, &patch, 1);
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
 
     or_panic(
         client.follow_up(&patch, None, "now the docs"),
         "patch.follow_up",
     );
 
-    wait_for_runs_done(&fixture, &patch, 2);
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
     let log = fixture.log(&patch);
     let phases: Vec<&Value> = log.iter().filter(|e| e["type"] == "PhaseStarted").collect();
     assert_eq!(phases.len(), 2);
@@ -5784,9 +5786,9 @@ fn follow_up_with_a_workflow_runs_that_workflow() {
         client.start(fixture.start_session("add a --json flag")),
         "patch.start",
     );
-    wait_for_runs_done(&fixture, &patch, 1);
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
     let workflow = WorkflowSource {
-        text: shell_flow("true"),
+        text: AGENT.to_string(),
         path: "/nowhere/second.toml".to_string(),
     };
 
@@ -5818,7 +5820,7 @@ fn follow_up_from_a_session_starts_from_its_last_reply() {
         client.start(fixture.start_session("add a --json flag")),
         "patch.start",
     );
-    wait_for_runs_done(&fixture, &patch, 1);
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
 
     or_panic(
         client.follow_up(&patch, None, "now the docs"),

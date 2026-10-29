@@ -380,6 +380,9 @@ impl CarriedPatch {
         restore_point: Option<CommitSha>,
     ) -> anyhow::Result<()> {
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
+        if self.session {
+            write_reply(world, handoff);
+        }
         let check = read_handoff(world, &workdir, handoff);
         match report_file::read(handoff) {
             Ok(Some(report)) if report.run() == key => {
@@ -407,6 +410,27 @@ impl CarriedPatch {
         };
         world.end_recording();
         self.record(log, world, cmd)
+    }
+}
+
+/// A session run's handoff is its last reply, which the agent never wrote to
+/// a file: the daemon does, so a Follow up starts from it.
+fn write_reply(world: &mut World<'_>, handoff: &Path) {
+    let reply = world
+        .run
+        .as_ref()
+        .and_then(|run| run.result.as_ref())
+        .and_then(|result| result.reply.clone())
+        .filter(|reply| !reply.trim().is_empty());
+    let Some(reply) = reply else {
+        return;
+    };
+    let written = handoff
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(handoff, format!("{}\n", reply.trim_end())));
+    if let Err(error) = written {
+        world.warn(&format!("handoff {}: {error}", handoff.display()));
     }
 }
 

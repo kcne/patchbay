@@ -180,6 +180,7 @@ fn result_line(line: &str) -> Option<ResultLine> {
             .and_then(|n| u32::try_from(n).ok()),
         input_tokens: usage["input_tokens"].as_u64(),
         output_tokens: usage["output_tokens"].as_u64(),
+        reply: value["result"].as_str().map(str::to_string),
     })
 }
 
@@ -239,7 +240,18 @@ mod tests {
                 turns: Some(41),
                 input_tokens: Some(1000),
                 output_tokens: Some(200),
+                reply: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_result_line_gives_the_agents_last_reply() {
+        let result = result_line(r#"{"type":"result","result":"Added the flag."}"#);
+
+        assert_eq!(
+            result.and_then(|result| result.reply).as_deref(),
+            Some("Added the flag.")
         );
     }
 

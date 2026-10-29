@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tracing::{error, info_span, warn};
 
-use super::asks::{self, Answer, AnswerReply};
+use super::asks::{self, Answer, AnswerReply, Proceeding};
 use super::registry::Inbox;
 use super::rows;
 use crate::answer_command::{self, deletes};
@@ -61,6 +61,8 @@ pub(super) enum Command {
     Close(PatchClose, Via, Reply),
     /// Record the reopen, answer, and wait on the `next` ask it opens.
     Reopen(Reply),
+    /// Record the next message of a finished phase, answer, and carry on.
+    Proceed(Proceeding, Reply),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -105,7 +107,10 @@ pub(super) fn run(
 /// Answers `command` with why it can't be done.
 fn fail(command: Command, error: &str) {
     match command {
-        Command::Pause(reply) | Command::Resume(reply) | Command::Reopen(reply) => {
+        Command::Pause(reply)
+        | Command::Resume(reply)
+        | Command::Reopen(reply)
+        | Command::Proceed(_, reply) => {
             let _ = reply.send(Err(failed(error)));
         }
         Command::Answer(_, reply) => {
@@ -378,8 +383,13 @@ fn answer(
                     ask: world.ids.ask(),
                     now,
                 };
-                let reopened = record_reopen(carried, log, world, &cmd);
+                let reopened = record_command(carried, log, world, &cmd);
                 settle(patch, carried, inbox, reopened, reply, &mut commands)?;
+                continue;
+            }
+            Command::Proceed(proceeding, reply) => {
+                let proceeded = record_proceed(carried, log, world, proceeding);
+                settle(patch, carried, inbox, proceeded, reply, &mut commands)?;
                 continue;
             }
             Command::Stop => {
@@ -507,8 +517,38 @@ fn record_close(
     carried.append(log, world, &events).map_err(Rejected::Log)
 }
 
-/// Records a Reopen, or says why the patch refuses it.
-fn record_reopen(
+/// Records the next message a client sent a finished phase, or says why the
+/// patch refuses it.
+fn record_proceed(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+    proceeding: Proceeding,
+) -> Result<(), Rejected> {
+    let Proceeding { action, text, via } = proceeding;
+    let action = asks::action(action, carried, world.home)?;
+    let followup_warnings = match &action {
+        Action::FollowUp {
+            driver: Driver::Workflow(workflow),
+        } => warnings(workflow),
+        _ => Vec::new(),
+    };
+    let cmd = PatchCommand::Proceed {
+        text: Some(text),
+        action,
+        by: By::Person,
+        via,
+        now: world.clock.now(),
+    };
+    record_command(carried, log, world, &cmd)?;
+    for line in followup_warnings {
+        warn!("{line}");
+    }
+    Ok(())
+}
+
+/// Records `cmd`, or says why the patch refuses it.
+fn record_command(
     carried: &mut CarriedPatch,
     log: &mut PatchLog,
     world: &mut World<'_>,

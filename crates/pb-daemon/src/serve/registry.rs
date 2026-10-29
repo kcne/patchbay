@@ -18,7 +18,7 @@ use tracing::{error, info_span, warn};
 use uuid::Uuid;
 
 use super::actor::{self, Actors, Command, Reply};
-use super::asks::{Answer, AnswerReply, ask_closed, refused, unfinished_work};
+use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
@@ -82,6 +82,8 @@ pub(super) enum Inbox {
     CloseChecked(PatchClose, Via, Reply),
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
+    /// A client sends a finished phase its next message.
+    Proceed(PatchId, Proceeding, Reply),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -261,6 +263,7 @@ enum Deferred {
     Resume(Reply),
     Close(PatchClose, Via, Reply),
     Reopen(Reply),
+    Proceed(Proceeding, Reply),
     Answer(Answer, AnswerReply),
 }
 
@@ -387,6 +390,7 @@ pub(super) async fn keep(
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
+            Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
             Inbox::Shutdown(done) => {
                 registry.stop().await;
                 refuse_unread(&mut inbox);
@@ -684,6 +688,33 @@ impl Registry {
         }
     }
 
+    /// Sends `patch`'s finished phase its next message: its actor, started if it has none,
+    /// records it and carries the new run on.
+    fn proceed(&mut self, patch: PatchId, proceeding: Proceeding, reply: Reply) {
+        if self.stopping {
+            return refuse(reply, shutting_down());
+        }
+        match self.row(patch) {
+            Err(error) => return refuse(reply, error),
+            // Refused at once, not after the live run its actor carries ends.
+            Ok(summary) if summary.status != PatchStatus::Finished => {
+                return refuse(reply, refused(PatchError::NotFinished.to_string()));
+            }
+            Ok(_) => {}
+        }
+        match self.live.get(&patch) {
+            Some(live) if live.pausing => self.defer(patch, Deferred::Proceed(proceeding, reply)),
+            Some(live) => {
+                if let Err(mpsc::error::SendError(Command::Proceed(proceeding, reply))) =
+                    live.commands.send(Command::Proceed(proceeding, reply))
+                {
+                    self.defer(patch, Deferred::Proceed(proceeding, reply));
+                }
+            }
+            None => self.spawn_actor(patch, Some(Command::Proceed(proceeding, reply)), None),
+        }
+    }
+
     /// One patch in full: its row, steps, runs and open asks.
     fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
         let summary = self.row(patch)?;
@@ -915,6 +946,7 @@ impl Registry {
                 Deferred::Resume(reply) => self.resume(patch, reply),
                 Deferred::Close(params, via, reply) => self.close(params, via, reply),
                 Deferred::Reopen(reply) => self.reopen(patch, reply),
+                Deferred::Proceed(proceeding, reply) => self.proceed(patch, proceeding, reply),
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
             }
         }
