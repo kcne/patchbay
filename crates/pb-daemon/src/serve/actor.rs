@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    Action, AskKind, By, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchStatus, RunKey, ValidWorkflow, Via,
+    Action, AskKind, By, Cleanup, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
+    PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -239,6 +239,7 @@ fn carry(
     };
     let mut asked = Vec::new();
     let mut handed_over = false;
+    let mut landed = false;
     loop {
         // What was asked while the last carry ran, or before this actor began.
         while let Ok(command) = commands.try_recv() {
@@ -269,8 +270,15 @@ fn carry(
                     None => break,
                 }
             }
+            Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
+                landed = true;
+            }
             Carried::Waits(_) | Carried::Stopped => break,
         }
+    }
+    // Once its workdir is gone, nothing of a landed patch is worth keeping.
+    if landed && finished(&carried) {
+        let _ = tools.inbox.send(Inbox::Landed(patch));
     }
     // A command that raced the end of this actor is answered, never dropped.
     commands.close();
@@ -371,6 +379,15 @@ fn answer(
                 }
                 continue;
             }
+            Command::Close(_, _, reply) if carried.state().status() == Some(PatchStatus::Closed) => {
+                // A kept workdir deleted later: the close was checked for unfinished work.
+                let removed = carried.cleanup(log, world).map_err(|error| {
+                    Rejected::Client(failed(&format!("couldn't delete the workdir: {error:#}")))
+                });
+                settle(patch, carried, inbox, removed, reply, &mut commands)?;
+                closing = true;
+                continue;
+            }
             Command::Close(params, via, reply) => {
                 let closed = record_close(carried, log, world, params, via);
                 settle(patch, carried, inbox, closed, reply, &mut commands)?;
@@ -465,6 +482,26 @@ fn settle(
         fail(command, &text);
     }
     Err(failure)
+}
+
+/// Closes a finished patch whose work has landed in the default branch:
+/// `done`, workdir deleted, by Patchbay. True when it did.
+fn close_if_landed(
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+    world: &mut World<'_>,
+) -> anyhow::Result<bool> {
+    if carried.state().status() != Some(PatchStatus::Finished) || !carried.landed(world)? {
+        return Ok(false);
+    }
+    let cmd = PatchCommand::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Delete,
+        by: By::Patchbay,
+        now: world.clock.now(),
+    };
+    carried.record(log, world, cmd)?;
+    Ok(true)
 }
 
 /// Whether the patch is closed with nothing left to make true.

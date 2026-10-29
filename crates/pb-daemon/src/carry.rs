@@ -295,6 +295,8 @@ pub(crate) struct CarriedPatch {
     session: bool,
     plan: Option<WorkdirPlan>,
     workdir: Option<PathBuf>,
+    /// The commit the workdir's branch was made from.
+    base: Option<CommitSha>,
     brief: Option<Brief>,
     autonomy: Option<Autonomy>,
     /// Each run's `seq`, which names its handoff.
@@ -537,11 +539,27 @@ impl CarriedPatch {
         Ok(world.git.unfinished_work(&plan.repo, workdir, branch)?)
     }
 
+    /// Whether the patch's work has landed in the repo's default branch and its
+    /// workdir holds nothing more: a finished patch like that closes itself.
+    pub(crate) fn landed(&self, world: &World<'_>) -> anyhow::Result<bool> {
+        let (Some(plan), Some(branch)) = (&self.plan, &self.branch) else {
+            return Ok(false);
+        };
+        if !world.git.merged(&plan.repo, branch, self.base.as_ref())? {
+            return Ok(false);
+        }
+        Ok(self.unfinished_work(world)?.is_none())
+    }
+
     /// Removes the workdir a Close with delete leaves wanted gone, and records it. Each step
     /// is harmless to repeat, so a run cut short is finished by the next (D11); a stop waits
     /// for it. The handoffs are copied out first, then the worktree and branch go, then the
     /// restore points.
-    fn cleanup(&mut self, log: &mut PatchLog, world: &mut World<'_>) -> anyhow::Result<()> {
+    pub(crate) fn cleanup(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+    ) -> anyhow::Result<()> {
         let patch = self.patch()?;
         world.ending.removing_workdir();
         let removed = self.remove_workdir(world, patch);
@@ -879,7 +897,10 @@ impl CarriedPatch {
                 self.workflow = Some(driver.graph());
                 self.session = matches!(driver, Driver::Session { .. });
             }
-            PatchEvent::WorkdirReady { path, .. } => self.workdir = Some(path.clone()),
+            PatchEvent::WorkdirReady { path, base, .. } => {
+                self.workdir = Some(path.clone());
+                self.base = base.clone();
+            }
             PatchEvent::RunSpawned {
                 key,
                 seq,

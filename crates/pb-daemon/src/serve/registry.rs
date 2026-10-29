@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use pb_core::{AskId, Branch, PatchError, PatchId, PatchStatus, RunKey, Via};
-use pb_git::{Git, GitCli};
+use pb_git::{Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
     AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
 };
@@ -82,6 +83,9 @@ pub(super) enum Inbox {
     CloseChecked(PatchClose, Via, Reply),
     /// A client reopens a closed patch.
     Reopen(PatchId, Reply),
+    /// The actor closed a finished patch whose work had landed and removed its
+    /// workdir: nothing of it is worth keeping once the actor lets go of its log.
+    Landed(PatchId),
     /// A client forgets a closed patch whose workdir is gone.
     Forget(PatchId, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client sends a finished phase its next message.
@@ -287,6 +291,8 @@ struct Registry {
     /// The asks one answer is in flight for, with the answers that arrived
     /// meanwhile: the first answer wins, and the rest wait only for its reply.
     answering: HashMap<AskId, Answering>,
+    /// Patches that landed and are forgotten once their actor ends.
+    landed: HashSet<PatchId>,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -316,6 +322,7 @@ pub(super) async fn keep(
         workdirs: HashMap::new(),
         unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
+        landed: HashSet::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -392,6 +399,9 @@ pub(super) async fn keep(
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
             Inbox::CloseChecked(params, via, reply) => registry.close_checked(params, via, reply),
             Inbox::Reopen(patch, reply) => registry.reopen(patch, reply),
+            Inbox::Landed(patch) => {
+                registry.landed.insert(patch);
+            }
             Inbox::Forget(patch, reply) => registry.forget(patch, reply),
             Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
             Inbox::Shutdown(done) => {
@@ -581,7 +591,7 @@ impl Registry {
     /// checked for unfinished work off this task, so one refused for it
     /// leaves the run going and a stuck patch stuck.
     fn close(&mut self, params: PatchClose, via: Via, reply: Reply) {
-        let summary = match self.closable(params.patch) {
+        let summary = match self.closable(params.patch, params.cleanup) {
             Ok(summary) => summary,
             Err(error) => return refuse(reply, error),
         };
@@ -617,15 +627,19 @@ impl Registry {
         });
     }
 
-    /// The row of `patch`, if a close may be sent to it.
-    fn closable(&self, patch: PatchId) -> Result<PatchSummary, RpcError> {
+    /// The row of `patch`, if a close may be sent to it: an open patch, or a
+    /// closed one whose workdir is still there and `cleanup` deletes.
+    fn closable(&self, patch: PatchId, cleanup: Cleanup) -> Result<PatchSummary, RpcError> {
         if self.stopping {
             return Err(shutting_down());
         }
         let summary = self.row(patch)?;
         // Closed already, its cleanup perhaps still running: nothing to close.
         if summary.status == PatchStatus::Closed {
-            return Err(refused("the patch is closed".to_string()));
+            let kept = self.workdirs.get(&patch).is_some_and(|workdir| workdir.exists());
+            if cleanup != Cleanup::Delete || !kept {
+                return Err(refused("the patch is closed".to_string()));
+            }
         }
         Ok(summary)
     }
@@ -633,7 +647,7 @@ impl Registry {
     /// Sends a close that needs no more checks to `patch`'s actor.
     fn close_checked(&mut self, params: PatchClose, via: Via, reply: Reply) {
         // Checked off this task: the patch may have closed meanwhile.
-        if let Err(error) = self.closable(params.patch) {
+        if let Err(error) = self.closable(params.patch, params.cleanup) {
             return refuse(reply, error);
         }
         let patch = params.patch;
@@ -661,9 +675,64 @@ impl Registry {
         }
     }
 
-    /// Forgets `patch`: removes its log, recordings and restore points.
-    fn forget(&mut self, _patch: PatchId, _reply: oneshot::Sender<Result<Empty, RpcError>>) {
-        todo!()
+    /// Forgets `patch`: removes its log, recordings and restore points, and
+    /// lists it no more. Only a closed patch whose workdir is gone.
+    fn forget(&mut self, patch: PatchId, reply: oneshot::Sender<Result<Empty, RpcError>>) {
+        let _ = reply.send(self.forgotten(patch).map(|()| Empty {}));
+    }
+
+    fn forgotten(&mut self, patch: PatchId) -> Result<(), RpcError> {
+        if self.stopping {
+            return Err(shutting_down());
+        }
+        let summary = self.row(patch)?;
+        if summary.status != PatchStatus::Closed || self.live.contains_key(&patch) {
+            return Err(refused("only a closed patch can be forgotten".to_string()));
+        }
+        if self.workdirs.get(&patch).is_some_and(|workdir| workdir.exists()) {
+            return Err(refused(
+                "its workdir is still there: close it with delete first".to_string(),
+            ));
+        }
+        self.forget_files(patch, Path::new(&summary.repo))
+            .map_err(|error| internal(format!("couldn't forget {patch}: {error:#}")))?;
+        self.drop_rows(patch);
+        Ok(())
+    }
+
+    /// Removes what `patch` left on disk: its recordings, restore points and,
+    /// last, its folder with the log.
+    fn forget_files(&self, patch: PatchId, repo: &Path) -> anyhow::Result<()> {
+        let folder = self.tools.data.join("patches").join(patch.to_string());
+        let log = fs::read_to_string(folder.join("log.jsonl")).unwrap_or_default();
+        for line in log.lines() {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if event["type"] != "TerminalStarted" {
+                continue;
+            }
+            if let Ok(terminal) = serde_json::from_value(event["terminal"].clone()) {
+                self.tools.recordings.remove(terminal);
+            }
+        }
+        match common_dir(repo) {
+            Ok(git_dir) => remove_restore_points(&git_dir, &patch)?,
+            // A repo deleted, or no longer a git repo, took its restore points with it.
+            Err(GitError::NotARepo { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+        match fs::remove_dir_all(folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn drop_rows(&mut self, patch: PatchId) {
+        self.patches.remove(&patch.to_string());
+        self.asks.remove(&patch);
+        self.shapes.remove(&patch);
+        self.workdirs.remove(&patch);
     }
 
     /// Reopens `patch`; its actor, started if it has none, records it and
@@ -943,6 +1012,10 @@ impl Registry {
     /// waited pauses it.
     fn ended(&mut self, patch: PatchId, log: Option<PatchLog>) {
         self.live.remove(&patch);
+        if self.landed.remove(&patch) && log.is_none() {
+            self.forget_landed(patch);
+            return;
+        }
         if let Some(log) = log
             && !self.stopping
         {
@@ -957,6 +1030,18 @@ impl Registry {
                 Deferred::Proceed(proceeding, reply) => self.proceed(patch, proceeding, reply),
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
             }
+        }
+    }
+
+    /// Forgets a patch that landed. Failing to is no loss: the closed patch stays listed.
+    fn forget_landed(&mut self, patch: PatchId) {
+        let Some(summary) = self.patches.get(&patch.to_string()) else {
+            return;
+        };
+        let repo = PathBuf::from(&summary.repo);
+        match self.forget_files(patch, &repo) {
+            Ok(()) => self.drop_rows(patch),
+            Err(error) => warn!("couldn't forget the landed patch {patch}: {error:#}"),
         }
     }
 
@@ -1059,6 +1144,7 @@ mod tests {
             patches: BTreeMap::new(),
             live: HashMap::new(),
             deferred: HashMap::new(),
+            landed: HashSet::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
