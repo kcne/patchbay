@@ -3,8 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use pb_git::{Git, GitCli};
+use pb_git::{Fetched, Git, GitCli, GitError};
 use tempfile::TempDir;
 
 type Setup<T> = Result<T, Box<dyn std::error::Error>>;
@@ -59,13 +62,28 @@ fn commit_on_origin(root: &Path, origin: &Path) -> Setup<String> {
     git(&other, &["rev-parse", "HEAD"])
 }
 
+/// Long enough for any fetch a test makes that should finish.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A fetch with [`LIMIT`] that nothing stops.
+fn fetch(repo: &Path) -> Result<Fetched, GitError> {
+    GitCli.fetch_default_branch(repo, LIMIT, &AtomicBool::new(false))
+}
+
+/// Makes `origin` hang for `seconds` before it answers, as a remote that never does.
+fn hang_origin(repo: &Path, seconds: u32) -> Setup<()> {
+    let pack = format!("sleep {seconds}; git-upload-pack");
+    git(repo, &["config", "remote.origin.uploadpack", &pack])?;
+    Ok(())
+}
+
 #[test]
 fn a_fetch_brings_origins_default_branch() {
     let (_tmp, root, repo) = repo().unwrap();
     let origin = with_origin(&root, &repo).unwrap();
     let merged = commit_on_origin(&root, &origin).unwrap();
 
-    GitCli.fetch_default_branch(&repo).unwrap();
+    assert!(matches!(fetch(&repo).unwrap(), Fetched::Updated));
 
     assert_eq!(
         git(&repo, &["rev-parse", "refs/remotes/origin/main"]).unwrap(),
@@ -81,12 +99,74 @@ fn a_fetch_from_an_origin_that_is_not_there_fails() {
     let gone = root.join("gone.git").display().to_string();
     git(&repo, &["remote", "add", "origin", &gone]).unwrap();
 
-    assert!(GitCli.fetch_default_branch(&repo).is_err());
+    assert!(fetch(&repo).is_err());
 }
 
 #[test]
-fn a_fetch_with_no_origin_fails() {
+fn a_repo_without_an_origin_has_no_remote_to_fetch() {
     let (_tmp, _root, repo) = repo().unwrap();
 
-    assert!(GitCli.fetch_default_branch(&repo).is_err());
+    assert!(matches!(fetch(&repo).unwrap(), Fetched::NoRemote));
+}
+
+#[test]
+fn an_origin_without_the_default_branch_has_no_remote_to_fetch() {
+    let (_tmp, root, repo) = repo().unwrap();
+    let origin = with_origin(&root, &repo).unwrap();
+    let origin_arg = origin.display().to_string();
+    git(
+        &root,
+        &["-C", &origin_arg, "branch", "-q", "-m", "main", "trunk"],
+    )
+    .unwrap();
+
+    assert!(matches!(fetch(&repo).unwrap(), Fetched::NoRemote));
+}
+
+#[test]
+fn a_hung_fetch_is_killed_after_its_timeout() {
+    let (_tmp, root, repo) = repo().unwrap();
+    with_origin(&root, &repo).unwrap();
+    hang_origin(&repo, 60).unwrap();
+
+    let began = Instant::now();
+    let fetched =
+        GitCli.fetch_default_branch(&repo, Duration::from_millis(300), &AtomicBool::new(false));
+
+    assert!(
+        matches!(fetched, Err(GitError::TimedOut { .. })),
+        "{fetched:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn a_stopped_fetch_is_killed_at_once() {
+    let (_tmp, root, repo) = repo().unwrap();
+    with_origin(&root, &repo).unwrap();
+    hang_origin(&repo, 60).unwrap();
+    let stopped = AtomicBool::new(false);
+
+    let began = Instant::now();
+    let fetched = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            stopped.store(true, Ordering::SeqCst);
+        });
+        GitCli.fetch_default_branch(&repo, LIMIT, &stopped)
+    });
+
+    assert!(
+        matches!(fetched, Err(GitError::Stopped { .. })),
+        "{fetched:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
 }

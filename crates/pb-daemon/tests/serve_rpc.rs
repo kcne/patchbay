@@ -6212,6 +6212,75 @@ fn a_failed_fetch_leaves_the_patch_finished() {
 }
 
 #[test]
+fn a_repo_without_a_remote_is_checked_without_a_warning() {
+    let fixture = Fixture::new();
+    fixture.fake_session_that_commits(false);
+    let _daemon = fixture.serve_with(&[(LAND_CHECK.0, Path::new(LAND_CHECK.1))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("no remote")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    eventually("the patch is finished", || {
+        (client.listed(&patch).status == PatchStatus::Finished).then_some(())
+    });
+    // A few checks pass with nothing merged, each finding no remote.
+    thread::sleep(Duration::from_millis(500));
+
+    // Merged by hand into the repo's own `main`: the check sees it with no fetch.
+    let branch = fixture.branch_of(&patch);
+    git(&fixture.repo, &["merge", "-q", "--ff-only", &branch]);
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert!(
+        !fixture.daemon_log().contains("couldn't fetch"),
+        "{}",
+        fixture.daemon_log()
+    );
+}
+
+#[test]
+fn shutdown_does_not_wait_for_a_running_fetch() {
+    let fixture = Fixture::new();
+    fixture.with_origin(&fixture.root.join("origin.git"));
+    // An origin that answers after two minutes: the fetch hangs until it is killed.
+    let fetching = fixture.root.join("fetching");
+    let hang = format!("touch '{}'; sleep 117; git-upload-pack", fetching.display());
+    git(
+        &fixture.repo,
+        &["config", "remote.origin.uploadpack", &hang],
+    );
+    fixture.fake_session_that_commits(false);
+    let mut daemon = fixture.serve_with(&[(LAND_CHECK.0, Path::new(LAND_CHECK.1))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("hung fetch")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    eventually("a fetch is running", || fetching.exists().then_some(()));
+
+    let pid = daemon.child.id().to_string();
+    or_panic(
+        Command::new("kill").args(["-TERM", &pid]).status(),
+        "kill -TERM",
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = or_panic(daemon.child.try_wait(), "try_wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the daemon waited on the fetch");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status:?}");
+}
+
+#[test]
 fn a_landed_close_is_forgotten_after_restart_but_an_asked_one_stays() {
     let fixture = Fixture::new();
     let daemon = fixture.serve();
