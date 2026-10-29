@@ -60,6 +60,15 @@ fn just_install_puts_the_plugin_in_place() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // The owner gets what a plugin can't ship: the statusline, kept beside
+    // their own, and the tools allowed outside `/patchbay:start`.
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("patchbay statusline --then-user"), "{said}");
+    assert!(said.contains(".claude/settings.local.json"), "{said}");
+    for tool in ["patches", "patch", "asks", "handoff", "answer"] {
+        let allowed = format!("\"mcp__plugin_patchbay_patchbay__{tool}\"");
+        assert!(said.contains(&allowed), "{allowed} not offered: {said}");
+    }
     let put = tmp.path().join("plugin");
     assert_eq!(
         json(&put.join(".claude-plugin/plugin.json")),
@@ -92,28 +101,8 @@ fn the_statusline_shows_open_asks() {
         ),
         "workflow",
     );
-    let patchbay = |args: &[&str], stdin: &str| {
-        let mut child = or_panic(
-            Command::new(env!("CARGO_BIN_EXE_patchbay"))
-                .args(args)
-                .current_dir(&repo)
-                .env("PATCHBAY_HOME", &home)
-                .env("HOME", root.join("login"))
-                .env("SHELL", "/bin/sh")
-                .env_remove("PATCHBAY_SOCKET")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn(),
-            "patchbay did not run",
-        );
-        let _ = child
-            .stdin
-            .take()
-            .map(|mut pipe| pipe.write_all(stdin.as_bytes()));
-        let output = or_panic(child.wait_with_output(), "patchbay output");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
+    let login = root.join("login");
+    let patchbay = |args: &[&str], stdin: &str| run_patchbay(&repo, &home, &login, args, stdin);
     // No daemon yet: nothing to show, and the statusline starts none.
     assert_eq!(patchbay(&["statusline"], "{}").trim(), "");
     assert!(!home.join("patchbayd.lock").exists());
@@ -125,7 +114,78 @@ fn the_statusline_shows_open_asks() {
     let line = patchbay(&["statusline"], "{}");
 
     assert_eq!(line.trim(), "◆ 1 ask");
+    // The user's own statusline follows ours, and gets the same input.
+    or_panic(fs::create_dir(repo.join(".claude")), "project settings dir");
+    let settings = r#"{"statusLine": {"type": "command", "command": "cat"}}"#;
+    or_panic(
+        fs::write(repo.join(".claude/settings.json"), settings),
+        "settings",
+    );
+    let line = patchbay(&["statusline", "--then-user"], r#"{"model":"m"}"#);
+    assert_eq!(line.trim(), r#"◆ 1 ask · {"model":"m"}"#);
     kill_daemon(&home);
+}
+
+#[test]
+fn the_statusline_then_runs_the_users_own() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let root = or_panic(tmp.path().canonicalize(), "canonical temp dir");
+    let (repo, home, login) = (root.join("repo"), root.join("home"), root.join("login"));
+    or_panic(
+        fs::create_dir_all(repo.join(".claude")),
+        "project settings dir",
+    );
+    or_panic(
+        fs::create_dir_all(login.join(".claude")),
+        "user settings dir",
+    );
+    let statusline = |command: &str| {
+        format!(r#"{{"statusLine": {{"type": "command", "command": "{command}"}}}}"#)
+    };
+    let write =
+        |path: PathBuf, command: &str| or_panic(fs::write(path, statusline(command)), "settings");
+    let run =
+        |stdin: &str| run_patchbay(&repo, &home, &login, &["statusline", "--then-user"], stdin);
+    write(login.join(".claude/settings.json"), "echo user");
+
+    // Only the user's own: no daemon, so theirs alone, without a separator.
+    assert_eq!(run("{}").trim(), "user");
+
+    // The project's wins over the user's, and gets Claude Code's input.
+    write(repo.join(".claude/settings.json"), "cat");
+    assert_eq!(run(r#"{"model":"m"}"#).trim(), r#"{"model":"m"}"#);
+
+    // Our own entry, in the project's local settings, is skipped, not run.
+    write(
+        repo.join(".claude/settings.local.json"),
+        "patchbay statusline --then-user",
+    );
+    assert_eq!(run(r#"{"model":"m"}"#).trim(), r#"{"model":"m"}"#);
+    assert!(!home.join("patchbayd.lock").exists());
+}
+
+/// `patchbay` in `repo`, with its own data dir and login home, `stdin` piped in.
+fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &str) -> String {
+    let mut child = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbay"))
+            .args(args)
+            .current_dir(repo)
+            .env("PATCHBAY_HOME", home)
+            .env("HOME", login)
+            .env("SHELL", "/bin/sh")
+            .env_remove("PATCHBAY_SOCKET")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn(),
+        "patchbay did not run",
+    );
+    let _ = child
+        .stdin
+        .take()
+        .map(|mut pipe| pipe.write_all(stdin.as_bytes()));
+    let output = or_panic(child.wait_with_output(), "patchbay output");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn kill_daemon(home: &Path) {
