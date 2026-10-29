@@ -4844,7 +4844,7 @@ fn qa_closing_a_closed_patch_is_refused_and_records_nothing() {
     let before = fixture.log_types(&patch);
 
     let again = client
-        .close(&patch, Resolution::Dropped, Cleanup::Delete, true)
+        .close(&patch, Resolution::Dropped, Cleanup::Keep, false)
         .expect_err("closed");
 
     assert_eq!(again.code, code::INVALID_PARAMS, "{again:?}");
