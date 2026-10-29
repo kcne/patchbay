@@ -1341,6 +1341,28 @@ mod tests {
             .expect("runtime")
     }
 
+    /// A pause that waited on the actor of a patch that landed gets its reply
+    /// once the patch is forgotten, not a dropped channel.
+    #[test]
+    fn a_pause_deferred_behind_a_landed_end_gets_its_reply() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let ask = AskId::from_uuid(Uuid::new_v4());
+        runtime().block_on(async {
+            let mut registry = pausing(data.path(), inbox, patch, ask);
+            registry.landed.insert(patch);
+            let (reply, mut replied) = oneshot::channel();
+            registry.defer(patch, Deferred::Pause(reply));
+
+            registry.ended(patch, None);
+            let replied = replied.try_recv().expect("the pause got its reply");
+
+            assert!(replied.is_err(), "{replied:?}");
+            registry.stop().await;
+        });
+    }
+
     /// A second `Answered` for one answer would end the arbitration of the
     /// answer forwarded after it.
     #[test]
