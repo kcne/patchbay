@@ -748,6 +748,28 @@ fn pause_and_resume_reach_the_daemon() {
 }
 
 #[test]
+fn delete_removes_a_kept_workdir_and_forget_removes_the_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.start("keep", "true");
+    fixture.ask_of(&patch);
+    let workdir = fixture.events(&patch, "WorkdirReady")[0]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    fixture.ok(&["answer", "keep", "close", "done", "keep"]);
+    let early = fixture.run(&["forget", "keep"]);
+
+    fixture.ok(&["delete", "keep"]);
+
+    assert!(!early.status.success(), "its workdir was still there");
+    eventually("the workdir is removed", || {
+        (!std::path::Path::new(&workdir).exists()).then_some(())
+    });
+    fixture.ok(&["forget", "keep"]);
+    assert!(!fixture.ok(&["status", "--all"]).contains("keep"));
+}
+
+#[test]
 fn status_hides_closed_patches_unless_all() {
     let fixture = Fixture::new();
     let patch = fixture.start("gone", "true");
