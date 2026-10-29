@@ -63,8 +63,8 @@ pub enum Method {
     /// Reopens a closed patch that kept its workdir. Result: `PatchSummary`.
     #[serde(rename = "patch.reopen")]
     PatchReopen { patch: PatchId },
-    /// The next message of a finished phase, or the answer to the open
-    /// `next` ask with Continue and a text. Result: `PatchSummary`.
+    /// The next message of a finished phase, with no ask: Continue with a
+    /// text. Result: `PatchSummary`.
     #[serde(rename = "patch.continue")]
     PatchContinue(PatchContinue),
     /// Starts the next phase from the patch's newest handoff: the workflow
