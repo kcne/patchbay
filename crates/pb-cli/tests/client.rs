@@ -47,6 +47,16 @@ impl Fixture {
             fs::create_dir_all(repo.join(".patchbay/workflows")),
             "workflows dir",
         );
+        // A session answers at once, so a started session finishes with no ask.
+        let claude = root.join("claude");
+        let fake = "#!/bin/sh\ncat > /dev/null\n\
+        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"0b9f3a52-6c1e-4d7a-9f00-2a8e5c4d1b77\",\"claude_code_version\":\"2.1.296\",\"cwd\":\"/work\"}'\n\
+        printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}'\n";
+        or_panic(fs::write(&claude, fake), "fake claude");
+        or_panic(
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)),
+            "fake claude mode",
+        );
         Self {
             _tmp: tmp,
             root,
@@ -652,18 +662,8 @@ fn follow_up_sends_the_named_workflows_text() {
     assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
 }
 
-/// Starts a session on a fake `claude` that answers at once, so the patch
-/// finishes with no ask.
+/// Starts a session on the fake `claude`; the patch finishes with no ask.
 fn finished(fixture: &Fixture, name: &str) -> String {
-    let claude = fixture.root.join("claude");
-    let fake = "#!/bin/sh\ncat > /dev/null\n\
-        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"0b9f3a52-6c1e-4d7a-9f00-2a8e5c4d1b77\",\"claude_code_version\":\"2.1.296\",\"cwd\":\"/work\"}'\n\
-        printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}'\n";
-    or_panic(fs::write(&claude, fake), "fake claude");
-    or_panic(
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)),
-        "fake claude mode",
-    );
     let patch = fixture
         .ok(&["start", "add a --json flag", "--name", name])
         .trim()
