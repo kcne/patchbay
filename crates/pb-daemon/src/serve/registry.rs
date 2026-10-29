@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, By, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus, RunKey, Via,
+    AskId, Branch, CloseReason, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus,
+    RunKey, Via,
 };
 use pb_git::{Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
@@ -242,12 +243,9 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .unwrap_or_default();
     let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
         && Patch::wants(carried.state()).is_empty();
-    // Only the close on a landed branch is Patchbay's own, so `by: patchbay`
-    // stands for "landed". Once rules or the orchestrator close patches too
-    // (#149, D35), `PatchClosed` must say why it closed and this must read that.
     let landed = cleaned_up
         && log.read()?.iter().rev().find_map(|event| match event {
-            PatchEvent::PatchClosed { by, .. } => Some(*by == By::Patchbay),
+            PatchEvent::PatchClosed { reason, .. } => Some(*reason == CloseReason::Landed),
             _ => None,
         }) == Some(true);
     Ok(Folded {

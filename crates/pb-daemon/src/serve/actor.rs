@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use pb_core::{
-    Action, AskKind, By, Cleanup, Decider, Driver, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
+    Action, AskKind, By, Cleanup, CloseReason, Decider, Driver, Patch, PatchCommand, PatchError,
+    PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -521,6 +521,7 @@ fn close_if_landed(
         resolution: Resolution::Done,
         cleanup: Cleanup::Delete,
         by: By::Patchbay,
+        reason: CloseReason::Landed,
         now: world.clock.now(),
     };
     carried.record(log, world, cmd)?;
@@ -568,6 +569,7 @@ fn record_close(
         resolution,
         cleanup,
         by: By::Person,
+        reason: CloseReason::Asked,
         now: world.clock.now(),
     };
     let events = carried

@@ -37,7 +37,7 @@ mod review;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{Action, ActionTaken, Cleanup, Resolution, Via};
+pub use answer::{Action, ActionTaken, Cleanup, CloseReason, Resolution, Via};
 pub use handoff::{HandoffCheck, HandoffRef, handoff_path};
 pub use json::EventReadError;
 pub use review::ReviewAnswer;
@@ -401,6 +401,7 @@ pub enum PatchCommand {
         resolution: Resolution,
         cleanup: Cleanup,
         by: By,
+        reason: CloseReason,
         now: Timestamp,
     },
     /// The daemon removed a deleted patch's workdir.
@@ -440,11 +441,12 @@ pub enum PatchEvent {
         answer: Option<AskId>,
         at: Timestamp,
     },
-    /// `by` closed the patch.
+    /// `by` closed the patch, for `reason`.
     PatchClosed {
         resolution: Resolution,
         cleanup: Cleanup,
         by: By,
+        reason: CloseReason,
         at: Timestamp,
     },
     /// Someone paused the patch.
@@ -1085,8 +1087,9 @@ impl Decider for Patch {
                 resolution,
                 cleanup,
                 by,
+                reason,
                 now,
-            } => state.close(*resolution, *cleanup, *by, *now),
+            } => state.close(*resolution, *cleanup, *by, *reason, *now),
             PatchCommand::Pause { by, now } => state.pause(*by, *now),
             PatchCommand::Resume { by, now } => state.resume(*by, *now),
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
@@ -1284,6 +1287,7 @@ impl PatchState {
         resolution: Resolution,
         cleanup: Cleanup,
         by: By,
+        reason: CloseReason,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         if !self.opened {
@@ -1318,6 +1322,7 @@ impl PatchState {
             resolution,
             cleanup,
             by,
+            reason,
             at: now,
         });
         Ok(events)

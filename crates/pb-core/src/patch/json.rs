@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::{
-    ActionTaken, Branch, Brief, By, Cleanup, Driver, DriverKind, Effort, HandoffRef, Origin,
-    PatchEvent, PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
+    ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Driver, DriverKind, Effort, HandoffRef,
+    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why,
+    WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -342,6 +343,7 @@ enum StoredEvent {
         resolution: StoredResolution,
         cleanup: StoredCleanup,
         by: StoredBy,
+        reason: StoredCloseReason,
         at: Timestamp,
     },
     PatchReopened {
@@ -610,6 +612,31 @@ impl From<StoredCleanup> for Cleanup {
         match cleanup {
             StoredCleanup::Keep => Self::Keep,
             StoredCleanup::Delete => Self::Delete,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredCloseReason {
+    Asked,
+    Landed,
+}
+
+impl From<CloseReason> for StoredCloseReason {
+    fn from(reason: CloseReason) -> Self {
+        match reason {
+            CloseReason::Asked => Self::Asked,
+            CloseReason::Landed => Self::Landed,
+        }
+    }
+}
+
+impl From<StoredCloseReason> for CloseReason {
+    fn from(reason: StoredCloseReason) -> Self {
+        match reason {
+            StoredCloseReason::Asked => Self::Asked,
+            StoredCloseReason::Landed => Self::Landed,
         }
     }
 }
@@ -983,11 +1010,13 @@ impl From<&PatchEvent> for StoredEvent {
                 resolution,
                 cleanup,
                 by,
+                reason,
                 at,
             } => Self::PatchClosed {
                 resolution: (*resolution).into(),
                 cleanup: (*cleanup).into(),
                 by: (*by).into(),
+                reason: (*reason).into(),
                 at: *at,
             },
             PatchEvent::PatchReopened { phase, by, at } => Self::PatchReopened {
@@ -1261,11 +1290,13 @@ impl StoredEvent {
                 resolution,
                 cleanup,
                 by,
+                reason,
                 at,
             } => PatchEvent::PatchClosed {
                 resolution: resolution.into(),
                 cleanup: cleanup.into(),
                 by: by.into(),
+                reason: reason.into(),
                 at,
             },
             Self::PatchReopened { phase, by, at } => PatchEvent::PatchReopened {

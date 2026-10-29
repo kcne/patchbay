@@ -65,6 +65,17 @@ pub enum Resolution {
     Dropped,
 }
 
+/// Why a patch was closed (D39).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// Someone asked for it: a person, a tool or a rule.
+    Asked,
+    /// Its branch landed in the default branch, so the daemon closed it; once its
+    /// workdir is gone it is forgotten.
+    Landed,
+}
+
 /// What happens to a closed patch's workdir (D39).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +261,7 @@ impl PatchState {
                     resolution: *resolution,
                     cleanup: *cleanup,
                     by: reply.by,
+                    reason: CloseReason::Asked,
                     at: now,
                 });
             }
@@ -325,6 +337,7 @@ impl PatchState {
                     resolution: *resolution,
                     cleanup: *cleanup,
                     by: reply.by,
+                    reason: CloseReason::Asked,
                     at: now,
                 });
             }
