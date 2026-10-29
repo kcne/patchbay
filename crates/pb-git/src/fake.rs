@@ -26,6 +26,11 @@ impl FakeGit {
         Self::default()
     }
 
+    /// Makes [`Git::merged`] say `branch` has landed.
+    pub fn merge(&self, _branch: &Branch) {
+        todo!()
+    }
+
     /// The worktrees created so far, oldest first.
     pub fn created(&self) -> Vec<Worktree> {
         self.created
@@ -65,6 +70,15 @@ impl Git for FakeGit {
     fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(created.iter().any(|w| &w.branch == branch))
+    }
+
+    fn merged(
+        &self,
+        _repo: &Path,
+        _branch: &Branch,
+        _base: Option<&CommitSha>,
+    ) -> Result<bool, GitError> {
+        todo!()
     }
 
     fn unfinished_work(

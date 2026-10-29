@@ -91,6 +91,15 @@ impl Git for GitCli {
         branch_exists(repo, branch)
     }
 
+    fn merged(
+        &self,
+        _repo: &Path,
+        _branch: &Branch,
+        _base: Option<&CommitSha>,
+    ) -> Result<bool, GitError> {
+        todo!()
+    }
+
     fn unfinished_work(
         &self,
         repo: &Path,

@@ -56,6 +56,16 @@ pub trait Git {
         branch: &Branch,
     ) -> Result<Option<UnfinishedWork>, GitError>;
 
+    /// Whether the work of `branch` has landed in the default branch of `repo`: by a
+    /// fast-forward, a merge commit, or a squash or rebase merge, which leave no ancestry.
+    /// A branch still at `base`, the commit it was made from, has no work to land.
+    fn merged(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        base: Option<&CommitSha>,
+    ) -> Result<bool, GitError>;
+
     /// Removes the worktree `at` and `branch` from `repo`; what is already gone is
     /// fine (D11). `workdirs` is Patchbay's own folder: a folder git forgot is
     /// deleted only under it.
