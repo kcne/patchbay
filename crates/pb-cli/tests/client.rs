@@ -651,6 +651,81 @@ fn follow_up_sends_the_named_workflows_text() {
     assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
 }
 
+/// Starts a shell flow that ends green, so the patch finishes with no ask.
+fn finished(fixture: &Fixture, name: &str) -> String {
+    let path = fixture
+        .repo
+        .join(".patchbay/workflows")
+        .join(format!("{name}.toml"));
+    let flow = "name = \"Green\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'true'\n";
+    or_panic(fs::write(&path, flow), "workflow file");
+    let path = path.to_str().unwrap_or_default();
+    let patch = fixture
+        .ok(&["start", path, name, "--name", name])
+        .trim()
+        .to_string();
+    eventually("the patch finishes", || {
+        (fixture.listed(&patch)["status"] == "finished").then_some(())
+    });
+    patch
+}
+
+#[test]
+fn answer_on_a_finished_patch_continues_it() {
+    let fixture = Fixture::new();
+    let patch = finished(&fixture, "green");
+
+    let output = fixture.run(&["answer", "green", "and", "the", "docs"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let answered = fixture.events(&patch, "Answered");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["action"]["kind"], "continue", "{}", answered[0]);
+    assert_eq!(answered[0]["text"], "and the docs", "{}", answered[0]);
+    assert_eq!(answered[0]["via"], "cli");
+}
+
+#[test]
+fn answer_followup_on_a_finished_patch_starts_a_session() {
+    let fixture = Fixture::new();
+    let patch = finished(&fixture, "green");
+
+    let output = fixture.run(&["answer", "green", "followup", "--", "now", "the", "docs"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let answered = fixture.events(&patch, "Answered");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["action"]["driver"]["kind"], "session", "{}", answered[0]);
+    assert_eq!(answered[0]["text"], "now the docs", "{}", answered[0]);
+}
+
+#[test]
+fn answer_followup_on_a_finished_patch_runs_the_named_workflow() {
+    let fixture = Fixture::new();
+    let patch = finished(&fixture, "green");
+    fixture.workflow("lint", "echo from-lint");
+
+    let output = fixture.run(&["answer", "green", "followup", "lint", "the", "docs"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    eventually("a second phase starts", || {
+        (fixture.events(&patch, "PhaseStarted").len() == 2).then_some(())
+    });
+    let phases = fixture.events(&patch, "PhaseStarted");
+    assert!(phases[1].to_string().contains("from-lint"), "{}", phases[1]);
+    assert_eq!(phases[1]["input"], "the docs", "{}", phases[1]);
+}
+
+#[test]
+fn answer_on_a_finished_patch_needs_a_message() {
+    let fixture = Fixture::new();
+    finished(&fixture, "green");
+
+    let output = fixture.run(&["answer", "green", "followup", "--"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+}
+
 #[test]
 fn pause_and_resume_reach_the_daemon() {
     let fixture = Fixture::new();
