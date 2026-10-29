@@ -6163,6 +6163,35 @@ fn a_landed_patch_a_stop_kept_from_forgetting_is_forgotten_on_start() {
 }
 
 #[test]
+fn a_patch_a_person_closed_with_delete_is_still_listed_after_a_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "closed")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is removed", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"WorkdirRemoved".to_string())
+            .then_some(())
+    });
+    drop(client);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    assert!(client.list().iter().any(|s| s.id.to_string() == patch));
+}
+
+#[test]
 fn a_closed_patch_that_kept_its_workdir_can_delete_it_later() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
