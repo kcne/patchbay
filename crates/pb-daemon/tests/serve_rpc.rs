@@ -169,15 +169,31 @@ impl Fixture {
     fn start_params(&self, workflow: &str, brief: &str) -> PatchStart {
         PatchStart {
             repo: self.repo.display().to_string(),
-            workflow: WorkflowSource {
+            workflow: Some(WorkflowSource {
                 text: workflow.to_string(),
                 path: "flow.toml".to_string(),
-            },
+            }),
             brief: brief.to_string(),
             name: None,
             branch: None,
             autonomy: None,
         }
+    }
+
+    /// A `patch.start` of `brief` with no workflow: a session.
+    fn start_session(&self, brief: &str) -> PatchStart {
+        PatchStart {
+            workflow: None,
+            ..self.start_params("", brief)
+        }
+    }
+
+    /// A fake `claude` that binds `SESSION` and answers `reply`, as a session's run does.
+    fn fake_session(&self, reply: &str) {
+        self.fake(&format!(
+            "{}\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"{reply}\",\"num_turns\":1}}'",
+            Fixture::init_line()
+        ));
     }
 
     /// What the daemon wrote to `patchbayd.log`: its warnings and errors.
@@ -353,6 +369,26 @@ impl Client {
             resolution,
             cleanup,
             confirm,
+        }))
+    }
+
+    fn continue_with(&mut self, patch: &str, text: &str) -> Result<PatchSummary, RpcError> {
+        self.summary(Method::PatchContinue(pb_proto::PatchContinue {
+            patch: patch_id(patch),
+            text: text.to_string(),
+        }))
+    }
+
+    fn follow_up(
+        &mut self,
+        patch: &str,
+        workflow: Option<WorkflowSource>,
+        text: &str,
+    ) -> Result<PatchSummary, RpcError> {
+        self.summary(Method::PatchFollowUp(pb_proto::PatchFollowUp {
+            patch: patch_id(patch),
+            workflow,
+            text: text.to_string(),
         }))
     }
 
@@ -1356,7 +1392,9 @@ fn a_bad_workflow_path_is_refused_and_writes_nothing() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let mut params = fixture.start_params(AGENT, "x");
-    params.workflow.path = String::new();
+    if let Some(workflow) = &mut params.workflow {
+        workflow.path = String::new();
+    }
 
     let error = client.start(params).expect_err("no workflow id");
 
@@ -1931,10 +1969,10 @@ fn follow_up_takes_the_workflow_text() {
     );
     let ask = client.ask_of(&patch).id;
     let follow_up = AnswerAction::FollowUp {
-        workflow: WorkflowSource {
+        workflow: Some(WorkflowSource {
             text: shell_flow("echo second"),
             path: "/nowhere/on/this/disk/second.toml".to_string(),
-        },
+        }),
     };
 
     let answered = client.answer(ask, follow_up);
@@ -2340,10 +2378,10 @@ fn qa_follow_up_with_a_bad_workflow_is_refused_and_records_nothing() {
     );
     let ask = client.ask_of(&patch).id;
     let follow_up = AnswerAction::FollowUp {
-        workflow: WorkflowSource {
+        workflow: Some(WorkflowSource {
             text: "this is not = a workflow [".to_string(),
             path: "second.toml".to_string(),
-        },
+        }),
     };
 
     let error = client.answer(ask, follow_up).expect_err("bad workflow");
@@ -5465,10 +5503,10 @@ fn qa_patch_handoff_serves_a_run_of_an_earlier_phase() {
             .unwrap_or_default(),
     );
     let follow_up = AnswerAction::FollowUp {
-        workflow: WorkflowSource {
+        workflow: Some(WorkflowSource {
             text: shell_flow("echo second"),
             path: "/nowhere/second.toml".to_string(),
-        },
+        }),
     };
     or_panic(client.answer(ask, follow_up), "ask.answer");
     eventually("the second phase's run handed off", || {
@@ -5504,10 +5542,10 @@ fn qa_patch_handoff_serves_a_run_of_an_earlier_phase_after_a_restart() {
             .unwrap_or_default(),
     );
     let follow_up = AnswerAction::FollowUp {
-        workflow: WorkflowSource {
+        workflow: Some(WorkflowSource {
             text: shell_flow("echo second"),
             path: "/nowhere/second.toml".to_string(),
-        },
+        }),
     };
     or_panic(client.answer(ask, follow_up), "ask.answer");
     eventually("the second phase's run handed off", || {
@@ -5630,4 +5668,194 @@ fn qa_patch_handoff_with_a_bad_run_key_is_invalid_params() {
     }
     let still = or_panic(client.handoff(&patch, "p1/work#1"), "patch.handoff");
     assert!(!still.text.is_empty());
+}
+
+/// How many runs of the patch are done.
+fn runs_done(fixture: &Fixture, patch: &str) -> usize {
+    fixture
+        .log_types(patch)
+        .iter()
+        .filter(|t| *t == "RunDone")
+        .count()
+}
+
+fn wait_for_runs_done(fixture: &Fixture, patch: &str, runs: usize) {
+    eventually("the runs are done", || {
+        (runs_done(fixture, patch) >= runs).then_some(())
+    });
+}
+
+#[test]
+fn start_without_a_workflow_runs_a_session() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+
+    wait_for_runs_done(&fixture, &patch, 1);
+    let started = &fixture.log(&patch)[1];
+    assert_eq!(started["type"], "PhaseStarted");
+    assert_eq!(started["driver"]["kind"], "session");
+    assert_eq!(started["driver"]["harness"], "claude-code");
+    assert_eq!(started["driver"]["model"], Value::Null);
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert_eq!(view.steps[0].id.to_string(), "session");
+    assert_eq!(view.summary.brief, "add a --json flag");
+    let argv = fixture.argv(1);
+    assert!(!argv.contains(&"--model".to_string()), "{argv:?}");
+}
+
+#[test]
+fn continue_on_a_finished_patch_resumes_its_session() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &patch, 1);
+
+    let summary = or_panic(
+        client.continue_with(&patch, "and the docs"),
+        "patch.continue",
+    );
+
+    assert_ne!(summary.status, PatchStatus::Closed);
+    wait_for_runs_done(&fixture, &patch, 2);
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
+    // One phase, a second run of the one `session` step.
+    let phases = fixture
+        .log_types(&patch)
+        .iter()
+        .filter(|t| *t == "PhaseStarted")
+        .count();
+    assert_eq!(phases, 1);
+    assert!(fixture.ask_kinds(&patch).is_empty());
+}
+
+#[test]
+fn follow_up_without_a_workflow_starts_a_fresh_session() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &patch, 1);
+
+    or_panic(
+        client.follow_up(&patch, None, "now the docs"),
+        "patch.follow_up",
+    );
+
+    wait_for_runs_done(&fixture, &patch, 2);
+    let log = fixture.log(&patch);
+    let phases: Vec<&Value> = log.iter().filter(|e| e["type"] == "PhaseStarted").collect();
+    assert_eq!(phases.len(), 2);
+    assert_eq!(phases[1]["driver"]["kind"], "session");
+    assert_eq!(phases[1]["input"], "now the docs");
+    let argv = fixture.argv(2);
+    assert!(!argv.contains(&"--resume".to_string()), "{argv:?}");
+    let answered = log
+        .iter()
+        .find(|e| e["type"] == "Answered")
+        .expect("answered");
+    assert_eq!(answered["action"]["driver"]["kind"], "session");
+}
+
+#[test]
+fn follow_up_with_a_workflow_runs_that_workflow() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &patch, 1);
+    let workflow = WorkflowSource {
+        text: shell_flow("true"),
+        path: "/nowhere/second.toml".to_string(),
+    };
+
+    or_panic(
+        client.follow_up(&patch, Some(workflow), "check it"),
+        "patch.follow_up",
+    );
+
+    let log = fixture.log(&patch);
+    let second = log.iter().filter(|e| e["type"] == "PhaseStarted").nth(1);
+    assert_eq!(
+        second.map(|e| e["driver"]["kind"].clone()),
+        Some("workflow".into())
+    );
+    let answered = log
+        .iter()
+        .find(|e| e["type"] == "Answered")
+        .expect("answered");
+    assert_eq!(answered["action"]["driver"]["workflow"], "second");
+}
+
+#[test]
+fn follow_up_from_a_session_starts_from_its_last_reply() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &patch, 1);
+
+    or_panic(
+        client.follow_up(&patch, None, "now the docs"),
+        "patch.follow_up",
+    );
+
+    let log = fixture.log(&patch);
+    let second = log
+        .iter()
+        .filter(|e| e["type"] == "PhaseStarted")
+        .nth(1)
+        .expect("phase 2");
+    assert_eq!(second["origin"]["kind"], "handoff", "{second}");
+    assert_eq!(second["origin"]["run"], "p1/session#1");
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert!(handoff.text.contains("Added the flag."), "{handoff:?}");
+}
+
+#[test]
+fn continue_on_a_patch_with_a_run_going_is_refused() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    eventually("the session is bound", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+
+    let error = client
+        .continue_with(&patch, "more")
+        .expect_err("a run is going");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    or_panic(fs::write(&release, ""), "release");
 }

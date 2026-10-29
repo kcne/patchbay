@@ -81,6 +81,9 @@ pub(super) fn action(
         AnswerAction::Rerun { from_start } => Action::Rerun { from_start },
         AnswerAction::GoToStep { step } => Action::GoToStep { step },
         AnswerAction::FollowUp { workflow } => {
+            let Some(workflow) = workflow else {
+                todo!("a fresh session")
+            };
             let workflow = parse(&workflow.text, &workflow.path)
                 .map_err(|error| refused(error.to_string()))?;
             let repo = carried

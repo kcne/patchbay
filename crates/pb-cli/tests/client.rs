@@ -386,6 +386,23 @@ fn start_prints_the_patch_id() {
 }
 
 #[test]
+fn start_with_only_a_prompt_starts_a_session() {
+    let fixture = Fixture::new();
+
+    let printed = fixture.ok(&["start", "add a --json flag"]);
+
+    let id = printed.trim();
+    assert_eq!(id.len(), 36, "{printed:?}");
+    let patches = fixture.patches();
+    let patch = patches.iter().find(|patch| patch["id"] == id);
+    assert_eq!(
+        patch.map(|patch| patch["brief"].clone()),
+        Some("add a --json flag".into()),
+        "{patches:?}"
+    );
+}
+
+#[test]
 fn answer_line_reaches_the_daemon() {
     let fixture = Fixture::new();
     let patch = fixture.start("check", "true");

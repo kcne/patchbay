@@ -356,7 +356,7 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
     let started: PatchStarted = client
         .call(Method::PatchStart(PatchStart {
             repo: repo.display().to_string(),
-            workflow,
+            workflow: Some(workflow),
             brief: input.brief,
             name: input.name,
             branch: None,

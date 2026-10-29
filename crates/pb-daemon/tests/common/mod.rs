@@ -287,10 +287,10 @@ impl Fixture {
         or_panic(fs::write(&file, workflow), "workflow file");
         let mut params = PatchStart {
             repo: self.repo.display().to_string(),
-            workflow: WorkflowSource {
+            workflow: Some(WorkflowSource {
                 text: workflow.to_string(),
                 path: file.display().to_string(),
-            },
+            }),
             brief: brief.to_string(),
             name: None,
             branch: None,
@@ -322,7 +322,7 @@ fn line_answer(ask: &AskView, line: &str, repo: &Path) -> Result<AskAnswer, RpcE
         None => None,
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow }) => Some(AnswerAction::FollowUp {
-            workflow: workflow_source(&workflow, repo).map_err(refusal)?,
+            workflow: Some(workflow_source(&workflow, repo).map_err(refusal)?),
         }),
         Some(_) => panic!("answer lines of this kind aren't supported: {line:?}"),
     };

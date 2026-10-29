@@ -92,10 +92,11 @@ enum DaemonCommand {
 
 #[derive(Args)]
 struct StartArgs {
-    /// A workflow file, or the name of one in `.patchbay/workflows/`.
-    workflow: String,
-    /// The issue or note the patch carries out.
-    brief: String,
+    /// `[workflow] <brief>`: the issue or note the patch carries out, and
+    /// optionally before it a workflow file or the name of one in
+    /// `.patchbay/workflows/`. Without one the patch is a session on Claude Code.
+    #[arg(required = true, num_args = 1..=2, value_name = "WORKFLOW BRIEF")]
+    words: Vec<String>,
     /// The repo the patch works on; the current directory by default.
     #[arg(long)]
     repo: Option<PathBuf>,
@@ -221,7 +222,11 @@ fn start_request(args: StartArgs) -> Result<PatchStart, String> {
     let repo = repo
         .canonicalize()
         .map_err(|error| format!("{}: {error}", repo.display()))?;
-    let workflow = workflow::source(&args.workflow, &repo)?;
+    let (workflow, brief) = match args.words.as_slice() {
+        [_] => todo!("a session"),
+        [workflow, brief] => (Some(workflow::source(workflow, &repo)?), brief.clone()),
+        _ => return Err("start takes `[workflow] <brief>`".to_string()),
+    };
     // The daemon's own type reads the name, so it stays one place.
     let autonomy = match args.autonomy {
         Some(name) => Some(
@@ -233,7 +238,7 @@ fn start_request(args: StartArgs) -> Result<PatchStart, String> {
     Ok(PatchStart {
         repo: repo.display().to_string(),
         workflow,
-        brief: args.brief,
+        brief,
         name: args.name,
         branch: args.branch,
         autonomy,
