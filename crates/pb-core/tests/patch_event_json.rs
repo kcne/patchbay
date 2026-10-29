@@ -9,9 +9,8 @@ use uuid::Uuid;
 
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
-    DriverKind,
-    EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin, Outcome,
-    Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey,
+    DriverKind, EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin,
+    Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey,
     RunNumber, RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind,
     Why, WorkdirSpec, Workflow, WorkflowId,
 };

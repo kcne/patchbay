@@ -702,7 +702,7 @@ impl Driver {
 
     /// The graph the phase's steps, caps and edges come from: the workflow,
     /// or a session's single `session` step.
-    fn graph(&self) -> ValidWorkflow {
+    pub fn graph(&self) -> ValidWorkflow {
         match self {
             Self::Workflow(workflow) => (**workflow).clone(),
             Self::Session {
