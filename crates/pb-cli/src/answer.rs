@@ -263,3 +263,23 @@ fn confirmed(lost: &str) -> bool {
     }
     matches!(reply.trim().to_lowercase().as_str(), "y" | "yes")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_followup_with_a_workflow_strips_the_separator() {
+        let followup = |text: &str| {
+            Some(Message::FollowUp {
+                workflow: Some("lint".into()),
+                text: text.into(),
+            })
+        };
+
+        assert_eq!(message("followup lint -- fix it").ok(), followup("fix it"));
+        assert_eq!(message("followup lint --").ok(), followup(""));
+        assert_eq!(message("followup lint --\tfix it").ok(), followup("fix it"));
+        assert_eq!(message("followup lint --x").ok(), followup("--x"));
+    }
+}
