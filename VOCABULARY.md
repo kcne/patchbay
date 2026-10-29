@@ -190,8 +190,12 @@ A run that is finished for good, with its outcome and its handoff. A done run ne
 Code: `RunState::Done`, `RunDone`. _Avoid:_ completed, abandoned.
 
 **Close**
-End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting removes the workdir at once, asking first when it holds unfinished work, and is final: a patch closed with `delete` can't be reopened. A patch closed with `keep` can be reopened; it comes back at a `next` ask, why `reopened`, in the phase it closed in. After 3 automatic reopens, only a person reopens it.
+End a patch: `done` or `dropped`, keeping or deleting its workdir. Deleting removes the workdir at once, asking first when it holds unfinished work, and is final: a patch closed with `delete` can't be reopened. A patch closed with `keep` can be reopened; it comes back at a `next` ask, why `reopened`, in the phase it closed in. After 3 automatic reopens, only a person reopens it. A finished patch whose branch has landed in the default branch (a fast-forward, a merge commit, a squash or a rebase) closes itself `done` and `delete`, by Patchbay, and is forgotten. A kept workdir can be deleted later with a close `delete`.
 Code: `PatchClosed{resolution, cleanup}`, `Resolution`, `Cleanup` (also the want to remove the workdir), `WorkdirRemoved`, `PatchReopened`, `Reopen`, `patch.close`, `patch.reopen`. _Avoid:_ discard, cancel, remove, abandon, completed.
+
+**Forget**
+Remove a closed patch whose workdir is gone: its log, its recordings and its restore points. A patch that landed is forgotten at once; any other closed patch on command. Final, and the patch is no longer listed, even by `status --all`.
+Code: `patch.forget`, `patchbay forget`. _Avoid:_ delete (that is the workdir), purge, archive.
 
 **Restore point**
 A commit of a workdir at a run boundary, untracked files included, under a private ref in its own repo; no branch moves. The review page diffs a run's two; Rerun can go back to where its step last started.
