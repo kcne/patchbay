@@ -1066,6 +1066,43 @@ mod tests {
         });
     }
 
+    /// A delete that reaches a patch closed with delete, its workdir not yet
+    /// removed, is refused: the close's own cleanup removes it.
+    #[test]
+    fn a_second_delete_of_a_patch_closing_with_delete_is_refused() {
+        on_a_paused_patch(|patch, carried, log, world, _ask| {
+            let (inbox, _received) = mpsc::unbounded_channel();
+            let delete = PatchClose {
+                patch,
+                resolution: pb_proto::Resolution::Done,
+                cleanup: pb_proto::Cleanup::Delete,
+                confirm: true,
+            };
+            let (first, mut first_replied) = oneshot::channel();
+            let (second, mut second_replied) = oneshot::channel();
+
+            answer(
+                patch,
+                carried,
+                log,
+                world,
+                &inbox,
+                vec![
+                    Command::Close(delete.clone(), pb_core::Via::Cli, first),
+                    Command::Close(delete, pb_core::Via::Cli, second),
+                ],
+            )
+            .expect("answered");
+
+            assert!(matches!(first_replied.try_recv(), Ok(Ok(_))), "not closed");
+            assert!(
+                matches!(second_replied.try_recv(), Ok(Err(_))),
+                "the second delete wasn't refused"
+            );
+            assert!(!finished(carried), "the workdir was removed outside the close's cleanup");
+        });
+    }
+
     /// An answer that closes the patch as the actor ends asks for another:
     /// only a carry makes the close's wants true, say removing the workdir.
     #[test]
