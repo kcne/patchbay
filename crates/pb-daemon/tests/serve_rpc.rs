@@ -5955,6 +5955,23 @@ impl Fixture {
         fs::read_dir(self.home.join(dir)).map_or(0, Iterator::count)
     }
 
+    /// The worktrees the repo has besides its own.
+    fn worktrees(&self) -> usize {
+        let out = or_panic(
+            Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(["worktree", "list", "--porcelain"])
+                .output(),
+            "git worktree list",
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count()
+            - 1
+    }
+
     /// The restore-point refs of any patch in the repo.
     fn restore_refs(&self) -> String {
         let out = or_panic(
@@ -5981,7 +5998,7 @@ fn a_finished_patch_whose_branch_landed_closes_and_forgets_itself() {
     eventually("the patch is forgotten", || {
         (!fixture.remembers(&mut client, &patch)).then_some(())
     });
-    assert_eq!(fixture.entries("worktrees"), 0);
+    assert_eq!(fixture.worktrees(), 0);
     assert_eq!(fixture.entries("recordings"), 0);
     assert_eq!(fixture.restore_refs(), "");
 }
@@ -6010,8 +6027,11 @@ fn a_patch_merged_while_the_daemon_was_down_closes_when_it_starts() {
     wait_for_runs_done(&fixture, &mut client, &patch, 1);
     drop(client);
     drop(daemon);
-    let branch = fixture.log(&patch)[0]["workdir"]["branch"]
-        .as_str()
+    let branch = fixture
+        .log(&patch)
+        .iter()
+        .find(|event| event["type"] == "WorkdirReady")
+        .and_then(|event| event["branch"].as_str())
         .unwrap_or_default()
         .to_string();
     git(&fixture.repo, &["merge", "-q", "--ff-only", &branch]);
@@ -6022,7 +6042,7 @@ fn a_patch_merged_while_the_daemon_was_down_closes_when_it_starts() {
     eventually("the patch is forgotten", || {
         (!fixture.remembers(&mut client, &patch)).then_some(())
     });
-    assert_eq!(fixture.entries("worktrees"), 0);
+    assert_eq!(fixture.worktrees(), 0);
 }
 
 #[test]

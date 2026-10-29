@@ -102,6 +102,12 @@ impl Recordings {
         self.dir.join(format!("{terminal}.pbrec"))
     }
 
+    /// Deletes `terminal`'s recording, if it has one: its patch is forgotten.
+    pub(crate) fn remove(&self, terminal: TerminalId) {
+        self.lock().remove(&terminal);
+        let _ = fs::remove_file(self.path(terminal));
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Open>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
