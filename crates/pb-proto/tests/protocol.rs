@@ -601,3 +601,12 @@ fn a_follow_up_without_a_workflow_omits_it() {
         Line::Request(request(1, Method::PatchFollowUp(follow_up)))
     );
 }
+
+#[test]
+fn patch_forget_is_a_method() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"method":"patch.forget","params":{"patch":"00000000-0000-0000-0000-000000000001"}}"#;
+
+    let line = from_line(text);
+
+    assert!(line.is_ok(), "{line:?}");
+}
