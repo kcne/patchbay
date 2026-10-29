@@ -1,5 +1,5 @@
 //! A step's skill (D51): where its folder is, whether it is there, and the
-//! per-run `patchbay` plugin that links it for Claude Code.
+//! per-run `patchbay-worker` plugin that links it for Claude Code.
 
 use std::env;
 use std::fs;
@@ -243,7 +243,7 @@ mod tests {
         write_run_plugin(&plugin, &review, &second).expect("second write");
 
         let manifest = fs::read_to_string(plugin.join(".claude-plugin/plugin.json"));
-        assert!(manifest.expect("manifest").contains("patchbay"));
+        assert!(manifest.expect("manifest").contains("patchbay-worker"));
         let linked = fs::read_link(plugin.join("skills/review"));
         assert_eq!(linked.expect("a link"), second);
     }

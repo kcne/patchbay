@@ -1,5 +1,5 @@
 //! Claude Code, headless: the launch spec of an agent or route run
-//! (`claude -p`), the continue spec, the per-run `patchbay` plugin that carries
+//! (`claude -p`), the continue spec, the per-run `patchbay-worker` plugin that carries
 //! the step's skill, the first message, and the parser of `stream-json` lines
 //! (#128). Nothing here starts a process; `patchbayd` does (#202).
 
@@ -59,7 +59,7 @@ pub struct HeadlessRun<'a> {
     /// `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS`; see [`jobs_for`].
     pub jobs: u32,
     /// The per-run plugin folder, see [`run_plugin`]. Give it whenever the step
-    /// has a skill: the first message calls `/patchbay:<name>`, which resolves
+    /// has a skill: the first message calls `/patchbay-worker:<name>`, which resolves
     /// only through this plugin. Ignored when the step has no skill.
     pub plugin_dir: Option<&'a Path>,
     /// The `claude` program, see [`claude_program`].
@@ -270,16 +270,16 @@ pub enum PluginFile {
     },
 }
 
-/// The files of the per-run `patchbay` plugin.
+/// The files of the per-run `patchbay-worker` plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSpec {
     /// The files to write, paths relative to the plugin folder.
     pub files: Vec<PluginFile>,
 }
 
-/// The per-run `patchbay` plugin carrying `skill`, linked from its `folder`.
+/// The per-run `patchbay-worker` plugin carrying `skill`, linked from its `folder`.
 pub fn run_plugin(skill: &SkillRef, folder: &Path) -> PluginSpec {
-    let manifest = serde_json::json!({ "name": "patchbay" });
+    let manifest = serde_json::json!({ "name": "patchbay-worker" });
     PluginSpec {
         files: vec![
             PluginFile::Text {
@@ -330,9 +330,12 @@ pub fn first_message(input: &FirstMessage<'_>) -> String {
     // same name can shadow it.
     match (input.skill, input.prompt) {
         (Some(skill), Some(prompt)) => {
-            parts.push(format!("/patchbay:{} {prompt}", skill.name().as_str()));
+            parts.push(format!(
+                "/patchbay-worker:{} {prompt}",
+                skill.name().as_str()
+            ));
         }
-        (Some(skill), None) => parts.push(format!("/patchbay:{}", skill.name().as_str())),
+        (Some(skill), None) => parts.push(format!("/patchbay-worker:{}", skill.name().as_str())),
         (None, Some(prompt)) => parts.push(prompt.to_string()),
         (None, None) => {}
     }
