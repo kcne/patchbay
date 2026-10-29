@@ -6116,50 +6116,67 @@ fn a_patch_merged_while_the_daemon_was_down_closes_when_it_starts() {
 }
 
 #[test]
-fn a_landed_patch_a_stop_kept_from_forgetting_is_forgotten_on_start() {
+fn a_landed_close_is_forgotten_after_restart_but_an_asked_one_stays() {
     let fixture = Fixture::new();
     let daemon = fixture.serve();
     let mut client = fixture.connect();
-    let patch = or_panic(
-        client.start(fixture.start_params(&shell_flow("true"), "landed")),
-        "patch.start",
-    );
-    client.ask_of(&patch);
-    or_panic(
-        client.close(&patch, Resolution::Done, Cleanup::Delete, true),
-        "patch.close",
-    );
-    eventually("the workdir is removed", || {
-        fixture
-            .log_types(&patch)
-            .contains(&"WorkdirRemoved".to_string())
-            .then_some(())
+    let [landed, asked] = ["landed", "asked"].map(|name| {
+        let patch = or_panic(
+            client.start(fixture.start_params(&shell_flow("true"), name)),
+            "patch.start",
+        );
+        client.ask_of(&patch);
+        or_panic(
+            client.close(&patch, Resolution::Done, Cleanup::Delete, true),
+            "patch.close",
+        );
+        eventually("the workdir is removed", || {
+            fixture
+                .log_types(&patch)
+                .contains(&"WorkdirRemoved".to_string())
+                .then_some(())
+        });
+        patch
     });
     drop(client);
     drop(daemon);
-    // As the close on a landed branch records it, the stop came before the forget.
-    let path = fixture.log_path(&patch);
-    let log = or_panic(fs::read_to_string(&path), "log.jsonl");
-    let closed = log
-        .lines()
-        .map(|line| {
-            if line.contains("\"PatchClosed\"") {
-                line.replace("{\"kind\":\"person\"}", "{\"kind\":\"patchbay\"}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(closed.contains("\"kind\":\"patchbay\""), "{closed}");
-    or_panic(fs::write(&path, closed + "\n"), "log.jsonl");
+    // As the close on a landed branch records it, the stop came before the forget;
+    // the other close is Patchbay's too, but asked for, as a rule's would be.
+    fixture.rewrite_close(&landed, "\"reason\":\"asked\"", "\"reason\":\"landed\"");
+    fixture.rewrite_close(
+        &asked,
+        "{\"kind\":\"person\"}",
+        "{\"kind\":\"patchbay\"}",
+    );
 
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
 
-    eventually("the patch is forgotten", || {
-        (!fixture.remembers(&mut client, &patch)).then_some(())
+    eventually("the landed patch is forgotten", || {
+        (!fixture.remembers(&mut client, &landed)).then_some(())
     });
+    assert!(client.list().iter().any(|s| s.id.to_string() == asked));
+}
+
+impl Fixture {
+    /// Replaces `from` with `to` in the patch's `PatchClosed` line.
+    fn rewrite_close(&self, patch: &str, from: &str, to: &str) {
+        let path = self.log_path(patch);
+        let log = or_panic(fs::read_to_string(&path), "log.jsonl");
+        let closed = log
+            .lines()
+            .map(|line| {
+                if line.contains("\"PatchClosed\"") {
+                    assert!(line.contains(from), "{line}");
+                    line.replace(from, to)
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        or_panic(fs::write(&path, closed + "\n"), "log.jsonl");
+    }
 }
 
 #[test]

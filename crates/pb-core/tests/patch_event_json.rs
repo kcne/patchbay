@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use pb_core::{
-    ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CommitSha, Decider, Driver,
+    ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CloseReason, CommitSha, Decider, Driver,
     DriverKind, EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId, LaneId, Origin,
     Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber, Resolution, RunKey,
     RunNumber, RunSegment, SessionId, SpawnedBy, StepId, TerminalId, ValidWorkflow, Via, WantKind,
@@ -397,12 +397,14 @@ fn close_events() -> Vec<PatchEvent> {
             resolution: Resolution::Done,
             cleanup: Cleanup::Delete,
             by: By::Person,
+            reason: CloseReason::Asked,
             at: at(17),
         },
         PatchEvent::PatchClosed {
-            resolution: Resolution::Dropped,
-            cleanup: Cleanup::Keep,
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Delete,
             by: By::Patchbay,
+            reason: CloseReason::Landed,
             at: at(17),
         },
         PatchEvent::PatchReopened {

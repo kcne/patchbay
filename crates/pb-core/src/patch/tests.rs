@@ -2983,6 +2983,7 @@ fn closed(resolution: Resolution, cleanup: Cleanup) -> PatchEvent {
         resolution,
         cleanup,
         by: By::Person,
+        reason: CloseReason::Asked,
         at: at(6),
     }
 }
@@ -3565,6 +3566,7 @@ fn close_by_patchbay_is_allowed() {
             resolution: Resolution::Dropped,
             cleanup: Cleanup::Delete,
             by: By::Patchbay,
+            reason: CloseReason::Asked,
             at: at(6),
         },
     ])
@@ -5087,6 +5089,7 @@ fn close_on_a_failed_workdir_is_no_retry() {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
                 by: By::Patchbay,
+                reason: CloseReason::Asked,
                 at: at(6),
             },
         ]);
@@ -5688,6 +5691,7 @@ fn close_on_failed_restore_leaves_no_pending_run() {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
                 by: By::Person,
+                reason: CloseReason::Asked,
                 at: at(6),
             },
         ]);
@@ -5838,6 +5842,7 @@ fn qa_an_answer_by_patchbay_on_a_failed_restore_past_the_cap_changes_nothing() {
                 resolution: Resolution::Dropped,
                 cleanup: Cleanup::Keep,
                 by: By::Patchbay,
+                reason: CloseReason::Asked,
                 at: at(6),
             },
         ]);
@@ -7240,6 +7245,7 @@ fn close_now(resolution: Resolution, cleanup: Cleanup) -> PatchCommand {
         resolution,
         cleanup,
         by: By::Person,
+        reason: CloseReason::Asked,
         now: at(6),
     }
 }
@@ -7295,6 +7301,30 @@ fn close_without_an_ask_ends_the_phase_and_the_patch() {
         closed(Resolution::Dropped, Cleanup::Keep),
     ]);
     assert_eq!(fold(&closed_log).status(), Some(PatchStatus::Closed));
+}
+
+#[test]
+fn a_close_on_a_landed_branch_records_that_it_landed() {
+    let when = given::<Patch>(impl_exited_no_ask()).when(PatchCommand::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Delete,
+        by: By::Patchbay,
+        reason: CloseReason::Landed,
+        now: at(6),
+    });
+
+    when.then([
+        left_done("impl", 1),
+        phase_ended_bare(1),
+        PatchEvent::PatchClosed {
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Delete,
+            by: By::Patchbay,
+            reason: CloseReason::Landed,
+            at: at(6),
+        },
+    ])
+    .then_wants([PatchWant::Cleanup]);
 }
 
 #[test]
@@ -7640,6 +7670,7 @@ proptest! {
                     resolution: Resolution::Dropped,
                     cleanup,
                     by,
+                    reason: CloseReason::Asked,
                     now,
                 },
                 5 => PatchCommand::Reopen { by, ask: fresh, now },
