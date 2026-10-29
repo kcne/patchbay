@@ -54,12 +54,19 @@
               "type": "string"
             },
             "workflow": {
-              "$ref": "#/$defs/WorkflowSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowSource"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Else a fresh session."
             }
           },
           "required": [
-            "kind",
-            "workflow"
+            "kind"
           ],
           "type": "object"
         },
@@ -682,6 +689,49 @@
       ],
       "type": "object"
     },
+    "PatchContinue": {
+      "description": "`patch.continue` params.",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "patch",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PatchFollowUp": {
+      "description": "`patch.follow_up` params.",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else a fresh session."
+        }
+      },
+      "required": [
+        "patch",
+        "text"
+      ],
+      "type": "object"
+    },
     "PatchId": {
       "format": "uuid",
       "type": "string"
@@ -737,12 +787,19 @@
           "type": "string"
         },
         "workflow": {
-          "$ref": "#/$defs/WorkflowSource"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Else a session on Claude Code with the user's default model."
         }
       },
       "required": [
         "repo",
-        "workflow",
         "brief"
       ],
       "type": "object"
@@ -1096,6 +1153,40 @@
                 "patch"
               ],
               "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The next message of a finished phase, or the answer to the open\n`next` ask with Continue and a text. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.continue",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchContinue"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts the next phase from the patch's newest handoff: the workflow\nnamed, else a fresh session. Result: `PatchSummary`.",
+          "properties": {
+            "method": {
+              "const": "patch.follow_up",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchFollowUp"
             }
           },
           "required": [

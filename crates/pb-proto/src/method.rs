@@ -138,7 +138,7 @@ pub struct PatchStart {
 impl PatchStart {
     /// Whether the patch starts as a session rather than a workflow.
     pub fn starts_a_session(&self) -> bool {
-        todo!()
+        self.workflow.is_none()
     }
 }
 
