@@ -842,3 +842,23 @@ fn the_first_message_says_to_run_everything_in_the_foreground() {
     assert!(text.contains("in the foreground"), "{text}");
     assert!(text.contains("Monitor"), "{text}");
 }
+
+#[test]
+fn the_run_plugin_and_the_operator_plugin_have_different_names() {
+    let operator =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/.claude-plugin/plugin.json");
+    let operator: Value = ok(serde_json::from_str(&ok(std::fs::read_to_string(operator))));
+
+    let run = claude_code::run_plugin(&skill("project:review"), Path::new("/work/review"));
+
+    let name = run.files.iter().find_map(|file| match file {
+        PluginFile::Text { path, text } if path == Path::new(".claude-plugin/plugin.json") => {
+            serde_json::from_str::<Value>(text)
+                .ok()
+                .map(|v| v["name"].clone())
+        }
+        _ => None,
+    });
+    assert_eq!(name, Some(Value::from("patchbay-worker")));
+    assert_ne!(name, Some(operator["name"].clone()));
+}
