@@ -1278,3 +1278,26 @@ fn help_lists_tui() {
         stdout(&output)
     );
 }
+
+#[test]
+fn a_daemon_the_cli_spawns_exits_with_the_watched_process() {
+    let fixture = Fixture::new();
+    let mut watched = or_panic(Command::new("sleep").arg("300").spawn(), "sleep");
+    assert!(!fixture.socket().exists());
+    let output = or_panic(
+        fixture
+            .command(&["status"])
+            .env("PATCHBAY_EXIT_WITH", watched.id().to_string())
+            .stdin(Stdio::null())
+            .output(),
+        "status",
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pid = fixture.daemon_pid().unwrap_or_default();
+    assert!(alive(&pid), "no daemon with pid {pid:?}");
+
+    or_panic(watched.kill(), "kill sleep");
+    or_panic(watched.wait(), "wait sleep");
+
+    eventually("the spawned daemon exits", || (!alive(&pid)).then_some(()));
+}
