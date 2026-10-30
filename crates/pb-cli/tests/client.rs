@@ -85,6 +85,7 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
@@ -1114,6 +1115,7 @@ fn without_patchbayd_the_cli_says_it_couldnt_start_it() {
         Command::new(&patchbay)
             .arg("status")
             .env("PATCHBAY_HOME", &fixture.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("PATH", &alone)
             .stdin(Stdio::null())
             .output(),

@@ -171,6 +171,7 @@ fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &s
             .args(args)
             .current_dir(repo)
             .env("PATCHBAY_HOME", home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", login)
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
