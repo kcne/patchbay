@@ -236,6 +236,7 @@ impl Fixture {
                 .arg("serve")
                 .current_dir(&self.root)
                 .env("PATCHBAY_HOME", &self.home)
+                .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
                 .env("HOME", self.root.join("login"))
                 // As on a machine without `claude`.
                 .env("PATCHBAY_CLAUDE", self.root.join("no-such-claude"))

@@ -53,6 +53,7 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", &self.login)
             .env("SHELL", "/bin/sh")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
@@ -1082,6 +1083,7 @@ fn a_socket_path_too_long_is_a_clear_error() {
         fixture
             .command(&["serve"])
             .env("PATCHBAY_HOME", &home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .stdin(Stdio::null())
             .output(),
         "serve did not run",
@@ -1662,7 +1664,10 @@ fn a_detached_daemon_ends_with_a_test_that_panics_before_its_guard() {
 
 /// A `sleep` child standing in for the test process the daemon watches.
 fn watched() -> Child {
-    or_panic(Command::new("sleep").arg("300").spawn(), "sleep did not run")
+    or_panic(
+        Command::new("sleep").arg("300").spawn(),
+        "sleep did not run",
+    )
 }
 
 #[test]

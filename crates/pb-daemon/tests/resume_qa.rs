@@ -47,6 +47,7 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("SHELL", "/bin/sh")
             // Short, so a step that ignores signals ends the test quickly.
             .env("PATCHBAY_TERM_AFTER_MS", "300")

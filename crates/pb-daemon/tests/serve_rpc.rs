@@ -111,6 +111,7 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", self.root.join("login"))
             .env("PATCHBAY_CLAUDE", &self.claude)
             .env("SHELL", "/bin/sh")
