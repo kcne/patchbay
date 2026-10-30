@@ -1694,15 +1694,9 @@ fn a_daemon_exits_when_the_process_it_watches_ends() {
     or_panic(watched.kill(), "kill sleep");
     or_panic(watched.wait(), "wait sleep");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while or_panic(daemon.child.try_wait(), "wait").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the daemon outlived the process it watches; stderr:\n{}",
-            daemon.stderr()
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    eventually("the daemon exits after the process it watches", || {
+        or_panic(daemon.child.try_wait(), "wait")
+    });
     assert!(UnixStream::connect(&socket).is_err());
 }
 
