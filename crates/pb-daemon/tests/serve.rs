@@ -1724,3 +1724,23 @@ fn a_daemon_without_the_knob_keeps_running() {
 
     assert!(UnixStream::connect(&socket).is_ok(), "{}", daemon.stderr());
 }
+
+#[test]
+fn a_knob_that_names_no_process_stops_startup() {
+    for value in ["abc", "0", "-1"] {
+        let fixture = Fixture::new();
+        let output = or_panic(
+            fixture
+                .command(&["serve"])
+                .env("PATCHBAY_EXIT_WITH", value)
+                .stdin(Stdio::null())
+                .output(),
+            "serve did not run",
+        );
+
+        assert!(!output.status.success(), "{value:?} started a daemon");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("PATCHBAY_EXIT_WITH"), "{value:?}: {stderr}");
+        assert!(!fixture.home.join("patchbayd.sock").exists(), "{value:?}");
+    }
+}
