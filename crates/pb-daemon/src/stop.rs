@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use nix::sys::signal::{Signal, killpg};
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use pb_core::PatchId;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -55,6 +56,34 @@ pub(crate) fn listen_serving(signalled: impl Fn() + Send + 'static) -> io::Resul
         signalled();
         registry.on_signal();
     })
+}
+
+/// Stops the daemon (as SIGTERM would) once the process `PATCHBAY_EXIT_WITH`
+/// names is gone; does nothing without it. A test knob: a test process killed
+/// before its `Drop` runs would otherwise leave its daemon (which `--detach`
+/// moved to its own session) running for days.
+pub(crate) fn exit_with_watched() -> io::Result<()> {
+    let Ok(value) = env::var("PATCHBAY_EXIT_WITH") else {
+        return Ok(());
+    };
+    let pid = value
+        .parse::<i32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("PATCHBAY_EXIT_WITH must be a process id, not {value:?}"),
+            )
+        })?;
+    thread::spawn(move || {
+        while kill(Pid::from_raw(pid), None) != Err(Errno::ESRCH) {
+            thread::sleep(Duration::from_secs(1));
+        }
+        // Our own SIGTERM: shutdown reuses `listen_serving` unchanged.
+        let _ = kill(Pid::this(), Signal::SIGTERM);
+    });
+    Ok(())
 }
 
 fn listen_with(on_signal: impl Fn(&Endings) + Send + 'static) -> io::Result<Endings> {
