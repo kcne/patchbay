@@ -1659,3 +1659,69 @@ fn a_detached_daemon_ends_with_a_test_that_panics_before_its_guard() {
         (!running(&pid)).then_some(())
     });
 }
+
+/// A `sleep` child standing in for the test process the daemon watches.
+fn watched() -> Child {
+    or_panic(Command::new("sleep").arg("300").spawn(), "sleep did not run")
+}
+
+#[test]
+fn a_daemon_exits_when_the_process_it_watches_ends() {
+    let fixture = Fixture::new();
+    let mut watched = watched();
+    let errors = fixture.root.join("watch.err");
+    let child = or_panic(
+        fixture
+            .command(&["serve"])
+            .env("PATCHBAY_EXIT_WITH", watched.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(or_panic(File::create(&errors), "stderr file"))
+            .spawn(),
+        "serve did not run",
+    );
+    let mut daemon = Daemon { child, errors };
+    let socket = fixture.home.join("patchbayd.sock");
+    eventually("the socket answers", || {
+        UnixStream::connect(&socket).ok().map(drop)
+    });
+
+    or_panic(watched.kill(), "kill sleep");
+    or_panic(watched.wait(), "wait sleep");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while or_panic(daemon.child.try_wait(), "wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon outlived the process it watches; stderr:\n{}",
+            daemon.stderr()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(UnixStream::connect(&socket).is_err());
+}
+
+#[test]
+fn a_daemon_without_the_knob_keeps_running() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command(&["serve"]);
+    command.env_remove("PATCHBAY_EXIT_WITH");
+    let errors = fixture.root.join("keep.err");
+    let child = or_panic(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(or_panic(File::create(&errors), "stderr file"))
+            .spawn(),
+        "serve did not run",
+    );
+    let daemon = Daemon { child, errors };
+    let socket = fixture.home.join("patchbayd.sock");
+    eventually("the socket answers", || {
+        UnixStream::connect(&socket).ok().map(drop)
+    });
+
+    thread::sleep(Duration::from_secs(2));
+
+    assert!(UnixStream::connect(&socket).is_ok(), "{}", daemon.stderr());
+}
