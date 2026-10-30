@@ -105,6 +105,7 @@ fn serve(report: Option<&mut Report>) -> anyhow::Result<()> {
         let _ = signalled_tx.send(true);
     })
     .context("couldn't listen for signals")?;
+    stop::exit_with_watched().context("couldn't watch the process in PATCHBAY_EXIT_WITH")?;
     let runtime = Builder::new_multi_thread()
         .enable_io()
         .enable_time()
