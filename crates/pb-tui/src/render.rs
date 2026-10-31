@@ -721,6 +721,7 @@ fn status_label(patch: &PatchSummary, styles: Styles) -> (&'static str, String, 
         PatchStatus::NeedsYou => ("◆", word, styles.attention()),
         PatchStatus::Waiting => ("◌", word, styles.dim()),
         PatchStatus::Paused => ("○", word, styles.dim()),
+        PatchStatus::Finished => ("✓", word, styles.ok()),
         PatchStatus::Closed => ("✓", word, styles.dim()),
         _ => ("?", word, Style::new()),
     }
