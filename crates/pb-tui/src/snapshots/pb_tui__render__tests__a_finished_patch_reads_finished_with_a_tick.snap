@@ -1,0 +1,28 @@
+---
+source: crates/pb-tui/src/render.rs
+expression: screen(&view)
+---
+"patchbay  1 patch                                                                                                                           "
+"┌Patches (1)───────────────────┐┌Patch  [Output]───────────────────────────────────────────────────────────┐┌Asks (0)──────────────────────┐"
+"│▶ alpha                       ││loading…                                                                  ││  nothing needs you           │"
+"│  ✓ finished (live) · work    ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"│                              ││                                                                          ││                              │"
+"└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────┘└──────────────────────────────┘"
+"↑↓/jk move · Enter open · p pause · u resume · x close · o reopen · a show closed · n new patch · Ctrl+K commands · Tab next column · b bell"
+"? help · q quit                                                                                                                             "
