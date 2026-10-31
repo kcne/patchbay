@@ -1333,7 +1333,10 @@ mod tests {
         let (glyph, word, style) = status_label(&finished, styles);
         let (closed_glyph, _, closed_style) = status_label(&closed, styles);
 
-        assert_eq!((glyph, word.as_str(), style), ("✓", "finished", styles.ok()));
+        assert_eq!(
+            (glyph, word.as_str(), style),
+            ("✓", "finished", styles.ok())
+        );
         assert_eq!((closed_glyph, closed_style), ("✓", styles.dim()));
         insta::assert_snapshot!(screen(&view));
     }
