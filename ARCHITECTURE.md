@@ -560,22 +560,23 @@ The UI is built on gpui-component and styled only through `pb-theme`, which is g
 **Theme (`tools/tokens2rust` → `pb-theme`)**
 
 - Reads both themes from `tokens.json`. Must handle `{name}` aliases, `#hex` and `rgba()` colours, CSS multi-shadows (including the `0 0 0 1px` ring), and CSS font-family stacks. These are the theme codegen issue's acceptance tests.
-- Type: IBM Plex Sans and Plex Mono, bundled (listed in `type.fonts`, OFL-1.1).
-- Density: row 24 px, control 22 px, device 168 px tall, cell 168 px wide.
-- Amber `attention` is reserved for "needs you now". All text tokens meet their stated contrast rules in both themes.
+- Type: JetBrains Mono for machine text (ids, paths, times, counts, the terminal), bundled (listed in `type.fonts`, OFL-1.1); interface text in the system font (`system-ui`, SF Pro), not bundled. Palette: Catppuccin, Mocha dark and Latte light, so the app sits beside the owner's Ghostty.
+- Density: patch row 32 px, control 26 px, workflow graph step 154 × 50 px, graph panel 300 px.
+- Amber `needs-you` is reserved for "needs you now". All text tokens meet their stated contrast rules in both themes.
 
-**Components.** gpui-component provides the dock (resizable panels, draggable tabs), virtual table, list, select, input and code editor. Patchbay builds on them: Cell, Pipeline, TrackHeader, DeviceFrame, Knob, LimitMeter, AttentionItem, Timeline, TakesCompare.
+**Components.** gpui-component provides the dock (resizable panels, draggable tabs), virtual table, list, select, input and code editor. Patchbay builds on them. The Instrument set (flat, hairlines, LEDs and meters; the rules are in the `gpui` skill's Look and feel): PatchList, PatchRow, PatchHeader, WorkflowGraph (steps, edges, ports, live state), TerminalPane (`pb-term`), AskRail, Key, Led, Meter.
 
 **Porting the design system (D30).** The design system's components are React references; Patchbay rebuilds each one in Rust on gpui-component. What carries over exactly: tokens (codegen), each component's rules, and its props, which become the Rust builder API. Rendering and interaction (knob drag, fader, keyboard) are rebuilt. Components are ported when a milestone's screens need them. `just gallery` opens a window with every ported component in both themes, for side-by-side comparison with the design previews.
 
 | Screen | Built from |
 | --- | --- |
-| Patches | RunMatrix + bottom panel (Devices / Terminal) + StepView + ReviewView |
-| Plan | PlanInbox + WorkflowEditor |
-| History | Timeline + DataTable |
+| Patches | Title bar + PatchList (PatchRow) + PatchHeader + WorkflowGraph + TerminalPane + AskRail |
+| Review | Run and phase diffs + AskRail (v0.2) |
+| Plan | PlanInbox + WorkflowEditor (M1) |
+| History | Timeline + DataTable (M2) |
 | Other | Settings, FirstRun, DeviceStudio |
 
-**Keyboard:** ⌘K queue · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings.
+**Keyboard:** ⌘K queue · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings · Pop out ⌘O · Fit graph ⌘0.
 
 ## Device packages v1
 
@@ -656,7 +657,7 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 *UI workstream* (moved to M1 by D52; kept here for its order)
 
 14. `tools/mock-daemon`: scripted `pb-proto` events for UI work.
-15. `pb-theme` codegen from `design/tokens.json`; Plex fonts bundled.
+15. `pb-theme` codegen from `design/tokens.json`; JetBrains Mono bundled.
 16. Component kit, M0 set, + gallery.
 17. `pb-term`: `alacritty_terminal` → GPUI element.
 18. `pb-ui` shell: title bar, rail, RunMatrix, status bar, daemon connection.
@@ -685,12 +686,12 @@ Replanned a third time on 2026-10-26: the workflow is offered, not forced. A pla
 
 Done when `/ship`'s later stages run as a Patchbay patch started from Claude Code, a plain prompt runs as a session that ends finished, and `just smoke` passes.
 
-Out of v0.1: the GPUI app (v0.2), interactive PTY runs and the terminal (v0.3), Codex and ACP, SQLite (JSON lines stay, D34), fan-out. M0's crate epics are closed as superseded; what they held is in the epics above or in later milestones.
+Out of v0.1: the GPUI app (v0.2), interactive PTY runs and the terminal (v0.2), Codex and ACP, SQLite (JSON lines stay, D34), fan-out. M0's crate epics are closed as superseded; what they held is in the epics above or in later milestones.
 
 | Milestone | Scope |
 | --- | --- |
-| v0.2 — the app (due 2026-11-30) | Manual mode (#255), unless v0.1 had room. The app against the real daemon, review first: theme · the shell over `pb-client` · the patch list (finished, needs-you) · the patch page and its session, with "Open in Claude Code" (`claude --resume`) · review page with run and phase diffs over RPC (#306) · ask queue · `workflow.list` (#300) for the new-patch dialog · #234. Each component comes with the screen that needs it, gallery entry in the same PR; the mock daemon follows, for gallery states and screenshots |
-| v0.3 — native sessions | Interactive PTY runs (D14) · `terminal.input` and resize · the terminal in the app |
+| v0.2 — the app (due 2026-11-30) | Manual mode (#255), unless v0.1 had room. The app against the real daemon, review first: theme · the shell over `pb-client` · the patch list (finished, needs-you) · the patch page and its terminal, with Pop out ⌘O (`patchbay attach`), over interactive PTY runs (D14), `terminal.attach` / `terminal.input` / resize and `pb-term` · review page with run and phase diffs over RPC (#306) · ask queue · `workflow.list` (#300) for the new-patch dialog · #234. Each component comes with the screen that needs it, gallery entry in the same PR; the mock daemon follows, for gallery states and screenshots. If it slips, the date moves; scope stays |
+| v0.3 | To be planned |
 | M1 — daily driver | Plan inbox (GitHub via `gh`, routing, batch start) · initialize scopes (#301), then worker MCP tools (#305) · Claude Code workflows inside a step · Codex spike, then the Codex adapter · workflow editor · step view · limits in the title bar · settings · first run · dogfooding begins |
 | M2 — parallel at scale | Fan-out blocks (takes / parts, lane workdirs, pick and merge joins) · the script driver, after a spike, and `spawn` (D44) · overlap asks · History timeline + replay · shim `TerminalHost` · ACP adapter · device packages v1 + Device Studio |
 | M3 — release candidate | Performance budgets (60 fps with 20 live terminals; idle CPU < 1%) · signing and notarization · auto-update · public repo |
@@ -719,6 +720,7 @@ Each has the issue that settles it.
 
 | Date | Change |
 | --- | --- |
+| 2026-10-31 | The Instrument look (#342, supersedes #114): Catppuccin palette, JetBrains Mono for machine text, flat panels with hairlines, LEDs and meters; `attention` → `needs-you`; § UI and theme components and screens rewritten. The native terminal moves into v0.2 (interactive PTY runs, `pb-term`, Pop out ⌘O); v0.3 to be planned. |
 | 2026-10-19 | v0.1 milestone, due 2026-11-09: CLI + TUI over the daemon for the owner's daily use, in four epics (#254–#257) and three parallel lanes; M0's crate epics closed as superseded. |
 | 2026-10-17 | M0's surface is a TUI over the daemon's RPC; the GPUI app moves to M1 (D52, epic #222). |
 | 2026-10-15 | A Rerun from start whose restore fails opens a `next` ask, why `failed(restore)`, about the pending run, instead of ending `start` (#192). A retried restore keeps the run's first `replaced` point (D38, D40). |
