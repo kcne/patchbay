@@ -1323,6 +1323,21 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_patch_reads_finished_with_a_tick() {
+        let view = view_with(json!([patch(1, "alpha", "finished")]), json!([]));
+        let styles = Styles::of(&view);
+        let finished: PatchSummary = from(patch(1, "alpha", "finished"));
+        let closed: PatchSummary = from(patch(2, "old", "closed"));
+
+        let (glyph, word, style) = status_label(&finished, styles);
+        let (closed_glyph, _, closed_style) = status_label(&closed, styles);
+
+        assert_eq!((glyph, word.as_str(), style), ("✓", "finished", styles.ok()));
+        assert_eq!((closed_glyph, closed_style), ("✓", styles.dim()));
+        insta::assert_snapshot!(screen(&view));
+    }
+
+    #[test]
     fn patches_list_renders_from_summaries() {
         let mut stuck = patch(2, "beta", "waiting");
         stuck["stuck"] = json!({"error": "the workdir is gone"});
