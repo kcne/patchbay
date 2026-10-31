@@ -36,17 +36,17 @@ Finish with `just lint`, `just test-touched`, `just gallery`, and screenshots of
 Flat and matte, like Teenage Engineering or Elektron hardware, in Catppuccin (Mocha dark, Latte light). Token names are in `design/tokens.json`.
 
 - Flat panels, no shadows (only the float elevation on menus and dialogs). Hairlines (`line`) separate regions; no boxes inside boxes.
-- One filled key per region (`key-fill-*`, text-1 on ground); all other keys sit on `bg-raised`.
+- One filled key per region (`key-fill-*`, text-1 on ground); all other keys are a `line-strong` outline on their region that fills with `bg-raised` on hover. A key hint takes its key's label colour (`key-fill-hint`, `key-hint`).
 - LEDs (`size-led`) and meters (`meter-on` / `meter-off`) are the only ornament.
 - JetBrains Mono only for machine text (numbers, ids, paths, times, the terminal); everything else in the system font. Importance comes from weight and grey (`text-1` to `text-3`), not size.
 - Corners: 0 on docked panels, 3 px on keys, rows, chips, graph steps and code boxes, 4 px on the repo button, menus and dialogs, round only for LEDs.
-- Amber (`needs-you`) means "needs you now" and nothing else. Quiet states (queued, waiting) use `text-3`.
-- A patch's identity colour is `id-<number mod 7>`, a hint; the patch number is the cue.
+- Amber (`needs-you`) means "needs you now" and nothing else. Quiet states (queued, waiting) use `text-3`, only on panel and ground; elsewhere `text-2`. On a washed row the colour stays on the LED and the text is `text-1`.
+- A patch's identity colour is `id-<(number mod 7) + 1>`, a hint; the patch number is the cue.
 - The terminal looks like the person's Ghostty: `term-*` tokens, 13 px mono.
 
 Layout, left to right:
 
 - **Title bar** (40 px): counts, Claude usage.
-- **Patch list**: grouped Needs you / Running / Stuck / Waiting / Finished (the patch statuses of `VOCABULARY.md`, D32); stuck in the `failed` colour.
+- **Patch list**: grouped by the patch statuses of `VOCABULARY.md` (D32): Needs you / Running / Waiting / Paused / Finished. Stuck patches are gathered in a Stuck group of their own, in the `failed` colour; stuck is shown next to a status, not a status itself.
 - **Patch page** (centre): header with Pop out ⌘O, a 300 px workflow graph panel, the terminal.
 - **Right rail**: the next ask with Allow ⏎ / Deny ⎋, the patch's facts, its runs.
