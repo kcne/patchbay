@@ -276,7 +276,27 @@ impl CarriedPatch {
         key: &RunKey,
         step: &Step,
     ) -> anyhow::Result<PathBuf> {
-        todo!()
+        let patch = self.patch.context("the patch has no id")?;
+        let seq = *self.seqs.get(key).context("the run was never spawned")?;
+        let patch_dir = world.data.join("patches").join(patch.to_string());
+        let run_dir = run_plugin_dir(&patch_dir, seq, key)
+            .parent()
+            .map(Path::to_path_buf)
+            .context("the run has no folder")?;
+        let permissions = match step {
+            Step::Agent(step) => step.permissions.as_ref(),
+            Step::Route(step) => step.permissions.as_ref(),
+            _ => None,
+        };
+        let file = settings(&RunSettings {
+            patchbay: None,
+            permissions,
+        });
+        let path = run_dir.join("settings.json");
+        fs::create_dir_all(&run_dir)
+            .and_then(|()| fs::write(&path, file.to_string()))
+            .with_context(|| format!("couldn't write the settings at {}", path.display()))?;
+        Ok(path)
     }
 
     /// What starts `claude` for run `key`: a fresh session, or `continuation`.

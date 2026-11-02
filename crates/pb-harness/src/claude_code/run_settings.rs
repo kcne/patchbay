@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use pb_core::Permissions;
+use pb_core::{PermissionRule, Permissions};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// What the run's settings file holds.
 #[derive(Debug, Clone, Copy)]
@@ -17,9 +17,60 @@ pub struct RunSettings<'a> {
 }
 
 /// The JSON of a run's `--settings` file.
-pub fn settings(_input: &RunSettings<'_>) -> Value {
-    todo!()
+///
+/// Claude Code merges these rules with the user's own and the project's, deny
+/// before ask before allow across all of them, so a rule of the user's can beat
+/// a step's `allow` (D49). The file is per run, written fresh at each launch.
+pub fn settings(input: &RunSettings<'_>) -> Value {
+    let mut file = Map::new();
+    if let Some(patchbay) = input.patchbay {
+        let pb = patchbay.to_string_lossy();
+        file.insert(
+            "hooks".to_string(),
+            json!({
+                "PermissionRequest": [{"hooks": [{
+                    "type": "command",
+                    "command": format!("{pb} hook permission-request"),
+                    "timeout": PERMISSION_TIMEOUT_SECONDS,
+                }]}],
+                "Stop": [{"hooks": [{
+                    "type": "command",
+                    "command": format!("{pb} hook stop"),
+                }]}],
+            }),
+        );
+    }
+    let mut allow: Vec<String> = input
+        .permissions
+        .map(|rules| {
+            rules
+                .allow
+                .iter()
+                .map(|rule| rule.as_str().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    allow.push(REPORT_TOOL.to_string());
+    let mut rules = Map::new();
+    rules.insert("allow".to_string(), json!(allow));
+    if let Some(permissions) = input.permissions {
+        if !permissions.ask.is_empty() {
+            rules.insert("ask".to_string(), json!(rule_strings(&permissions.ask)));
+        }
+        if !permissions.deny.is_empty() {
+            rules.insert("deny".to_string(), json!(rule_strings(&permissions.deny)));
+        }
+    }
+    file.insert("permissions".to_string(), Value::Object(rules));
+    Value::Object(file)
 }
+
+/// A permission ask waits for the queue for up to a day (D15).
+const PERMISSION_TIMEOUT_SECONDS: u64 = 86_400;
+
+/// The run plugin's `report` tool, always allowed: without the rule it raises
+/// a `PermissionRequest` in `default` mode.
+const REPORT_TOOL: &str = "mcp__plugin_patchbay-worker_patchbay__report";
 
 /// Claude Code's `Stop` hook input.
 #[derive(Debug, Clone, Deserialize)]
@@ -44,7 +95,7 @@ pub struct StopBlock {
 impl StopBlock {
     /// The JSON Claude Code reads.
     pub fn to_json(&self) -> Value {
-        todo!()
+        json!({"decision": "block", "reason": self.reason})
     }
 }
 
@@ -82,11 +133,55 @@ pub enum PermissionReply {
 impl PermissionReply {
     /// The JSON Claude Code reads.
     pub fn to_json(&self) -> Value {
-        todo!()
+        let decision = match self {
+            Self::Allow => json!({"behavior": "allow"}),
+            Self::Deny { message: None } => json!({"behavior": "deny"}),
+            Self::Deny {
+                message: Some(message),
+            } => json!({"behavior": "deny", "message": message}),
+        };
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": decision,
+        }})
     }
 }
 
-/// The ask's text, `Bash: cargo publish`.
-pub fn ask_text(_input: &PermissionRequestInput) -> String {
-    todo!()
+/// The ask's text, `Bash: cargo publish`: the tool and the one field that
+/// says what it does. Any other tool, or a known one missing its field, shows
+/// its input as one line of JSON. Never cut short: a long or multi-line
+/// command stays whole and the display clips it.
+pub fn ask_text(input: &PermissionRequestInput) -> String {
+    let tool = &input.tool_name;
+    match short_form(input) {
+        Some(short) => format!("{tool}: {short}"),
+        None => format!("{tool}: {}", input.tool_input),
+    }
+}
+
+fn short_form(input: &PermissionRequestInput) -> Option<String> {
+    let field = |name: &str| input.tool_input.get(name)?.as_str().map(str::to_string);
+    match input.tool_name.as_str() {
+        "Bash" => field("command"),
+        "Write" | "Edit" | "MultiEdit" | "Read" => {
+            field("file_path").map(|p| relative(&p, &input.cwd))
+        }
+        "NotebookEdit" => field("notebook_path").map(|p| relative(&p, &input.cwd)),
+        "WebFetch" => field("url"),
+        "WebSearch" => field("query"),
+        "Glob" | "Grep" => field("pattern"),
+        _ => None,
+    }
+}
+
+/// A path inside the working directory, relative to it.
+fn relative(path: &str, cwd: &Path) -> String {
+    match Path::new(path).strip_prefix(cwd) {
+        Ok(inside) => inside.to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
+    }
+}
+
+fn rule_strings(rules: &[PermissionRule]) -> Vec<&str> {
+    rules.iter().map(PermissionRule::as_str).collect()
 }

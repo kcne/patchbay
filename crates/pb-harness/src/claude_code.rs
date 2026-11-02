@@ -8,9 +8,7 @@ mod run_settings;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use pb_core::{
-    AgentStep, Autonomy, Effort, Outcome, Permissions, RouteStep, RunKey, SessionId, SkillRef,
-};
+use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
 
 pub use run_settings::{
@@ -164,34 +162,39 @@ fn run_flags(run: &HeadlessRun<'_>) -> Vec<String> {
     ]));
     // Nobody is there to approve; whatever would prompt is denied.
     args.extend(strings(&["--permission-prompts", "none"]));
-    if let Some(permissions) = step.permissions() {
-        args.extend(tool_flags(permissions));
-    }
+    // The step's rules ride in the settings file, not in flags.
+    args.extend(strings(&["--settings", &run.settings.to_string_lossy()]));
     if let (Some(_), Some(dir)) = (step.skill(), run.plugin_dir) {
         args.extend(strings(&["--plugin-dir", &dir.to_string_lossy()]));
     }
     // Last, after `--`: a message starting with `-` (a markdown list) would
-    // otherwise be read as an option, and a list flag like `--allowedTools`
-    // would take it as one of its own.
+    // otherwise be read as an option.
     args.extend(strings(&["--", run.message]));
     args
 }
 
 fn launch(run: &HeadlessRun<'_>, args: Vec<String>) -> LaunchSpec {
     let outcomes: Vec<String> = run.outcomes.iter().map(Outcome::to_string).collect();
+    let mut env = vec![
+        ("PATCHBAY_RUN".to_string(), run.run.to_string()),
+        (
+            "PATCHBAY_HANDOFF".to_string(),
+            run.handoff.to_string_lossy().into_owned(),
+        ),
+        ("PATCHBAY_OUTCOMES".to_string(), outcomes.join(",")),
+        ("CARGO_BUILD_JOBS".to_string(), run.jobs.to_string()),
+        ("NEXTEST_TEST_THREADS".to_string(), run.jobs.to_string()),
+    ];
+    if let Some(socket) = run.socket {
+        env.push((
+            "PATCHBAY_SOCKET".to_string(),
+            socket.to_string_lossy().into_owned(),
+        ));
+    }
     LaunchSpec {
         program: run.claude.to_path_buf(),
         args,
-        env: vec![
-            ("PATCHBAY_RUN".to_string(), run.run.to_string()),
-            (
-                "PATCHBAY_HANDOFF".to_string(),
-                run.handoff.to_string_lossy().into_owned(),
-            ),
-            ("PATCHBAY_OUTCOMES".to_string(), outcomes.join(",")),
-            ("CARGO_BUILD_JOBS".to_string(), run.jobs.to_string()),
-            ("NEXTEST_TEST_THREADS".to_string(), run.jobs.to_string()),
-        ],
+        env,
         cwd: run.workdir.to_path_buf(),
     }
 }
@@ -217,13 +220,6 @@ impl<'a> StepRef<'a> {
             Self::Route(step) => step.skill.as_ref(),
         }
     }
-
-    fn permissions(&self) -> Option<&'a Permissions> {
-        match self {
-            Self::Agent(step) => step.permissions.as_ref(),
-            Self::Route(step) => step.permissions.as_ref(),
-        }
-    }
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -245,19 +241,6 @@ fn permission_mode(autonomy: Autonomy) -> &'static str {
         Autonomy::Bypass => "bypassPermissions",
         _ => "manual",
     }
-}
-
-/// `allow` rules are allowed; `deny` and `ask` rules are disallowed, since a
-/// headless run has nobody to ask.
-fn tool_flags(permissions: &Permissions) -> Vec<String> {
-    let mut flags = Vec::new();
-    for rule in &permissions.allow {
-        flags.extend(strings(&["--allowedTools", rule.as_str()]));
-    }
-    for rule in permissions.deny.iter().chain(&permissions.ask) {
-        flags.extend(strings(&["--disallowedTools", rule.as_str()]));
-    }
-    flags
 }
 
 /// A file of the per-run plugin.
