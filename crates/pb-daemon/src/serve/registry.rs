@@ -1488,6 +1488,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::NeedsYou,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             registry.publish();
@@ -1694,6 +1695,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::Paused,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             registry.answering.insert(ask, Answering::default());
@@ -1735,6 +1737,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::Paused,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -1778,6 +1781,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::Paused,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -1844,6 +1848,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::Paused,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -1893,6 +1898,7 @@ mod tests {
                     open_asks: 1,
                     status: PatchStatus::NeedsYou,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             registry.workdirs.insert(patch, data.path().join("gone"));
@@ -2007,6 +2013,7 @@ mod tests {
                     open_asks: 0,
                     status: PatchStatus::Running,
                     stuck: None,
+                    status_since: jiff::Timestamp::UNIX_EPOCH,
                 },
             );
             let (reply, mut paused) = oneshot::channel();

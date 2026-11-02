@@ -3,10 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use pb_core::{
-    EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
-};
-use pb_proto::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};
+use jiff::Timestamp;
+use pb_core::{PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow};
+use pb_proto::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck, TakenEdge};
 
 /// The Patches-list row for what the decider folded.
 pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSummary {
@@ -22,6 +21,7 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
         run_state: current.and_then(|run| run_state(run.phase)),
         open_asks: u32::try_from(folded.open_asks).unwrap_or(u32::MAX),
         status: folded.status,
+        status_since: todo!(),
         stuck: None,
     }
 }
@@ -30,7 +30,7 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Shape {
     steps: Vec<StepView>,
-    edges_taken: Vec<EdgeId>,
+    edges_taken: Vec<TakenEdge>,
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
@@ -51,6 +51,7 @@ pub(super) fn shape(
         .map(|step| StepView {
             id: step.id().clone(),
             kind: step.kind(),
+            max_runs: todo!(),
             runs: runs
                 .iter()
                 .filter(|run| run.step == *step.id())
@@ -60,7 +61,7 @@ pub(super) fn shape(
         .collect();
     Shape {
         steps,
-        edges_taken: state.edges_taken().to_vec(),
+        edges_taken: todo!(),
         handoffs: handoffs.clone(),
     }
 }
@@ -100,6 +101,7 @@ pub(super) fn unreadable(patch: PatchId, error: String) -> PatchSummary {
         run_state: None,
         open_asks: 0,
         status: PatchStatus::Waiting,
+        status_since: Timestamp::UNIX_EPOCH,
         stuck: Some(Stuck { error }),
     }
 }
@@ -112,5 +114,32 @@ fn run_state(phase: RunPhase) -> Option<RunState> {
         RunPhase::Done => Some(RunState::Done),
         // A phase this build doesn't know shows as none.
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pb_core::{Branch, Brief, PatchName};
+
+    use super::*;
+
+    #[test]
+    fn patch_summary_says_since_when_its_status_holds() {
+        let since = Timestamp::from_second(1_800_000_240).unwrap();
+        let folded = pb_core::PatchSummary {
+            name: PatchName::new("rate-limit").unwrap(),
+            brief: Brief::new("Rate-limit the API"),
+            repo: PathBuf::from("/repo"),
+            workdir: PathBuf::from("/worktrees/rate-limit"),
+            branch: Branch::new("pb/rate-limit"),
+            current: None,
+            open_asks: 1,
+            status: PatchStatus::NeedsYou,
+            status_since: since,
+        };
+
+        let row = summary(PatchId::from_uuid(uuid::Uuid::nil()), &folded);
+
+        assert_eq!(row.status_since, since);
     }
 }
