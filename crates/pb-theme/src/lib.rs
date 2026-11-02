@@ -4,9 +4,11 @@
 //! `RADIUS_*`, `SIZE_*` and `OPACITY_*` consts for lengths, `TextStyle`s for type.
 //! Edit `design/tokens.json` and run `just gen`; never edit `generated/`.
 
-use gpui::{App, Hsla};
+use gpui::{App, Hsla, px};
+use gpui_component::{Theme as ComponentTheme, ThemeMode};
 use std::borrow::Cow;
 
+mod colors;
 mod generated;
 
 pub use generated::*;
@@ -71,12 +73,40 @@ pub struct TextStyle {
 
 /// The bundled JetBrains Mono files (OFL-1.1): regular, medium and bold.
 pub fn fonts() -> Vec<Cow<'static, [u8]>> {
-    todo!()
+    vec![
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Medium.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Bold.ttf").as_slice()),
+    ]
 }
 
 /// Sets gpui-component's theme from the tokens of `appearance` and registers [`fonts`].
-pub fn apply(_cx: &mut App, _appearance: Appearance) {
-    todo!()
+///
+/// Call it again when the appearance changes; every window refreshes.
+pub fn apply(cx: &mut App, appearance: Appearance) {
+    if !cx.has_global::<ComponentTheme>() {
+        gpui_component::theme::init(cx);
+    }
+    // Registering twice only replaces the same faces.
+    if let Err(error) = cx.text_system().add_fonts(fonts()) {
+        tracing::warn!(%error, "could not register the bundled fonts");
+    }
+
+    let (mode, terminal) = match appearance {
+        Appearance::Dark => (ThemeMode::Dark, Terminal::dark()),
+        Appearance::Light => (ThemeMode::Light, Terminal::light()),
+    };
+    let tokens = Theme::for_appearance(appearance);
+    // `change` loads the stock theme of the mode; the update then replaces it.
+    ComponentTheme::change(mode, None, cx);
+    ComponentTheme::update(cx, |theme| {
+        theme.colors = colors::theme_color(&tokens, &terminal);
+        theme.font_family = ".SystemUIFont".into();
+        theme.mono_font_family = "JetBrains Mono".into();
+        theme.radius = px(RADIUS_1);
+        theme.radius_lg = px(RADIUS_2);
+        theme.shadow = false;
+    });
 }
 
 #[cfg(test)]
@@ -109,19 +139,36 @@ mod tests {
 
         for data in fonts() {
             let face = ttf_parser::Face::parse(&data, 0).unwrap();
-            let family = face
-                .names()
-                .into_iter()
-                .find(|n| {
-                    n.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY
-                        || n.name_id == ttf_parser::name_id::FAMILY
-                })
-                .and_then(|n| n.to_string());
+            // Name id 16 is the family without the style ("JetBrains Mono"); id 1 may add it.
+            let name = |id| {
+                face.names()
+                    .into_iter()
+                    .find(|n| n.name_id == id)
+                    .and_then(|n| n.to_string())
+            };
+            let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| name(ttf_parser::name_id::FAMILY));
             assert_eq!(family.as_deref(), Some("JetBrains Mono"));
             weights.push(face.weight().to_number());
         }
 
         weights.sort();
         assert_eq!(weights, [400, 500, 700]);
+    }
+
+    #[gpui::test]
+    fn apply_sets_the_tokens_and_switches_with_the_appearance(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            apply(cx, Appearance::Dark);
+            let dark = cx.global::<ComponentTheme>().clone();
+            apply(cx, Appearance::Light);
+            let light = cx.global::<ComponentTheme>().clone();
+
+            assert_eq!(dark.colors.background, Theme::dark().bg_ground);
+            assert_eq!(light.colors.background, Theme::light().bg_ground);
+            assert_eq!(light.colors.warning, Theme::light().needs_you);
+            assert_eq!(dark.mono_font_family.as_ref(), "JetBrains Mono");
+            assert!(dark.is_dark() && !light.is_dark());
+        });
     }
 }

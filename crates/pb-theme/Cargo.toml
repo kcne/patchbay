@@ -10,8 +10,10 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 ttf-parser.workspace = true
 
 [lints]
