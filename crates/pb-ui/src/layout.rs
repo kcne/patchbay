@@ -43,6 +43,7 @@ pub(crate) struct Slot {
 
 impl Node {
     /// Every panel in the tree, in reading order.
+    #[cfg(test)]
     pub(crate) fn panels(&self) -> Vec<Panel> {
         match self {
             Node::Block(panel) => vec![*panel],

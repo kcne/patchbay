@@ -4335,6 +4335,7 @@ dependencies = [
  "pb-term",
  "pb-theme",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
