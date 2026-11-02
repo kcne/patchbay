@@ -256,6 +256,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_patch_row_from_the_daemon_carries_status_since() {
+        let row = patch(1, "running");
+
+        assert_eq!(row.status_since.to_string(), "2026-11-02T10:00:00Z");
+    }
+
+    #[test]
     fn the_store_lists_patches_from_a_snapshot_then_its_events() {
         let mut store = Store::default();
         store.hear(Heard::Patches(vec![patch(1, "running")]));

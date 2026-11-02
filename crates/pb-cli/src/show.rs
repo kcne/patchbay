@@ -91,6 +91,13 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_from_the_daemon_carries_status_since() {
+        let since = summary("tea").status_since;
+
+        assert_eq!(since.to_string(), "2026-11-02T10:00:00Z");
+    }
+
+    #[test]
     fn status_aligns_names_that_are_not_ascii() {
         let (wide, plain) = (summary("café"), summary("tea"));
 

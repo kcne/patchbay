@@ -10,7 +10,8 @@ use pb_proto::{
     PROTOCOL_VERSION, PatchClose, PatchContinue, PatchFollowUp, PatchList, PatchStart,
     PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId, Resolution,
     Response, ReviewAnswer, RpcError, RunDoneSummary, RunState, RunView, StepView, Stuck,
-    Subscribe, Topic, WorkflowSource, check_version, code, from_line, protocol_schema, to_line,
+    Subscribe, TakenEdge, Topic, WorkflowSource, check_version, code, from_line, protocol_schema,
+    to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -55,6 +56,7 @@ fn summary() -> PatchSummary {
         run_state: Some(RunState::Live),
         open_asks: 1,
         status: PatchStatus::NeedsYou,
+        status_since: "2026-11-02T10:00:00Z".parse().unwrap(),
         stuck: Some(Stuck {
             error: "workdir: permission denied".into(),
         }),
@@ -67,6 +69,7 @@ fn view() -> PatchView {
         steps: vec![StepView {
             id: step("impl"),
             kind: StepKind::Agent,
+            max_runs: 3,
             runs: vec![RunView {
                 key: "p1/impl#1".parse().unwrap(),
                 state: RunState::Done,
@@ -76,7 +79,12 @@ fn view() -> PatchView {
                 handoff: true,
             }],
         }],
-        edges_taken: vec![EdgeId::new(0)],
+        edges_taken: vec![TakenEdge {
+            id: EdgeId::new(0),
+            from: step("impl"),
+            to: step("ship"),
+            label: Some("pass".into()),
+        }],
         asks: vec![ask_view()],
     }
 }
