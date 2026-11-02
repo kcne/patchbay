@@ -1,6 +1,7 @@
 //! Parsing `tokens.json` into plain values. Every error names the token.
 
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value;
 
 /// A colour as written in `tokens.json`: 8-bit channels and an alpha in 0..=1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,20 +61,310 @@ pub struct Tokens {
     pub mono: Vec<String>,
 }
 
-pub fn parse_color(_token: &str, _text: &str) -> Result<Color> {
-    todo!()
+/// `#rgb`, `#rrggbb`, `#rrggbbaa` or `rgba(r,g,b,a)`.
+pub fn parse_color(token: &str, text: &str) -> Result<Color> {
+    let text = text.trim();
+    let bad = || {
+        anyhow!(
+            "token `{token}`: `{text}` is not a colour (#rgb, #rrggbb, #rrggbbaa or rgba(r,g,b,a))"
+        )
+    };
+    if let Some(hex) = text.strip_prefix('#') {
+        let digits: Vec<u8> = hex
+            .chars()
+            .map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
+        let pair = |i: usize| digits[i] * 16 + digits[i + 1];
+        return match digits.len() {
+            3 => Ok(Color {
+                r: digits[0] * 17,
+                g: digits[1] * 17,
+                b: digits[2] * 17,
+                a: 1.0,
+            }),
+            6 => Ok(Color {
+                r: pair(0),
+                g: pair(2),
+                b: pair(4),
+                a: 1.0,
+            }),
+            8 => Ok(Color {
+                r: pair(0),
+                g: pair(2),
+                b: pair(4),
+                a: f32::from(pair(6)) / 255.0,
+            }),
+            _ => Err(bad()),
+        };
+    }
+    let inner = text
+        .strip_prefix("rgba(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .ok_or_else(bad)?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let [r, g, b, a] = parts[..] else {
+        return Err(bad());
+    };
+    Ok(Color {
+        r: r.parse().map_err(|_| bad())?,
+        g: g.parse().map_err(|_| bad())?,
+        b: b.parse().map_err(|_| bad())?,
+        a: a.parse().map_err(|_| bad())?,
+    })
 }
 
-pub fn parse_shadows(_token: &str, _text: &str) -> Result<Vec<Shadow>> {
-    todo!()
+/// Splits on `sep` outside parentheses and double quotes.
+fn split_outside(text: &str, sep: char) -> Vec<String> {
+    let (mut parts, mut current) = (Vec::new(), String::new());
+    let (mut depth, mut quoted) = (0, false);
+    for c in text.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if c == sep && depth == 0 && !quoted {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    parts.push(current);
+    parts
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
-pub fn parse_font_stack(_text: &str) -> Vec<String> {
-    todo!()
+fn parse_px(token: &str, text: &str) -> Result<f32> {
+    let number = text.trim().strip_suffix("px").unwrap_or(text.trim());
+    number
+        .parse()
+        .map_err(|_| anyhow!("token `{token}`: `{text}` is not a length in px"))
 }
 
-pub fn parse_tokens(_json: &str) -> Result<Tokens> {
-    todo!()
+/// A CSS `box-shadow`: layers `x y blur [spread] colour`, separated by commas.
+pub fn parse_shadows(token: &str, text: &str) -> Result<Vec<Shadow>> {
+    split_outside(text, ',')
+        .iter()
+        .map(|layer| {
+            let words = split_outside(layer, ' ');
+            let (lengths, color) = match words.split_last() {
+                Some((color, lengths)) if (3..=4).contains(&lengths.len()) => (lengths, color),
+                _ => bail!("token `{token}`: `{layer}` is not `x y blur [spread] colour`"),
+            };
+            let n = lengths
+                .iter()
+                .map(|l| parse_px(token, l))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Shadow {
+                x: n[0],
+                y: n[1],
+                blur: n[2],
+                spread: n.get(3).copied().unwrap_or(0.0),
+                color: parse_color(token, color)?,
+            })
+        })
+        .collect()
+}
+
+/// A CSS `font-family` list; quotes are stripped, the order kept.
+pub fn parse_font_stack(text: &str) -> Vec<String> {
+    split_outside(text, ',')
+        .into_iter()
+        .map(|name| name.trim_matches('"').to_string())
+        .collect()
+}
+
+fn tokens_of<'a>(json: &'a Value, section: &str) -> Result<&'a Vec<Value>> {
+    json[section]["tokens"]
+        .as_array()
+        .ok_or_else(|| anyhow!("`{section}.tokens` is missing or not a list"))
+}
+
+fn name_of(token: &Value) -> Result<&str> {
+    token["name"]
+        .as_str()
+        .ok_or_else(|| anyhow!("a token has no `name`: {token}"))
+}
+
+/// Colour text of one theme: a literal or `{other-token}`.
+fn color_text<'a>(token: &'a Value, theme: &str) -> Result<&'a str> {
+    let name = name_of(token)?;
+    let value = &token["value"];
+    if let Some(alias) = value["alias"].as_str() {
+        return Ok(alias);
+    }
+    value[theme]
+        .as_str()
+        .ok_or_else(|| anyhow!("color token `{name}` has no `{theme}` value"))
+}
+
+fn resolve_color(
+    tokens: &[Value],
+    name: &str,
+    theme: &str,
+    seen: &mut Vec<String>,
+) -> Result<Color> {
+    if seen.iter().any(|s| s == name) {
+        bail!(
+            "color token `{name}`: aliases form a loop ({})",
+            seen.join(" -> ")
+        );
+    }
+    seen.push(name.to_string());
+    let token = tokens
+        .iter()
+        .find(|t| t["name"].as_str() == Some(name))
+        .ok_or_else(|| {
+            anyhow!(
+                "alias `{{{name}}}` names no color token (used by `{}`)",
+                seen[0]
+            )
+        })?;
+    let text = color_text(token, theme)?;
+    let target = if token["value"]["alias"].is_string() {
+        Some(text)
+    } else {
+        text.strip_prefix('{').and_then(|t| t.strip_suffix('}'))
+    };
+    match target {
+        Some(other) => resolve_color(tokens, other, theme, seen),
+        None => parse_color(name, text),
+    }
+}
+
+fn lengths(json: &Value, section: &str) -> Result<Vec<(String, f32)>> {
+    tokens_of(json, section)?
+        .iter()
+        .map(|t| {
+            let name = name_of(t)?;
+            let text = t["value"]
+                .as_str()
+                .ok_or_else(|| anyhow!("token `{name}` has no value"))?;
+            Ok((name.to_string(), parse_px(name, text)?))
+        })
+        .collect()
+}
+
+fn text_styles(json: &Value) -> Result<Vec<TextStyle>> {
+    let mut styles = Vec::new();
+    for group in json["type"]["groups"].as_array().into_iter().flatten() {
+        let family = match group["family"].as_str() {
+            Some("sans") => Family::Sans,
+            Some("mono") => Family::Mono,
+            other => bail!(
+                "type group `{}`: family {other:?} is not sans or mono",
+                group["name"]
+            ),
+        };
+        for style in group["styles"].as_array().into_iter().flatten() {
+            let name = name_of(style)?;
+            let field = |key: &str| {
+                style[key]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("text style `{name}` has no `{key}`"))
+            };
+            let size = parse_px(name, field("fontSize")?)?;
+            let line = field("lineHeight")?;
+            let line_height = match line.strip_suffix("px") {
+                Some(px) => parse_px(name, px)?,
+                None => {
+                    size * line
+                        .parse::<f32>()
+                        .map_err(|_| anyhow!("text style `{name}`: bad lineHeight `{line}`"))?
+                }
+            };
+            let letter_spacing_em = match style["letterSpacing"].as_str() {
+                Some(text) => text
+                    .strip_suffix("em")
+                    .and_then(|n| n.parse().ok())
+                    .ok_or_else(|| {
+                        anyhow!("text style `{name}`: letterSpacing `{text}` is not in em")
+                    })?,
+                None => 0.0,
+            };
+            let weight = style["fontWeight"]
+                .as_u64()
+                .and_then(|w| u16::try_from(w).ok())
+                .ok_or_else(|| anyhow!("text style `{name}` has no fontWeight"))?;
+            styles.push(TextStyle {
+                name: name.to_string(),
+                family,
+                size,
+                line_height,
+                weight,
+                letter_spacing_em,
+            });
+        }
+    }
+    Ok(styles)
+}
+
+pub fn parse_tokens(json: &str) -> Result<Tokens> {
+    let json: Value = serde_json::from_str(json).context("tokens.json is not JSON")?;
+
+    let color_tokens = tokens_of(&json, "color")?;
+    let colors = color_tokens
+        .iter()
+        .map(|t| {
+            let name = name_of(t)?;
+            let resolve = |theme| resolve_color(color_tokens, name, theme, &mut Vec::new());
+            Ok(ColorToken {
+                name: name.to_string(),
+                dark: resolve("dark")?,
+                light: resolve("light")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let shadows = tokens_of(&json, "shadow")?
+        .iter()
+        .map(|t| {
+            let name = name_of(t)?;
+            let layers = |theme: &str| {
+                let text = t["value"][theme]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("shadow token `{name}` has no `{theme}` value"))?;
+                parse_shadows(name, text)
+            };
+            Ok((name.to_string(), layers("dark")?, layers("light")?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let opacity = tokens_of(&json, "opacity")?
+        .iter()
+        .map(|t| {
+            let name = name_of(t)?;
+            let value = t["value"].as_str().and_then(|v| v.parse().ok());
+            Ok((
+                name.to_string(),
+                value.ok_or_else(|| anyhow!("token `{name}` has no number value"))?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let family = |key: &str| {
+        json["type"]["families"][key]
+            .as_str()
+            .map(parse_font_stack)
+            .ok_or_else(|| anyhow!("`type.families.{key}` is missing"))
+    };
+
+    Ok(Tokens {
+        colors,
+        spacing: lengths(&json, "spacing")?,
+        radius: lengths(&json, "radius")?,
+        size: lengths(&json, "size")?,
+        opacity,
+        shadows,
+        text_styles: text_styles(&json)?,
+        sans: family("sans")?,
+        mono: family("mono")?,
+    })
 }
 
 #[cfg(test)]
