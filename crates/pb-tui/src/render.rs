@@ -428,7 +428,7 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
             &seen
                 .edges_taken
                 .iter()
-                .map(ToString::to_string)
+                .map(|edge| edge.id.to_string())
                 .collect::<Vec<_>>(),
         ),
         styles.dim(),
@@ -3087,6 +3087,16 @@ mod tests {
         assert!(dimmed(&view, "alpha"), "the patches dim");
         assert!(dimmed(&view, "next"), "the asks dim");
         insta::assert_snapshot!(screen);
+    }
+
+    #[test]
+    fn the_patch_page_shows_the_run_cap_and_the_edges_ends() {
+        let view = crate::fixtures::output_page();
+
+        let steps = screen_of(&view, 80, 24);
+
+        assert!(steps.contains("build · agent · runs 2/3"), "{steps}");
+        assert!(steps.contains("edges taken: plan → build"), "{steps}");
     }
 
     #[test]
