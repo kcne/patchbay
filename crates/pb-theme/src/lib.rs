@@ -137,6 +137,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_title_bar_leaves_room_for_the_window_buttons() {
+        // macOS draws three 12px buttons, 8px apart, from 20px in: about 72px.
+        assert!(SIZE_TRAFFIC_LIGHTS >= 72.0);
+        assert!(SIZE_TRAFFIC_LIGHTS < SIZE_PATCH_LIST);
+    }
+
+    #[test]
     fn both_themes_define_the_needs_you_tokens() {
         let (dark, light) = (Theme::dark(), Theme::light());
 
