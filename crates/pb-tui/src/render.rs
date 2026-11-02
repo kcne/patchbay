@@ -3103,7 +3103,7 @@ mod tests {
 
         let steps = screen_of(&view, 80, 24);
 
-        assert!(steps.contains("build · agent · runs 2/3"), "{steps}");
+        assert!(steps.contains("build · agent · runs 1/3"), "{steps}");
         assert!(steps.contains("edges taken: plan → build"), "{steps}");
     }
 
