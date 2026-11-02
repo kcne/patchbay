@@ -1183,7 +1183,11 @@ impl Decider for Patch {
     }
 
     fn evolve(mut state: PatchState, event: &PatchEvent) -> PatchState {
+        let before = state.status();
         state.apply(event);
+        if state.status() != before {
+            state.status_since = Some(event.at());
+        }
         state
     }
 
@@ -1199,7 +1203,32 @@ impl Decider for Patch {
 impl PatchEvent {
     /// When the event happened; every event carries `at`.
     pub fn at(&self) -> Timestamp {
-        todo!()
+        match self {
+            PatchEvent::PatchOpened { at, .. }
+            | PatchEvent::PhaseStarted { at, .. }
+            | PatchEvent::PhaseEnded { at, .. }
+            | PatchEvent::PatchClosed { at, .. }
+            | PatchEvent::PatchPaused { at, .. }
+            | PatchEvent::PatchResumed { at, .. }
+            | PatchEvent::PatchReopened { at, .. }
+            | PatchEvent::WorkdirRemoved { at, .. }
+            | PatchEvent::WorkdirReady { at, .. }
+            | PatchEvent::EffectFailed { at, .. }
+            | PatchEvent::RunSpawned { at, .. }
+            | PatchEvent::TerminalStarted { at, .. }
+            | PatchEvent::SessionBound { at, .. }
+            | PatchEvent::Interrupted { at, .. }
+            | PatchEvent::RunExited { at, .. }
+            | PatchEvent::RunContinued { at, .. }
+            | PatchEvent::OutcomeReported { at, .. }
+            | PatchEvent::StopBlocked { at, .. }
+            | PatchEvent::HandoffWritten { at, .. }
+            | PatchEvent::RunDone { at, .. }
+            | PatchEvent::EdgeTaken { at, .. }
+            | PatchEvent::AskOpened { at, .. }
+            | PatchEvent::Answered { at, .. }
+            | PatchEvent::ReviewRequested { at, .. } => *at,
+        }
     }
 }
 
@@ -1241,7 +1270,7 @@ impl PatchState {
             }),
             open_asks: self.asks.len(),
             status: self.status()?,
-            status_since: todo!(),
+            status_since: self.status_since?,
         })
     }
 
