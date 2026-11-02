@@ -147,9 +147,9 @@ fn run_state(phase: RunPhase) -> Option<RunState> {
 #[cfg(test)]
 mod tests {
     use pb_core::{
-        AskId, AskKind, Autonomy, Branch, Brief, Decider, Driver, HandoffSha, HarnessId, Origin,
-        Patch, PatchEvent, PatchName, PhaseNumber, RunNumber, SessionId, SpawnedBy, StepId,
-        TerminalId, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
+        AskId, AskKind, Autonomy, Branch, Brief, Decider, Driver, EdgeId, HandoffSha, HarnessId,
+        Origin, Outcome, Patch, PatchEvent, PatchName, PhaseNumber, RunNumber, SessionId,
+        SpawnedBy, StepId, TerminalId, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
     };
     use uuid::Uuid;
 
@@ -264,5 +264,26 @@ harness = "claude-code"
 
         assert_eq!(row.status, PatchStatus::NeedsYou);
         assert_eq!(row.status_since, at(9));
+    }
+
+    #[test]
+    fn a_taken_edge_the_workflow_lacks_is_left_out_of_the_view() {
+        let mut events = history();
+        events.push(PatchEvent::EdgeTaken {
+            from: key(),
+            edge: EdgeId::new(7),
+            outcome: Outcome::Success,
+            at: at(15),
+        });
+        let state = events.iter().fold(PatchState::default(), |state, event| {
+            Patch::evolve(state, event)
+        });
+        let workflow = Workflow::from_toml(WorkflowId::new("test").unwrap(), AGENT)
+            .unwrap()
+            .validate()
+            .unwrap();
+
+        assert_eq!(state.edges_taken(), [EdgeId::new(7)]);
+        assert!(taken_edges(&workflow, &state).is_empty());
     }
 }
