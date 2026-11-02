@@ -3316,6 +3316,56 @@ fn patch_get_shows_steps_runs_and_asks() {
 }
 
 #[test]
+fn patch_view_carries_the_step_run_cap() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let flow = two_steps().replacen(
+        "command = \"true\"\n",
+        "command = \"true\"\nmax_runs = 2\n",
+        1,
+    );
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "cap")),
+        "patch.start",
+    );
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    let caps: Vec<u32> = view.steps.iter().map(|s| s.max_runs).collect();
+    assert_eq!(caps, [2, 3]);
+}
+
+#[test]
+fn patch_view_names_the_ends_of_taken_edges() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let flow = two_steps().replace("to = \"second\"\n", "to = \"second\"\nlabel = \"go on\"\n");
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "ends")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    let taken: Vec<(String, String, Option<String>)> = view
+        .edges_taken
+        .iter()
+        .map(|e| (e.from.to_string(), e.to.to_string(), e.label.clone()))
+        .collect();
+    assert_eq!(
+        taken,
+        [(
+            "first".to_string(),
+            "second".to_string(),
+            Some("go on".to_string())
+        )]
+    );
+}
+
+#[test]
 fn a_just_started_patch_has_its_workflows_steps() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
