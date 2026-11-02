@@ -3,8 +3,10 @@
 use pb_term as _;
 
 pub mod components;
+pub mod gallery;
 pub(crate) mod layout;
 pub mod link;
 pub mod shell;
 pub mod skin;
 pub mod store;
+pub mod window;
