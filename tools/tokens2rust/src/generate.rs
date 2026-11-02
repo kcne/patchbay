@@ -252,4 +252,88 @@ mod tests {
             "crates/pb-theme/src/generated/mod.rs is stale: run `just gen`"
         );
     }
+
+    fn tokens_with(colors: &str, sizes: &str, styles: &str) -> Tokens {
+        let json = format!(
+            r#"{{"color":{{"tokens":[{colors}]}},"spacing":{{"tokens":[{{"name":"space-1","value":"4px","usage":"One step."}}]}},
+"radius":{{"tokens":[]}},"size":{{"tokens":[{sizes}]}},"opacity":{{"tokens":[]}},"shadow":{{"tokens":[]}},
+"type":{{"families":{{"sans":"system-ui","mono":"\"JetBrains Mono\", monospace"}},
+"groups":[{{"name":"ui","family":"sans","styles":[{styles}]}}]}}}}"#
+        );
+        parse_tokens(&json).unwrap()
+    }
+
+    const HOVER: &str =
+        r##"{"name":"bg-hover","value":{"dark":"#000","light":"#fff"},"usage":"Hover fill."}"##;
+
+    #[test]
+    fn two_tokens_with_one_identifier_fail_with_their_names() {
+        let same_field = tokens_with(
+            &format!(r##"{HOVER},{{"name":"bg_hover","value":{{"dark":"#000","light":"#fff"}}}}"##),
+            "",
+            "",
+        );
+        let error = format!("{:#}", generate(&same_field).unwrap_err());
+        assert!(
+            error.contains("`bg_hover`") && error.contains("`bg-hover`"),
+            "{error}"
+        );
+
+        let same_const = tokens_with(HOVER, r#"{"name":"space-1","value":"4px"}"#, "");
+        let error = format!("{:#}", generate(&same_const).unwrap_err());
+        assert!(
+            error.contains("`space-1`") && error.contains("SPACE_1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_token_name_that_is_no_identifier_fails_with_its_name() {
+        for name in ["bg hover", "2x", "fn", "bg.hover"] {
+            let tokens = tokens_with(
+                &format!(r##"{{"name":"{name}","value":{{"dark":"#000","light":"#fff"}}}}"##),
+                "",
+                "",
+            );
+
+            let error = format!("{:#}", generate(&tokens).unwrap_err());
+
+            assert!(error.contains(&format!("`{name}`")), "{name}: {error}");
+        }
+    }
+
+    #[test]
+    fn rustfmt_errors_reach_the_person_running_gen() {
+        let error = format!("{:#}", format_rust("fn broken( {").unwrap_err());
+
+        assert!(error.contains("error"), "{error}");
+    }
+
+    #[test]
+    fn every_token_usage_becomes_rustdoc() {
+        let tokens = tokens_with(
+            HOVER,
+            r#"{"name":"size-row","value":"28px","usage":"Row height.\nNever less."}"#,
+            r#"{"name":"body","fontSize":"13px","lineHeight":"20px","fontWeight":400,"usage":"Body text."}"#,
+        );
+
+        let code = generate(&tokens).unwrap();
+
+        assert!(
+            code.contains("    /// Hover fill.\n    pub bg_hover: Hsla,"),
+            "{code}"
+        );
+        assert!(
+            code.contains("/// One step.\npub const SPACE_1: f32"),
+            "{code}"
+        );
+        assert!(
+            code.contains("/// Row height.\n/// Never less.\npub const SIZE_ROW: f32"),
+            "{code}"
+        );
+        assert!(
+            code.contains("/// Body text.\npub const BODY: TextStyle"),
+            "{code}"
+        );
+    }
 }

@@ -157,6 +157,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn apply_after_gpui_component_init_survives_an_effect_flush(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(|cx| apply(cx, Appearance::Dark));
+
+        cx.update(|cx| {
+            let theme = cx.global::<ComponentTheme>();
+            assert_eq!(theme.colors.background, Theme::dark().bg_ground);
+            assert_eq!(theme.mono_font_family.as_ref(), FONT_STACK_MONO[0]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_bundled_fonts_are_registered_once(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert!(register_fonts(cx));
+            apply(cx, Appearance::Dark);
+            apply(cx, Appearance::Light);
+
+            assert!(!register_fonts(cx));
+        });
+    }
+
+    #[gpui::test]
     fn apply_sets_the_tokens_and_switches_with_the_appearance(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             apply(cx, Appearance::Dark);
