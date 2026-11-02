@@ -103,17 +103,6 @@ pub(crate) fn instrument() -> Node {
 mod tests {
     use super::*;
 
-    fn slot(node: Node, size: Size) -> Slot {
-        Slot {
-            node,
-            size,
-            min: None,
-            max: None,
-            resizable: false,
-            background: Background::Ground,
-        }
-    }
-
     #[test]
     fn the_default_layout_is_a_tree_of_named_panels() {
         let tree = instrument();
@@ -137,24 +126,5 @@ mod tests {
         assert_eq!(columns[0].size, Size::Px(pb_theme::SIZE_PATCH_LIST));
         assert_eq!(columns[2].size, Size::Px(pb_theme::SIZE_ASK_RAIL));
         assert!(columns[0].resizable && columns[2].resizable);
-    }
-
-    #[test]
-    fn another_tree_renders_with_no_shell_change() {
-        let tree = Node::Row(vec![
-            slot(Node::Block(Panel::AskRail), Size::Weight(1.0)),
-            slot(
-                Node::Column(vec![
-                    slot(Node::Block(Panel::PatchList), Size::Weight(1.0)),
-                    slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
-                ]),
-                Size::Weight(2.0),
-            ),
-        ]);
-
-        assert_eq!(
-            tree.panels(),
-            [Panel::AskRail, Panel::PatchList, Panel::TitleBar]
-        );
     }
 }

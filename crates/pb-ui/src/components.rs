@@ -291,6 +291,18 @@ impl RenderOnce for PatchRow {
     }
 }
 
+fn count_label(_tone: Tone) -> (&'static str, &'static str) {
+    todo!()
+}
+
+fn link_text(_link: &Link) -> Option<String> {
+    todo!()
+}
+
+fn name_color(_theme: &Theme, _kind: GroupKind, _picked: bool) -> gpui::Hsla {
+    todo!()
+}
+
 /// The title bar: repo, the two counts, and the link's state.
 #[derive(IntoElement)]
 pub struct TitleBar {
@@ -337,7 +349,7 @@ impl RenderOnce for TitleBar {
                 )
         };
         let link = match &self.link {
-            Link::Connecting => Some(("connecting…".to_string(), theme.text_3)),
+            Link::Connecting { .. } => Some(("connecting…".to_string(), theme.text_3)),
             Link::Reconnecting { why } => Some((format!("reconnecting… {why}"), theme.failed)),
             Link::Connected => None,
         };
@@ -361,5 +373,49 @@ impl RenderOnce for TitleBar {
                         .child(text),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_bar_reads_needs_you_with_its_mark() {
+        assert_eq!(count_label(Tone::NeedsYou), ("◆", "needs you"));
+        assert_eq!(count_label(Tone::Running), ("●", "running"));
+    }
+
+    #[test]
+    fn before_the_first_connect_the_title_bar_says_why() {
+        assert_eq!(link_text(&Link::Connected), None);
+        assert_eq!(
+            link_text(&Link::Connecting { why: None }).as_deref(),
+            Some("connecting…")
+        );
+        assert_eq!(
+            link_text(&Link::Connecting {
+                why: Some("no daemon socket".into())
+            })
+            .as_deref(),
+            Some("can't reach the daemon: no daemon socket")
+        );
+        assert_eq!(
+            link_text(&Link::Reconnecting {
+                why: "hung up".into()
+            })
+            .as_deref(),
+            Some("reconnecting… hung up")
+        );
+    }
+
+    #[test]
+    fn a_washed_or_picked_row_names_its_patch_in_text_1() {
+        let theme = Theme::dark();
+
+        assert_eq!(name_color(&theme, GroupKind::NeedsYou, false), theme.text_1);
+        assert_eq!(name_color(&theme, GroupKind::Stuck, false), theme.text_1);
+        assert_eq!(name_color(&theme, GroupKind::Running, true), theme.text_1);
+        assert_eq!(name_color(&theme, GroupKind::Running, false), theme.text_2);
     }
 }

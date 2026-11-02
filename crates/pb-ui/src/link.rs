@@ -3,7 +3,7 @@
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use pb_client::Client;
+use pb_client::{Client, ConnectError};
 use pb_proto::{Event, EventBody, Method, PatchList, Topic};
 
 use crate::store::Heard;
@@ -18,16 +18,16 @@ const LONGEST: Duration = Duration::from_secs(1);
 pub fn spawn(tell: Sender<Heard>) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell))
+        .spawn(move || run(&tell, || Client::connect("patchbay-app")))
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
 
-fn run(tell: &Sender<Heard>) {
+/// `connect` is the first connection; the real one also starts the daemon.
+fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, ConnectError>) {
     let mut wait = SHORTEST;
-    // Connecting also starts the daemon when it is not running.
     let mut client = loop {
-        match Client::connect("patchbay-app") {
+        match connect() {
             Ok(client) => break client,
             Err(error) => {
                 if tell.send(Heard::Lost(error.to_string())).is_err() {
@@ -89,7 +89,76 @@ fn longer(wait: Duration) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::mpsc;
+
+    use serde_json::{Value, json};
+
     use super::*;
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    /// One fake daemon connection: answers each request, reports its method,
+    /// and hangs up after answering `subscribe` when `hang_up` is set.
+    fn serve(stream: UnixStream, seen: &mpsc::Sender<String>, hang_up: bool) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let method = request["method"].as_str().unwrap_or_default().to_string();
+            let result = match method.as_str() {
+                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "patch.list" => json!({"patches": []}),
+                _ => json!({}),
+            };
+            let _ = seen.send(method.clone());
+            let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+            if writeln!(writer, "{answer}").is_err() || (hang_up && method == "subscribe") {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_reconnect_the_link_subscribes_once() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve(first, &seen_tx, true);
+            let _ = seen_tx.send("--- second connection ---".into());
+            let (second, _) = listener.accept().expect("accept 2");
+            serve(second, &seen_tx, false);
+        });
+        let (tell, heard) = mpsc::channel();
+        std::thread::spawn(move || run(&tell, || Client::connect_to(&socket, "test")));
+
+        let mut snapshots = 0;
+        while snapshots < 2 {
+            if let Heard::Patches(_) = heard.recv_timeout(LONG).expect("the link tells the store") {
+                snapshots += 1;
+            }
+        }
+        drop(heard);
+
+        let methods: Vec<String> = seen.try_iter().collect();
+        let second = methods
+            .iter()
+            .position(|m| m.starts_with("---"))
+            .expect("a second connection");
+        assert_eq!(
+            methods[second + 1..],
+            ["initialize", "subscribe", "patch.list"],
+            "all calls: {methods:?}"
+        );
+    }
 
     #[test]
     fn the_wait_doubles_up_to_the_longest() {

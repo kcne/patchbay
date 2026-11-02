@@ -28,6 +28,10 @@ pub fn tokens(cx: &App) -> Theme {
         .map_or_else(Theme::dark, |skin| skin.0.clone())
 }
 
+fn family_of(_stack: &[&'static str]) -> &'static str {
+    todo!()
+}
+
 /// A named text style as styling on an element.
 pub fn typeset(element: Div, style: TextStyle) -> Div {
     let family = match style.family {
@@ -39,4 +43,16 @@ pub fn typeset(element: Div, style: TextStyle) -> Div {
         .text_size(px(style.size))
         .line_height(px(style.line_height))
         .font_weight(gpui::FontWeight(f32::from(style.weight)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb_theme::FONT_STACK_SANS;
+
+    #[test]
+    fn text_takes_its_family_from_the_font_stack_tokens() {
+        assert_eq!(family_of(FONT_STACK_SANS), ".SystemUIFont");
+        assert_eq!(family_of(FONT_STACK_MONO), FONT_STACK_MONO[0]);
+    }
 }

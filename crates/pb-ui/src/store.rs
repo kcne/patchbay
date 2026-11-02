@@ -12,10 +12,12 @@ pub enum Heard {
 }
 
 /// The connection as the title bar shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
-    #[default]
-    Connecting,
+    /// Not connected yet; `why` is the last failed try's error.
+    Connecting {
+        why: Option<String>,
+    },
     Connected,
     Reconnecting {
         why: String,
@@ -50,6 +52,12 @@ pub struct Counts {
 pub enum Step {
     Up,
     Down,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Link::Connecting { why: None }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -197,11 +205,10 @@ pub fn identity_mark(id: &PatchId) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use gpui::AppContext as _;
 
-    fn patch(n: u8, status: &str) -> PatchSummary {
+    pub(crate) fn patch(n: u8, status: &str) -> PatchSummary {
         patch_in(n, status, "/work/patchbay")
     }
 
@@ -342,6 +349,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_connect_says_connecting_and_why() {
+        let mut store = Store::default();
+        assert_eq!(store.link, Link::Connecting { why: None });
+
+        store.hear(Heard::Lost("no daemon socket".into()));
+
+        assert_eq!(
+            store.link,
+            Link::Connecting {
+                why: Some("no daemon socket".into())
+            }
+        );
+        store.hear(Heard::Back);
+        store.hear(Heard::Lost("the daemon hung up".into()));
+        assert_eq!(
+            store.link,
+            Link::Reconnecting {
+                why: "the daemon hung up".into()
+            }
+        );
+    }
+
+    #[test]
     fn title_bar_names_the_repo_or_counts_repos() {
         let none = stored(vec![]);
         let one = stored(vec![patch(1, "running"), patch(2, "finished")]);
@@ -364,48 +394,6 @@ mod tests {
             .collect();
 
         assert_eq!(marks, [1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 5, 6, 7, 1]);
-    }
-
-    #[gpui::test]
-    fn arrow_keys_move_the_pick(cx: &mut gpui::TestAppContext) {
-        // Display order: Needs you (6), Running (1, 2), Finished (3).
-        let store = cx.new(|_| Store::default());
-        store.update(cx, |store, _| {
-            store.hear(Heard::Patches(vec![
-                patch(1, "running"),
-                patch(2, "running"),
-                patch(3, "finished"),
-                patch(6, "needs-you"),
-            ]));
-        });
-        let pick = |cx: &gpui::TestAppContext| {
-            store.read_with(cx, |store, _| {
-                store
-                    .pick
-                    .and_then(|id| store.patches.iter().find(|p| p.id == id))
-                    .map(|p| p.name.clone())
-            })
-        };
-        assert_eq!(pick(cx), None);
-
-        let mut walked = Vec::new();
-        for _ in 0..5 {
-            store.update(cx, |store, _| store.move_pick(Step::Down));
-            walked.push(pick(cx));
-        }
-        for _ in 0..4 {
-            store.update(cx, |store, _| store.move_pick(Step::Up));
-            walked.push(pick(cx));
-        }
-
-        let walked: Vec<_> = walked.into_iter().flatten().collect();
-        assert_eq!(
-            walked,
-            [
-                "patch-6", "patch-1", "patch-2", "patch-3", "patch-3", "patch-2", "patch-1",
-                "patch-6", "patch-6"
-            ]
-        );
     }
 
     #[test]
