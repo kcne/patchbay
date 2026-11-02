@@ -971,6 +971,11 @@
         "status": {
           "$ref": "#/$defs/PatchStatus"
         },
+        "status_since": {
+          "description": "When the patch's status last changed (RFC 3339).",
+          "type": "string",
+          "format": "date-time"
+        },
         "stuck": {
           "description": "Set while the daemon can't carry the patch on.",
           "anyOf": [
@@ -991,7 +996,8 @@
         "workdir",
         "branch",
         "open_asks",
-        "status"
+        "status",
+        "status_since"
       ]
     },
     "RunState": {
@@ -1188,9 +1194,10 @@
           }
         },
         "edges_taken": {
+          "description": "The edges the current phase took, in order, with their ends.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/EdgeId"
+            "$ref": "#/$defs/TakenEdge"
           }
         },
         "asks": {
@@ -1217,6 +1224,12 @@
         "kind": {
           "$ref": "#/$defs/StepKind"
         },
+        "max_runs": {
+          "description": "The step's run cap in this phase (D22; default 3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "runs": {
           "type": "array",
           "items": {
@@ -1227,6 +1240,7 @@
       "required": [
         "id",
         "kind",
+        "max_runs",
         "runs"
       ]
     },
@@ -1311,6 +1325,32 @@
     "TerminalId": {
       "type": "string",
       "format": "uuid"
+    },
+    "TakenEdge": {
+      "description": "An edge the current phase took, with its ends.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EdgeId"
+        },
+        "from": {
+          "$ref": "#/$defs/StepId"
+        },
+        "to": {
+          "$ref": "#/$defs/StepId"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to"
+      ]
     },
     "EdgeId": {
       "description": "An edge's position in the workflow's `[[edge]]` list. Stable for a\npatch because the patch pins the workflow's fingerprint.",

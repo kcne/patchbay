@@ -29,4 +29,4 @@ pub use subscribe::{
     TopicError, recording_schema,
 };
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, build, check_version};
-pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck};
+pub use view::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck, TakenEdge};

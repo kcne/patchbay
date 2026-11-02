@@ -1,5 +1,6 @@
 //! Snapshots the daemon folds from a patch's events; events never cross the wire (D25).
 
+use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
 };
@@ -37,6 +38,8 @@ pub struct PatchSummary {
     pub run_state: Option<RunState>,
     pub open_asks: u32,
     pub status: PatchStatus,
+    /// When the patch's status last changed (RFC 3339).
+    pub status_since: Timestamp,
     /// Set while the daemon can't carry the patch on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
@@ -53,8 +56,19 @@ pub struct Stuck {
 pub struct PatchView {
     pub summary: PatchSummary,
     pub steps: Vec<StepView>,
-    pub edges_taken: Vec<EdgeId>,
+    /// The edges the current phase took, in order, with their ends.
+    pub edges_taken: Vec<TakenEdge>,
     pub asks: Vec<AskView>,
+}
+
+/// An edge the current phase took, with its ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TakenEdge {
+    pub id: EdgeId,
+    pub from: StepId,
+    pub to: StepId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A step with the runs it has had.
@@ -62,6 +76,8 @@ pub struct PatchView {
 pub struct StepView {
     pub id: StepId,
     pub kind: StepKind,
+    /// The step's run cap in this phase (D22; default 3).
+    pub max_runs: u32,
     pub runs: Vec<RunView>,
 }
 

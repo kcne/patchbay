@@ -185,6 +185,7 @@ fn sample(n: u128, name: &str, status: PatchStatus) -> PatchSummary {
         run_state: Some(RunState::Live),
         open_asks: u32::from(status == PatchStatus::NeedsYou),
         status,
+        status_since: "2026-11-02T10:00:00Z".parse().unwrap_or_default(),
         stuck: None,
     }
 }
