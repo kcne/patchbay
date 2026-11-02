@@ -7036,7 +7036,13 @@ fn status_since_moves_only_when_the_status_changes() {
     history.push(spawned("impl", 1, 1, 5));
     assert_eq!(fold(&history).summary().unwrap().status_since, at(0));
 
-    history.push(ask_about("impl", 1, Why::Failed(WantKind::Workdir), "stuck", 9));
+    history.push(ask_about(
+        "impl",
+        1,
+        Why::Failed(WantKind::Workdir),
+        "stuck",
+        9,
+    ));
     let summary = fold(&history).summary().unwrap();
     assert_eq!(summary.status, PatchStatus::NeedsYou);
     assert_eq!(summary.status_since, at(9));
