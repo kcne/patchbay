@@ -132,7 +132,7 @@ ui:
 
 # Open the component gallery
 gallery:
-    @echo "gallery: arrives with the gallery binary (#80)" && exit 1
+    cargo run --package pb-ui --bin gallery
 
 # End-to-end tests: real Claude Code on mock-anthropic
 e2e:
