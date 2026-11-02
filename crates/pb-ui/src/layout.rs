@@ -44,13 +44,58 @@ pub(crate) struct Slot {
 impl Node {
     /// Every panel in the tree, in reading order.
     pub(crate) fn panels(&self) -> Vec<Panel> {
-        todo!()
+        match self {
+            Node::Block(panel) => vec![*panel],
+            Node::Row(slots) | Node::Column(slots) => {
+                slots.iter().flat_map(|slot| slot.node.panels()).collect()
+            }
+        }
     }
 }
 
 /// The Instrument layout: title bar over patch list, patch page, ask rail.
 pub(crate) fn instrument() -> Node {
-    todo!()
+    let side = |panel, px, background| Slot {
+        node: Node::Block(panel),
+        size: Size::Px(px),
+        min: Some(px * 0.75),
+        max: Some(px * 1.5),
+        resizable: true,
+        background,
+    };
+    Node::Column(vec![
+        Slot {
+            node: Node::Block(Panel::TitleBar),
+            size: Size::Px(pb_theme::SIZE_TITLE_BAR),
+            min: None,
+            max: None,
+            resizable: false,
+            background: Background::Well,
+        },
+        Slot {
+            node: Node::Row(vec![
+                side(
+                    Panel::PatchList,
+                    pb_theme::SIZE_PATCH_LIST,
+                    Background::Panel,
+                ),
+                Slot {
+                    node: Node::Block(Panel::PatchPage),
+                    size: Size::Weight(1.0),
+                    min: None,
+                    max: None,
+                    resizable: false,
+                    background: Background::Ground,
+                },
+                side(Panel::AskRail, pb_theme::SIZE_ASK_RAIL, Background::Panel),
+            ]),
+            size: Size::Weight(1.0),
+            min: None,
+            max: None,
+            resizable: false,
+            background: Background::Ground,
+        },
+    ])
 }
 
 #[cfg(test)]

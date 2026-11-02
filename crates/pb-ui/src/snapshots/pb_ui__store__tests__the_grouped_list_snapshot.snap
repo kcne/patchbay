@@ -1,0 +1,23 @@
+---
+source: crates/pb-ui/src/store.rs
+assertion_line: 449
+expression: rows
+---
+[
+    (
+        "NeedsYou",
+        "patch-2",
+    ),
+    (
+        "Stuck",
+        "patch-3",
+    ),
+    (
+        "Running",
+        "patch-1",
+    ),
+    (
+        "Finished",
+        "patch-4",
+    ),
+]
