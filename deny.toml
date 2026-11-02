@@ -20,7 +20,12 @@ allow = [
     "MPL-2.0",
 ]
 confidence-threshold = 0.8
-exceptions = []
+# gpui-component's tree (pb-theme) brings these; permissive, not a wider `allow`.
+exceptions = [
+    { allow = ["0BSD"], crate = "enum-iterator" },
+    { allow = ["0BSD"], crate = "enum-iterator-derive" },
+    { allow = ["bzip2-1.0.6"], crate = "libbz2-rs-sys" },
+]
 
 [licenses.private]
 # Workspace crates are `publish = false`; their licence is checked by `cargo xtask licences`.
