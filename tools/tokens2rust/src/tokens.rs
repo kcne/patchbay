@@ -429,7 +429,7 @@ mod tests {
 
         let error = format!("{:#}", parse_tokens(&json).unwrap_err());
 
-        assert!(error.contains('x') && error.contains("nope"), "{error}");
+        assert!(error.contains("`x`") && error.contains("nope"), "{error}");
     }
 
     #[test]
@@ -442,6 +442,19 @@ mod tests {
             let error = format!("{:#}", parse_tokens(&json).unwrap_err());
 
             assert!(error.contains("bad-one"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_alpha_outside_zero_to_one_names_the_token() {
+        for bad in ["nan", "inf", "-inf", "1.5", "-0.1"] {
+            let json = fixture(&format!(
+                r##"{{"name":"bad-alpha","value":{{"dark":"rgba(1,2,3,{bad})","light":"#fff"}}}}"##
+            ));
+
+            let error = format!("{:#}", parse_tokens(&json).unwrap_err());
+
+            assert!(error.contains("`bad-alpha`"), "{bad}: {error}");
         }
     }
 

@@ -89,7 +89,7 @@ mod tests {
         let words = retired_words(&vocabulary);
         assert!(words.len() > 20, "{words:?}");
 
-        let found = find_retired_words(&json, &words);
+        let found = find_retired_words(&json, &words).unwrap();
 
         assert!(found.is_empty(), "retired words in tokens.json: {found:?}");
     }
@@ -99,8 +99,15 @@ mod tests {
         let words = vec!["case".to_string(), "wire".to_string()];
         let json = r#"{"a":[{"name":"x","usage":"In that Case, a wire. Showcase wired."}]}"#;
 
-        let found = find_retired_words(json, &words);
+        let found = find_retired_words(json, &words).unwrap();
 
         assert_eq!(found, ["case", "wire"]);
+    }
+
+    #[test]
+    fn unparseable_tokens_json_is_an_error() {
+        let words = vec!["case".to_string()];
+
+        assert!(find_retired_words("{ not json", &words).is_err());
     }
 }
