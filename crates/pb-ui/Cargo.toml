@@ -27,6 +27,12 @@ pb-term.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Shaders compile when the app starts, so building needs no full Xcode.
+gpui-platform = { workspace = true, features = ["runtime_shaders"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

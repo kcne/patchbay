@@ -28,6 +28,8 @@ pb-tui = { path = "crates/pb-tui" }
 gpui-component = "=0.7.1"
 # The gpui that gpui-component 0.7.1 pins (D1).
 gpui = { package = "gpui-pre", version = "=0.3.8" }
+# Its platform layer: `gpui_platform::application()` opens real windows (macOS only in pb-ui).
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.8" }
 ttf-parser = "0.25"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
