@@ -4,26 +4,75 @@ expression: log
 ---
 [
   {
+    "phase": 1,
     "answer": "00000000-0000-0000-0000-000000000105",
     "at": "2027-01-15T08:00:16Z",
-    "phase": 1,
     "type": "PhaseEnded",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:16Z",
+    "phase": 2,
     "driver": {
       "kind": "workflow"
     },
-    "input": "Open the PR",
-    "origin": {
-      "kind": "handoff",
-      "run": "p1/impl#2"
-    },
-    "phase": 2,
-    "type": "PhaseStarted",
-    "v": 1,
     "workflow": {
+      "id": "feature",
+      "name": "Feature",
+      "start": "plan",
+      "max_runs": 3,
+      "steps": [
+        {
+          "kind": "agent",
+          "id": "plan",
+          "label": "Plan",
+          "harness": "claude-code",
+          "model": "opus",
+          "effort": "high",
+          "prompt": "prompts/plan.md",
+          "handoff": {
+            "required": [
+              "What I did",
+              "Decisions and why",
+              "Known gaps",
+              "For the next step"
+            ]
+          }
+        },
+        {
+          "kind": "agent",
+          "id": "impl",
+          "label": "Implement",
+          "harness": "claude-code",
+          "model": "sonnet",
+          "effort": "high",
+          "permissions": {
+            "allow": [
+              "Edit",
+              "Bash(pnpm *)"
+            ],
+            "deny": [
+              "Bash(git push *)"
+            ]
+          },
+          "max_runs": 4
+        },
+        {
+          "kind": "shell",
+          "id": "tc",
+          "label": "Typecheck",
+          "command": "pnpm tsc --noEmit",
+          "review": {
+            "by": "human",
+            "scope": "phase"
+          }
+        },
+        {
+          "kind": "shell",
+          "id": "pr",
+          "label": "Open PR",
+          "command": "gh pr create --fill"
+        }
+      ],
       "edges": [
         {
           "from": "plan",
@@ -39,17 +88,16 @@ expression: log
         },
         {
           "from": "tc",
+          "to": "impl",
           "on": "fail",
-          "session": "continue",
-          "to": "impl"
+          "session": "continue"
         },
         {
           "from": "tc",
-          "on": "changes",
-          "to": "impl"
+          "to": "impl",
+          "on": "changes"
         }
       ],
-      "id": "feature",
       "layout": {
         "impl": [
           220,
@@ -67,109 +115,61 @@ expression: log
           410,
           190
         ]
-      },
-      "max_runs": 3,
-      "name": "Feature",
-      "start": "plan",
-      "steps": [
-        {
-          "effort": "high",
-          "handoff": {
-            "required": [
-              "What I did",
-              "Decisions and why",
-              "Known gaps",
-              "For the next step"
-            ]
-          },
-          "harness": "claude-code",
-          "id": "plan",
-          "kind": "agent",
-          "label": "Plan",
-          "model": "opus",
-          "prompt": "prompts/plan.md"
-        },
-        {
-          "effort": "high",
-          "harness": "claude-code",
-          "id": "impl",
-          "kind": "agent",
-          "label": "Implement",
-          "max_runs": 4,
-          "model": "sonnet",
-          "permissions": {
-            "allow": [
-              "Edit",
-              "Bash(pnpm *)"
-            ],
-            "deny": [
-              "Bash(git push *)"
-            ]
-          }
-        },
-        {
-          "command": "pnpm tsc --noEmit",
-          "id": "tc",
-          "kind": "shell",
-          "label": "Typecheck",
-          "review": {
-            "by": "human",
-            "scope": "phase"
-          }
-        },
-        {
-          "command": "gh pr create --fill",
-          "id": "pr",
-          "kind": "shell",
-          "label": "Open PR"
-        }
-      ]
+      }
     },
-    "workflow_fingerprint": "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806"
+    "workflow_fingerprint": "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806",
+    "origin": {
+      "kind": "handoff",
+      "run": "p1/impl#2"
+    },
+    "input": "Open the PR",
+    "at": "2027-01-15T08:00:16Z",
+    "type": "PhaseStarted",
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:17Z",
+    "resolution": "done",
+    "cleanup": "delete",
     "by": {
       "kind": "person"
     },
-    "cleanup": "delete",
     "reason": "asked",
-    "resolution": "done",
+    "at": "2027-01-15T08:00:17Z",
     "type": "PatchClosed",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:17Z",
+    "resolution": "done",
+    "cleanup": "delete",
     "by": {
       "kind": "patchbay"
     },
-    "cleanup": "delete",
     "reason": "landed",
-    "resolution": "done",
+    "at": "2027-01-15T08:00:17Z",
     "type": "PatchClosed",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:18Z",
+    "phase": 1,
     "by": {
       "kind": "person"
     },
-    "phase": 1,
+    "at": "2027-01-15T08:00:18Z",
     "type": "PatchReopened",
     "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000107",
-    "at": "2027-01-15T08:00:18Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "the patch was reopened",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "reopened"
-    }
+    },
+    "text": "the patch was reopened",
+    "choices": [],
+    "at": "2027-01-15T08:00:18Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "at": "2027-01-15T08:00:19Z",

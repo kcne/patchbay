@@ -1,83 +1,82 @@
 ---
 source: crates/pb-core/tests/patch_event_json.rs
-assertion_line: 609
 expression: log
 ---
 [
   {
-    "at": "2027-01-15T08:00:09Z",
-    "cwd": "/worktrees/rate-limit",
-    "harness": "claude-code",
     "key": "p1/impl#2",
     "session": "5f1c2a9e-session",
+    "harness": "claude-code",
+    "version": "2.1.0",
+    "cwd": "/worktrees/rate-limit",
+    "at": "2027-01-15T08:00:09Z",
     "type": "SessionBound",
-    "v": 1,
-    "version": "2.1.0"
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:10Z",
+    "key": "p1/impl#2",
     "by": {
       "kind": "person"
     },
-    "key": "p1/impl#2",
+    "at": "2027-01-15T08:00:10Z",
     "type": "Interrupted",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:10Z",
+    "key": "p1/impl#2",
     "by": {
       "kind": "patchbay"
     },
-    "key": "p1/impl#2",
+    "at": "2027-01-15T08:00:10Z",
     "type": "Interrupted",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:11Z",
-    "exit": null,
     "key": "p1/impl#2",
+    "exit": null,
     "restore_point": "dddddddddddddddddddddddddddddddddddddddd",
+    "at": "2027-01-15T08:00:11Z",
     "type": "RunExited",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:11Z",
-    "exit": null,
     "key": "p1/impl#2",
+    "exit": null,
     "restore_point": null,
+    "at": "2027-01-15T08:00:11Z",
     "type": "RunExited",
     "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000104",
-    "at": "2027-01-15T08:00:11Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "run `p1/impl#2` exited before it was done",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "exited"
-    }
+    },
+    "text": "run `p1/impl#2` exited before it was done",
+    "choices": [],
+    "at": "2027-01-15T08:00:11Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:12Z",
+    "key": "p1/impl#2",
+    "text": "Use the cache",
     "by": {
       "kind": "person"
     },
-    "key": "p1/impl#2",
-    "text": "Use the cache",
+    "at": "2027-01-15T08:00:12Z",
     "type": "RunContinued",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:12Z",
+    "key": "p1/impl#2",
+    "text": null,
     "by": {
       "kind": "patchbay"
     },
-    "key": "p1/impl#2",
-    "text": null,
+    "at": "2027-01-15T08:00:12Z",
     "type": "RunContinued",
     "v": 1
   }

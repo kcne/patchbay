@@ -38,7 +38,8 @@ base64 = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "json", "registry"] }
 cargo_metadata = "0.23"
-serde_json = "1"
+# preserve_order: gpui turns it on in any build that includes pb-theme, so every build does and snapshots stay stable.
+serde_json = { version = "1", features = ["preserve_order"] }
 # Workflow files (pb-core): TOML in, error paths like `step[1].modle`, fingerprint, JSON Schema.
 toml = "1"
 serde_path_to_error = "0.1"

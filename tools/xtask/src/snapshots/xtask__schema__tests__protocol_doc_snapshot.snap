@@ -52,52 +52,52 @@ Protocol version 0.3.1. JSON-RPC 2.0, one JSON object per line. Every connection
 
 The full definitions are in `schema/protocol.json`.
 
-- `AnswerAction`: What a `next` ask's answer does (D38).
-- `AskAnswer`: `ask.answer` params. Which fields an ask takes depends on its kind (D38).
-- `AskId`: A string (uuid).
-- `AskKind`: Why a patch asks a person for something.
-- `AskList`: `ask.list` result.
-- `AskView`: An open ask in the queue.
-- `Autonomy`: How much a patch may do without asking, chosen when it starts.
-- `Cleanup`: What closing does with the workdir (D39).
-- `EdgeId`: An edge's position in the workflow's `[[edge]]` list. Stable for a patch because the patch pins the workflow's fingerprint.
-- `Empty`: The result of a method that returns nothing: `{}`.
-- `ErrorData`: What an error carries, tagged by the error's name.
-- `ErrorResponse`: The answer to a request that failed. `id` is `None` when the request's own id couldn't be read.
-- `Event`: The params of an `event` notification.
-- `EventBody`: What changed. Snapshots, not deltas: a missed one loses nothing.
-- `Frame`: One chunk of a terminal's output.
-- `FrameKind`: A frame that isn't plain output.
+- `RequestId`: What a request is called, so its response can say which it answers.
+- `Request`: A call from a client: `{"jsonrpc":"2.0","id":1,"method":"patch.list"}`.
 - `InitializeParams`: `initialize` params.
-- `InitializeResult`: `initialize` result.
-- `Notification`: A push from the daemon; no answer is expected.
-- `Outcome`: `success`, `fail`, `changes` (from a review), or a route step's custom outcome.
+- `ProtocolVersion`: Semver, `major.minor.patch`; compatible as cargo has it: below 1.0 the minor breaks.
+- `PatchStart`: `patch.start` params.
+- `WorkflowSource`: A workflow's text and where it was read, so a remote daemon never reads the client's disk.
+- `Autonomy`: How much a patch may do without asking, chosen when it starts.
+- `PatchId`: A string (uuid).
+- `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
 - `PatchClose`: `patch.close` params.
+- `Resolution`: How a closed patch ended (D39).
+- `Cleanup`: What closing does with the workdir (D39).
 - `PatchContinue`: `patch.continue` params.
 - `PatchFollowUp`: `patch.follow_up` params.
-- `PatchId`: A string (uuid).
-- `PatchList`: `patch.list` result.
-- `PatchStart`: `patch.start` params.
-- `PatchStarted`: `patch.start` result.
-- `PatchStatus`: Where a patch stands, as its badge in the Patches view shows, computed from the patch's state.
-- `PatchSummary`: One row of the Patches view.
-- `PatchView`: A patch with its steps, runs and asks.
-- `ProtocolVersion`: Semver, `major.minor.patch`; compatible as cargo has it: below 1.0 the minor breaks.
-- `Request`: A call from a client: `{"jsonrpc":"2.0","id":1,"method":"patch.list"}`.
-- `RequestId`: What a request is called, so its response can say which it answers.
-- `Resolution`: How a closed patch ended (D39).
+- `AskAnswer`: `ask.answer` params. Which fields an ask takes depends on its kind (D38).
+- `AskId`: A string (uuid).
+- `AnswerAction`: What a `next` ask's answer does (D38).
+- `StepId`: A string matching `^[a-z0-9_-]+$`.
 - `ReviewAnswer`: A person's answer to a `review` ask (D46).
-- `RpcError`: A JSON-RPC error object.
+- `Subscribe`: `subscribe` params. The daemon sends each topic's snapshot first, then changes.
+- `Topic`: What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.
+- `Notification`: A push from the daemon; no answer is expected.
+- `Event`: The params of an `event` notification.
+- `EventBody`: What changed. Snapshots, not deltas: a missed one loses nothing.
+- `PatchSummary`: One row of the Patches view.
+- `RunState`: Where a run is in its life.
+- `PatchStatus`: Where a patch stands, as its badge in the Patches view shows, computed from the patch's state.
+- `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
+- `AskView`: An open ask in the queue.
+- `AskKind`: Why a patch asks a person for something.
+- `PatchView`: A patch with its steps, runs and asks.
+- `StepView`: A step with the runs it has had.
+- `StepKind`: What a step does when a patch enters it.
+- `RunView`: One run of a step.
+- `Outcome`: `success`, `fail`, `changes` (from a review), or a route step's custom outcome.
+- `TerminalId`: A string (uuid).
+- `EdgeId`: An edge's position in the workflow's `[[edge]]` list. Stable for a patch because the patch pins the workflow's fingerprint.
+- `Frame`: One chunk of a terminal's output.
+- `FrameKind`: A frame that isn't plain output.
 - `RunDoneSummary`: How a run ended, as its recording's last frame tells it. Fields are absent when unknown.
 - `RunEnded`: How a run that didn't finish ended.
-- `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
-- `RunState`: Where a run is in its life.
-- `RunView`: One run of a step.
-- `StepId`: A string matching `^[a-z0-9_-]+$`.
-- `StepKind`: What a step does when a patch enters it.
-- `StepView`: A step with the runs it has had.
-- `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
-- `Subscribe`: `subscribe` params. The daemon sends each topic's snapshot first, then changes.
-- `TerminalId`: A string (uuid).
-- `Topic`: What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.
-- `WorkflowSource`: A workflow's text and where it was read, so a remote daemon never reads the client's disk.
+- `ErrorResponse`: The answer to a request that failed. `id` is `None` when the request's own id couldn't be read.
+- `RpcError`: A JSON-RPC error object.
+- `ErrorData`: What an error carries, tagged by the error's name.
+- `InitializeResult`: `initialize` result.
+- `PatchStarted`: `patch.start` result.
+- `PatchList`: `patch.list` result.
+- `AskList`: `ask.list` result.
+- `Empty`: The result of a method that returns nothing: `{}`.
