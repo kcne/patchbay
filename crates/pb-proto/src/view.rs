@@ -38,7 +38,9 @@ pub struct PatchSummary {
     pub run_state: Option<RunState>,
     pub open_asks: u32,
     pub status: PatchStatus,
-    /// When the patch's status last changed (RFC 3339).
+    /// When the patch's status last changed (RFC 3339). The Unix epoch
+    /// when `stuck` is set: the daemon can't read the patch, so the time is
+    /// unknown and a client should not show an age.
     pub status_since: Timestamp,
     /// Set while the daemon can't carry the patch on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
