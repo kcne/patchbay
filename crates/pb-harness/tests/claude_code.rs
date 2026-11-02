@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use pb_core::{AgentStep, Autonomy, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use pb_harness::claude_code::{
-    self, FirstMessage, HeadlessRun, LaunchSpec, PluginFile, ReportRule, Resume, Signal, StepRef,
+    self, FirstMessage, HeadlessRun, LaunchSpec, PermissionReply, PermissionRequestInput,
+    PluginFile, ReportRule, Resume, RunSettings, Signal, StepRef, StopBlock, StopInput,
     StreamError,
 };
 use serde_json::{Value, json};
@@ -52,6 +53,7 @@ struct Fixture {
     workdir: PathBuf,
     handoff: PathBuf,
     claude: PathBuf,
+    settings: PathBuf,
     outcomes: Vec<Outcome>,
 }
 
@@ -63,6 +65,7 @@ impl Fixture {
             workdir: PathBuf::from("/work/rate-limit"),
             handoff: PathBuf::from("/work/rate-limit/.patchbay/handoffs/01-impl-r1.md"),
             claude: PathBuf::from("claude"),
+            settings: PathBuf::from("/runs/r1/settings.json"),
             outcomes: vec![Outcome::Success, Outcome::Fail],
         }
     }
@@ -92,6 +95,8 @@ impl Fixture {
             jobs: 4,
             plugin_dir: None,
             claude: &self.claude,
+            settings: &self.settings,
+            socket: None,
         }
     }
 
@@ -196,32 +201,6 @@ fn continue_spec_resumes_the_session_from_the_runs_workdir() {
     assert_eq!(forked.args.last().map(String::as_str), Some("go on"));
     assert_eq!(forked.cwd, fx.workdir);
     assert_eq!(plain.cwd, fx.workdir);
-}
-
-#[test]
-fn step_permissions_become_allowed_and_disallowed_tools() {
-    let fx = Fixture::new();
-    let step = agent(json!({"permissions": {"allow": ["Bash(cargo *)"], "deny": ["Read(.env)"]}}));
-
-    let spec = fx.spec(StepRef::Agent(&step), Autonomy::Manual, None);
-
-    assert!(has_pair(&spec.args, "--allowedTools", "Bash(cargo *)"));
-    assert!(has_pair(&spec.args, "--disallowedTools", "Read(.env)"));
-}
-
-#[test]
-fn ask_rules_are_disallowed_headless() {
-    let fx = Fixture::new();
-    let step = route(json!({"permissions": {"ask": ["Bash(git push *)"]}}));
-
-    let spec = fx.spec(StepRef::Route(&step), Autonomy::Manual, None);
-
-    assert!(has_pair(
-        &spec.args,
-        "--disallowedTools",
-        "Bash(git push *)"
-    ));
-    assert!(!has_pair(&spec.args, "--allowedTools", "Bash(git push *)"));
 }
 
 #[test]
@@ -491,6 +470,8 @@ fn headless_message_starting_with_a_dash_stays_the_prompt() {
         jobs: 4,
         plugin_dir: None,
         claude: &fx.claude,
+        settings: &fx.settings,
+        socket: None,
     });
 
     assert!(reads_as_the_prompt(&spec.args, &text), "{:?}", spec.args);
@@ -586,28 +567,6 @@ fn every_effort_reaches_claude_by_its_name() {
 
         assert!(has_pair(&spec.args, "--effort", effort), "{:?}", spec.args);
     }
-}
-
-#[test]
-fn every_rule_gets_its_own_flag_and_spaces_stay_inside_it() {
-    let fx = Fixture::new();
-    let step = agent(json!({"permissions": {
-        "allow": ["Bash(cargo test *)", "Edit"],
-        "deny": ["Read(.env)"],
-        "ask": ["Bash(git push *)", "WebFetch"],
-    }}));
-
-    let spec = fx.spec(StepRef::Agent(&step), Autonomy::Bypass, None);
-
-    for rule in ["Bash(cargo test *)", "Edit"] {
-        assert!(has_pair(&spec.args, "--allowedTools", rule), "{rule}");
-    }
-    for rule in ["Read(.env)", "Bash(git push *)", "WebFetch"] {
-        assert!(has_pair(&spec.args, "--disallowedTools", rule), "{rule}");
-        assert!(!has_pair(&spec.args, "--allowedTools", rule), "{rule}");
-    }
-    // Bypass still never prompts.
-    assert!(has_pair(&spec.args, "--permission-prompts", "none"));
 }
 
 #[test]
@@ -767,12 +726,7 @@ fn continue_spec_keeps_the_steps_rules_model_and_plugin() {
     ));
     assert!(has_pair(&spec.args, "--model", "m"));
     assert!(has_pair(&spec.args, "--effort", "low"));
-    assert!(has_pair(&spec.args, "--allowedTools", "Read"));
-    assert!(has_pair(
-        &spec.args,
-        "--disallowedTools",
-        "Bash(git push *)"
-    ));
+    assert!(has_pair(&spec.args, "--settings", "/runs/r1/settings.json"));
     assert!(has_pair(&spec.args, "--plugin-dir", "/runs/r1/plugin"));
     assert_eq!(env_of(&spec, "PATCHBAY_OUTCOMES"), Some("success,fail"));
 }
@@ -861,4 +815,246 @@ fn the_run_plugin_and_the_operator_plugin_have_different_names() {
     });
     assert_eq!(name, Some(Value::from("patchbay-worker")));
     assert_ne!(name, Some(operator["name"].clone()));
+}
+
+const STOP: &str = include_str!("fixtures/claude-code/2.1.296/hook-stop.json");
+const STOP_AFTER_BLOCK: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-stop-after-block.json");
+const ASK_BASH: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-permission-request-bash.json");
+const ASK_WRITE: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-permission-request-write.json");
+const ASK_REPORT: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-permission-request-mcp-report.json");
+const REPLY_STOP: &str = include_str!("fixtures/claude-code/2.1.296/reply-stop-block.json");
+const REPLY_ALLOW: &str =
+    include_str!("fixtures/claude-code/2.1.296/reply-permission-request-allow.json");
+const REPLY_DENY: &str =
+    include_str!("fixtures/claude-code/2.1.296/reply-permission-request-deny.json");
+
+const REPORT_TOOL: &str = "mcp__plugin_patchbay-worker_patchbay__report";
+
+fn ask(text: &str) -> PermissionRequestInput {
+    ok(serde_json::from_str(text))
+}
+
+fn ask_with(tool: &str, input: Value) -> PermissionRequestInput {
+    let mut request = ask(ASK_BASH);
+    request.tool_name = tool.to_string();
+    request.tool_input = input;
+    request
+}
+
+fn permissions(value: Value) -> pb_core::Permissions {
+    ok(serde_json::from_value(value))
+}
+
+#[test]
+fn headless_run_passes_its_settings_file() {
+    let fx = Fixture::new();
+    let step = agent(json!({"permissions": {"allow": ["Read"], "deny": ["Bash(git push *)"]}}));
+    let socket = PathBuf::from("/data/patchbayd.sock");
+    let run = HeadlessRun {
+        socket: Some(&socket),
+        ..fx.run(StepRef::Agent(&step), Autonomy::Manual, "go on")
+    };
+
+    let fresh = claude_code::headless(&run);
+    let continued = claude_code::continue_session(&run, Resume::Same);
+
+    for spec in [&fresh, &continued] {
+        assert!(
+            has_pair(&spec.args, "--settings", "/runs/r1/settings.json"),
+            "{:?}",
+            spec.args
+        );
+        assert!(
+            !spec
+                .args
+                .iter()
+                .any(|arg| arg == "--allowedTools" || arg == "--disallowedTools")
+        );
+        assert_eq!(
+            env_of(spec, "PATCHBAY_SOCKET"),
+            Some("/data/patchbayd.sock")
+        );
+    }
+    let without = fx.spec(StepRef::Agent(&step), Autonomy::Manual, None);
+    assert_eq!(env_of(&without, "PATCHBAY_SOCKET"), None);
+}
+
+#[test]
+fn settings_hold_the_stop_and_permission_hooks() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+    });
+
+    assert_eq!(
+        value["hooks"],
+        json!({
+            "PermissionRequest": [{"hooks": [{
+                "type": "command",
+                "command": "/opt/patchbay/patchbay hook permission-request",
+                "timeout": 86400,
+            }]}],
+            "Stop": [{"hooks": [{
+                "type": "command",
+                "command": "/opt/patchbay/patchbay hook stop",
+            }]}],
+        })
+    );
+}
+
+#[test]
+fn step_permissions_compile_into_settings() {
+    let rules = permissions(json!({
+        "allow": ["Bash(cargo *)"], "ask": ["Bash(git push *)"], "deny": ["Read(.env)"],
+    }));
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: None,
+        permissions: Some(&rules),
+    });
+
+    assert_eq!(
+        value["permissions"],
+        json!({
+            "allow": ["Bash(cargo *)", REPORT_TOOL],
+            "ask": ["Bash(git push *)"],
+            "deny": ["Read(.env)"],
+        })
+    );
+}
+
+#[test]
+fn empty_rule_lists_are_left_out_but_allow_keeps_report() {
+    let rules = permissions(json!({"deny": ["Read(.env)"]}));
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: None,
+        permissions: Some(&rules),
+    });
+
+    assert_eq!(
+        value["permissions"],
+        json!({"allow": [REPORT_TOOL], "deny": ["Read(.env)"]})
+    );
+}
+
+#[test]
+fn settings_without_patchbay_have_no_hooks() {
+    let rules = permissions(json!({"allow": ["Read"]}));
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: None,
+        permissions: Some(&rules),
+    });
+
+    assert!(value.get("hooks").is_none(), "{value}");
+    assert_eq!(value["permissions"]["allow"], json!(["Read", REPORT_TOOL]));
+}
+
+#[test]
+fn stop_payload_parses_from_a_recorded_fixture() {
+    let first: StopInput = ok(serde_json::from_str(STOP));
+    let after_block: StopInput = ok(serde_json::from_str(STOP_AFTER_BLOCK));
+
+    assert_eq!(first.session_id, "11111111-1111-4111-8111-111111111111");
+    assert!(!first.stop_hook_active);
+    assert_eq!(first.cwd, PathBuf::from("/work/repo"));
+    assert!(
+        first
+            .transcript_path
+            .ends_with("11111111-1111-4111-8111-111111111111.jsonl")
+    );
+    assert!(after_block.stop_hook_active);
+}
+
+#[test]
+fn permission_request_payload_parses_from_a_recorded_fixture() {
+    let bash = ask(ASK_BASH);
+    let write = ask(ASK_WRITE);
+    let report = ask(ASK_REPORT);
+
+    assert_eq!(bash.tool_name, "Bash");
+    assert_eq!(bash.tool_input["command"], "touch one.txt");
+    assert_eq!(bash.permission_suggestions.len(), 2);
+    assert_eq!(bash.permission_mode, "default");
+    assert_eq!(bash.cwd, PathBuf::from("/work/repo"));
+    assert_eq!(write.tool_name, "Write");
+    assert_eq!(report.tool_name, "mcp__plugin_patchbay_patchbay__report");
+    assert_eq!(report.session_id, "44444444-4444-4444-8444-444444444444");
+}
+
+fn value_of(text: &str) -> Value {
+    ok(serde_json::from_str(text))
+}
+
+#[test]
+fn replies_render_as_claude_code_reads_them() {
+    let block = StopBlock {
+        reason: "Patchbay: before you stop, write HANDOFF.md with the section ## What I did."
+            .to_string(),
+    };
+    let deny = PermissionReply::Deny {
+        message: Some("spike: not needed".to_string()),
+    };
+
+    assert_eq!(block.to_json(), value_of(REPLY_STOP));
+    assert_eq!(PermissionReply::Allow.to_json(), value_of(REPLY_ALLOW));
+    assert_eq!(deny.to_json(), value_of(REPLY_DENY));
+}
+
+#[test]
+fn a_deny_without_a_message_carries_none() {
+    let value = PermissionReply::Deny { message: None }.to_json();
+
+    assert_eq!(
+        value["hookSpecificOutput"]["decision"],
+        json!({"behavior": "deny"})
+    );
+}
+
+#[test]
+fn ask_text_is_short_for_known_tools() {
+    assert_eq!(claude_code::ask_text(&ask(ASK_BASH)), "Bash: touch one.txt");
+    assert_eq!(claude_code::ask_text(&ask(ASK_WRITE)), "Write: color.txt");
+    let web = ask_with("WebFetch", json!({"url": "https://example.com"}));
+    assert_eq!(claude_code::ask_text(&web), "WebFetch: https://example.com");
+    let grep = ask_with("Grep", json!({"pattern": "todo"}));
+    assert_eq!(claude_code::ask_text(&grep), "Grep: todo");
+}
+
+#[test]
+fn ask_text_keeps_a_path_outside_the_cwd_whole() {
+    let write = ask_with("Edit", json!({"file_path": "/etc/hosts"}));
+
+    assert_eq!(claude_code::ask_text(&write), "Edit: /etc/hosts");
+}
+
+#[test]
+fn ask_text_falls_back_to_compact_json() {
+    let text = claude_code::ask_text(&ask(ASK_REPORT));
+
+    assert!(
+        text.starts_with("mcp__plugin_patchbay_patchbay__report: {\"outcome\":\"success\""),
+        "{text}"
+    );
+    assert!(!text.contains('\n'));
+    let missing = ask_with("Bash", json!({"description": "x"}));
+    assert_eq!(
+        claude_code::ask_text(&missing),
+        "Bash: {\"description\":\"x\"}"
+    );
+}
+
+#[test]
+fn ask_text_keeps_a_multiline_command_whole() {
+    let command = "cargo fmt\ncargo test\n";
+    let bash = ask_with("Bash", json!({"command": command}));
+
+    assert_eq!(claude_code::ask_text(&bash), format!("Bash: {command}"));
 }

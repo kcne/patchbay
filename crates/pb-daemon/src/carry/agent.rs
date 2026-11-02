@@ -14,8 +14,8 @@ use pb_core::{
 };
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
-    FirstMessage, HeadlessRun, LaunchSpec, ReportRule, Resume as SessionResume, Signal, StepRef,
-    continue_session, first_message, headless, jobs_for,
+    FirstMessage, HeadlessRun, LaunchSpec, ReportRule, Resume as SessionResume, RunSettings,
+    Signal, StepRef, continue_session, first_message, headless, jobs_for, settings,
 };
 use pb_harness::report_file;
 use sha2::{Digest, Sha256};
@@ -81,12 +81,19 @@ impl CarriedPatch {
                 return Ok(RunEnd::Ended);
             }
         };
+        let settings = match self.write_settings(world, key, step) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.fail_run(log, world, format!("{error:#}"))?;
+                return Ok(RunEnd::Ended);
+            }
+        };
         let _running = Running::enter();
         let spec = self.launch_spec(
             world,
             (key, step),
             (&continuation, message),
-            (&handoff, plugin.as_deref()),
+            (&handoff, plugin.as_deref(), &settings),
         )?;
         let points = world.restore_points.open(&workdir);
         let point = |at| RestorePointName {
@@ -260,13 +267,25 @@ impl CarriedPatch {
         Ok(Some(plugin))
     }
 
+    /// The run's `settings.json`, beside its plugin folder and written fresh
+    /// for each launch. It holds the step's rules and no hooks until `patchbay
+    /// hook` exists (#217, #218): a hook command that fails blocks every stop.
+    fn write_settings(
+        &self,
+        world: &World<'_>,
+        key: &RunKey,
+        step: &Step,
+    ) -> anyhow::Result<PathBuf> {
+        todo!()
+    }
+
     /// What starts `claude` for run `key`: a fresh session, or `continuation`.
     fn launch_spec(
         &self,
         world: &mut World<'_>,
         (key, step): (&RunKey, &Step),
         (continuation, message): (&Option<Continuation>, Option<String>),
-        (handoff, plugin_dir): (&Path, Option<&Path>),
+        (handoff, plugin_dir, settings): (&Path, Option<&Path>, &Path),
     ) -> anyhow::Result<LaunchSpec> {
         let workflow = self.workflow.as_ref().context("the patch has no phase")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
@@ -314,6 +333,9 @@ impl CarriedPatch {
             jobs: run_jobs(),
             plugin_dir,
             claude: world.claude,
+            settings,
+            // The daemon listens on no socket until #218.
+            socket: None,
         };
         Ok(match continuation {
             None => headless(&run),

@@ -3,6 +3,8 @@
 //! the step's skill, the first message, and the parser of `stream-json` lines
 //! (#128). Nothing here starts a process; `patchbayd` does (#202).
 
+mod run_settings;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +12,10 @@ use pb_core::{
     AgentStep, Autonomy, Effort, Outcome, Permissions, RouteStep, RunKey, SessionId, SkillRef,
 };
 use serde_json::Value;
+
+pub use run_settings::{
+    PermissionReply, PermissionRequestInput, RunSettings, StopBlock, StopInput, ask_text, settings,
+};
 
 /// What to start: program, arguments, environment and working directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +70,10 @@ pub struct HeadlessRun<'a> {
     pub plugin_dir: Option<&'a Path>,
     /// The `claude` program, see [`claude_program`].
     pub claude: &'a Path,
+    /// The run's generated settings file, passed as `--settings`.
+    pub settings: &'a Path,
+    /// The daemon's socket, `PATCHBAY_SOCKET`; none until the daemon listens (#218).
+    pub socket: Option<&'a Path>,
 }
 
 /// The fewest build jobs and test threads a run gets.
