@@ -8046,16 +8046,19 @@ fn answer_after_the_run_ended_is_rejected() {
 
 #[test]
 fn permission_ask_uses_no_cap_and_opens_no_next_ask() {
+    // tc#2 asks for permission, is allowed, then fails: it routes to the
+    // `impl` cap exactly as it does without the permission ask.
+    let permission = other_ask_id();
     let mut log = tc_2_live();
     let request = PatchCommand::PermissionRequested {
         key: key("tc", 2),
         terminal: terminal_id(),
         text: "Bash: cargo publish".to_string(),
-        ask: ask_id(),
+        ask: permission,
         now: at(3),
     };
     let asked = PatchEvent::AskOpened {
-        ask: ask_id(),
+        ask: permission,
         kind: AskKind::Permission,
         run: Some(key("tc", 2)),
         why: None,
@@ -8067,11 +8070,41 @@ fn permission_ask_uses_no_cap_and_opens_no_next_ask() {
         .when(request)
         .then([asked.clone()]);
     log.push(asked);
-
-    let when = given::<Patch>(log).when(permission_answer(Some("allow"), None));
-
-    when.then([permission_answered("allow", None)])
+    let answer = PatchCommand::Answer {
+        ask: permission,
+        choice: Some("allow".to_string()),
+        text: None,
+        action: None,
+        review: None,
+        next: ask_id(),
+        by: By::Person,
+        via: Via::App,
+        now: at(3),
+    };
+    let allowed = PatchEvent::Answered {
+        ask: Some(permission),
+        choice: Some("allow".to_string()),
+        text: None,
+        action: None,
+        review: None,
+        by: By::Person,
+        via: Via::App,
+        at: at(3),
+    };
+    given::<Patch>(log.clone())
+        .when(answer)
+        .then([allowed.clone()])
         .then_wants([run_want("tc", 2)]);
+    log.push(allowed);
+
+    let when = given::<Patch>(log).when(terminal_exited("tc", 2, Outcome::Fail));
+
+    when.then([
+        done("tc", 2, Outcome::Fail),
+        taken("tc", 2, 3, Outcome::Fail),
+        next_ask("impl", 2, Why::Cap, "`impl` has had all 2 of its runs"),
+    ])
+    .then_wants([PatchWant::Ask { ask: ask_id() }]);
 }
 
 #[test]
@@ -8135,15 +8168,27 @@ fn closed_patch_ignores_a_late_permission_request() {
 
 #[test]
 fn replay_of_a_permission_ask_equals_live_state() {
-    let mut log = permission_open();
-    log.extend([
-        permission_answered("deny", Some("no")),
-        run_exited("impl", 1),
-    ]);
+    // Live: each command decided against the state the previous ones built.
+    let commands = [
+        permission_request_in(terminal_id()),
+        permission_answer(Some("deny"), Some("no")),
+        terminal_exited("impl", 1, Outcome::Success),
+    ];
+    let mut live = fold(&start_live(AGENT, "impl"));
+    let mut log = start_live(AGENT, "impl");
+    let mut seen_open = false;
+    for cmd in commands {
+        let events = Patch::decide(&live, &cmd).expect("command fits");
+        for event in events {
+            live = Patch::evolve(live, &event);
+            log.push(event);
+        }
+        seen_open |= live.wants().contains(&PatchWant::Ask { ask: ask_id() });
+    }
 
     let replayed = fold(&log);
-    let live = log.iter().fold(Patch::initial(), Patch::evolve);
 
-    assert_eq!(replayed.wants(), live.wants());
-    assert_eq!(replayed.status(), live.status());
+    assert!(seen_open, "the permission ask was open while live");
+    assert!(log.contains(&permission_answered("deny", Some("no"))));
+    assert_eq!(replayed, live);
 }
