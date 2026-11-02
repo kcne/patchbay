@@ -34,6 +34,11 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(cx: &mut Context<'_, Self>, heard: Receiver<Heard>) -> Self {
+        Self::with_tree(cx, heard, instrument())
+    }
+
+    /// The shell over any layout tree; `new` uses the Instrument layout.
+    pub(crate) fn with_tree(cx: &mut Context<'_, Self>, heard: Receiver<Heard>, tree: Node) -> Self {
         let store = cx.new(|_| Store::default());
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
@@ -58,7 +63,7 @@ impl Shell {
         .detach();
         Self {
             store,
-            tree: instrument(),
+            tree,
             focus: cx.focus_handle(),
         }
     }
@@ -173,6 +178,11 @@ impl Shell {
     }
 }
 
+/// The id of a resizable group.
+fn group_id(_path: &[usize]) -> String {
+    todo!()
+}
+
 fn empty(theme: &Theme, text: &str) -> AnyElement {
     typeset(div(), pb_theme::SMALL)
         .size_full()
@@ -202,5 +212,174 @@ impl Render for Shell {
             .size_full()
             .bg(theme.bg_ground)
             .child(self.node(&tree, &theme, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use pb_proto::PatchSummary;
+
+    use super::*;
+    use crate::store::tests::patch;
+
+    fn slot(node: Node, size: Size) -> Slot {
+        Slot {
+            node,
+            size,
+            min: None,
+            max: None,
+            resizable: false,
+            background: Background::Ground,
+        }
+    }
+
+    /// A shell in a test window over `tree`, after the store heard `patches`.
+    fn open(
+        cx: &mut TestAppContext,
+        tree: Node,
+        patches: Vec<PatchSummary>,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(patches));
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, tree));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn picked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| {
+            let store = shell.read(cx).store.read(cx);
+            store
+                .pick
+                .and_then(|id| store.patches.iter().find(|p| p.id == id))
+                .map(|p| p.name.clone())
+        })
+    }
+
+    #[gpui::test]
+    fn another_tree_renders_with_no_shell_change(cx: &mut TestAppContext) {
+        let tree = Node::Row(vec![
+            slot(Node::Block(Panel::AskRail), Size::Weight(1.0)),
+            slot(
+                Node::Column(vec![
+                    slot(Node::Block(Panel::PatchList), Size::Weight(1.0)),
+                    slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
+                ]),
+                Size::Weight(2.0),
+            ),
+        ]);
+
+        let (_shell, cx) = open(cx, tree, vec![patch(1, "running"), patch(2, "needs-you")]);
+
+        let rail = cx.debug_bounds("panel-AskRail").expect("the ask rail is drawn");
+        let list = cx.debug_bounds("panel-PatchList").expect("the list is drawn");
+        let bar = cx.debug_bounds("panel-TitleBar").expect("the title bar is drawn");
+        let row = cx.debug_bounds("patch-row-patch-1").expect("a row is drawn");
+        assert!(rail.right() <= list.left(), "the rail is left of the list");
+        assert!(list.bottom() <= bar.top(), "the title bar is under the list");
+        assert!(list.contains(&row.center()), "the row is in the list");
+    }
+
+    #[gpui::test]
+    fn arrow_keys_move_the_pick(cx: &mut TestAppContext) {
+        // Display order: Needs you (6), Running (1, 2), Finished (3).
+        let patches = vec![
+            patch(1, "running"),
+            patch(2, "running"),
+            patch(3, "finished"),
+            patch(6, "needs-you"),
+        ];
+        let (shell, cx) = open(cx, instrument(), patches);
+        assert_eq!(picked(&shell, cx), None);
+
+        let mut walked = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("down");
+            walked.push(picked(&shell, cx));
+        }
+        for _ in 0..4 {
+            cx.simulate_keystrokes("up");
+            walked.push(picked(&shell, cx));
+        }
+
+        let walked: Vec<_> = walked.into_iter().flatten().collect();
+        assert_eq!(
+            walked,
+            [
+                "patch-6", "patch-1", "patch-2", "patch-3", "patch-3", "patch-2", "patch-1",
+                "patch-6", "patch-6"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_row_picks_it(cx: &mut TestAppContext) {
+        let (shell, cx) = open(
+            cx,
+            instrument(),
+            vec![patch(1, "running"), patch(2, "running")],
+        );
+
+        let row = cx.debug_bounds("patch-row-patch-2").expect("row 2 is drawn");
+        cx.simulate_click(row.center(), Modifiers::none());
+
+        assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+    }
+
+    #[gpui::test]
+    fn two_resizable_groups_of_one_size_render_side_by_side(cx: &mut TestAppContext) {
+        let resizable = |panel| Slot {
+            resizable: true,
+            ..slot(Node::Block(panel), Size::Px(200.0))
+        };
+        let tree = Node::Column(vec![
+            slot(
+                Node::Row(vec![resizable(Panel::PatchList), resizable(Panel::PatchPage)]),
+                Size::Weight(1.0),
+            ),
+            slot(
+                Node::Row(vec![resizable(Panel::AskRail), resizable(Panel::TitleBar)]),
+                Size::Weight(1.0),
+            ),
+        ]);
+
+        let ids = [vec![0usize], vec![1]].map(|path| group_id(&path));
+
+        assert_ne!(ids[0], ids[1]);
+        let (_shell, cx) = open(cx, tree, vec![]);
+        assert!(cx.debug_bounds("panel-AskRail").is_some());
+    }
+
+    #[gpui::test]
+    fn a_weighted_list_in_a_column_scrolls_inside_its_cell(cx: &mut TestAppContext) {
+        let tree = Node::Column(vec![
+            slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
+            Slot {
+                max: Some(200.0),
+                ..slot(Node::Block(Panel::PatchList), Size::Weight(1.0))
+            },
+        ]);
+        let many: Vec<_> = (1..=60).map(|n| patch(n, "running")).collect();
+
+        let (_shell, cx) = open(cx, tree, many);
+
+        let list = cx.debug_bounds("panel-PatchList").expect("the list is drawn");
+        assert!(
+            list.size.height <= px(200.0),
+            "the list keeps its max height, got {:?}",
+            list.size.height
+        );
     }
 }
