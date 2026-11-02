@@ -1,6 +1,6 @@
 //! The view model: the patches the daemon lists and the state of the link.
 
-use pb_proto::{PatchId, PatchSummary};
+use pb_proto::{PatchId, PatchStatus, PatchSummary};
 
 /// What the daemon link tells the store.
 #[derive(Debug, Clone)]
@@ -59,31 +59,140 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn hear(&mut self, _heard: Heard) {
-        todo!()
+    pub(crate) fn hear(&mut self, heard: Heard) {
+        match heard {
+            Heard::Patches(patches) => {
+                let before = self.display_order();
+                self.patches = patches;
+                self.keep_pick(&before);
+            }
+            Heard::Lost(why) => self.link = Link::Reconnecting { why },
+            Heard::Back => self.link = Link::Connected,
+        }
     }
 
+    /// Open patches grouped as the list shows them; empty groups are left out.
     pub(crate) fn groups(&self) -> Vec<Group> {
-        todo!()
+        const ORDER: [GroupKind; 6] = [
+            GroupKind::NeedsYou,
+            GroupKind::Stuck,
+            GroupKind::Running,
+            GroupKind::Waiting,
+            GroupKind::Paused,
+            GroupKind::Finished,
+        ];
+        ORDER
+            .into_iter()
+            .map(|kind| Group {
+                kind,
+                patches: self
+                    .patches
+                    .iter()
+                    .filter(|patch| group_of(patch) == Some(kind))
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|group| !group.patches.is_empty())
+            .collect()
     }
 
+    /// Counts follow the groups: a stuck patch counts in neither.
     pub(crate) fn counts(&self) -> Counts {
-        todo!()
+        let in_group = |kind| {
+            self.patches
+                .iter()
+                .filter(|patch| group_of(patch) == Some(kind))
+                .count()
+        };
+        Counts {
+            needs_you: in_group(GroupKind::NeedsYou),
+            running: in_group(GroupKind::Running),
+        }
     }
 
     /// The repo's name when every open patch shares one, `N repos` otherwise.
     pub(crate) fn repo_label(&self) -> Option<String> {
-        todo!()
+        let mut repos: Vec<&str> = self
+            .patches
+            .iter()
+            .filter(|patch| patch.status != PatchStatus::Closed)
+            .map(|patch| patch.repo.as_str())
+            .collect();
+        repos.sort_unstable();
+        repos.dedup();
+        match repos.as_slice() {
+            [] => None,
+            [only] => Some(
+                only.rsplit('/')
+                    .find(|part| !part.is_empty())
+                    .unwrap_or(only)
+                    .to_string(),
+            ),
+            many => Some(format!("{} repos", many.len())),
+        }
     }
 
-    pub(crate) fn move_pick(&mut self, _step: Step) {
-        todo!()
+    /// Moves the pick one row in display order; it stops at the ends.
+    pub(crate) fn move_pick(&mut self, step: Step) {
+        let order = self.display_order();
+        if order.is_empty() {
+            self.pick = None;
+            return;
+        }
+        let at = self
+            .pick
+            .and_then(|pick| order.iter().position(|id| *id == pick));
+        let to = match (at, step) {
+            (None, Step::Down) => 0,
+            (None, Step::Up) => order.len() - 1,
+            (Some(at), Step::Down) => (at + 1).min(order.len() - 1),
+            (Some(at), Step::Up) => at.saturating_sub(1),
+        };
+        self.pick = Some(order[to]);
+    }
+
+    /// Patch ids in the order the list shows them.
+    fn display_order(&self) -> Vec<PatchId> {
+        self.groups()
+            .iter()
+            .flat_map(|group| group.patches.iter().map(|patch| patch.id))
+            .collect()
+    }
+
+    /// The pick follows its patch across groups; when the patch is gone it
+    /// moves to the row now at its place, or the last row.
+    fn keep_pick(&mut self, before: &[PatchId]) {
+        let Some(pick) = self.pick else { return };
+        let now = self.display_order();
+        if now.contains(&pick) {
+            return;
+        }
+        let place = before.iter().position(|id| *id == pick).unwrap_or(0);
+        self.pick = now.get(place).or(now.last()).copied();
+    }
+}
+
+/// The group a patch is listed in; a closed patch is in none.
+fn group_of(patch: &PatchSummary) -> Option<GroupKind> {
+    if patch.status == PatchStatus::Closed {
+        None
+    } else if patch.stuck.is_some() {
+        Some(GroupKind::Stuck)
+    } else {
+        match patch.status {
+            PatchStatus::NeedsYou => Some(GroupKind::NeedsYou),
+            PatchStatus::Running => Some(GroupKind::Running),
+            PatchStatus::Waiting => Some(GroupKind::Waiting),
+            PatchStatus::Paused => Some(GroupKind::Paused),
+            PatchStatus::Finished => Some(GroupKind::Finished),
+            _ => None,
+        }
     }
 }
 
 /// 1..=7: the last byte of the id, modulo 7, plus one.
-pub(crate) fn identity_mark(_id: &PatchId) -> u8 {
-    todo!()
+pub(crate) fn identity_mark(id: &PatchId) -> u8 {
+    id.as_uuid().as_bytes()[15] % 7 + 1
 }
 
 #[cfg(test)]
@@ -239,10 +348,7 @@ mod tests {
             patch_in(1, "running", "/work/a"),
             patch_in(2, "running", "/work/b"),
         ]);
-        let closed_elsewhere = stored(vec![
-            patch(1, "running"),
-            patch_in(2, "closed", "/work/b"),
-        ]);
+        let closed_elsewhere = stored(vec![patch(1, "running"), patch_in(2, "closed", "/work/b")]);
 
         assert_eq!(none.repo_label(), None);
         assert_eq!(one.repo_label().as_deref(), Some("patchbay"));
@@ -314,7 +420,10 @@ mod tests {
         ]));
         assert_eq!(store.pick, Some(patch(2, "running").id));
 
-        store.hear(Heard::Patches(vec![patch(1, "running"), patch(3, "running")]));
+        store.hear(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(3, "running"),
+        ]));
         // patch-2 was row 0; the row now at its place is patch-1.
         assert_eq!(store.pick, Some(patch(1, "running").id));
 

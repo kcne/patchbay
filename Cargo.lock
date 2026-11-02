@@ -4330,6 +4330,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "insta",
+ "pb-client",
  "pb-proto",
  "pb-term",
  "pb-theme",

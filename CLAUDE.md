@@ -23,7 +23,7 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, tui, report, attach, export; `mcp` from v0.1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
 | `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
-| `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC. | `pb-proto`, `pb-theme`, `pb-term` |
+| `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC, through the daemon connection `pb-client` holds. | `pb-proto`, `pb-client`, `pb-theme`, `pb-term` |
 
 Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/tokens2rust`, and `tools/xtask` (repo checks).
 

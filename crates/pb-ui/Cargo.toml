@@ -21,6 +21,7 @@ path = "src/bin/gallery.rs"
 
 [dependencies]
 pb-proto.workspace = true
+pb-client.workspace = true
 pb-theme.workspace = true
 pb-term.workspace = true
 gpui.workspace = true

@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pb-cli", &["pb-proto", "pb-harness", "pb-client", "pb-tui"]),
     ("pb-theme", &[]),
     ("pb-term", &["pb-theme"]),
-    ("pb-ui", &["pb-proto", "pb-theme", "pb-term"]),
+    ("pb-ui", &["pb-proto", "pb-client", "pb-theme", "pb-term"]),
 ];
 
 /// An internal dependency the rule in ARCHITECTURE.md § Crates forbids.

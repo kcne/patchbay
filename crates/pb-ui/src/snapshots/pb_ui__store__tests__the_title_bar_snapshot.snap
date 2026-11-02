@@ -1,0 +1,17 @@
+---
+source: crates/pb-ui/src/store.rs
+assertion_line: 459
+expression: bar
+---
+(
+    Counts {
+        needs_you: 1,
+        running: 1,
+    },
+    Some(
+        "patchbay",
+    ),
+    Reconnecting {
+        why: "gone",
+    },
+)
