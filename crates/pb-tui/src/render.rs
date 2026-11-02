@@ -747,14 +747,14 @@ fn row_line(row: &Row<'_>, picked: bool, styles: Styles) -> Line<'static> {
     match row {
         Row::Step(step) => {
             let used = step.runs.last().map_or(0, |run| run.runs_used);
-            let mut text = format!(
-                "{} · {} · runs {used}/{}",
-                step.id, step.kind, step.max_runs
-            );
+            let mut text = format!("{} · {}", step.id, step.kind);
+            // A route's outcome sits by the kind, so the arrow can't read as
+            // part of the run count.
             let reported = step.runs.last().and_then(|run| run.outcome.as_ref());
             if let (true, Some(outcome)) = (step.kind.to_string() == "route", reported) {
                 text.push_str(&format!(" → {outcome}"));
             }
+            text.push_str(&format!(" · runs {used}/{}", step.max_runs));
             Line::styled(text, Style::new().add_modifier(Modifier::BOLD))
         }
         Row::Run(run) => {
@@ -3105,6 +3105,46 @@ mod tests {
 
         assert!(steps.contains("build · agent · runs 1/3"), "{steps}");
         assert!(steps.contains("edges taken: plan → build"), "{steps}");
+    }
+
+    #[test]
+    fn the_patch_page_shows_an_edges_label_instead_of_its_ends() {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        view.wants();
+        view.key(Key::Enter);
+        let mut seen = patch_view(1, "alpha", "running", &[]);
+        seen["edges_taken"] =
+            serde_json::json!([{"id": 0, "from": "plan", "to": "build", "label": "too big"}]);
+        view.apply(&patch_event(1, seen));
+        crate::fixtures::on_the_first_row(&mut view);
+
+        let steps = screen_of(&view, 80, 24);
+
+        assert!(steps.contains("edges taken: too big"), "{steps}");
+        assert!(!steps.contains("plan → build"), "{steps}");
+    }
+
+    #[test]
+    fn a_route_step_shows_its_outcome_before_its_runs() {
+        let mut view = View::new();
+        view.apply(&event(
+            "patches",
+            "patches",
+            serde_json::json!([patch(1, "alpha", "running")]),
+        ));
+        view.wants();
+        view.key(Key::Enter);
+        view.apply(&patch_event(1, patch_view(1, "alpha", "running", &[])));
+        crate::fixtures::on_the_first_row(&mut view);
+
+        let steps = screen_of(&view, 80, 24);
+
+        assert!(steps.contains("plan · route → small · runs 1/3"), "{steps}");
     }
 
     #[test]
