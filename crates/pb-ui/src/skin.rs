@@ -1,0 +1,42 @@
+//! The tokens in force: which theme is showing, read by every component.
+
+use gpui::{App, Div, Global, Styled, WindowAppearance, px};
+use pb_theme::{Appearance, FONT_STACK_MONO, Family, TextStyle, Theme};
+
+/// The current theme's tokens, kept next to gpui-component's theme.
+struct Skin(Theme);
+
+impl Global for Skin {}
+
+/// Maps macOS's appearance onto the two themes.
+pub fn appearance_of(window: WindowAppearance) -> Appearance {
+    match window {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+        _ => Appearance::Light,
+    }
+}
+
+/// Applies `appearance` to gpui-component and to our own tokens.
+pub fn set(cx: &mut App, appearance: Appearance) {
+    pb_theme::apply(cx, appearance);
+    cx.set_global(Skin(Theme::for_appearance(appearance)));
+}
+
+/// The tokens of the theme showing now (dark until `set` runs).
+pub fn tokens(cx: &App) -> Theme {
+    cx.try_global::<Skin>()
+        .map_or_else(Theme::dark, |skin| skin.0.clone())
+}
+
+/// A named text style as styling on an element.
+pub fn typeset(element: Div, style: TextStyle) -> Div {
+    let family = match style.family {
+        Family::Mono => FONT_STACK_MONO.first().copied().unwrap_or_default(),
+        _ => ".SystemUIFont",
+    };
+    element
+        .font_family(family)
+        .text_size(px(style.size))
+        .line_height(px(style.line_height))
+        .font_weight(gpui::FontWeight(f32::from(style.weight)))
+}

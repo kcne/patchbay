@@ -4,7 +4,8 @@ use pb_proto::{PatchId, PatchStatus, PatchSummary};
 
 /// What the daemon link tells the store.
 #[derive(Debug, Clone)]
-pub(crate) enum Heard {
+#[non_exhaustive]
+pub enum Heard {
     Patches(Vec<PatchSummary>),
     Lost(String),
     Back,
@@ -12,7 +13,7 @@ pub(crate) enum Heard {
 
 /// The connection as the title bar shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) enum Link {
+pub enum Link {
     #[default]
     Connecting,
     Connected,
@@ -22,7 +23,7 @@ pub(crate) enum Link {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GroupKind {
+pub enum GroupKind {
     NeedsYou,
     Stuck,
     Running,
@@ -32,34 +33,34 @@ pub(crate) enum GroupKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Group {
-    pub(crate) kind: GroupKind,
-    pub(crate) patches: Vec<PatchSummary>,
+pub struct Group {
+    pub kind: GroupKind,
+    pub patches: Vec<PatchSummary>,
 }
 
 /// The two numbers of the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Counts {
-    pub(crate) needs_you: usize,
-    pub(crate) running: usize,
+pub struct Counts {
+    pub needs_you: usize,
+    pub running: usize,
 }
 
 /// Which way an arrow key moves the pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     Up,
     Down,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Store {
-    pub(crate) patches: Vec<PatchSummary>,
-    pub(crate) link: Link,
-    pub(crate) pick: Option<PatchId>,
+pub struct Store {
+    pub patches: Vec<PatchSummary>,
+    pub link: Link,
+    pub pick: Option<PatchId>,
 }
 
 impl Store {
-    pub(crate) fn hear(&mut self, heard: Heard) {
+    pub fn hear(&mut self, heard: Heard) {
         match heard {
             Heard::Patches(patches) => {
                 let before = self.display_order();
@@ -72,7 +73,7 @@ impl Store {
     }
 
     /// Open patches grouped as the list shows them; empty groups are left out.
-    pub(crate) fn groups(&self) -> Vec<Group> {
+    pub fn groups(&self) -> Vec<Group> {
         const ORDER: [GroupKind; 6] = [
             GroupKind::NeedsYou,
             GroupKind::Stuck,
@@ -97,7 +98,7 @@ impl Store {
     }
 
     /// Counts follow the groups: a stuck patch counts in neither.
-    pub(crate) fn counts(&self) -> Counts {
+    pub fn counts(&self) -> Counts {
         let in_group = |kind| {
             self.patches
                 .iter()
@@ -111,7 +112,7 @@ impl Store {
     }
 
     /// The repo's name when every open patch shares one, `N repos` otherwise.
-    pub(crate) fn repo_label(&self) -> Option<String> {
+    pub fn repo_label(&self) -> Option<String> {
         let mut repos: Vec<&str> = self
             .patches
             .iter()
@@ -133,7 +134,7 @@ impl Store {
     }
 
     /// Moves the pick one row in display order; it stops at the ends.
-    pub(crate) fn move_pick(&mut self, step: Step) {
+    pub fn move_pick(&mut self, step: Step) {
         let order = self.display_order();
         if order.is_empty() {
             self.pick = None;
@@ -191,7 +192,7 @@ fn group_of(patch: &PatchSummary) -> Option<GroupKind> {
 }
 
 /// 1..=7: the last byte of the id, modulo 7, plus one.
-pub(crate) fn identity_mark(id: &PatchId) -> u8 {
+pub fn identity_mark(id: &PatchId) -> u8 {
     id.as_uuid().as_bytes()[15] % 7 + 1
 }
 

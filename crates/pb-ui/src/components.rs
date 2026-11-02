@@ -1,0 +1,365 @@
+//! The components the first screen needs, styled only through `pb-theme` tokens.
+
+use gpui::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
+};
+use pb_proto::PatchSummary;
+use pb_theme::{SIZE_GROUP_HEAD, SIZE_LED, SIZE_ROW, SPACE_2, SPACE_3, Theme};
+
+use crate::skin::{tokens, typeset};
+use crate::store::{Counts, GroupKind, Link, identity_mark};
+
+/// The colour a state shows in; amber is "needs you now" and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    NeedsYou,
+    Running,
+    Quiet,
+    Failed,
+}
+
+impl From<GroupKind> for Tone {
+    fn from(kind: GroupKind) -> Self {
+        match kind {
+            GroupKind::NeedsYou => Tone::NeedsYou,
+            GroupKind::Stuck => Tone::Failed,
+            GroupKind::Running | GroupKind::Finished => Tone::Running,
+            GroupKind::Waiting | GroupKind::Paused => Tone::Quiet,
+        }
+    }
+}
+
+fn tone_color(theme: &Theme, tone: Tone) -> gpui::Hsla {
+    match tone {
+        Tone::NeedsYou => theme.needs_you,
+        Tone::Running => theme.ok,
+        Tone::Quiet => theme.text_3,
+        Tone::Failed => theme.failed,
+    }
+}
+
+fn identity_color(theme: &Theme, mark: u8) -> gpui::Hsla {
+    match mark {
+        1 => theme.id_1,
+        2 => theme.id_2,
+        3 => theme.id_3,
+        4 => theme.id_4,
+        5 => theme.id_5,
+        6 => theme.id_6,
+        _ => theme.id_7,
+    }
+}
+
+/// A status light.
+#[derive(IntoElement)]
+pub struct Led {
+    tone: Tone,
+    theme: Option<Theme>,
+}
+
+impl Led {
+    pub fn new(tone: Tone) -> Self {
+        Self { tone, theme: None }
+    }
+
+    /// Paints with `theme` instead of the one showing; the gallery shows both.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for Led {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        div()
+            .size(px(SIZE_LED))
+            .flex_none()
+            .rounded_full()
+            .bg(tone_color(&theme, self.tone))
+    }
+}
+
+/// A key: one filled per region, the rest outlined.
+#[derive(IntoElement)]
+pub struct Key {
+    label: SharedString,
+    hint: Option<SharedString>,
+    filled: bool,
+    theme: Option<Theme>,
+}
+
+impl Key {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            hint: None,
+            filled: false,
+            theme: None,
+        }
+    }
+
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn filled(mut self, filled: bool) -> Self {
+        self.filled = filled;
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for Key {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let (fg, bg) = if self.filled {
+            (theme.key_fill_fg, theme.key_fill_bg)
+        } else {
+            (theme.text_1, gpui::transparent_black())
+        };
+        let hover = theme.bg_raised;
+        let filled = self.filled;
+        typeset(div(), pb_theme::LABEL)
+            .id(ElementId::Name(self.label.clone()))
+            .h(px(pb_theme::SIZE_CONTROL))
+            .px(px(SPACE_3))
+            .flex()
+            .items_center()
+            .gap(px(SPACE_2))
+            .rounded(px(pb_theme::RADIUS_1))
+            .text_color(fg)
+            .bg(bg)
+            .when(!filled, |key| {
+                key.border_1()
+                    .border_color(theme.line_strong)
+                    .hover(|key| key.bg(hover))
+            })
+            .child(self.label)
+            .when_some(self.hint, |key, hint| {
+                key.child(typeset(div(), pb_theme::MONO_XS).text_color(fg).child(hint))
+            })
+    }
+}
+
+/// A group's head in the patch list.
+#[derive(IntoElement)]
+pub struct GroupHead {
+    kind: GroupKind,
+    count: usize,
+    theme: Option<Theme>,
+}
+
+impl GroupHead {
+    pub fn new(kind: GroupKind, count: usize) -> Self {
+        Self {
+            kind,
+            count,
+            theme: None,
+        }
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+pub fn group_name(kind: GroupKind) -> &'static str {
+    match kind {
+        GroupKind::NeedsYou => "Needs you",
+        GroupKind::Stuck => "Stuck",
+        GroupKind::Running => "Running",
+        GroupKind::Waiting => "Waiting",
+        GroupKind::Paused => "Paused",
+        GroupKind::Finished => "Finished",
+    }
+}
+
+impl RenderOnce for GroupHead {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let color = match self.kind {
+            GroupKind::NeedsYou => theme.needs_you,
+            GroupKind::Stuck => theme.failed,
+            _ => theme.text_3,
+        };
+        typeset(div(), pb_theme::EYEBROW)
+            .h(px(SIZE_GROUP_HEAD))
+            .px(px(SPACE_3))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_color(color)
+            .child(group_name(self.kind).to_uppercase())
+            .child(typeset(div(), pb_theme::MONO_XS).child(self.count.to_string()))
+    }
+}
+
+/// One patch in the list. Keeps room on the right for a time (#286).
+#[derive(IntoElement)]
+pub struct PatchRow {
+    summary: PatchSummary,
+    kind: GroupKind,
+    picked: bool,
+    theme: Option<Theme>,
+}
+
+impl PatchRow {
+    pub fn new(summary: &PatchSummary, kind: GroupKind) -> Self {
+        Self {
+            summary: summary.clone(),
+            kind,
+            picked: false,
+            theme: None,
+        }
+    }
+
+    pub fn picked(mut self, picked: bool) -> Self {
+        self.picked = picked;
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for PatchRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let mark = identity_color(&theme, identity_mark(&self.summary.id));
+        let washed = match self.kind {
+            GroupKind::NeedsYou => theme.needs_you_wash,
+            GroupKind::Stuck => theme.failed_wash,
+            _ => gpui::transparent_black(),
+        };
+        let background = if self.picked {
+            theme.bg_selected
+        } else {
+            washed
+        };
+        let name_color = if self.picked {
+            theme.text_1
+        } else {
+            theme.text_2
+        };
+        let hover = theme.bg_hover;
+        let step = self
+            .summary
+            .step
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        div()
+            .id(ElementId::Name(self.summary.id.to_string().into()))
+            .h(px(SIZE_ROW))
+            .px(px(SPACE_3))
+            .flex()
+            .items_center()
+            .gap(px(SPACE_2))
+            .rounded(px(pb_theme::RADIUS_1))
+            .bg(background)
+            .hover(|row| row.bg(hover))
+            .child(
+                div()
+                    .size(px(pb_theme::SIZE_ID_MARK))
+                    .flex_none()
+                    .rounded(px(pb_theme::RADIUS_MARK))
+                    .bg(mark),
+            )
+            .child(Led::new(Tone::from(self.kind)).theme(theme.clone()))
+            .child(
+                typeset(div(), pb_theme::BODY)
+                    .flex_1()
+                    .truncate()
+                    .text_color(name_color)
+                    .child(self.summary.name),
+            )
+            .child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .text_color(theme.text_3)
+                    .child(step),
+            )
+    }
+}
+
+/// The title bar: repo, the two counts, and the link's state.
+#[derive(IntoElement)]
+pub struct TitleBar {
+    counts: Counts,
+    repo: Option<String>,
+    link: Link,
+    theme: Option<Theme>,
+}
+
+impl TitleBar {
+    pub fn new(counts: Counts, repo: Option<String>, link: Link) -> Self {
+        Self {
+            counts,
+            repo,
+            link,
+            theme: None,
+        }
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for TitleBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let count = |tone, n: usize, word: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(pb_theme::SPACE_1))
+                .child(Led::new(tone).theme(theme.clone()))
+                .child(
+                    typeset(div(), pb_theme::MONO)
+                        .text_color(theme.text_1)
+                        .child(n.to_string()),
+                )
+                .child(
+                    typeset(div(), pb_theme::SMALL)
+                        .text_color(theme.text_2)
+                        .child(word.to_string()),
+                )
+        };
+        let link = match &self.link {
+            Link::Connecting => Some(("connecting…".to_string(), theme.text_3)),
+            Link::Reconnecting { why } => Some((format!("reconnecting… {why}"), theme.failed)),
+            Link::Connected => None,
+        };
+        typeset(div(), pb_theme::BODY_STRONG)
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_4))
+            // Room for the traffic lights over the transparent title bar.
+            .pl(px(pb_theme::SIZE_KNOB * 2.5))
+            .pr(px(SPACE_3))
+            .text_color(theme.text_1)
+            .child(self.repo.unwrap_or_default())
+            .child(count(Tone::NeedsYou, self.counts.needs_you, "need you"))
+            .child(count(Tone::Running, self.counts.running, "running"))
+            .when_some(link, |bar, (text, color)| {
+                bar.child(
+                    typeset(div(), pb_theme::SMALL)
+                        .ml_auto()
+                        .text_color(color)
+                        .child(text),
+                )
+            })
+    }
+}
