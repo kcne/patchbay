@@ -7,7 +7,7 @@ mod generate;
 mod retired;
 mod tokens;
 
-pub use generate::generate;
+pub use generate::{format_rust, generate};
 pub use retired::{find_retired_words, retired_words};
 pub use tokens::{
     Color, ColorToken, Family, Shadow, TextStyle, Tokens, parse_color, parse_font_stack,
