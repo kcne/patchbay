@@ -1058,3 +1058,24 @@ fn ask_text_keeps_a_multiline_command_whole() {
 
     assert_eq!(claude_code::ask_text(&bash), format!("Bash: {command}"));
 }
+
+#[test]
+fn ask_text_keeps_the_path_when_it_is_the_workdir() {
+    let request = ask(ASK_BASH);
+    let cwd = request.cwd.to_string_lossy().into_owned();
+    let write = ask_with("Write", json!({"file_path": cwd}));
+
+    assert_eq!(claude_code::ask_text(&write), format!("Write: {cwd}"));
+}
+
+#[test]
+fn a_step_allowing_the_report_tool_gets_it_once() {
+    let rules = permissions(json!({"allow": [REPORT_TOOL, "Read"]}));
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: None,
+        permissions: Some(&rules),
+    });
+
+    assert_eq!(value["permissions"]["allow"], json!([REPORT_TOOL, "Read"]));
+}
