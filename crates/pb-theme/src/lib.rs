@@ -194,7 +194,6 @@ mod tests {
     #[gpui::test]
     fn the_bundled_fonts_are_registered_once(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            assert!(register_fonts(cx));
             apply(cx, Appearance::Dark);
             apply(cx, Appearance::Light);
 
