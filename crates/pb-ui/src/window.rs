@@ -1,6 +1,8 @@
 //! The app window's shape: size, minimum size and a title bar the app draws itself.
 
-use gpui::{Bounds, Pixels, Size, WindowOptions, px};
+use gpui::{
+    Bounds, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px,
+};
 
 /// The size the window opens at.
 pub const OPEN_SIZE: Size<Pixels> = Size {
@@ -17,13 +19,26 @@ pub const MIN_SIZE: Size<Pixels> = Size {
 /// The window's options at `bounds`, titled `title`: transparent title bar, traffic
 /// lights where the title bar leaves room for them.
 pub fn options(bounds: Bounds<Pixels>, title: &str) -> WindowOptions {
-    let _ = (bounds, title);
-    todo!()
+    // Centred vertically in the title bar, inside the room it leaves on the left.
+    let inset = px((pb_theme::SIZE_TITLE_BAR - TRAFFIC_LIGHT) / 2.0);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(MIN_SIZE),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::from(title.to_owned())),
+            appears_transparent: true,
+            traffic_light_position: Some(point(inset, inset)),
+        }),
+        ..Default::default()
+    }
 }
+
+/// The height of macOS's window buttons.
+const TRAFFIC_LIGHT: f32 = 12.0;
 
 #[cfg(test)]
 mod tests {
-    use gpui::{WindowBounds, point, size};
+    use gpui::size;
 
     use super::*;
 
