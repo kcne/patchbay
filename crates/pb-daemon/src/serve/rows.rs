@@ -149,7 +149,7 @@ mod tests {
     use pb_core::{
         AskId, AskKind, Autonomy, Branch, Brief, Decider, Driver, HandoffSha, HarnessId, Origin,
         Patch, PatchEvent, PatchName, PhaseNumber, RunNumber, SessionId, SpawnedBy, StepId,
-        TerminalId, WantKind, Why, Workflow, WorkflowId, WorkdirSpec,
+        TerminalId, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
     };
     use uuid::Uuid;
 
@@ -255,7 +255,9 @@ harness = "claude-code"
     fn patch_summary_says_since_when_its_status_holds() {
         let state = history()
             .iter()
-            .fold(PatchState::default(), |state, event| Patch::evolve(state, event));
+            .fold(PatchState::default(), |state, event| {
+                Patch::evolve(state, event)
+            });
         let folded = state.summary().unwrap();
 
         let row = summary(PatchId::from_uuid(Uuid::from_u128(1)), &folded);
