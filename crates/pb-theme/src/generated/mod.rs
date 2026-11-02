@@ -64,19 +64,19 @@ pub struct Theme {
     pub diff_add_bg: Hsla,
     /// Removed line background in diffs.
     pub diff_del_bg: Hsla,
-    /// Patch identity colour 1 (Catppuccin teal): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text. The blue-greens (teal 1, sapphire 3, sky 5) are never numbered next to each other.
+    /// Patch identity colour 1 (Catppuccin teal): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text. The blue-greens (teal 1, sapphire 3, sky 5) are never numbered next to each other.
     pub id_1: Hsla,
-    /// Patch identity colour 2 (Catppuccin maroon): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 2 (Catppuccin maroon): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_2: Hsla,
-    /// Patch identity colour 3 (Catppuccin sapphire): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 3 (Catppuccin sapphire): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_3: Hsla,
-    /// Patch identity colour 4 (Catppuccin pink): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 4 (Catppuccin pink): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_4: Hsla,
-    /// Patch identity colour 5 (Catppuccin sky): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 5 (Catppuccin sky): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_5: Hsla,
-    /// Patch identity colour 6 (Catppuccin mauve): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 6 (Catppuccin mauve): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_6: Hsla,
-    /// Patch identity colour 7 (Catppuccin lavender): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
+    /// Patch identity colour 7 (Catppuccin lavender): id-((last byte of the PatchId mod 7) + 1), fixed for its life. A hint only, the patch name is the cue. Marks and chips, never text.
     pub id_7: Hsla,
     /// The one elevation level: menus and dialogs over the ground, ring 1px line-strong. Nothing docked casts a shadow.
     pub elevation_float: &'static [Shadow],
@@ -413,7 +413,7 @@ pub const MONO_XS: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
-/// Machine values: patch numbers, ids, times, paths.
+/// Machine values: ids, run keys, times, paths.
 pub const MONO: TextStyle = TextStyle {
     family: Family::Mono,
     size: 11.0,
