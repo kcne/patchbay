@@ -7023,8 +7023,26 @@ fn new_patch_summary_has_no_current_step() {
             current: None,
             open_asks: 0,
             status: PatchStatus::Running,
+            status_since: at(0),
         }
     );
+}
+
+#[test]
+fn status_since_moves_only_when_the_status_changes() {
+    let mut history = with_workdir(AGENT);
+    assert_eq!(fold(&history).summary().unwrap().status_since, at(0));
+
+    history.push(spawned("impl", 1, 1, 5));
+    assert_eq!(fold(&history).summary().unwrap().status_since, at(0));
+
+    history.push(ask_about("impl", 1, Why::Failed(WantKind::Workdir), "stuck", 9));
+    let summary = fold(&history).summary().unwrap();
+    assert_eq!(summary.status, PatchStatus::NeedsYou);
+    assert_eq!(summary.status_since, at(9));
+
+    history.push(spawned("impl", 2, 2, 12));
+    assert_eq!(fold(&history).summary().unwrap().status_since, at(9));
 }
 
 #[test]
