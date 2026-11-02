@@ -38,8 +38,10 @@ fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, Connect
             }
         }
     };
+    // `reconnect` subscribes again by itself; only the first pass subscribes.
+    let mut subscribed = false;
     loop {
-        if !listen(&mut client, tell) {
+        if !listen(&mut client, tell, &mut subscribed) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -54,11 +56,18 @@ fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, Connect
 
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
 /// true when the connection broke (after telling the store).
-fn listen(client: &mut Client, tell: &Sender<Heard>) -> bool {
+fn listen(client: &mut Client, tell: &Sender<Heard>, subscribed: &mut bool) -> bool {
     let first = client
         .call::<PatchList>(Method::PatchList)
         .map(|list| list.patches)
-        .and_then(|patches| client.subscribe(vec![Topic::Patches]).map(|()| patches));
+        .and_then(|patches| {
+            if *subscribed {
+                return Ok(patches);
+            }
+            client.subscribe(vec![Topic::Patches])?;
+            *subscribed = true;
+            Ok(patches)
+        });
     match first {
         Ok(patches) => {
             if tell.send(Heard::Back).is_err() || tell.send(Heard::Patches(patches)).is_err() {
