@@ -976,7 +976,7 @@ expression: protocol_schema()
           "$ref": "#/$defs/PatchStatus"
         },
         "status_since": {
-          "description": "When the patch's status last changed (RFC 3339).",
+          "description": "When the patch's status last changed (RFC 3339). The Unix epoch\nwhen `stuck` is set: the daemon can't read the patch, so the time is\nunknown and a client should not show an age.",
           "type": "string",
           "format": "date-time"
         },
