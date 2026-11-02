@@ -4327,9 +4327,13 @@ dependencies = [
 name = "pb-ui"
 version = "0.0.0"
 dependencies = [
+ "gpui-component",
+ "gpui-pre",
+ "insta",
  "pb-proto",
  "pb-term",
  "pb-theme",
+ "serde_json",
 ]
 
 [[package]]
