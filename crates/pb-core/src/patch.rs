@@ -406,6 +406,17 @@ pub enum PatchCommand {
     },
     /// The daemon removed a deleted patch's workdir.
     WorkdirRemoved { now: Timestamp },
+    /// Run `key`'s harness asks to use a tool no permission rule decides, in
+    /// `terminal`; `text` is the tool and its input as the adapter renders
+    /// them (`Bash: cargo publish`). `ask` is the `permission` ask it opens.
+    /// A terminal the run left changes nothing.
+    PermissionRequested {
+        key: RunKey,
+        terminal: TerminalId,
+        text: String,
+        ask: AskId,
+        now: Timestamp,
+    },
 }
 
 /// What happened to a patch; the log of these is the patch (D8). Never an
@@ -843,6 +854,9 @@ pub enum PatchError {
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
+    /// Run's permission ask `0` is still open; the harness asks one at a time.
+    #[error("permission ask `{0}` is still open")]
+    PermissionAskOpen(AskId),
     /// No ask with this id is open.
     #[error("no ask `{0}` is open")]
     AskNotOpen(AskId),
@@ -1095,6 +1109,7 @@ impl Decider for Patch {
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
+            PatchCommand::PermissionRequested { .. } => todo!("permission asks"),
             PatchCommand::TurnEnded {
                 key,
                 terminal,
