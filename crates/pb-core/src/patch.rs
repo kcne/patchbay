@@ -1202,7 +1202,7 @@ impl Decider for Patch {
 
 impl PatchEvent {
     /// When the event happened; every event carries `at`.
-    pub fn at(&self) -> Timestamp {
+    pub(crate) fn at(&self) -> Timestamp {
         match self {
             PatchEvent::PatchOpened { at, .. }
             | PatchEvent::PhaseStarted { at, .. }
