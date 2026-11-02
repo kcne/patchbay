@@ -2235,3 +2235,43 @@ fn qa_handoff_file_linked_outside_counts_as_none_at_turn_end() {
         stderr(&output)
     );
 }
+
+#[test]
+fn run_settings_are_written_beside_the_plugin_and_passed() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
+    let flow = format!(
+        "{AGENT}permissions = {{ allow = [\"Bash(cargo *)\"], deny = [\"Read(.env)\"] }}\n"
+    );
+
+    let output = fixture.start(&flow, "");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let settings = fixture
+        .home
+        .join("patches")
+        .join(fixture.patch_id())
+        .join("runs/01-work-r1/settings.json");
+    let text = or_panic(fs::read_to_string(&settings), "settings.json");
+    let value: Value = or_panic(serde_json::from_str(&text), "settings json");
+    // Hooks come with `patchbay hook` (#217, #218): until then no hook may call it.
+    assert!(value.get("hooks").is_none(), "{text}");
+    assert_eq!(
+        value["permissions"]["deny"],
+        serde_json::json!(["Read(.env)"])
+    );
+    assert_eq!(value["permissions"]["allow"][0], "Bash(cargo *)");
+    let argv = fixture.argv(1);
+    let at = or_panic(
+        argv.iter()
+            .position(|arg| arg == "--settings")
+            .ok_or("no --settings"),
+        "argv",
+    );
+    assert_eq!(argv[at + 1], settings.display().to_string(), "{argv:?}");
+    assert!(
+        !argv
+            .iter()
+            .any(|arg| arg == "--allowedTools" || arg == "--disallowedTools")
+    );
+}
