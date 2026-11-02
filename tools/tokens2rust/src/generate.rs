@@ -53,6 +53,7 @@ fn claim(taken: &mut HashMap<String, String>, ident: String, token: &str) -> Res
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     if !starts_well
         || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || ident == "_"
         || KEYWORDS.contains(&ident.as_str())
     {
         bail!("token `{token}`: `{ident}` is not a Rust identifier; rename the token");
