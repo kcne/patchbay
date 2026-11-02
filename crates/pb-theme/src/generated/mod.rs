@@ -10,40 +10,75 @@ const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
 /// One theme's colours and shadows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
+    /// Deepest surface: code boxes, the terminal ground where it sits under panels.
     pub bg_well: Hsla,
+    /// Panels docked to the window edge: title bar, patch list, right rail. Separated from the ground by a line, not a shadow.
     pub bg_panel: Hsla,
+    /// The centre: patch page, workflow graph, terminal. The default app background.
     pub bg_ground: Hsla,
+    /// Key hover fill. Plain keys rest as a line-strong outline on their region and fill with bg-raised on hover.
     pub bg_raised: Hsla,
+    /// Hover fill for rows. Never a resting surface.
     pub bg_hover: Hsla,
+    /// The selected row in the patch list, drawn with a line-strong ring.
     pub bg_selected: Hsla,
+    /// Hairline between rows, regions and panels. Decorative only; never the only edge of a control.
     pub line: Hsla,
+    /// Rings and edges that must read: the selected row, graph step edges, key outlines, float elevation ring.
     pub line_strong: Hsla,
+    /// Primary text: titles, values, the terminal foreground. Contrast 12.1:1 on panel dark, 11.3:1 on ground dark, 6.6:1 on panel light, 7.1:1 on ground light.
     pub text_1: Hsla,
+    /// Secondary text: step sub-lines, labels, states of finished and quiet rows. Contrast 7.9:1 on panel dark, 7.4:1 on ground dark, 5.1:1 on panel light, 5.5:1 on ground light.
     pub text_2: Hsla,
+    /// Tertiary text: eyebrows, queued and waiting states, step meta. Use this grey, never opacity, for quiet text. Only on bg-panel and bg-ground (4.9:1 on panel dark, 4.6:1 on ground dark, 4.5:1 on panel light, 4.8:1 on ground light); on bg-well, bg-raised, bg-hover, bg-selected, a wash or a key, quiet text uses text-2.
     pub text_3: Hsla,
+    /// Focus, the taken back edge in the workflow graph, selection and links. Not a status. Contrast 8.3:1 on panel dark, 7.8:1 on ground dark, 4.5:1 on panel light, 4.9:1 on ground light.
     pub accent: Hsla,
+    /// Text selection and the fill behind a selected graph step. Pair with an accent edge for steps.
     pub accent_wash: Hsla,
+    /// Selection in text fields and lists (the same fill as accent-wash).
     pub selection: Hsla,
+    /// Focus ring colour, drawn size-focus-ring wide.
     pub focus: Hsla,
+    /// Running and finished: LED, meter segments, PR links, a green end. Not "needs you". Contrast 11.8:1 on panel dark, 11.0:1 on ground dark, 4.5:1 on panel light, 4.9:1 on ground light.
     pub ok: Hsla,
+    /// RESERVED for "needs you now": the LED, count and state text of a patch with an open ask. Used for nothing else. Contrast 9.9:1 on panel dark, 9.3:1 on ground dark, 4.5:1 on panel light, 4.8:1 on ground light; not as text on a wash.
     pub needs_you: Hsla,
+    /// Row tint of a patch with an open ask, always with the needs-you LED. Text on the tinted row is text-1 (5.6:1 or more in both themes); the amber stays on the LED.
     pub needs_you_wash: Hsla,
+    /// A stuck patch and a failed run: LED, state text, the failed port on a step. Contrast 7.6:1 on panel dark, 7.1:1 on ground dark, 4.5:1 on panel light, 4.9:1 on ground light; not as text on a wash.
     pub failed: Hsla,
+    /// Tint behind a stuck row or a failed log line, always with the failed LED. Text on the tinted row is text-1 (5.5:1 or more in both themes); the red stays on the LED.
     pub failed_wash: Hsla,
+    /// On segments of a meter (a running run).
     pub meter_on: Hsla,
+    /// Off segments of a meter. Its own value, not bg-raised: in Latte bg-raised would vanish on the panel.
     pub meter_off: Hsla,
+    /// Fill of the one primary key in a region (text-1 on ground, not accent).
     pub key_fill_bg: Hsla,
+    /// Label on the filled key. Same contrast as text-1 on ground.
     pub key_fill_fg: Hsla,
+    /// Dots of the workflow graph panel background.
     pub graph_grid: Hsla,
+    /// Added line background in diffs.
     pub diff_add_bg: Hsla,
+    /// Removed line background in diffs.
     pub diff_del_bg: Hsla,
+    /// Patch identity colour 1 (Catppuccin teal): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text. The blue-greens (teal 1, sapphire 3, sky 5) are never numbered next to each other.
     pub id_1: Hsla,
+    /// Patch identity colour 2 (Catppuccin maroon): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_2: Hsla,
+    /// Patch identity colour 3 (Catppuccin sapphire): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_3: Hsla,
+    /// Patch identity colour 4 (Catppuccin pink): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_4: Hsla,
+    /// Patch identity colour 5 (Catppuccin sky): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_5: Hsla,
+    /// Patch identity colour 6 (Catppuccin mauve): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_6: Hsla,
+    /// Patch identity colour 7 (Catppuccin lavender): id-((number mod 7) + 1), fixed for its life. A hint only, the number is the cue. Marks and chips, never text.
     pub id_7: Hsla,
+    /// The one elevation level: menus and dialogs over the ground, ring 1px line-strong. Nothing docked casts a shadow.
     pub elevation_float: &'static [Shadow],
 }
 
@@ -228,46 +263,81 @@ impl Terminal {
 }
 
 // Spacing.
+/// Gap between meter segments.
 pub const SPACE_HALF: f32 = 2.0;
+/// Inside a component: LED to label, glyph to count, gap in keys and chips.
 pub const SPACE_1: f32 = 4.0;
+/// Default row inner gap and horizontal padding; step padding; gap between related keys.
 pub const SPACE_2: f32 = 8.0;
+/// Panel inner padding; gap between groups inside a panel.
 pub const SPACE_3: f32 = 12.0;
+/// Region edges: title bar padding, panel insets, aligned with neighbours.
 pub const SPACE_4: f32 = 16.0;
+/// Separation between unrelated regions inside a dialog.
 pub const SPACE_6: f32 = 24.0;
+/// Largest step. Dialog margins only.
 pub const SPACE_8: f32 = 32.0;
 
 // Radius.
+/// Panels docked to the window edge.
 pub const RADIUS_0: f32 = 0.0;
+/// Meter segments and identity marks.
 pub const RADIUS_MARK: f32 = 1.0;
+/// Keys, rows, chips, graph steps, code boxes.
 pub const RADIUS_1: f32 = 3.0;
+/// Repo button, menus, dialogs.
 pub const RADIUS_2: f32 = 4.0;
+/// LEDs only.
 pub const RADIUS_ROUND: f32 = 9999.0;
 
 // Size.
+/// Default key and field height.
 pub const SIZE_CONTROL: f32 = 26.0;
+/// Compact keys and inline toggles.
 pub const SIZE_CONTROL_SM: f32 = 22.0;
+/// Patch row height in the patch list.
 pub const SIZE_ROW: f32 = 32.0;
+/// Title bar height.
 pub const SIZE_TITLE_BAR: f32 = 40.0;
+/// Panel head height (patch header, rail head).
 pub const SIZE_PANEL_HEAD: f32 = 44.0;
+/// Panel foot height (ask keys, composer line).
 pub const SIZE_PANEL_FOOT: f32 = 36.0;
+/// Patch list group head height.
 pub const SIZE_GROUP_HEAD: f32 = 22.0;
+/// Row in the patch facts list.
 pub const SIZE_FACT_ROW: f32 = 28.0;
+/// LED diameter.
 pub const SIZE_LED: f32 = 6.0;
+/// Patch identity mark in a row.
 pub const SIZE_ID_MARK: f32 = 8.0;
+/// Patch identity mark in the patch header.
 pub const SIZE_ID_MARK_LG: f32 = 10.0;
+/// Meter segment width.
 pub const SIZE_METER_SEG_W: f32 = 4.0;
+/// Meter segment height.
 pub const SIZE_METER_SEG_H: f32 = 10.0;
+/// Workflow graph step width.
 pub const SIZE_STEP_W: f32 = 154.0;
+/// Workflow graph step height.
 pub const SIZE_STEP_H: f32 = 50.0;
+/// Height of the workflow graph panel.
 pub const SIZE_GRAPH: f32 = 300.0;
+/// Patch list column width.
 pub const SIZE_PATCH_LIST: f32 = 288.0;
+/// Right rail width.
 pub const SIZE_ASK_RAIL: f32 = 304.0;
+/// Focus ring width.
 pub const SIZE_FOCUS_RING: f32 = 2.0;
+/// Knob diameter inside a device (M2).
 pub const SIZE_KNOB: f32 = 32.0;
+/// Device width unit (M2). A device is 3 to 12 columns wide.
 pub const SIZE_DEVICE_COL: f32 = 56.0;
+/// Fixed device height (M2). Every device is exactly this tall.
 pub const SIZE_DEVICE_H: f32 = 168.0;
 
 // Opacity.
+/// Disabled keys and fields.
 pub const OPACITY_DISABLED: f32 = 0.35;
 
 pub const FONT_STACK_SANS: &[&str] = &["system-ui", "-apple-system", "SF Pro Text", "sans-serif"];
@@ -279,6 +349,7 @@ pub const FONT_STACK_MONO: &[&str] = &[
     "monospace",
 ];
 
+/// Group heads and panel eyebrows. Uppercase, text-3.
 pub const EYEBROW: TextStyle = TextStyle {
     family: Family::Sans,
     size: 10.5,
@@ -286,6 +357,7 @@ pub const EYEBROW: TextStyle = TextStyle {
     weight: 600,
     letter_spacing_em: 0.07,
 };
+/// Quiet UI text: states, step sub-lines, descriptions.
 pub const SMALL: TextStyle = TextStyle {
     family: Family::Sans,
     size: 12.0,
@@ -293,6 +365,7 @@ pub const SMALL: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
+/// Step titles in the workflow graph.
 pub const SMALL_STRONG: TextStyle = TextStyle {
     family: Family::Sans,
     size: 12.0,
@@ -300,6 +373,7 @@ pub const SMALL_STRONG: TextStyle = TextStyle {
     weight: 600,
     letter_spacing_em: 0.0,
 };
+/// Key labels.
 pub const LABEL: TextStyle = TextStyle {
     family: Family::Sans,
     size: 12.0,
@@ -307,6 +381,7 @@ pub const LABEL: TextStyle = TextStyle {
     weight: 500,
     letter_spacing_em: 0.0,
 };
+/// Default UI text: rows, rail text.
 pub const BODY: TextStyle = TextStyle {
     family: Family::Sans,
     size: 13.0,
@@ -314,6 +389,7 @@ pub const BODY: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
+/// Patch titles and emphasised values. Importance comes from weight and grey, not size.
 pub const BODY_STRONG: TextStyle = TextStyle {
     family: Family::Sans,
     size: 13.0,
@@ -321,6 +397,7 @@ pub const BODY_STRONG: TextStyle = TextStyle {
     weight: 600,
     letter_spacing_em: 0.0,
 };
+/// Patch page title. One per screen.
 pub const HEADING: TextStyle = TextStyle {
     family: Family::Sans,
     size: 16.0,
@@ -328,6 +405,7 @@ pub const HEADING: TextStyle = TextStyle {
     weight: 600,
     letter_spacing_em: 0.0,
 };
+/// Counts, key hints (key-hint, key-fill-hint), step meta.
 pub const MONO_XS: TextStyle = TextStyle {
     family: Family::Mono,
     size: 10.5,
@@ -335,6 +413,7 @@ pub const MONO_XS: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
+/// Machine values: patch numbers, ids, times, paths.
 pub const MONO: TextStyle = TextStyle {
     family: Family::Mono,
     size: 11.0,
@@ -342,6 +421,7 @@ pub const MONO: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
+/// Terminal text. lineHeight is unitless: a multiple of the font size, not pixels (note for #343).
 pub const TERMINAL: TextStyle = TextStyle {
     family: Family::Mono,
     size: 13.0,
