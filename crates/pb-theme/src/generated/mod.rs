@@ -299,6 +299,8 @@ pub const SIZE_CONTROL_SM: f32 = 22.0;
 pub const SIZE_ROW: f32 = 32.0;
 /// Title bar height.
 pub const SIZE_TITLE_BAR: f32 = 40.0;
+/// Room the title bar leaves on its left for the macOS window buttons.
+pub const SIZE_TRAFFIC_LIGHTS: f32 = 80.0;
 /// Panel head height (patch header, rail head).
 pub const SIZE_PANEL_HEAD: f32 = 44.0;
 /// Panel foot height (ask keys, composer line).

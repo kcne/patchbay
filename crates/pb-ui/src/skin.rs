@@ -1,7 +1,7 @@
 //! The tokens in force: which theme is showing, read by every component.
 
 use gpui::{App, Div, Global, Styled, WindowAppearance, px};
-use pb_theme::{Appearance, FONT_STACK_MONO, Family, TextStyle, Theme};
+use pb_theme::{Appearance, FONT_STACK_MONO, FONT_STACK_SANS, Family, TextStyle, Theme};
 
 /// The current theme's tokens, kept next to gpui-component's theme.
 struct Skin(Theme);
@@ -28,15 +28,21 @@ pub fn tokens(cx: &App) -> Theme {
         .map_or_else(Theme::dark, |skin| skin.0.clone())
 }
 
-fn family_of(_stack: &[&'static str]) -> &'static str {
-    todo!()
+/// The family gpui knows for a font stack token: its first entry, with the
+/// CSS system-font keywords as gpui's name for the system font.
+fn family_of(stack: &[&'static str]) -> &'static str {
+    match stack.first().copied() {
+        Some("system-ui" | "-apple-system") => ".SystemUIFont",
+        Some(family) => family,
+        None => ".SystemUIFont",
+    }
 }
 
 /// A named text style as styling on an element.
 pub fn typeset(element: Div, style: TextStyle) -> Div {
     let family = match style.family {
-        Family::Mono => FONT_STACK_MONO.first().copied().unwrap_or_default(),
-        _ => ".SystemUIFont",
+        Family::Mono => family_of(FONT_STACK_MONO),
+        _ => family_of(FONT_STACK_SANS),
     };
     element
         .font_family(family)
@@ -48,7 +54,6 @@ pub fn typeset(element: Div, style: TextStyle) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pb_theme::FONT_STACK_SANS;
 
     #[test]
     fn text_takes_its_family_from_the_font_stack_tokens() {
