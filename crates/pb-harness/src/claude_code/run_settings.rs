@@ -50,7 +50,9 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    allow.push(REPORT_TOOL.to_string());
+    if !allow.iter().any(|rule| rule == REPORT_TOOL) {
+        allow.push(REPORT_TOOL.to_string());
+    }
     let mut rules = Map::new();
     rules.insert("allow".to_string(), json!(allow));
     if let Some(permissions) = input.permissions {
@@ -174,11 +176,12 @@ fn short_form(input: &PermissionRequestInput) -> Option<String> {
     }
 }
 
-/// A path inside the working directory, relative to it.
+/// A path inside the working directory, relative to it; the working
+/// directory itself stays whole, so the ask never ends in nothing.
 fn relative(path: &str, cwd: &Path) -> String {
     match Path::new(path).strip_prefix(cwd) {
-        Ok(inside) => inside.to_string_lossy().into_owned(),
-        Err(_) => path.to_string(),
+        Ok(inside) if !inside.as_os_str().is_empty() => inside.to_string_lossy().into_owned(),
+        _ => path.to_string(),
     }
 }
 
