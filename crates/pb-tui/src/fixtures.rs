@@ -13,7 +13,8 @@ pub(crate) fn patch(n: u32, name: &str, status: &str) -> Value {
     json!({
         "id": uuid(n), "name": name, "brief": "b", "repo": "/r", "workdir": "/w",
         "branch": format!("pb/{name}"), "step": "work", "run_state": "live",
-        "open_asks": 0, "status": status
+        "open_asks": 0, "status": status,
+        "status_since": "2026-11-02T10:00:00Z"
     })
 }
 
@@ -68,7 +69,7 @@ pub(crate) fn run(key: &str, state: &str, outcome: Option<&str>, used: u32) -> V
 
 /// A step of `kind` with `runs`.
 pub(crate) fn step(id: &str, kind: &str, runs: &[Value]) -> Value {
-    json!({"id": id, "kind": kind, "runs": runs})
+    json!({"id": id, "kind": kind, "max_runs": 3, "runs": runs})
 }
 
 /// A `patch:<id>` snapshot of patch `n`: three steps (a route that reported
@@ -84,7 +85,7 @@ pub(crate) fn patch_view(n: u32, name: &str, status: &str, asks: &[AskView]) -> 
             ]),
             step("ship", "shell", &[]),
         ],
-        "edges_taken": [0],
+        "edges_taken": [{"id": 0, "from": "plan", "to": "build"}],
         "asks": asks
     })
 }

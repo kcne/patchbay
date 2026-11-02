@@ -428,7 +428,11 @@ fn render_page(view: &View, page: &PatchPage, frame: &mut Frame<'_>, area: Rect)
             &seen
                 .edges_taken
                 .iter()
-                .map(|edge| edge.id.to_string())
+                .map(|edge| {
+                    edge.label
+                        .clone()
+                        .unwrap_or_else(|| format!("{} → {}", edge.from, edge.to))
+                })
                 .collect::<Vec<_>>(),
         ),
         styles.dim(),
@@ -742,7 +746,11 @@ fn run_label(run: RunState, styles: Styles) -> (String, Style) {
 fn row_line(row: &Row<'_>, picked: bool, styles: Styles) -> Line<'static> {
     match row {
         Row::Step(step) => {
-            let mut text = format!("{} · {}", step.id, step.kind);
+            let used = step.runs.last().map_or(0, |run| run.runs_used);
+            let mut text = format!(
+                "{} · {} · runs {used}/{}",
+                step.id, step.kind, step.max_runs
+            );
             let reported = step.runs.last().and_then(|run| run.outcome.as_ref());
             if let (true, Some(outcome)) = (step.kind.to_string() == "route", reported) {
                 text.push_str(&format!(" → {outcome}"));
