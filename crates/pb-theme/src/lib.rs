@@ -4,7 +4,7 @@
 //! `RADIUS_*`, `SIZE_*` and `OPACITY_*` consts for lengths, `TextStyle`s for type.
 //! Edit `design/tokens.json` and run `just gen`; never edit `generated/`.
 
-use gpui::{App, Hsla, px};
+use gpui::{App, Global, Hsla, px};
 use gpui_component::{Theme as ComponentTheme, ThemeMode};
 use std::borrow::Cow;
 
@@ -80,17 +80,39 @@ pub fn fonts() -> Vec<Cow<'static, [u8]>> {
     ]
 }
 
-/// Sets gpui-component's theme from the tokens of `appearance` and registers [`fonts`].
+/// Marks the bundled fonts as registered with this app's text system.
+struct BundledFonts;
+
+impl Global for BundledFonts {}
+
+/// Registers [`fonts`] unless this app already has them; true when it did.
 ///
-/// Call it again when the appearance changes; every window refreshes.
+/// Each registration clears the text system's font cache and appends the faces
+/// again, so an appearance switch must not repeat it.
+fn register_fonts(cx: &mut App) -> bool {
+    if cx.has_global::<BundledFonts>() {
+        return false;
+    }
+    if let Err(error) = cx.text_system().add_fonts(fonts()) {
+        tracing::warn!(%error, "could not register the bundled fonts");
+    }
+    cx.set_global(BundledFonts);
+    true
+}
+
+/// Sets gpui-component's theme from the tokens of `appearance`; the first call
+/// also registers [`fonts`].
+///
+/// Call it after `gpui_component::init`, which resets the theme to stock Light,
+/// and again after any change to gpui-component's `ThemeRegistry`, whose observer
+/// reloads the stock theme. Call it again when the appearance changes; every
+/// window refreshes. Without `gpui_component::init` (tests, the gallery's
+/// previews) it sets up the bare theme global itself.
 pub fn apply(cx: &mut App, appearance: Appearance) {
     if !cx.has_global::<ComponentTheme>() {
         gpui_component::theme::init(cx);
     }
-    // Registering twice only replaces the same faces.
-    if let Err(error) = cx.text_system().add_fonts(fonts()) {
-        tracing::warn!(%error, "could not register the bundled fonts");
-    }
+    register_fonts(cx);
 
     let (mode, terminal) = match appearance {
         Appearance::Dark => (ThemeMode::Dark, Terminal::dark()),
@@ -101,8 +123,9 @@ pub fn apply(cx: &mut App, appearance: Appearance) {
     ComponentTheme::change(mode, None, cx);
     ComponentTheme::update(cx, |theme| {
         theme.colors = colors::theme_color(&tokens, &terminal);
+        // GPUI's name for the system UI font: the `system-ui` of the sans stack.
         theme.font_family = ".SystemUIFont".into();
-        theme.mono_font_family = "JetBrains Mono".into();
+        theme.mono_font_family = FONT_STACK_MONO.first().copied().unwrap_or_default().into();
         theme.radius = px(RADIUS_1);
         theme.radius_lg = px(RADIUS_2);
         theme.shadow = false;
