@@ -126,6 +126,8 @@ pub(super) fn unreadable(patch: PatchId, error: String) -> PatchSummary {
         run_state: None,
         open_asks: 0,
         status: PatchStatus::Waiting,
+        // Unknown: the patch's events can't be read. The wire doc says the
+        // epoch means that, so clients hide the age of a stuck row.
         status_since: Timestamp::UNIX_EPOCH,
         stuck: Some(Stuck { error }),
     }
@@ -144,27 +146,121 @@ fn run_state(phase: RunPhase) -> Option<RunState> {
 
 #[cfg(test)]
 mod tests {
-    use pb_core::{Branch, Brief, PatchName};
+    use pb_core::{
+        AskId, AskKind, Autonomy, Branch, Brief, Decider, Driver, HandoffSha, HarnessId, Origin,
+        Patch, PatchEvent, PatchName, PhaseNumber, RunNumber, SessionId, SpawnedBy, StepId,
+        TerminalId, WantKind, Why, Workflow, WorkflowId, WorkdirSpec,
+    };
+    use uuid::Uuid;
 
     use super::*;
 
+    const AGENT: &str = r#"
+name = "agent"
+start = "impl"
+
+[[step]]
+id = "impl"
+kind = "agent"
+harness = "claude-code"
+"#;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + second).unwrap()
+    }
+
+    fn key() -> RunKey {
+        RunKey::graph(
+            PhaseNumber::FIRST,
+            StepId::new("impl").unwrap(),
+            RunNumber::new(1).unwrap(),
+        )
+    }
+
+    /// A patch that went to needs-you at second 9 and has had only run
+    /// output after it.
+    fn history() -> Vec<PatchEvent> {
+        let workflow = Workflow::from_toml(WorkflowId::new("test").unwrap(), AGENT)
+            .unwrap()
+            .validate()
+            .unwrap();
+        vec![
+            PatchEvent::PatchOpened {
+                name: PatchName::new("rate-limit").unwrap(),
+                patch: PatchId::from_uuid(Uuid::from_u128(1)),
+                brief: Brief::new("Rate-limit the API"),
+                workdir: WorkdirSpec::Worktree {
+                    repo: PathBuf::from("/repo"),
+                    path: PathBuf::from("/worktrees/rate-limit"),
+                },
+                branch: Branch::new("pb/rate-limit"),
+                autonomy: Autonomy::Manual,
+                at: at(0),
+            },
+            PatchEvent::PhaseStarted {
+                phase: PhaseNumber::FIRST,
+                driver: Driver::Workflow(Box::new(workflow)),
+                origin: Origin::Brief,
+                input: None,
+                at: at(0),
+            },
+            PatchEvent::WorkdirReady {
+                path: PathBuf::from("/worktrees/rate-limit"),
+                branch: Branch::new("pb/rate-limit"),
+                base: None,
+                at: at(1),
+            },
+            PatchEvent::RunSpawned {
+                key: key(),
+                parent: None,
+                by: SpawnedBy::Graph,
+                seq: 1,
+                note: None,
+                session: None,
+                at: at(2),
+            },
+            PatchEvent::AskOpened {
+                ask: AskId::from_uuid(Uuid::from_u128(2)),
+                kind: AskKind::Next,
+                run: Some(key()),
+                why: Some(Why::Failed(WantKind::Workdir)),
+                text: "stuck".to_string(),
+                choices: vec![],
+                at: at(9),
+            },
+            PatchEvent::TerminalStarted {
+                key: key(),
+                terminal: TerminalId::from_uuid(Uuid::from_u128(3)),
+                restore_point: None,
+                at: at(12),
+            },
+            PatchEvent::SessionBound {
+                key: key(),
+                session: SessionId::new("session-1").unwrap(),
+                harness: HarnessId::ClaudeCode,
+                version: "1.0.0".to_string(),
+                cwd: PathBuf::from("/worktrees/rate-limit"),
+                at: at(13),
+            },
+            PatchEvent::HandoffWritten {
+                key: key(),
+                path: PathBuf::from("/worktrees/rate-limit/.patchbay/handoff.md"),
+                sha: HandoffSha::new("5d41402abc4b2a76b9719d911017c592"),
+                at: at(14),
+            },
+        ]
+    }
+
     #[test]
     fn patch_summary_says_since_when_its_status_holds() {
-        let since = Timestamp::from_second(1_800_000_240).unwrap();
-        let folded = pb_core::PatchSummary {
-            name: PatchName::new("rate-limit").unwrap(),
-            brief: Brief::new("Rate-limit the API"),
-            repo: PathBuf::from("/repo"),
-            workdir: PathBuf::from("/worktrees/rate-limit"),
-            branch: Branch::new("pb/rate-limit"),
-            current: None,
-            open_asks: 1,
-            status: PatchStatus::NeedsYou,
-            status_since: since,
-        };
+        let state = history()
+            .iter()
+            .fold(PatchState::default(), |state, event| Patch::evolve(state, event));
+        let folded = state.summary().unwrap();
 
-        let row = summary(PatchId::from_uuid(uuid::Uuid::nil()), &folded);
+        let row = summary(PatchId::from_uuid(Uuid::from_u128(1)), &folded);
 
-        assert_eq!(row.status_since, since);
+        assert_eq!(row.status, PatchStatus::NeedsYou);
+        assert_eq!(row.status_since, at(9));
     }
 }
