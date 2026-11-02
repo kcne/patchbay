@@ -177,8 +177,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.3.1"));
-    assert!(check_version(&version("0.3.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.4.0"));
+    assert!(check_version(&version("0.4.7")).is_ok());
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.3.1");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.4.0");
 }
 
 #[test]
