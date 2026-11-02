@@ -5337,6 +5337,7 @@ name = "pb-proto"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "jiff",
  "pb-core",
  "proptest",
  "schemars",
@@ -6737,6 +6738,7 @@ dependencies = [
  "chrono",
  "dyn-clone",
  "indexmap",
+ "jiff",
  "ref-cast",
  "schemars_derive",
  "serde",

@@ -83,6 +83,7 @@ mod tests {
             "run_state": null,
             "open_asks": 0,
             "status": "running",
+            "status_since": "2026-11-02T10:00:00Z",
         });
         match serde_json::from_value(json) {
             Ok(summary) => summary,

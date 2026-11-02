@@ -84,6 +84,7 @@ The full definitions are in `schema/protocol.json`.
 - `RunView`: One run of a step.
 - `Outcome`: `success`, `fail`, `changes` (from a review), or a route step's custom outcome.
 - `TerminalId`: A string (uuid).
+- `TakenEdge`: An edge the current phase took, with its ends.
 - `EdgeId`: An edge's position in the workflow's `[[edge]]` list. Stable for a patch because the patch pins the workflow's fingerprint.
 - `Frame`: One chunk of a terminal's output.
 - `FrameKind`: A frame that isn't plain output.

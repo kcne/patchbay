@@ -233,6 +233,7 @@ pub(crate) mod tests {
             "run_state": null,
             "open_asks": 0,
             "status": status,
+            "status_since": "2026-11-02T10:00:00Z",
         }))
         .expect("a patch summary")
     }
