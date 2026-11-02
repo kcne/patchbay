@@ -1,6 +1,5 @@
 ---
 source: crates/pb-ui/src/store.rs
-assertion_line: 459
 expression: bar
 ---
 (
@@ -11,7 +10,9 @@ expression: bar
     Some(
         "patchbay",
     ),
-    Reconnecting {
-        why: "gone",
+    Connecting {
+        why: Some(
+            "gone",
+        ),
     },
 )

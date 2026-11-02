@@ -1,8 +1,8 @@
 //! The components the first screen needs, styled only through `pb-theme` tokens.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use pb_proto::PatchSummary;
 use pb_theme::{SIZE_GROUP_HEAD, SIZE_LED, SIZE_ROW, SPACE_2, SPACE_3, Theme};
@@ -12,6 +12,7 @@ use crate::store::{Counts, GroupKind, Link, identity_mark};
 
 /// The colour a state shows in; amber is "needs you now" and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Tone {
     NeedsYou,
     Running,
@@ -202,12 +203,15 @@ impl RenderOnce for GroupHead {
     }
 }
 
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// One patch in the list. Keeps room on the right for a time (#286).
 #[derive(IntoElement)]
 pub struct PatchRow {
     summary: PatchSummary,
     kind: GroupKind,
     picked: bool,
+    on_click: Option<OnClick>,
     theme: Option<Theme>,
 }
 
@@ -217,12 +221,22 @@ impl PatchRow {
             summary: summary.clone(),
             kind,
             picked: false,
+            on_click: None,
             theme: None,
         }
     }
 
     pub fn picked(mut self, picked: bool) -> Self {
         self.picked = picked;
+        self
+    }
+
+    /// Runs when the row is clicked; the list picks the row with it.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
         self
     }
 
@@ -246,11 +260,7 @@ impl RenderOnce for PatchRow {
         } else {
             washed
         };
-        let name_color = if self.picked {
-            theme.text_1
-        } else {
-            theme.text_2
-        };
+        let name_color = name_color(&theme, self.kind, self.picked);
         let hover = theme.bg_hover;
         let step = self
             .summary
@@ -258,8 +268,11 @@ impl RenderOnce for PatchRow {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
+        let selector = format!("patch-row-{}", self.summary.name);
         div()
             .id(ElementId::Name(self.summary.id.to_string().into()))
+            .debug_selector(|| selector)
+            .when_some(self.on_click, |row, handler| row.on_click(handler))
             .h(px(SIZE_ROW))
             .px(px(SPACE_3))
             .flex()
@@ -291,16 +304,32 @@ impl RenderOnce for PatchRow {
     }
 }
 
-fn count_label(_tone: Tone) -> (&'static str, &'static str) {
-    todo!()
+/// A title-bar count's mark and word, as the issue spells them.
+fn count_label(tone: Tone) -> (&'static str, &'static str) {
+    match tone {
+        Tone::NeedsYou => ("◆", "needs you"),
+        _ => ("●", "running"),
+    }
 }
 
-fn link_text(_link: &Link) -> Option<String> {
-    todo!()
+/// What the title bar says about the link; nothing while connected.
+fn link_text(link: &Link) -> Option<String> {
+    match link {
+        Link::Connecting { why: None } => Some("connecting…".to_string()),
+        Link::Connecting { why: Some(why) } => Some(format!("can't reach the daemon: {why}")),
+        Link::Reconnecting { why } => Some(format!("reconnecting… {why}")),
+        Link::Connected => None,
+    }
 }
 
-fn name_color(_theme: &Theme, _kind: GroupKind, _picked: bool) -> gpui::Hsla {
-    todo!()
+/// A washed or picked row names its patch in `text-1`, the rest in `text-2`.
+fn name_color(theme: &Theme, kind: GroupKind, picked: bool) -> gpui::Hsla {
+    let washed = matches!(kind, GroupKind::NeedsYou | GroupKind::Stuck);
+    if picked || washed {
+        theme.text_1
+    } else {
+        theme.text_2
+    }
 }
 
 /// The title bar: repo, the two counts, and the link's state.
@@ -331,12 +360,17 @@ impl TitleBar {
 impl RenderOnce for TitleBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let count = |tone, n: usize, word: &str| {
+        let count = |tone, n: usize| {
+            let (mark, word) = count_label(tone);
             div()
                 .flex()
                 .items_center()
                 .gap(px(pb_theme::SPACE_1))
-                .child(Led::new(tone).theme(theme.clone()))
+                .child(
+                    typeset(div(), pb_theme::SMALL)
+                        .text_color(tone_color(&theme, tone))
+                        .child(mark),
+                )
                 .child(
                     typeset(div(), pb_theme::MONO)
                         .text_color(theme.text_1)
@@ -348,23 +382,23 @@ impl RenderOnce for TitleBar {
                         .child(word.to_string()),
                 )
         };
-        let link = match &self.link {
-            Link::Connecting { .. } => Some(("connecting…".to_string(), theme.text_3)),
-            Link::Reconnecting { why } => Some((format!("reconnecting… {why}"), theme.failed)),
-            Link::Connected => None,
+        let link_color = match self.link {
+            Link::Connecting { why: None } => theme.text_3,
+            _ => theme.failed,
         };
+        let link = link_text(&self.link).map(|text| (text, link_color));
         typeset(div(), pb_theme::BODY_STRONG)
             .size_full()
             .flex()
             .items_center()
             .gap(px(pb_theme::SPACE_4))
             // Room for the traffic lights over the transparent title bar.
-            .pl(px(pb_theme::SIZE_KNOB * 2.5))
+            .pl(px(pb_theme::SIZE_TRAFFIC_LIGHTS))
             .pr(px(SPACE_3))
             .text_color(theme.text_1)
             .child(self.repo.unwrap_or_default())
-            .child(count(Tone::NeedsYou, self.counts.needs_you, "need you"))
-            .child(count(Tone::Running, self.counts.running, "running"))
+            .child(count(Tone::NeedsYou, self.counts.needs_you))
+            .child(count(Tone::Running, self.counts.running))
             .when_some(link, |bar, (text, color)| {
                 bar.child(
                     typeset(div(), pb_theme::SMALL)

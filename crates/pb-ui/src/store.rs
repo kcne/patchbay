@@ -13,6 +13,7 @@ pub enum Heard {
 
 /// The connection as the title bar shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Link {
     /// Not connected yet; `why` is the last failed try's error.
     Connecting {
@@ -25,6 +26,7 @@ pub enum Link {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GroupKind {
     NeedsYou,
     Stuck,
@@ -49,6 +51,7 @@ pub struct Counts {
 
 /// Which way an arrow key moves the pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Step {
     Up,
     Down,
@@ -75,7 +78,13 @@ impl Store {
                 self.patches = patches;
                 self.keep_pick(&before);
             }
-            Heard::Lost(why) => self.link = Link::Reconnecting { why },
+            Heard::Lost(why) => {
+                // Until the first connect works there is nothing to reconnect to.
+                self.link = match self.link {
+                    Link::Connecting { .. } => Link::Connecting { why: Some(why) },
+                    _ => Link::Reconnecting { why },
+                }
+            }
             Heard::Back => self.link = Link::Connected,
         }
     }
