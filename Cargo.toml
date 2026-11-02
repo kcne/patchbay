@@ -26,6 +26,9 @@ pb-tui = { path = "crates/pb-tui" }
 
 # External pins. Upgrade deliberately (D1, D3).
 gpui-component = "=0.7.1"
+# The gpui that gpui-component 0.7.1 pins (D1).
+gpui = { package = "gpui-pre", version = "=0.3.8" }
+ttf-parser = "0.25"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
