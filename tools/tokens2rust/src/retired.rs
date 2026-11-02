@@ -4,7 +4,7 @@
 ///
 /// Entries qualified "(for …)" or "(as …)" are skipped: a test cannot tell the
 /// sense. `human / command / … steps` expands to "<x> step" and "<x> steps".
-pub fn retired_words(vocabulary: &str) -> Vec<String> {
+pub(crate) fn retired_words(vocabulary: &str) -> Vec<String> {
     let section = vocabulary
         .split("## Retired words")
         .nth(1)
@@ -65,17 +65,18 @@ fn collect_strings(value: &serde_json::Value, key: Option<&str>, out: &mut Vec<S
 }
 
 /// Retired words found in the `name` and `usage` strings of `tokens_json`.
-pub fn find_retired_words(tokens_json: &str, words: &[String]) -> Vec<String> {
-    let Ok(json) = serde_json::from_str(tokens_json) else {
-        return Vec::new();
-    };
+pub(crate) fn find_retired_words(
+    tokens_json: &str,
+    words: &[String],
+) -> serde_json::Result<Vec<String>> {
+    let json = serde_json::from_str(tokens_json)?;
     let mut texts = Vec::new();
     collect_strings(&json, None, &mut texts);
-    words
+    Ok(words
         .iter()
         .filter(|word| texts.iter().any(|text| contains_whole_word(text, word)))
         .cloned()
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

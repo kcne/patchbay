@@ -4,15 +4,12 @@
 //! so the generator runs on Linux CI.
 
 mod generate;
+#[cfg(test)]
 mod retired;
 mod tokens;
 
 pub use generate::{format_rust, generate};
-pub use retired::{find_retired_words, retired_words};
-pub use tokens::{
-    Color, ColorToken, Family, Shadow, TextStyle, Tokens, parse_color, parse_font_stack,
-    parse_shadows, parse_tokens,
-};
+pub use tokens::{Tokens, parse_tokens};
 
 /// A path inside the repository, for the tests and `main`.
 #[cfg(test)]

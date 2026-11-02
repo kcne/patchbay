@@ -37,6 +37,8 @@ pub struct TextStyle {
     pub line_height: f32,
     pub weight: u16,
     pub letter_spacing_em: f32,
+    /// When to use it; emitted as the const's rustdoc.
+    pub usage: String,
 }
 
 /// A colour token with both themes resolved (no aliases left).
@@ -45,24 +47,41 @@ pub struct ColorToken {
     pub name: String,
     pub dark: Color,
     pub light: Color,
+    pub usage: String,
+}
+
+/// A length or number token: spacing, radius, size or opacity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Length {
+    pub name: String,
+    pub value: f32,
+    pub usage: String,
+}
+
+/// A shadow token: its layers in each theme.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowToken {
+    pub name: String,
+    pub dark: Vec<Shadow>,
+    pub light: Vec<Shadow>,
+    pub usage: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
     pub colors: Vec<ColorToken>,
-    pub spacing: Vec<(String, f32)>,
-    pub radius: Vec<(String, f32)>,
-    pub size: Vec<(String, f32)>,
-    pub opacity: Vec<(String, f32)>,
-    /// `(token name, dark layers, light layers)`.
-    pub shadows: Vec<(String, Vec<Shadow>, Vec<Shadow>)>,
+    pub spacing: Vec<Length>,
+    pub radius: Vec<Length>,
+    pub size: Vec<Length>,
+    pub opacity: Vec<Length>,
+    pub shadows: Vec<ShadowToken>,
     pub text_styles: Vec<TextStyle>,
     pub sans: Vec<String>,
     pub mono: Vec<String>,
 }
 
 /// `#rgb`, `#rrggbb`, `#rrggbbaa` or `rgba(r,g,b,a)`.
-pub fn parse_color(token: &str, text: &str) -> Result<Color> {
+pub(crate) fn parse_color(token: &str, text: &str) -> Result<Color> {
     let text = text.trim();
     let bad = || {
         anyhow!(
@@ -106,11 +125,16 @@ pub fn parse_color(token: &str, text: &str) -> Result<Color> {
     let [r, g, b, a] = parts[..] else {
         return Err(bad());
     };
+    let a: f32 = a.parse().map_err(|_| bad())?;
+    // `parse` takes `nan` and `inf` too; the range check rules them out.
+    if !(0.0..=1.0).contains(&a) {
+        return Err(bad());
+    }
     Ok(Color {
         r: r.parse().map_err(|_| bad())?,
         g: g.parse().map_err(|_| bad())?,
         b: b.parse().map_err(|_| bad())?,
-        a: a.parse().map_err(|_| bad())?,
+        a,
     })
 }
 
@@ -147,7 +171,7 @@ fn parse_px(token: &str, text: &str) -> Result<f32> {
 }
 
 /// A CSS `box-shadow`: layers `x y blur [spread] colour`, separated by commas.
-pub fn parse_shadows(token: &str, text: &str) -> Result<Vec<Shadow>> {
+pub(crate) fn parse_shadows(token: &str, text: &str) -> Result<Vec<Shadow>> {
     split_outside(text, ',')
         .iter()
         .map(|layer| {
@@ -172,7 +196,7 @@ pub fn parse_shadows(token: &str, text: &str) -> Result<Vec<Shadow>> {
 }
 
 /// A CSS `font-family` list; quotes are stripped, the order kept.
-pub fn parse_font_stack(text: &str) -> Vec<String> {
+pub(crate) fn parse_font_stack(text: &str) -> Vec<String> {
     split_outside(text, ',')
         .into_iter()
         .map(|name| name.trim_matches('"').to_string())
@@ -183,6 +207,11 @@ fn tokens_of<'a>(json: &'a Value, section: &str) -> Result<&'a Vec<Value>> {
     json[section]["tokens"]
         .as_array()
         .ok_or_else(|| anyhow!("`{section}.tokens` is missing or not a list"))
+}
+
+/// The token's `usage`, or nothing when it has none.
+fn usage_of(token: &Value) -> String {
+    token["usage"].as_str().unwrap_or_default().to_string()
 }
 
 fn name_of(token: &Value) -> Result<&str> {
@@ -237,7 +266,7 @@ fn resolve_color(
     }
 }
 
-fn lengths(json: &Value, section: &str) -> Result<Vec<(String, f32)>> {
+fn lengths(json: &Value, section: &str) -> Result<Vec<Length>> {
     tokens_of(json, section)?
         .iter()
         .map(|t| {
@@ -245,7 +274,11 @@ fn lengths(json: &Value, section: &str) -> Result<Vec<(String, f32)>> {
             let text = t["value"]
                 .as_str()
                 .ok_or_else(|| anyhow!("token `{name}` has no value"))?;
-            Ok((name.to_string(), parse_px(name, text)?))
+            Ok(Length {
+                name: name.to_string(),
+                value: parse_px(name, text)?,
+                usage: usage_of(t),
+            })
         })
         .collect()
 }
@@ -298,6 +331,7 @@ fn text_styles(json: &Value) -> Result<Vec<TextStyle>> {
                 line_height,
                 weight,
                 letter_spacing_em,
+                usage: usage_of(style),
             });
         }
     }
@@ -317,6 +351,7 @@ pub fn parse_tokens(json: &str) -> Result<Tokens> {
                 name: name.to_string(),
                 dark: resolve("dark")?,
                 light: resolve("light")?,
+                usage: usage_of(t),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -331,7 +366,12 @@ pub fn parse_tokens(json: &str) -> Result<Tokens> {
                     .ok_or_else(|| anyhow!("shadow token `{name}` has no `{theme}` value"))?;
                 parse_shadows(name, text)
             };
-            Ok((name.to_string(), layers("dark")?, layers("light")?))
+            Ok(ShadowToken {
+                name: name.to_string(),
+                dark: layers("dark")?,
+                light: layers("light")?,
+                usage: usage_of(t),
+            })
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -340,10 +380,11 @@ pub fn parse_tokens(json: &str) -> Result<Tokens> {
         .map(|t| {
             let name = name_of(t)?;
             let value = t["value"].as_str().and_then(|v| v.parse().ok());
-            Ok((
-                name.to_string(),
-                value.ok_or_else(|| anyhow!("token `{name}` has no number value"))?,
-            ))
+            Ok(Length {
+                name: name.to_string(),
+                value: value.ok_or_else(|| anyhow!("token `{name}` has no number value"))?,
+                usage: usage_of(t),
+            })
         })
         .collect::<Result<Vec<_>>>()?;
 
