@@ -4,33 +4,83 @@ expression: log
 ---
 [
   {
-    "at": "2027-01-15T08:00:00Z",
-    "autonomy": "manual",
-    "branch": "pb/rate-limit",
-    "brief": "Rate-limit the API",
-    "name": "rate-limit",
     "patch": "00000000-0000-0000-0000-000000000001",
-    "type": "PatchOpened",
-    "v": 1,
+    "name": "rate-limit",
+    "brief": "Rate-limit the API",
     "workdir": {
       "kind": "worktree",
-      "path": "/worktrees/rate-limit",
-      "repo": "/repo"
-    }
+      "repo": "/repo",
+      "path": "/worktrees/rate-limit"
+    },
+    "branch": "pb/rate-limit",
+    "autonomy": "manual",
+    "at": "2027-01-15T08:00:00Z",
+    "type": "PatchOpened",
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:00Z",
+    "phase": 1,
     "driver": {
       "kind": "workflow"
     },
-    "input": null,
-    "origin": {
-      "kind": "brief"
-    },
-    "phase": 1,
-    "type": "PhaseStarted",
-    "v": 1,
     "workflow": {
+      "id": "feature",
+      "name": "Feature",
+      "start": "plan",
+      "max_runs": 3,
+      "steps": [
+        {
+          "kind": "agent",
+          "id": "plan",
+          "label": "Plan",
+          "harness": "claude-code",
+          "model": "opus",
+          "effort": "high",
+          "prompt": "prompts/plan.md",
+          "handoff": {
+            "required": [
+              "What I did",
+              "Decisions and why",
+              "Known gaps",
+              "For the next step"
+            ]
+          }
+        },
+        {
+          "kind": "agent",
+          "id": "impl",
+          "label": "Implement",
+          "harness": "claude-code",
+          "model": "sonnet",
+          "effort": "high",
+          "permissions": {
+            "allow": [
+              "Edit",
+              "Bash(pnpm *)"
+            ],
+            "deny": [
+              "Bash(git push *)"
+            ]
+          },
+          "max_runs": 4
+        },
+        {
+          "kind": "shell",
+          "id": "tc",
+          "label": "Typecheck",
+          "command": "pnpm tsc --noEmit",
+          "review": {
+            "by": "human",
+            "scope": "phase"
+          }
+        },
+        {
+          "kind": "shell",
+          "id": "pr",
+          "label": "Open PR",
+          "command": "gh pr create --fill"
+        }
+      ],
       "edges": [
         {
           "from": "plan",
@@ -46,17 +96,16 @@ expression: log
         },
         {
           "from": "tc",
+          "to": "impl",
           "on": "fail",
-          "session": "continue",
-          "to": "impl"
+          "session": "continue"
         },
         {
           "from": "tc",
-          "on": "changes",
-          "to": "impl"
+          "to": "impl",
+          "on": "changes"
         }
       ],
-      "id": "feature",
       "layout": {
         "impl": [
           220,
@@ -74,186 +123,137 @@ expression: log
           410,
           190
         ]
-      },
-      "max_runs": 3,
-      "name": "Feature",
-      "start": "plan",
-      "steps": [
-        {
-          "effort": "high",
-          "handoff": {
-            "required": [
-              "What I did",
-              "Decisions and why",
-              "Known gaps",
-              "For the next step"
-            ]
-          },
-          "harness": "claude-code",
-          "id": "plan",
-          "kind": "agent",
-          "label": "Plan",
-          "model": "opus",
-          "prompt": "prompts/plan.md"
-        },
-        {
-          "effort": "high",
-          "harness": "claude-code",
-          "id": "impl",
-          "kind": "agent",
-          "label": "Implement",
-          "max_runs": 4,
-          "model": "sonnet",
-          "permissions": {
-            "allow": [
-              "Edit",
-              "Bash(pnpm *)"
-            ],
-            "deny": [
-              "Bash(git push *)"
-            ]
-          }
-        },
-        {
-          "command": "pnpm tsc --noEmit",
-          "id": "tc",
-          "kind": "shell",
-          "label": "Typecheck",
-          "review": {
-            "by": "human",
-            "scope": "phase"
-          }
-        },
-        {
-          "command": "gh pr create --fill",
-          "id": "pr",
-          "kind": "shell",
-          "label": "Open PR"
-        }
-      ]
+      }
     },
-    "workflow_fingerprint": "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806"
+    "workflow_fingerprint": "718490abc10fb1732e4419aea1007cee5cdd416add2f0c9d61c528de12780806",
+    "origin": {
+      "kind": "brief"
+    },
+    "input": null,
+    "at": "2027-01-15T08:00:00Z",
+    "type": "PhaseStarted",
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:01Z",
+    "path": "/worktrees/rate-limit",
+    "branch": "pb/rate-limit",
     "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "branch": "pb/rate-limit",
-    "path": "/worktrees/rate-limit",
+    "at": "2027-01-15T08:00:01Z",
     "type": "WorkdirReady",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:01Z",
+    "path": "/worktrees/rate-limit",
+    "branch": "pb/rate-limit",
     "base": null,
-    "branch": "pb/rate-limit",
-    "path": "/worktrees/rate-limit",
+    "at": "2027-01-15T08:00:01Z",
     "type": "WorkdirReady",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:01Z",
-    "by": {
-      "kind": "graph"
-    },
     "key": "p1/impl#2",
-    "note": null,
     "parent": null,
-    "seq": 1,
-    "session": null,
-    "type": "RunSpawned",
-    "v": 1
-  },
-  {
-    "at": "2027-01-15T08:00:02Z",
     "by": {
       "kind": "graph"
     },
-    "key": "p1/research#1/reader.2#1",
+    "seq": 1,
     "note": null,
-    "parent": "p1/research#1",
-    "seq": 2,
     "session": null,
+    "at": "2027-01-15T08:00:01Z",
     "type": "RunSpawned",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:03Z",
+    "key": "p1/research#1/reader.2#1",
+    "parent": "p1/research#1",
+    "by": {
+      "kind": "graph"
+    },
+    "seq": 2,
+    "note": null,
+    "session": null,
+    "at": "2027-01-15T08:00:02Z",
+    "type": "RunSpawned",
+    "v": 1
+  },
+  {
     "key": "p1/impl#2",
+    "terminal": "00000000-0000-0000-0000-000000000201",
     "restore_point": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "terminal": "00000000-0000-0000-0000-000000000201",
-    "type": "TerminalStarted",
-    "v": 1
-  },
-  {
     "at": "2027-01-15T08:00:03Z",
-    "key": "p1/impl#2",
-    "restore_point": null,
-    "terminal": "00000000-0000-0000-0000-000000000201",
     "type": "TerminalStarted",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:04Z",
-    "handoff": null,
+    "key": "p1/impl#2",
+    "terminal": "00000000-0000-0000-0000-000000000201",
+    "restore_point": null,
+    "at": "2027-01-15T08:00:03Z",
+    "type": "TerminalStarted",
+    "v": 1
+  },
+  {
     "key": "p1/impl#2",
     "outcome": "fail",
+    "handoff": null,
     "restore_point": "cccccccccccccccccccccccccccccccccccccccc",
+    "at": "2027-01-15T08:00:04Z",
     "type": "RunDone",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:04Z",
-    "handoff": null,
     "key": "p1/impl#2",
     "outcome": null,
+    "handoff": null,
     "restore_point": null,
+    "at": "2027-01-15T08:00:04Z",
     "type": "RunDone",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:05Z",
-    "edge": 3,
     "from": "p1/tc#1",
+    "edge": 3,
     "outcome": "fail",
+    "at": "2027-01-15T08:00:05Z",
     "type": "EdgeTaken",
     "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000101",
-    "at": "2027-01-15T08:00:06Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "run `p1/impl#2` ended with `fail`",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "ended",
       "outcome": "fail"
-    }
+    },
+    "text": "run `p1/impl#2` ended with `fail`",
+    "choices": [],
+    "at": "2027-01-15T08:00:06Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000102",
-    "at": "2027-01-15T08:00:07Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#4",
-    "text": "`impl` has had all 4 of its runs",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "cap"
-    }
+    },
+    "text": "`impl` has had all 4 of its runs",
+    "choices": [],
+    "at": "2027-01-15T08:00:07Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000103",
-    "at": "2027-01-15T08:00:08Z",
-    "choices": [],
     "kind": "review",
     "run": null,
+    "why": null,
     "text": "Review the diff",
+    "choices": [],
+    "at": "2027-01-15T08:00:08Z",
     "type": "AskOpened",
-    "v": 1,
-    "why": null
+    "v": 1
   }
 ]

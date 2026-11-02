@@ -1,134 +1,32 @@
 {
-  "$defs": {
-    "FrameKind": {
-      "description": "A frame that isn't plain output.",
-      "oneOf": [
-        {
-          "const": "warning",
-          "description": "A warning about the run, also in the daemon's log.",
-          "type": "string"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The run ended; the recording's last frame.",
-          "properties": {
-            "done": {
-              "$ref": "#/$defs/RunDoneSummary"
-            }
-          },
-          "required": [
-            "done"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "RunDoneSummary": {
-      "description": "How a run ended, as its recording's last frame tells it. Fields are\nabsent when unknown.",
-      "properties": {
-        "cost_usd": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "duration_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "ended": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RunEnded"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Why the run didn't finish; absent when it did."
-        },
-        "exit": {
-          "description": "The exit code, when the process exited.",
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "input_tokens": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "output_tokens": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "signal": {
-          "description": "The signal that ended the process, if one did.",
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "turns": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "duration_ms"
-      ],
-      "type": "object"
-    },
-    "RunEnded": {
-      "description": "How a run that didn't finish ended.",
-      "oneOf": [
-        {
-          "const": "paused",
-          "description": "Its patch was paused, or the daemon stopped, while it ran.",
-          "type": "string"
-        },
-        {
-          "const": "closed",
-          "description": "Its patch was closed while it ran.",
-          "type": "string"
-        },
-        {
-          "const": "not_started",
-          "description": "Its process never ran.",
-          "type": "string"
-        },
-        {
-          "const": "error",
-          "description": "The daemon lost track of it: its end couldn't be read, or carrying\nit failed.",
-          "type": "string"
-        }
-      ]
-    }
-  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordingLine",
   "description": "One line of a `<terminal>.pbrec` file: a [`Frame`] and the line's version (D25).",
+  "type": "object",
   "properties": {
+    "v": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "seq": {
+      "description": "Counts per terminal, from 1.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "t": {
+      "description": "Milliseconds since the recording began.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "bytes_b64": {
       "description": "The text shown, so a client that knows nothing of `kind` can print it.",
       "type": "string"
     },
     "kind": {
+      "description": "What the frame is beyond output: none for plain output.",
       "anyOf": [
         {
           "$ref": "#/$defs/FrameKind"
@@ -136,25 +34,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "What the frame is beyond output: none for plain output."
-    },
-    "seq": {
-      "description": "Counts per terminal, from 1.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "t": {
-      "description": "Milliseconds since the recording began.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "v": {
-      "format": "uint32",
-      "minimum": 0,
-      "type": "integer"
+      ]
     }
   },
   "required": [
@@ -163,6 +43,126 @@
     "t",
     "bytes_b64"
   ],
-  "title": "RecordingLine",
-  "type": "object"
+  "$defs": {
+    "FrameKind": {
+      "description": "A frame that isn't plain output.",
+      "oneOf": [
+        {
+          "description": "A warning about the run, also in the daemon's log.",
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "description": "The run ended; the recording's last frame.",
+          "type": "object",
+          "properties": {
+            "done": {
+              "$ref": "#/$defs/RunDoneSummary"
+            }
+          },
+          "required": [
+            "done"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RunDoneSummary": {
+      "description": "How a run ended, as its recording's last frame tells it. Fields are\nabsent when unknown.",
+      "type": "object",
+      "properties": {
+        "duration_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "turns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exit": {
+          "description": "The exit code, when the process exited.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "signal": {
+          "description": "The signal that ended the process, if one did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "ended": {
+          "description": "Why the run didn't finish; absent when it did.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunEnded"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "duration_ms"
+      ]
+    },
+    "RunEnded": {
+      "description": "How a run that didn't finish ended.",
+      "oneOf": [
+        {
+          "description": "Its patch was paused, or the daemon stopped, while it ran.",
+          "type": "string",
+          "const": "paused"
+        },
+        {
+          "description": "Its patch was closed while it ran.",
+          "type": "string",
+          "const": "closed"
+        },
+        {
+          "description": "Its process never ran.",
+          "type": "string",
+          "const": "not_started"
+        },
+        {
+          "description": "The daemon lost track of it: its end couldn't be read, or carrying\nit failed.",
+          "type": "string",
+          "const": "error"
+        }
+      ]
+    }
+  }
 }

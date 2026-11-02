@@ -1,317 +1,316 @@
 ---
 source: crates/pb-core/tests/patch_event_json.rs
-assertion_line: 654
 expression: log
 ---
 [
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "exited"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "cap"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "ended",
       "outcome": "fail"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "limit",
       "resets_at": "2027-01-15T09:00:00Z"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "no-report"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "failed",
       "want": "workdir"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "failed",
       "want": "run"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:13Z",
-    "choices": [],
     "kind": "next",
     "run": "p1/impl#2",
-    "text": "what next?",
-    "type": "AskOpened",
-    "v": 1,
     "why": {
       "kind": "failed",
       "want": "ask"
-    }
+    },
+    "text": "what next?",
+    "choices": [],
+    "at": "2027-01-15T08:00:13Z",
+    "type": "AskOpened",
+    "v": 1
   },
   {
     "ask": "00000000-0000-0000-0000-000000000106",
-    "at": "2027-01-15T08:00:13Z",
+    "kind": "question",
+    "run": "p1/impl#2",
+    "why": null,
+    "text": "Which database?",
     "choices": [
       "Postgres",
       "SQLite"
     ],
-    "kind": "question",
-    "run": "p1/impl#2",
-    "text": "Which database?",
+    "at": "2027-01-15T08:00:13Z",
     "type": "AskOpened",
-    "v": 1,
-    "why": null
+    "v": 1
   },
   {
-    "action": null,
     "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
+    "choice": null,
+    "text": "Use the cache",
+    "action": null,
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "app",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "app"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
       "kind": "continue"
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "cli",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "cli"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
-      "from_start": false,
-      "kind": "rerun"
+      "kind": "rerun",
+      "from_start": false
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "mcp",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "mcp"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
-      "from_start": true,
-      "kind": "rerun"
+      "kind": "rerun",
+      "from_start": true
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "terminal",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "terminal"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
       "kind": "go-to-step",
       "step": "plan"
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "app",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "app"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
+      "kind": "follow-up",
       "driver": {
         "kind": "workflow",
         "workflow": "ship"
-      },
-      "kind": "follow-up"
+      }
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "app",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "app"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
+      "kind": "follow-up",
       "driver": {
         "kind": "session"
-      },
-      "kind": "follow-up"
+      }
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "cli",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "cli"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
-      "cleanup": "delete",
       "kind": "close",
-      "resolution": "done"
+      "resolution": "done",
+      "cleanup": "delete"
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "app",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "app"
+    "v": 1
   },
   {
+    "ask": "00000000-0000-0000-0000-000000000105",
+    "choice": null,
+    "text": "Use the cache",
     "action": {
-      "cleanup": "keep",
       "kind": "close",
-      "resolution": "dropped"
+      "resolution": "dropped",
+      "cleanup": "keep"
     },
-    "ask": "00000000-0000-0000-0000-000000000105",
-    "at": "2027-01-15T08:00:14Z",
     "by": {
       "kind": "person"
     },
-    "choice": null,
-    "text": "Use the cache",
+    "via": "app",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "app"
+    "v": 1
   },
   {
-    "action": null,
     "ask": "00000000-0000-0000-0000-000000000106",
-    "at": "2027-01-15T08:00:14Z",
+    "choice": "SQLite",
+    "text": null,
+    "action": null,
     "by": {
       "kind": "patchbay"
     },
-    "choice": "SQLite",
-    "text": null,
+    "via": "mcp",
+    "at": "2027-01-15T08:00:14Z",
     "type": "Answered",
-    "v": 1,
-    "via": "mcp"
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:14Z",
-    "by": {
-      "ask": "00000000-0000-0000-0000-000000000105",
-      "kind": "answer"
-    },
     "key": "p1/impl#3",
-    "note": "Smaller steps",
     "parent": null,
+    "by": {
+      "kind": "answer",
+      "ask": "00000000-0000-0000-0000-000000000105"
+    },
     "seq": 4,
+    "note": "Smaller steps",
     "session": null,
+    "at": "2027-01-15T08:00:14Z",
     "type": "RunSpawned",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:14Z",
-    "by": {
-      "ask": "00000000-0000-0000-0000-000000000105",
-      "kind": "answer"
-    },
     "key": "p1/impl#3",
-    "note": null,
     "parent": null,
+    "by": {
+      "kind": "answer",
+      "ask": "00000000-0000-0000-0000-000000000105"
+    },
     "seq": 4,
+    "note": null,
     "session": "5f1c2a9e-session",
+    "at": "2027-01-15T08:00:14Z",
     "type": "RunSpawned",
     "v": 1
   }

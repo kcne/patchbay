@@ -4,36 +4,36 @@ expression: log
 ---
 [
   {
-    "at": "2027-01-15T08:00:13Z",
     "key": "p1/impl#2",
     "outcome": "fail",
+    "at": "2027-01-15T08:00:13Z",
     "type": "OutcomeReported",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:14Z",
     "key": "p1/impl#2",
     "reason": "Write your handoff to $PATCHBAY_HANDOFF with sections: Known gaps",
+    "at": "2027-01-15T08:00:14Z",
     "type": "StopBlocked",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:15Z",
     "key": "p1/impl#2",
     "path": "/worktrees/rate-limit/.patchbay/handoffs/02-impl-r2.md",
     "sha": "5d41402abc4b2a76b9719d911017c592",
+    "at": "2027-01-15T08:00:15Z",
     "type": "HandoffWritten",
     "v": 1
   },
   {
-    "at": "2027-01-15T08:00:15Z",
+    "key": "p1/impl#2",
+    "outcome": "fail",
     "handoff": {
       "path": "/worktrees/rate-limit/.patchbay/handoffs/02-impl-r2.md",
       "sha": "5d41402abc4b2a76b9719d911017c592"
     },
-    "key": "p1/impl#2",
-    "outcome": "fail",
     "restore_point": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "at": "2027-01-15T08:00:15Z",
     "type": "RunDone",
     "v": 1
   }

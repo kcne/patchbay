@@ -4,40 +4,40 @@ expression: log
 ---
 [
   {
-    "at": "2027-01-15T08:00:00Z",
+    "phase": 1,
     "driver": {
-      "effort": "high",
-      "harness": "claude-code",
       "kind": "session",
-      "model": "opus"
+      "harness": "claude-code",
+      "model": "opus",
+      "effort": "high"
     },
-    "input": null,
+    "workflow": null,
+    "workflow_fingerprint": null,
     "origin": {
       "kind": "brief"
     },
-    "phase": 1,
+    "input": null,
+    "at": "2027-01-15T08:00:00Z",
     "type": "PhaseStarted",
-    "v": 1,
-    "workflow": null,
-    "workflow_fingerprint": null
+    "v": 1
   },
   {
-    "at": "2027-01-15T08:00:01Z",
+    "phase": 1,
     "driver": {
-      "effort": null,
-      "harness": "claude-code",
       "kind": "session",
-      "model": null
+      "harness": "claude-code",
+      "model": null,
+      "effort": null
     },
-    "input": "Fix the docs",
+    "workflow": null,
+    "workflow_fingerprint": null,
     "origin": {
       "kind": "handoff",
       "run": "p1/session#1"
     },
-    "phase": 1,
+    "input": "Fix the docs",
+    "at": "2027-01-15T08:00:01Z",
     "type": "PhaseStarted",
-    "v": 1,
-    "workflow": null,
-    "workflow_fingerprint": null
+    "v": 1
   }
 ]
