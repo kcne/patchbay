@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_token_name_that_is_no_identifier_fails_with_its_name() {
-        for name in ["bg hover", "2x", "fn", "bg.hover"] {
+        for name in ["bg hover", "2x", "fn", "bg.hover", "-", "_"] {
             let tokens = tokens_with(
                 &format!(r##"{{"name":"{name}","value":{{"dark":"#000","light":"#fff"}}}}"##),
                 "",
