@@ -21,7 +21,7 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
         run_state: current.and_then(|run| run_state(run.phase)),
         open_asks: u32::try_from(folded.open_asks).unwrap_or(u32::MAX),
         status: folded.status,
-        status_since: todo!(),
+        status_since: folded.status_since,
         stuck: None,
     }
 }
@@ -51,7 +51,7 @@ pub(super) fn shape(
         .map(|step| StepView {
             id: step.id().clone(),
             kind: step.kind(),
-            max_runs: todo!(),
+            max_runs: workflow.max_runs(step.id()),
             runs: runs
                 .iter()
                 .filter(|run| run.step == *step.id())
@@ -61,9 +61,34 @@ pub(super) fn shape(
         .collect();
     Shape {
         steps,
-        edges_taken: todo!(),
+        edges_taken: taken_edges(workflow, state),
         handoffs: handoffs.clone(),
     }
+}
+
+/// The edges the phase took, with their ends. An id the workflow lacks is a
+/// bug; it is skipped with a warning rather than failing the view.
+fn taken_edges(workflow: &ValidWorkflow, state: &PatchState) -> Vec<TakenEdge> {
+    let edges = &workflow.workflow().edges;
+    state
+        .edges_taken()
+        .iter()
+        .filter_map(|id| {
+            let Some(edge) = edges.get(usize::try_from(id.get()).unwrap_or(usize::MAX)) else {
+                tracing::warn!(
+                    edge = id.get(),
+                    "a taken edge is not in the phase's workflow"
+                );
+                return None;
+            };
+            Some(TakenEdge {
+                id: *id,
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                label: edge.label.clone(),
+            })
+        })
+        .collect()
 }
 
 fn run_view(run: &RunSummary) -> RunView {
