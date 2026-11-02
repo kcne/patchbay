@@ -145,7 +145,29 @@ pub(super) struct Answering {
     pub(super) restore_to: Option<CommitSha>,
 }
 
+/// A `permission` ask's choices, which the answer must pick one of.
+pub(super) const PERMISSION_CHOICES: [&str; 2] = ["allow", "deny"];
+
 impl PatchState {
+    /// `reply` answers the open `permission` ask: `allow`, or `deny` with an
+    /// optional reason the agent reads. The run stays live either way.
+    fn answer_permission(
+        &self,
+        open: &OpenAsk,
+        reply: Reply,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let fits = match reply.choice.as_deref() {
+            Some("allow") => reply.text.is_none(),
+            Some("deny") => true,
+            _ => false,
+        };
+        if !fits || reply.action.is_some() || reply.review.is_some() {
+            return Err(PatchError::AnswerDoesntFit(open.ask));
+        }
+        Ok(vec![answered(open.ask, reply, now)])
+    }
+
     /// `reply` answers open ask `ask`: `Answered` closes it, then a `next`
     /// ask's action follows.
     pub(super) fn answer(
@@ -172,6 +194,9 @@ impl PatchState {
         }
         if reply.review.is_some() {
             return Err(PatchError::AnswerDoesntFit(ask));
+        }
+        if open.kind == AskKind::Permission {
+            return self.answer_permission(open, reply, now);
         }
         if open.kind != AskKind::Next {
             if reply.action.is_some() || said_nothing {

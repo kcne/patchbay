@@ -1109,7 +1109,13 @@ impl Decider for Patch {
             PatchCommand::WorkdirRemoved { now } => state.remove_workdir(*now),
             PatchCommand::Interrupted { key, by, now } => state.interrupt(key, *by, *now),
             PatchCommand::Report { key, outcome, now } => state.report(key, outcome, *now),
-            PatchCommand::PermissionRequested { .. } => todo!("permission asks"),
+            PatchCommand::PermissionRequested {
+                key,
+                terminal,
+                text,
+                ask,
+                now,
+            } => state.permission_requested(key, *terminal, text, *ask, *now),
             PatchCommand::TurnEnded {
                 key,
                 terminal,
@@ -1261,6 +1267,7 @@ impl PatchState {
             PatchCommand::TerminalExited { key, terminal, .. }
             | PatchCommand::LimitReached { key, terminal, .. }
             | PatchCommand::TurnEnded { key, terminal, .. }
+            | PatchCommand::PermissionRequested { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
@@ -1747,6 +1754,50 @@ impl PatchState {
         Ok(events)
     }
 
+    /// Run `key`'s harness asks in `terminal` to use a tool no rule decides:
+    /// a `permission` ask opens and the run waits, live. It is no decision
+    /// point: no phase end, no cap spent. A terminal the run left changes
+    /// nothing; a run asks one at a time.
+    fn permission_requested(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        text: &str,
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        if !self.in_current_terminal(key, run, terminal)? {
+            return Ok(vec![]);
+        }
+        if let Some(open) = self.permission_ask_of(key) {
+            return Err(PatchError::PermissionAskOpen(open.ask));
+        }
+        Ok(vec![PatchEvent::AskOpened {
+            ask,
+            kind: AskKind::Permission,
+            run: Some(key.clone()),
+            why: None,
+            text: text.to_string(),
+            choices: answer::PERMISSION_CHOICES.map(str::to_string).to_vec(),
+            at: now,
+        }])
+    }
+
+    /// Run `key`'s open `permission` ask, if it has one.
+    fn permission_ask_of(&self, key: &RunKey) -> Option<&OpenAsk> {
+        self.asks
+            .iter()
+            .find(|open| open.kind == AskKind::Permission && open.run.as_ref() == Some(key))
+    }
+
+    /// Run `key` ended or reached a decision point: the harness is no longer
+    /// waiting, so its `permission` ask leaves the queue with no event.
+    fn close_permission_ask(&mut self, key: &RunKey) {
+        self.asks
+            .retain(|open| !(open.kind == AskKind::Permission && open.run.as_ref() == Some(key)));
+    }
+
     /// Whether `terminal` is live run `key`'s own: false for one it had
     /// before or was done in, whose reports change nothing; an error for any
     /// other terminal or a run that isn't live.
@@ -2041,6 +2092,7 @@ impl PatchState {
                     run.ended_with = outcome.clone();
                     run.review = None;
                 }
+                self.close_permission_ask(key);
             }
             PatchEvent::AskOpened {
                 ask,
@@ -2084,6 +2136,7 @@ impl PatchState {
                         restore_point: restore_point.clone(),
                     });
                 }
+                self.close_permission_ask(key);
             }
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2094,6 +2147,7 @@ impl PatchState {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.blocks = run.blocks.saturating_add(1);
                 }
+                self.close_permission_ask(key);
             }
             // The store keeps the file; the decider needs only RunDone's copy.
             PatchEvent::HandoffWritten { .. } => {}
@@ -2109,6 +2163,7 @@ impl PatchState {
                     run.leave_terminal();
                     run.state = RunState::Exited;
                 }
+                self.close_permission_ask(key);
             }
             PatchEvent::RunContinued { key, text, by, .. } => {
                 self.answering = None;
