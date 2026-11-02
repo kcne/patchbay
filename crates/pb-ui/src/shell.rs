@@ -38,7 +38,11 @@ impl Shell {
     }
 
     /// The shell over any layout tree; `new` uses the Instrument layout.
-    pub(crate) fn with_tree(cx: &mut Context<'_, Self>, heard: Receiver<Heard>, tree: Node) -> Self {
+    pub(crate) fn with_tree(
+        cx: &mut Context<'_, Self>,
+        heard: Receiver<Heard>,
+        tree: Node,
+    ) -> Self {
         let store = cx.new(|_| Store::default());
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
@@ -75,11 +79,22 @@ impl Shell {
         });
     }
 
-    fn node(&self, node: &Node, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// `path` is the slot indices from the root: it names each resizable group.
+    fn node(
+        &self,
+        node: &Node,
+        path: &[usize],
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         match node {
-            Node::Block(panel) => self.panel(*panel, theme, cx),
-            Node::Row(slots) => self.slots(slots, true, theme, cx),
-            Node::Column(slots) => self.slots(slots, false, theme, cx),
+            Node::Block(panel) => div()
+                .size_full()
+                .debug_selector(|| format!("panel-{panel:?}"))
+                .child(self.panel(*panel, theme, cx))
+                .into_any_element(),
+            Node::Row(slots) => self.slots(slots, true, path, theme, cx),
+            Node::Column(slots) => self.slots(slots, false, path, theme, cx),
         }
     }
 
@@ -87,17 +102,19 @@ impl Shell {
         &self,
         slots: &[Slot],
         row: bool,
+        path: &[usize],
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let id = format!("slots-{}", slots.len());
+        let child_path = |index: usize| [path, &[index]].concat();
         if slots.iter().any(|slot| slot.resizable) {
+            let id = group_id(path);
             let mut group = if row {
                 h_resizable(id)
             } else {
                 v_resizable(id)
             };
-            for slot in slots {
+            for (index, slot) in slots.iter().enumerate() {
                 let mut panel = resizable_panel();
                 if let Size::Px(px_size) = slot.size {
                     panel = panel.size(px(px_size));
@@ -107,7 +124,7 @@ impl Shell {
                     let max = px(slot.max.unwrap_or(f32::MAX / 4.0));
                     panel = panel.size_range(min..max);
                 }
-                group = group.child(panel.child(self.slot(slot, theme, cx)));
+                group = group.child(panel.child(self.slot(slot, &child_path(index), theme, cx)));
             }
             return group.into_any_element();
         }
@@ -115,23 +132,47 @@ impl Shell {
         if !row {
             flex = flex.flex_col();
         }
-        for slot in slots {
-            let cell = self.slot(slot, theme, cx);
-            flex = flex.child(match slot.size {
+        for (index, slot) in slots.iter().enumerate() {
+            let cell = self.slot(slot, &child_path(index), theme, cx);
+            let mut cell = match slot.size {
                 Size::Px(size) if row => div().w(px(size)).h_full().flex_none().child(cell),
                 Size::Px(size) => div().h(px(size)).w_full().flex_none().child(cell),
+                // Zero minimums let a weighted cell shrink, so a long list
+                // scrolls inside it instead of growing it.
                 Size::Weight(weight) => div()
                     .flex_grow(weight)
                     .flex_basis(px(0.0))
                     .min_w(px(0.0))
+                    .min_h(px(0.0))
                     .size_full()
                     .child(cell),
-            });
+            };
+            if let Some(min) = slot.min {
+                cell = if row {
+                    cell.min_w(px(min))
+                } else {
+                    cell.min_h(px(min))
+                };
+            }
+            if let Some(max) = slot.max {
+                cell = if row {
+                    cell.max_w(px(max))
+                } else {
+                    cell.max_h(px(max))
+                };
+            }
+            flex = flex.child(cell);
         }
         flex.into_any_element()
     }
 
-    fn slot(&self, slot: &Slot, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn slot(
+        &self,
+        slot: &Slot,
+        path: &[usize],
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let ground = match slot.background {
             Background::Ground => theme.bg_ground,
             Background::Panel => theme.bg_panel,
@@ -140,7 +181,7 @@ impl Shell {
         div()
             .size_full()
             .bg(ground)
-            .child(self.node(&slot.node, theme, cx))
+            .child(self.node(&slot.node, path, theme, cx))
             .into_any_element()
     }
 
@@ -163,9 +204,17 @@ impl Shell {
                         GroupHead::new(group.kind, group.patches.len()).theme(theme.clone()),
                     );
                     for patch in &group.patches {
+                        let id = patch.id;
+                        let store = self.store.clone();
                         list = list.child(
                             PatchRow::new(patch, group.kind)
-                                .picked(store.pick == Some(patch.id))
+                                .picked(self.store.read(cx).pick == Some(id))
+                                .on_click(move |_, _, cx| {
+                                    store.update(cx, |store, cx| {
+                                        store.pick = Some(id);
+                                        cx.notify();
+                                    });
+                                })
                                 .theme(theme.clone()),
                         );
                     }
@@ -179,8 +228,9 @@ impl Shell {
 }
 
 /// The id of a resizable group.
-fn group_id(_path: &[usize]) -> String {
-    todo!()
+fn group_id(path: &[usize]) -> String {
+    let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+    format!("slots-{}", path.join("."))
 }
 
 fn empty(theme: &Theme, text: &str) -> AnyElement {
@@ -211,7 +261,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(Step::Up, cx)))
             .size_full()
             .bg(theme.bg_ground)
-            .child(self.node(&tree, &theme, cx))
+            .child(self.node(&tree, &[], &theme, cx))
     }
 }
 
@@ -283,12 +333,23 @@ mod tests {
 
         let (_shell, cx) = open(cx, tree, vec![patch(1, "running"), patch(2, "needs-you")]);
 
-        let rail = cx.debug_bounds("panel-AskRail").expect("the ask rail is drawn");
-        let list = cx.debug_bounds("panel-PatchList").expect("the list is drawn");
-        let bar = cx.debug_bounds("panel-TitleBar").expect("the title bar is drawn");
-        let row = cx.debug_bounds("patch-row-patch-1").expect("a row is drawn");
+        let rail = cx
+            .debug_bounds("panel-AskRail")
+            .expect("the ask rail is drawn");
+        let list = cx
+            .debug_bounds("panel-PatchList")
+            .expect("the list is drawn");
+        let bar = cx
+            .debug_bounds("panel-TitleBar")
+            .expect("the title bar is drawn");
+        let row = cx
+            .debug_bounds("patch-row-patch-1")
+            .expect("a row is drawn");
         assert!(rail.right() <= list.left(), "the rail is left of the list");
-        assert!(list.bottom() <= bar.top(), "the title bar is under the list");
+        assert!(
+            list.bottom() <= bar.top(),
+            "the title bar is under the list"
+        );
         assert!(list.contains(&row.center()), "the row is in the list");
     }
 
@@ -332,7 +393,9 @@ mod tests {
             vec![patch(1, "running"), patch(2, "running")],
         );
 
-        let row = cx.debug_bounds("patch-row-patch-2").expect("row 2 is drawn");
+        let row = cx
+            .debug_bounds("patch-row-patch-2")
+            .expect("row 2 is drawn");
         cx.simulate_click(row.center(), Modifiers::none());
 
         assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
@@ -346,7 +409,10 @@ mod tests {
         };
         let tree = Node::Column(vec![
             slot(
-                Node::Row(vec![resizable(Panel::PatchList), resizable(Panel::PatchPage)]),
+                Node::Row(vec![
+                    resizable(Panel::PatchList),
+                    resizable(Panel::PatchPage),
+                ]),
                 Size::Weight(1.0),
             ),
             slot(
@@ -375,11 +441,35 @@ mod tests {
 
         let (_shell, cx) = open(cx, tree, many);
 
-        let list = cx.debug_bounds("panel-PatchList").expect("the list is drawn");
+        let list = cx
+            .debug_bounds("panel-PatchList")
+            .expect("the list is drawn");
         assert!(
             list.size.height <= px(200.0),
             "the list keeps its max height, got {:?}",
             list.size.height
+        );
+    }
+
+    #[gpui::test]
+    fn a_long_list_in_a_weighted_cell_stays_in_the_window(cx: &mut TestAppContext) {
+        let tree = Node::Column(vec![
+            slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
+            slot(Node::Block(Panel::PatchList), Size::Weight(1.0)),
+        ]);
+        let many: Vec<_> = (1..=120).map(|n| patch(n, "running")).collect();
+
+        let (_shell, cx) = open(cx, tree, many);
+
+        let window = cx.update(|window, _| window.viewport_size());
+        let list = cx
+            .debug_bounds("panel-PatchList")
+            .expect("the list is drawn");
+        assert!(
+            list.bottom() <= px(0.0) + window.height,
+            "the list ends at {:?}, the window at {:?}",
+            list.bottom(),
+            window.height
         );
     }
 }
