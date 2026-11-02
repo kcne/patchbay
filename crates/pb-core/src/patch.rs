@@ -64,6 +64,8 @@ pub struct PatchState {
     /// The workflow id of every phase the patch has had, in order; the phase
     /// caps count these (D43).
     phases: Vec<DriverKind>,
+    /// The `at` of the event that last changed `status`; None before open.
+    status_since: Option<Timestamp>,
     /// The run spawned last, which Reopen asks about.
     last_run: Option<RunKey>,
     /// Every run spawned, by key.
@@ -229,6 +231,8 @@ pub struct PatchSummary {
     pub current: Option<CurrentRun>,
     pub open_asks: usize,
     pub status: PatchStatus,
+    /// When `status` last changed: the `at` of the event that changed it.
+    pub status_since: Timestamp,
 }
 
 /// The run a patch's row follows.
@@ -1192,6 +1196,13 @@ impl Decider for Patch {
     }
 }
 
+impl PatchEvent {
+    /// When the event happened; every event carries `at`.
+    pub fn at(&self) -> Timestamp {
+        todo!()
+    }
+}
+
 impl PatchState {
     /// The current phase's runs, in spawn order (seq).
     pub fn runs(&self) -> Vec<RunSummary> {
@@ -1230,6 +1241,7 @@ impl PatchState {
             }),
             open_asks: self.asks.len(),
             status: self.status()?,
+            status_since: todo!(),
         })
     }
 
