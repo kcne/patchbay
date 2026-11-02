@@ -216,6 +216,19 @@ mod tests {
     }
 
     #[test]
+    fn pb_ui_may_use_pb_client() {
+        let members = [
+            product("pb-proto", &[]),
+            product("pb-client", &["pb-proto"]),
+            product("pb-ui", &["pb-proto", "pb-client"]),
+        ];
+
+        let found = violations(&members);
+
+        assert_eq!(found, []);
+    }
+
+    #[test]
     fn daemon_may_not_depend_on_ui_crates() {
         let members = [product("pb-daemon", &["pb-theme", "pb-term", "pb-ui"])];
 
