@@ -46,9 +46,9 @@ fn run(
     };
     // `reconnect` subscribes again by itself; only the first pass subscribes.
     let mut subscribed = false;
-    let mut followed = HashSet::new();
+    let mut follow = Follow::default();
     loop {
-        if !listen(&mut client, tell, watch, &mut subscribed, &mut followed) {
+        if !listen(&mut client, tell, watch, &mut subscribed, &mut follow) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -61,6 +61,15 @@ fn run(
     }
 }
 
+/// The patches the page asked to follow: `followed` the client subscribed
+/// (and `reconnect` subscribes again), `pending` still to subscribe, kept
+/// when a subscribe fails so the next connection tries again.
+#[derive(Default)]
+struct Follow {
+    followed: HashSet<PatchId>,
+    pending: Vec<PatchId>,
+}
+
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
 /// true when the connection broke (after telling the store).
 fn listen(
@@ -68,7 +77,7 @@ fn listen(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
     subscribed: &mut bool,
-    followed: &mut HashSet<PatchId>,
+    follow: &mut Follow,
 ) -> bool {
     let first = client
         .call::<PatchList>(Method::PatchList)
@@ -92,13 +101,16 @@ fn listen(
     loop {
         // The daemon sends a patch's snapshot right after its subscribe.
         while let Ok(patch) = watch.try_recv() {
-            if followed.contains(&patch) {
-                continue;
+            if !follow.followed.contains(&patch) && !follow.pending.contains(&patch) {
+                follow.pending.push(patch);
             }
+        }
+        while let Some(&patch) = follow.pending.first() {
             if let Err(error) = client.subscribe(vec![Topic::Patch(patch)]) {
                 return tell.send(Heard::Lost(error.to_string())).is_ok();
             }
-            followed.insert(patch);
+            follow.pending.remove(0);
+            follow.followed.insert(patch);
         }
         match client.next_event(WAIT) {
             Ok(Some(Event {
@@ -209,27 +221,30 @@ mod tests {
         let (seen_tx, seen) = mpsc::channel();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
-            serve(stream, &seen_tx, false);
+            serve_lines(stream, &seen_tx, false);
         });
-        let (tell, heard) = mpsc::channel();
+        let (tell, _heard) = mpsc::channel();
         let (follow, watch) = mpsc::channel();
-        let patch: PatchId = serde_json::from_value(json!("00000000-0000-0000-0000-000000000001"))
-            .expect("a patch id");
-        follow.send(patch).expect("watch");
-        follow.send(patch).expect("watch again");
+        let id = |n: u32| -> PatchId {
+            serde_json::from_value(json!(format!("00000000-0000-0000-0000-00000000000{n}")))
+                .expect("a patch id")
+        };
+        follow.send(id(1)).expect("watch");
+        follow.send(id(1)).expect("watch again");
+        // The link takes watched ids in order: once it subscribes patch 2, it
+        // has dealt with both asks for patch 1.
+        follow.send(id(2)).expect("watch another");
         std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
 
-        // Past the first snapshot the thread has taken the watched ids.
-        while !matches!(heard.recv_timeout(LONG), Ok(Heard::Patches(_))) {}
-        std::thread::sleep(WAIT * 2);
-        drop(heard);
+        let last = format!("patch:{}", id(2));
+        let mut lines = Vec::new();
+        while !lines.iter().any(|line: &String| line.contains(&last)) {
+            lines.push(seen.recv_timeout(LONG).expect("the link subscribes patch 2"));
+        }
 
-        let methods: Vec<String> = seen.try_iter().collect();
-        let subscribes = methods.iter().filter(|m| *m == "subscribe").count();
-        assert_eq!(
-            subscribes, 2,
-            "patches once, the watched patch once: {methods:?}"
-        );
+        let first = format!("patch:{}", id(1));
+        let subscribes = lines.iter().filter(|line| line.contains(&first)).count();
+        assert_eq!(subscribes, 1, "patch 1 is subscribed once: {lines:#?}");
     }
 
     #[test]
@@ -271,7 +286,6 @@ mod tests {
     /// qa: the picked patch reaches the link just as the daemon goes away;
     /// after the reconnect the page must still follow it.
     #[test]
-    #[ignore = "qa: a watched patch whose subscribe fails is dropped: not in `followed`, not in the client's topics"]
     fn a_patch_watched_as_the_link_breaks_is_followed_after_the_reconnect() {
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
         let socket = tmp.path().join("d.sock");
@@ -291,24 +305,22 @@ mod tests {
         follow.send(patch).expect("watch");
         std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
 
-        let mut snapshots = 0;
-        while snapshots < 2 {
-            if let Heard::Patches(_) = heard.recv_timeout(LONG).expect("the link tells the store") {
-                snapshots += 1;
+        // The second connection must subscribe the patch; a link that lost
+        // it never does, and the wait runs out.
+        let topic = format!("patch:{patch}");
+        let mut lines: Vec<String> = Vec::new();
+        let mut second = false;
+        loop {
+            let line = seen
+                .recv_timeout(LONG)
+                .unwrap_or_else(|_| panic!("the second connection subscribes {topic}: {lines:#?}"));
+            second |= line.starts_with("---");
+            let done = second && line.contains(&topic);
+            lines.push(line);
+            if done {
+                break;
             }
         }
-        std::thread::sleep(WAIT * 2);
         drop(heard);
-
-        let lines: Vec<String> = seen.try_iter().collect();
-        let second = lines
-            .iter()
-            .position(|line| line.starts_with("---"))
-            .expect("a second connection");
-        let topic = format!("patch:{patch}");
-        assert!(
-            lines[second + 1..].iter().any(|line| line.contains(&topic)),
-            "the second connection subscribes {topic}: {lines:#?}"
-        );
     }
 }
