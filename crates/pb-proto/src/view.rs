@@ -80,7 +80,7 @@ pub struct GraphView {
 impl GraphView {
     /// The edge with this id.
     pub fn edge(&self, id: EdgeId) -> Option<&EdgeView> {
-        todo!()
+        self.edges.iter().find(|edge| edge.id == id)
     }
 }
 
