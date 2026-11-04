@@ -11,7 +11,7 @@ use pb_proto::{PatchStatus, PatchSummary, StepId};
 use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Theme};
 
 use crate::components::{Key, Led, Tone};
-use crate::graph::{EdgeMark, GraphLayout, PageGraph, StepMark};
+use crate::graph::{EdgeMark, GraphLayout, PageGraph, Place, Port, StepMark};
 use crate::skin::{tokens, typeset};
 use crate::store::{GroupKind, group_of};
 
@@ -142,16 +142,19 @@ pub(crate) const LOOP_DROP: f32 = pb_theme::SPACE_4;
 const WORDS_H: f32 = pb_theme::MONO_XS.line_height;
 
 /// The pieces of an edge from `from` to `to`: elbows going forward, from its
-/// outcome's port on the right side; a run under the steps going back, in
-/// its own lane.
+/// outcome's port on the right side; a run under the steps going back, at
+/// its own level under the lowest box.
 pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
     let (Some(from), Some(to)) = (layout.place(&edge.from), layout.place(&edge.to)) else {
         return Vec::new();
     };
     let seg = |x: f32, y: f32, w: f32, h: f32| Segment { x, y, w, h };
     if !edge.under {
-        let (x1, y1) = (from.x + SIZE_STEP_W, from.y + edge.out.along(SIZE_STEP_H));
-        let (x2, y2) = (to.x, to.y + edge.into.along(SIZE_STEP_H));
+        let (x1, y1) = (
+            from.x + SIZE_STEP_W,
+            from.y + edge.out.along_apart(SIZE_STEP_H, WORDS_H),
+        );
+        let (x2, y2) = (to.x, to.y + edge.into.along_apart(SIZE_STEP_H, WORDS_H));
         let mid = x1 + (x2 - x1) / 2.0;
         return vec![
             seg(x1, y1, mid - x1, LINE),
@@ -159,31 +162,93 @@ pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
             seg(mid, y2, x2 - mid, LINE),
         ];
     }
+    under_route(layout, edge, from, to).0
+}
+
+/// Whether another box sits under `place`, in its column: a line straight
+/// down out of it would run through that box.
+fn has_box_under(layout: &GraphLayout, place: &Place) -> bool {
+    layout.places.iter().any(|other| {
+        other.step != place.step
+            && other.y > place.y
+            && other.x < place.x + SIZE_STEP_W
+            && other.x + SIZE_STEP_W > place.x
+    })
+}
+
+/// An edge drawn under the steps: its pieces, the x where it reaches its run
+/// from `from`, and the run's y.
+fn under_route(
+    layout: &GraphLayout,
+    edge: &EdgeMark,
+    from: &Place,
+    to: &Place,
+) -> (Vec<Segment>, f32, f32) {
+    let seg = |x: f32, y: f32, w: f32, h: f32| Segment { x, y, w, h };
     #[allow(clippy::cast_precision_loss)]
-    let bottom = from.y.max(to.y) + SIZE_STEP_H + LOOP_DROP * (edge.lane + 1) as f32;
-    // It leaves the right half of its step's bottom, the shallowest lane
+    let gutter = SPACE_2 * (edge.level + 1) as f32;
+    // It leaves the right half of its step's bottom, the shallowest level
     // outermost so the runs never cross; it comes back on the left half, so
-    // a self-loop is a loop too.
-    let a = from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0);
-    let b = to.x + edge.into.along(SIZE_STEP_W / 2.0);
-    vec![
-        seg(a, from.y + SIZE_STEP_H, LINE, bottom - from.y - SIZE_STEP_H),
-        seg(a.min(b), bottom, (a - b).abs() + LINE, LINE),
-        seg(b, to.y + SIZE_STEP_H, LINE, bottom - to.y - SIZE_STEP_H),
-    ]
+    // a self-loop is a loop too. An end with a box under it goes out by the
+    // gutter beside its column instead, so it never runs through that box.
+    let from_boxed = has_box_under(layout, from);
+    let to_boxed = has_box_under(layout, to);
+    let a = if from_boxed {
+        from.x + SIZE_STEP_W + gutter
+    } else {
+        from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0)
+    };
+    let b = if to_boxed {
+        to.x - gutter
+    } else {
+        to.x + edge.into.along(SIZE_STEP_W / 2.0)
+    };
+    let (lo, hi) = (a.min(b), a.max(b));
+    // Under the lowest box the run passes, not just its two ends: a box
+    // between them would hide it.
+    let base = layout
+        .places
+        .iter()
+        .filter(|place| place.x <= hi && place.x + SIZE_STEP_W >= lo)
+        .map(|place| place.y + SIZE_STEP_H)
+        .fold(from.y.max(to.y) + SIZE_STEP_H, f32::max);
+    #[allow(clippy::cast_precision_loss)]
+    let bottom = base + LOOP_DROP * (edge.level + 1) as f32;
+    // A gutter end leaves its box's side near the bottom, one step up per port.
+    #[allow(clippy::cast_precision_loss)]
+    let side =
+        |place: &Place, port: Port| place.y + SIZE_STEP_H - SPACE_1 * (port.index + 1) as f32;
+    let mut pieces = Vec::new();
+    if from_boxed {
+        let y = side(from, edge.out);
+        pieces.push(seg(from.x + SIZE_STEP_W, y, a - from.x - SIZE_STEP_W, LINE));
+        pieces.push(seg(a, y, LINE, bottom - y));
+    } else {
+        let y = from.y + SIZE_STEP_H;
+        pieces.push(seg(a, y, LINE, bottom - y));
+    }
+    pieces.push(seg(lo, bottom, hi - lo + LINE, LINE));
+    if to_boxed {
+        let y = side(to, edge.into);
+        pieces.push(seg(b, y, LINE, bottom - y));
+        pieces.push(seg(b, y, to.x - b, LINE));
+    } else {
+        let y = to.y + SIZE_STEP_H;
+        pieces.push(seg(b, y, LINE, bottom - y));
+    }
+    (pieces, a, bottom)
 }
 
 /// The top left of an edge's words: above its port going forward; beside
 /// the turn into its run under the steps going back, where no box covers them.
 pub(crate) fn words_at(layout: &GraphLayout, edge: &EdgeMark) -> Option<(f32, f32)> {
-    let pieces = route(layout, edge);
-    let first = pieces.first()?;
     if edge.under {
-        let run = pieces.get(1)?;
-        Some((first.x + SPACE_1, run.y - WORDS_H / 2.0))
-    } else {
-        Some((first.x + SPACE_1, first.y - WORDS_H))
+        let (from, to) = (layout.place(&edge.from)?, layout.place(&edge.to)?);
+        let (_, a, bottom) = under_route(layout, edge, from, to);
+        return Some((a + SPACE_1, bottom - WORDS_H / 2.0));
     }
+    let first = route(layout, edge).into_iter().next()?;
+    Some((first.x + SPACE_1, first.y - WORDS_H))
 }
 
 /// The scale that fits a graph `graph` (w, h) big into a panel `panel` big:
@@ -289,12 +354,12 @@ impl RenderOnce for WorkflowGraph {
                 steps,
                 edges,
             } => {
-                let lanes = edges.iter().filter(|edge| edge.under).count();
+                let levels = edges.iter().filter(|edge| edge.under).count();
                 #[allow(clippy::cast_precision_loss)]
-                let drop = if lanes == 0 {
+                let drop = if levels == 0 {
                     0.0
                 } else {
-                    LOOP_DROP * lanes as f32 + WORDS_H / 2.0
+                    LOOP_DROP * levels as f32 + WORDS_H / 2.0
                 };
                 let size = (
                     layout.width + SPACE_4 * 2.0,
@@ -650,7 +715,6 @@ mod qa_tests {
     /// qa: a review step with three outcomes going on (pass, fail, blocked):
     /// each outcome's words sit at its own port, so they must not overlap.
     #[test]
-    #[ignore = "qa: three forward ports 12.5 px apart, words 14 px tall overlap"]
     fn three_outcomes_from_one_step_keep_their_words_apart() {
         let view = view_with(
             &["review", "pr", "fix", "blocked"],
@@ -678,11 +742,72 @@ mod qa_tests {
         }
     }
 
+    fn assert_clear_of_boxes(view: &PatchView) {
+        let layout = lay_out(view);
+        for mark in edge_marks(view).iter().filter(|mark| mark.under) {
+            for piece in route(&layout, mark) {
+                for place in &layout.places {
+                    let inside_x = piece.x < place.x + SIZE_STEP_W && piece.x + piece.w > place.x;
+                    let inside_y = piece.y < place.y + SIZE_STEP_H && piece.y + piece.h > place.y;
+                    assert!(
+                        !(inside_x && inside_y),
+                        "{:?}→{:?} piece {piece:?} runs through {:?}",
+                        mark.from,
+                        mark.to,
+                        place.step
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_outcomes_from_one_step_keep_their_words_apart() {
+        let view = view_with(
+            &["review", "pr", "fix", "ask", "stop"],
+            &[
+                (0, "review", "pr", Some("success")),
+                (1, "review", "fix", Some("fail")),
+                (2, "review", "ask", Some("changes")),
+                (3, "review", "stop", Some("blocked")),
+            ],
+        );
+        let layout = lay_out(&view);
+        let words: Vec<(f32, f32)> = edge_marks(&view)
+            .iter()
+            .map(|mark| words_at(&layout, mark).expect("words"))
+            .collect();
+
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                assert!(
+                    (a.1 - b.1).abs() >= WORDS_H,
+                    "words at {a:?} and {b:?} overlap"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_back_into_a_step_with_a_box_under_it_goes_round_that_box() {
+        let view = view_with(
+            &["review", "fix", "ask", "done"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "done", None),
+                (3, "ask", "done", None),
+                (4, "done", "fix", Some("fail")),
+            ],
+        );
+
+        assert_clear_of_boxes(&view);
+    }
+
     /// qa: two branches that both loop back. The second loop's run under the
     /// steps must not pass through the box stacked under its own step: there
     /// it is hidden, and its drop reads as an edge into that box.
     #[test]
-    #[ignore = "qa: a deeper lane runs through the box stacked under its step"]
     fn a_loop_never_runs_through_a_step_box() {
         let view = view_with(
             &["review", "fix", "ask"],

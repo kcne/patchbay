@@ -54,9 +54,9 @@ pub(crate) struct EdgeMark {
     pub(crate) out: Port,
     /// Where it reaches its step, among that step's edges drawn the same way.
     pub(crate) into: Port,
-    /// For an edge drawn under the steps, which run under them it takes, so
-    /// no two share a line.
-    pub(crate) lane: usize,
+    /// For an edge drawn under the steps, which level under them its run
+    /// takes, so no two share a line.
+    pub(crate) level: usize,
 }
 
 /// One of `of` places along a side of a step box, `index` from the first.
@@ -71,6 +71,19 @@ impl Port {
     #[allow(clippy::cast_precision_loss)]
     pub(crate) fn along(self, length: f32) -> f32 {
         length * (self.index + 1) as f32 / (self.of + 1) as f32
+    }
+
+    /// Like [`Port::along`], but the ports at least `gap` apart, centred on
+    /// the side, when that many fit: each port's words then have their own
+    /// line.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn along_apart(self, length: f32, gap: f32) -> f32 {
+        let even = length / (self.of + 1) as f32;
+        let span = gap * self.of.saturating_sub(1) as f32;
+        if even >= gap || span > length {
+            return self.along(length);
+        }
+        (length - span) / 2.0 + gap * self.index as f32
     }
 }
 
@@ -277,7 +290,7 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
             under,
             out: port(index, |edge| &edge.from),
             into: port(index, |edge| &edge.to),
-            lane: drawn[..index].iter().filter(|(_, way)| *way).count(),
+            level: drawn[..index].iter().filter(|(_, way)| *way).count(),
         })
         .collect()
 }
