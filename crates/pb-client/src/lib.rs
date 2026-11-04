@@ -174,6 +174,16 @@ impl Client {
         Self::open(Place::Socket(socket.to_path_buf()), name)
     }
 
+    /// Same at `socket`, never spawning, saying hello with a run token: a worker (D47).
+    pub fn connect_to_as_worker(
+        socket: &Path,
+        name: &str,
+        token: &str,
+    ) -> Result<Self, ConnectError> {
+        let _ = (socket, name, token);
+        todo!()
+    }
+
     fn open(place: Place, name: &str) -> Result<Self, ConnectError> {
         let (connection, hello) = reach(&place, name)?;
         Ok(Self {
