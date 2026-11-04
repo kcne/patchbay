@@ -710,3 +710,64 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod qa_tests {
+    use std::sync::mpsc;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::layout::instrument;
+    use crate::store::tests::patch;
+
+    /// qa: ⌘0 pressed on a session's page (no graph drawn yet), then a
+    /// workflow patch picked: the fitted graph must fit on its first page,
+    /// not wait for some later frame.
+    #[gpui::test]
+    #[ignore = "qa: fit reads last frame bounds, none before the first graph"]
+    fn a_fit_chosen_before_any_graph_fits_the_first_graph(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        let mut session = serde_json::to_value(crate::graph::tests::ship_view()).expect("json");
+        session["graph"] = serde_json::Value::Null;
+        let session: pb_proto::PatchView = serde_json::from_value(session).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(session)));
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
+            .collect();
+        let mut wide =
+            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
+        wide["summary"] = serde_json::to_value(patch(2, "running")).expect("json");
+        let wide: pb_proto::PatchView = serde_json::from_value(wide).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(wide)));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("cmd-0");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
+        assert!(
+            last.right() <= panel.right(),
+            "fitted, yet s9 {last:?} is outside {panel:?}"
+        );
+    }
+}

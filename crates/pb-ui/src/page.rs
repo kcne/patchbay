@@ -623,3 +623,93 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod qa_tests {
+    use pb_proto::PatchView;
+    use serde_json::json;
+
+    use super::*;
+    use crate::graph::{edge_marks, lay_out, tests::ship_view};
+
+    fn view_with(steps: &[&str], edges: &[(u32, &str, &str, Option<&str>)]) -> PatchView {
+        let mut view = serde_json::to_value(ship_view()).expect("json");
+        view["steps"] = json!(
+            steps
+                .iter()
+                .map(|id| json!({"id": id, "kind": "agent", "max_runs": 3, "runs": []}))
+                .collect::<Vec<_>>()
+        );
+        view["graph"] = json!({"edges": edges
+            .iter()
+            .map(|(id, from, to, on)| json!({"id": id, "from": from, "to": to, "on": on}))
+            .collect::<Vec<_>>()});
+        serde_json::from_value(view).expect("a patch view")
+    }
+
+    /// qa: a review step with three outcomes going on (pass, fail, blocked):
+    /// each outcome's words sit at its own port, so they must not overlap.
+    #[test]
+    #[ignore = "qa: three forward ports 12.5 px apart, words 14 px tall overlap"]
+    fn three_outcomes_from_one_step_keep_their_words_apart() {
+        let view = view_with(
+            &["review", "pr", "fix", "blocked"],
+            &[
+                (0, "review", "pr", Some("success")),
+                (1, "review", "fix", Some("fail")),
+                (2, "review", "blocked", Some("blocked")),
+            ],
+        );
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+        let words: Vec<(f32, f32)> = marks
+            .iter()
+            .map(|mark| words_at(&layout, mark).expect("words"))
+            .collect();
+
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                let apart = (a.0 - b.0).abs() >= 40.0 || (a.1 - b.1).abs() >= WORDS_H;
+                assert!(
+                    apart,
+                    "words at {a:?} and {b:?} overlap ({WORDS_H} px tall)"
+                );
+            }
+        }
+    }
+
+    /// qa: two branches that both loop back. The second loop's run under the
+    /// steps must not pass through the box stacked under its own step: there
+    /// it is hidden, and its drop reads as an edge into that box.
+    #[test]
+    #[ignore = "qa: a deeper lane runs through the box stacked under its step"]
+    fn a_loop_never_runs_through_a_step_box() {
+        let view = view_with(
+            &["review", "fix", "ask"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "ask", "review", None),
+                (3, "fix", "review", None),
+            ],
+        );
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+
+        for mark in marks.iter().filter(|mark| mark.under) {
+            for piece in route(&layout, mark) {
+                for place in &layout.places {
+                    let id = &place.step;
+                    let inside_x = piece.x < place.x + SIZE_STEP_W && piece.x + piece.w > place.x;
+                    let inside_y = piece.y < place.y + SIZE_STEP_H && piece.y + piece.h > place.y;
+                    assert!(
+                        !(inside_x && inside_y),
+                        "{:?}→{:?} piece {piece:?} runs through {id:?} at {place:?}",
+                        mark.from,
+                        mark.to
+                    );
+                }
+            }
+        }
+    }
+}
