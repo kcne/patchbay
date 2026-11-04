@@ -11,7 +11,7 @@ use pb_proto::{PatchStatus, PatchSummary, StepId};
 use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Theme};
 
 use crate::components::{Key, Led, Tone};
-use crate::graph::{EdgeMark, GraphLayout, PageGraph, Place, Port, StepMark};
+use crate::graph::{EdgeMark, GAP_X, GraphLayout, PageGraph, Place, Port, StepMark};
 use crate::skin::{tokens, typeset};
 use crate::store::{GroupKind, group_of};
 
@@ -176,6 +176,43 @@ fn has_box_under(layout: &GraphLayout, place: &Place) -> bool {
     })
 }
 
+/// How many gutters fit beside a column, `SPACE_1` apart, inside half the
+/// gap: the other half is where the forward elbows turn.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+const GUTTERS: usize = ((GAP_X / 2.0 - LINE) / SPACE_1) as usize;
+
+/// How far out of its column the gutter `slot` runs. Past [`GUTTERS`] loops
+/// at one column the slots wrap rather than reach the elbows or the next box.
+#[allow(clippy::cast_precision_loss)]
+fn gutter_offset(slot: usize) -> f32 {
+    SPACE_1 * (slot % GUTTERS + 1) as f32
+}
+
+/// The x of the gutter `offset` beside `place`: on the right when `right`,
+/// else on the left; the other side when a box below covers that one, so
+/// the line down never runs through a box.
+fn gutter_x(layout: &GraphLayout, place: &Place, offset: f32, right: bool) -> f32 {
+    let (right_x, left_x) = (place.x + SIZE_STEP_W + offset, place.x - offset);
+    let covered = |x: f32| {
+        layout.places.iter().any(|other| {
+            other.step != place.step
+                && other.y > place.y
+                && other.x - LINE <= x
+                && x <= other.x + SIZE_STEP_W + LINE
+        })
+    };
+    let (first, other) = if right {
+        (right_x, left_x)
+    } else {
+        (left_x, right_x)
+    };
+    if covered(first) && !covered(other) {
+        other
+    } else {
+        first
+    }
+}
+
 /// An edge drawn under the steps: its pieces, the x where it reaches its run
 /// from `from`, and the run's y.
 fn under_route(
@@ -185,24 +222,26 @@ fn under_route(
     to: &Place,
 ) -> (Vec<Segment>, f32, f32) {
     let seg = |x: f32, y: f32, w: f32, h: f32| Segment { x, y, w, h };
-    #[allow(clippy::cast_precision_loss)]
-    let gutter = SPACE_2 * (edge.level + 1) as f32;
+    let gutter = gutter_offset(edge.gutter);
     // It leaves the right half of its step's bottom, the shallowest level
     // outermost so the runs never cross; it comes back on the left half, so
-    // a self-loop is a loop too. An end with a box under it goes out by the
-    // gutter beside its column instead, so it never runs through that box.
-    let from_boxed = has_box_under(layout, from);
-    let to_boxed = has_box_under(layout, to);
-    let a = if from_boxed {
-        from.x + SIZE_STEP_W + gutter
+    // a self-loop is a loop too. An end with a box under it goes down a
+    // gutter beside its column instead, so it never runs through that box:
+    // out on the right and back on the left, unless a box below covers that
+    // side.
+    let a = if has_box_under(layout, from) {
+        Some(gutter_x(layout, from, gutter, true))
     } else {
-        from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0)
+        None
     };
-    let b = if to_boxed {
-        to.x - gutter
+    let b = if has_box_under(layout, to) {
+        Some(gutter_x(layout, to, gutter, false))
     } else {
-        to.x + edge.into.along(SIZE_STEP_W / 2.0)
+        None
     };
+    let (from_boxed, to_boxed) = (a.is_some(), b.is_some());
+    let a = a.unwrap_or(from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0));
+    let b = b.unwrap_or(to.x + edge.into.along(SIZE_STEP_W / 2.0));
     let (lo, hi) = (a.min(b), a.max(b));
     // Under the lowest box the run passes, not just its two ends: a box
     // between them would hide it.
@@ -218,10 +257,19 @@ fn under_route(
     #[allow(clippy::cast_precision_loss)]
     let side =
         |place: &Place, port: Port| place.y + SIZE_STEP_H - SPACE_1 * (port.index + 1) as f32;
+    // The piece from the box's nearer side out to its gutter at `x`.
+    let stub = |place: &Place, x: f32, y: f32| {
+        let side = if x > place.x {
+            place.x + SIZE_STEP_W
+        } else {
+            place.x
+        };
+        seg(side.min(x), y, (x - side).abs(), LINE)
+    };
     let mut pieces = Vec::new();
     if from_boxed {
         let y = side(from, edge.out);
-        pieces.push(seg(from.x + SIZE_STEP_W, y, a - from.x - SIZE_STEP_W, LINE));
+        pieces.push(stub(from, a, y));
         pieces.push(seg(a, y, LINE, bottom - y));
     } else {
         let y = from.y + SIZE_STEP_H;
@@ -231,7 +279,7 @@ fn under_route(
     if to_boxed {
         let y = side(to, edge.into);
         pieces.push(seg(b, y, LINE, bottom - y));
-        pieces.push(seg(b, y, to.x - b, LINE));
+        pieces.push(stub(to, b, y));
     } else {
         let y = to.y + SIZE_STEP_H;
         pieces.push(seg(b, y, LINE, bottom - y));
@@ -891,7 +939,6 @@ mod qa_tests {
     /// gap, where the forward elbows out of that column turn: the loop and
     /// an elbow then draw as one line.
     #[test]
-    #[ignore = "qa: the fourth loop's gutter runs along the forward elbows in that gap"]
     fn a_loop_round_a_stacked_box_never_runs_along_a_forward_elbow() {
         let view = view_with(
             &["review", "fix", "ask", "done"],
@@ -1004,7 +1051,6 @@ mod qa_tests {
     /// qa: a `[layout]` that stacks a box under the loop's target, half a
     /// box to the left: the gutter beside the target must not cross it.
     #[test]
-    #[ignore = "qa: with a [layout] box half under the target, the gutter runs through it"]
     fn a_layout_with_a_box_half_under_the_target_keeps_the_loop_clear() {
         let mut json = serde_json::to_value(view_with(
             &["review", "fix", "ask"],
@@ -1021,6 +1067,41 @@ mod qa_tests {
             "ask": [260, 100],
         });
         let view: PatchView = serde_json::from_value(json).expect("a view");
+        assert_clear_of_boxes(&view);
+        assert_no_two_edges_share_a_line(&view);
+    }
+
+    /// Seven loops out of one stacked step: every gutter stays in the half of
+    /// the gap next to its column, clear of the elbows' turn and the next box.
+    #[test]
+    fn seven_loops_beside_one_column_keep_their_gutters_inside_half_the_gap() {
+        let mut edges = vec![
+            (0, "review", "fix", Some("fail")),
+            (1, "review", "ask", Some("blocked")),
+            (2, "fix", "done", None),
+            (3, "ask", "done", None),
+        ];
+        let words = ["a", "b", "c", "d", "e", "f", "g"];
+        for (i, word) in words.iter().enumerate() {
+            edges.push((
+                4 + u32::try_from(i).expect("small"),
+                "fix",
+                "review",
+                Some(word),
+            ));
+        }
+        let view = view_with(&["review", "fix", "ask", "done"], &edges);
+        let layout = lay_out(&view);
+        let fix = layout.place(&StepId::new("fix").expect("id")).expect("fix");
+        let right = fix.x + SIZE_STEP_W;
+
+        for mark in edge_marks(&view).iter().filter(|mark| mark.under) {
+            for piece in route(&layout, mark) {
+                if piece.x > right && piece.w <= LINE {
+                    assert!(piece.x < right + GAP_X / 2.0 - LINE, "{piece:?}");
+                }
+            }
+        }
         assert_clear_of_boxes(&view);
         assert_no_two_edges_share_a_line(&view);
     }

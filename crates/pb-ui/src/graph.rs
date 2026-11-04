@@ -57,6 +57,10 @@ pub(crate) struct EdgeMark {
     /// For an edge drawn under the steps, which level under them its run
     /// takes, so no two share a line.
     pub(crate) level: usize,
+    /// For an edge drawn under the steps, which gutter beside a column an
+    /// end with a box under it goes down by: counted among the loops that
+    /// touch the same columns, not graph-wide, so it stays near its column.
+    pub(crate) gutter: usize,
 }
 
 /// One of `of` places along a side of a step box, `index` from the first.
@@ -120,7 +124,7 @@ pub(crate) enum PageGraph {
 }
 
 /// Space between layers, and between steps of one layer.
-const GAP_X: f32 = pb_theme::SPACE_8 * 2.0;
+pub(crate) const GAP_X: f32 = pb_theme::SPACE_8 * 2.0;
 const GAP_Y: f32 = pb_theme::SPACE_6;
 
 /// Where each step sits: `[layout]` when present, else layers from the start.
@@ -271,6 +275,18 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
             of: drawn.iter().filter(same).count(),
         }
     };
+    let layer = |step: &StepId| layout.place(step).map(|place| place.layer);
+    // The loops before `index` that touch one of its columns.
+    let gutter = |index: usize| {
+        let (edge, _) = drawn[index];
+        let ends = [layer(&edge.from), layer(&edge.to)];
+        drawn[..index]
+            .iter()
+            .filter(|(other, way)| {
+                *way && (ends.contains(&layer(&other.from)) || ends.contains(&layer(&other.to)))
+            })
+            .count()
+    };
     drawn
         .iter()
         .enumerate()
@@ -291,6 +307,7 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
             out: port(index, |edge| &edge.from),
             into: port(index, |edge| &edge.to),
             level: drawn[..index].iter().filter(|(_, way)| *way).count(),
+            gutter: gutter(index),
         })
         .collect()
 }
