@@ -205,7 +205,7 @@ impl Store {
 }
 
 /// The group a patch is listed in; a closed patch is in none.
-fn group_of(patch: &PatchSummary) -> Option<GroupKind> {
+pub(crate) fn group_of(patch: &PatchSummary) -> Option<GroupKind> {
     if patch.status == PatchStatus::Closed {
         None
     } else if patch.stuck.is_some() {

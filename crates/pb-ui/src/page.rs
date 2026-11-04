@@ -13,6 +13,7 @@ use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, 
 use crate::components::{Key, Led, Tone};
 use crate::graph::{EdgeMark, GraphLayout, PageGraph, StepMark};
 use crate::skin::{tokens, typeset};
+use crate::store::{GroupKind, group_of};
 
 /// How long a status has held, as the header says it: `45s`, `3m`, `2h`, `4d`.
 /// None when the daemon doesn't know (the epoch, for a stuck row).
@@ -29,23 +30,21 @@ pub(crate) fn held_for(since_second: i64, now_second: i64) -> Option<String> {
     })
 }
 
-fn status_text(status: PatchStatus) -> &'static str {
-    match status {
-        PatchStatus::NeedsYou => "needs you",
-        PatchStatus::Running => "running",
-        PatchStatus::Waiting => "waiting",
-        PatchStatus::Paused => "paused",
-        PatchStatus::Closed => "closed",
-        _ => "",
+fn status_text(status: PatchStatus) -> String {
+    status.to_string().replace('-', " ")
+}
+
+/// The header's word: the list's group for the patch, so the two agree.
+fn status_word(summary: &PatchSummary) -> String {
+    match group_of(summary) {
+        Some(GroupKind::Stuck) => "stuck".to_string(),
+        _ => status_text(summary.status),
     }
 }
 
-fn status_tone(status: PatchStatus) -> Tone {
-    match status {
-        PatchStatus::NeedsYou => Tone::NeedsYou,
-        PatchStatus::Running => Tone::Running,
-        _ => Tone::Quiet,
-    }
+/// The header's LED: the tone of the list's group for the patch.
+fn status_tone(summary: &PatchSummary) -> Tone {
+    group_of(summary).map_or(Tone::Quiet, Tone::from)
 }
 
 /// The page's top line: the patch's name, status and how long it held, its
@@ -77,8 +76,8 @@ impl RenderOnce for PatchHeader {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
         let summary = self.summary;
         let status = match &self.held {
-            Some(held) => format!("{} {held}", status_text(summary.status)),
-            None => status_text(summary.status).to_string(),
+            Some(held) => format!("{} {held}", status_word(&summary)),
+            None => status_word(&summary),
         };
         let place = [
             summary.step.as_ref().map(ToString::to_string),
@@ -104,7 +103,7 @@ impl RenderOnce for PatchHeader {
                     .text_color(theme.text_1)
                     .child(name),
             )
-            .child(Led::new(status_tone(summary.status)).theme(theme.clone()))
+            .child(Led::new(status_tone(&summary)).theme(theme.clone()))
             .child(
                 typeset(div(), pb_theme::SMALL)
                     .text_color(theme.text_2)
