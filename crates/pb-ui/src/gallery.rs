@@ -230,6 +230,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_terminal_is_a_gallery_entry() {
+        assert!(ENTRIES.contains(&"Terminal"));
+    }
+
+    #[gpui::test]
+    fn the_terminal_specimen_shows_its_rows_in_both_themes(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        for theme in ["Dark", "Light"] {
+            let Some(bounds) = cx.debug_bounds(selector(format!("gallery-{theme}-Terminal")))
+            else {
+                panic!("no Terminal in the {theme} column");
+            };
+            // 18 rows of terminal text, each one terminal line high.
+            let rows = f32::from(bounds.size.height) / pb_theme::TERMINAL.line_height;
+            assert!(rows >= 18.0, "{theme}: only {rows} rows tall");
+        }
+    }
+
     #[gpui::test]
     fn the_dark_column_sits_left_of_the_light_one(cx: &mut TestAppContext) {
         let cx = open(cx);
