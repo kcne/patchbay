@@ -481,6 +481,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_fitted_graph_shrinks_to_its_panel_and_never_grows() {
+        assert_eq!(fit_scale((1000.0, 100.0), (500.0, 300.0)), 0.5);
+        assert_eq!(fit_scale((100.0, 600.0), (500.0, 300.0)), 0.5);
+        assert_eq!(fit_scale((100.0, 100.0), (500.0, 300.0)), 1.0);
+        // Before the panel is laid out it has no size: draw as is.
+        assert_eq!(fit_scale((1000.0, 100.0), (0.0, 0.0)), 1.0);
+    }
+
     // qa: the header and the graph's drawing, against real workflows.
 
     fn ship_full_view() -> pb_proto::PatchView {

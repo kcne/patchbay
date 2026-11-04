@@ -493,6 +493,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn fitting_brings_the_whole_graph_into_its_panel(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
+            1, "running",
+        )]));
+        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let last = cx.debug_bounds("graph-step-pr").expect("pr is drawn");
+        assert!(
+            last.right() > panel.right(),
+            "the sample must be wider than the panel: {last:?} in {panel:?}"
+        );
+
+        cx.simulate_keystrokes("cmd-0");
+        cx.run_until_parked();
+
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        for step in ["prep", "build", "inspect", "resolve", "pr", "blocked"] {
+            let step = cx
+                .debug_bounds(Box::leak(format!("graph-step-{step}").into_boxed_str()))
+                .expect("the step is drawn");
+            assert!(
+                panel.contains(&step.origin) && step.right() <= panel.right(),
+                "{step:?} is outside {panel:?}"
+            );
+            assert!(step.bottom() <= panel.bottom(), "{step:?} is below {panel:?}");
+        }
+    }
+
+    #[gpui::test]
     fn arrow_keys_move_the_pick(cx: &mut TestAppContext) {
         // Display order: Needs you (6), Running (1, 2), Finished (3).
         let patches = vec![
