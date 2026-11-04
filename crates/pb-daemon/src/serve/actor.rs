@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use pb_core::{
     Action, AskKind, By, Cleanup, CloseReason, Decider, Driver, Patch, PatchCommand, PatchError,
-    PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
+    PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -218,8 +218,7 @@ fn carry(
     let mut events = Reporting {
         patch,
         state: carried.state().clone(),
-        workflow: carried.workflow().cloned(),
-        session: carried.is_session(),
+        driver: carried.driver().cloned(),
         handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
     };
@@ -716,15 +715,10 @@ fn record_answer(
 /// Tells the registry the patch's open asks.
 fn report_asks(patch: PatchId, carried: &CarriedPatch, inbox: &mpsc::UnboundedSender<Inbox>) {
     let _ = inbox.send(Inbox::Asks(patch, carried.open_asks()));
-    if let Some(workflow) = carried.workflow() {
+    if let Some(driver) = carried.driver() {
         let _ = inbox.send(Inbox::Shape(
             patch,
-            rows::shape(
-                workflow,
-                carried.is_session(),
-                carried.state(),
-                carried.handoffs(),
-            ),
+            rows::shape(driver, carried.state(), carried.handoffs()),
         ));
     }
 }
@@ -742,10 +736,9 @@ fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
 struct Reporting {
     patch: PatchId,
     state: PatchState,
-    /// The current phase's workflow, which orders the view's steps.
-    workflow: Option<ValidWorkflow>,
-    /// Whether the current phase is a session: it has steps but no graph.
-    session: bool,
+    /// The current phase's driver: its steps order the view, and only a
+    /// workflow driver has a graph.
+    driver: Option<Driver>,
     /// Every run the patch spawned, with where its valid handoff was.
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
@@ -757,8 +750,7 @@ impl EventSink for Reporting {
         // A session phase has steps but no graph: its view must not keep the
         // earlier phase's workflow.
         if let PatchEvent::PhaseStarted { driver, .. } = event {
-            self.workflow = Some(driver.graph());
-            self.session = driver.workflow().is_none();
+            self.driver = Some(driver.clone());
         }
         if let PatchEvent::RunSpawned { key, .. } = event {
             self.handoffs.insert(key.clone(), None);
@@ -775,10 +767,10 @@ impl EventSink for Reporting {
         if let PatchEvent::WorkdirReady { path, .. } = event {
             let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
         }
-        if let Some(workflow) = &self.workflow {
+        if let Some(driver) = &self.driver {
             let _ = self.inbox.send(Inbox::Shape(
                 self.patch,
-                rows::shape(workflow, self.session, &self.state, &self.handoffs),
+                rows::shape(driver, &self.state, &self.handoffs),
             ));
         }
         if let Some(folded) = self.state.summary() {
@@ -858,8 +850,7 @@ mod tests {
         let mut reporting = Reporting {
             patch,
             state: PatchState::default(),
-            workflow: None,
-            session: false,
+            driver: None,
             handoffs: BTreeMap::new(),
             inbox,
         };

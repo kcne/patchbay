@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
+    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
 };
 use pb_proto::{
     AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
@@ -42,14 +42,22 @@ pub(super) struct Shape {
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
 }
 
-/// The steps of the current phase's workflow in order, each with the runs
-/// it had, and the edges the phase took.
+/// The steps of the current phase's driver in order, each with the runs it
+/// had, and the edges the phase took. Only a workflow driver has a graph: a
+/// session's one `session` step is not a workflow the person drew.
 pub(super) fn shape(
-    workflow: &ValidWorkflow,
-    session: bool,
+    driver: &Driver,
     state: &PatchState,
     handoffs: &BTreeMap<RunKey, Option<PathBuf>>,
 ) -> Shape {
+    let session;
+    let workflow = match driver.workflow() {
+        Some(workflow) => workflow,
+        None => {
+            session = driver.graph();
+            &session
+        }
+    };
     let runs = state.runs();
     let steps = workflow
         .workflow()
@@ -69,7 +77,7 @@ pub(super) fn shape(
     Shape {
         steps,
         edges_taken: taken_edges(workflow, state),
-        graph: (!session).then(|| graph(workflow)),
+        graph: driver.workflow().map(graph),
         handoffs: handoffs.clone(),
     }
 }
@@ -321,7 +329,11 @@ harness = "claude-code"
                 .unwrap(),
         );
 
-        let shape = shape(&workflow, false, &state, &BTreeMap::new());
+        let shape = shape(
+            &Driver::Workflow(Box::new(workflow)),
+            &state,
+            &BTreeMap::new(),
+        );
         let view = view(folded_summary, &shape, vec![]);
 
         let graph = view.graph.unwrap();
@@ -341,12 +353,13 @@ harness = "claude-code"
 
     #[test]
     fn a_session_phase_has_no_graph_in_the_view() {
-        let workflow = Workflow::from_toml(WorkflowId::new("test").unwrap(), AGENT)
-            .unwrap()
-            .validate()
-            .unwrap();
+        let session = Driver::Session {
+            harness: pb_core::HarnessId::ClaudeCode,
+            model: None,
+            effort: None,
+        };
 
-        let shape = shape(&workflow, true, &PatchState::default(), &BTreeMap::new());
+        let shape = shape(&session, &PatchState::default(), &BTreeMap::new());
 
         assert_eq!(shape.graph, None);
     }

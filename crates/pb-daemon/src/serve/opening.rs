@@ -138,7 +138,7 @@ fn write(
         },
         branch,
         name,
-        driver,
+        driver: driver.clone(),
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
         now: SystemClock.now(),
@@ -151,7 +151,7 @@ fn write(
     });
     let folded = state.summary().context("the log has no PatchOpened")?;
     // The steps are known now, before the actor's first report.
-    let shape = rows::shape(&checked.workflow, false, &state, &Default::default());
+    let shape = rows::shape(&driver, &state, &Default::default());
     Ok((rows::summary(patch, &folded), shape, log))
 }
 
@@ -230,7 +230,6 @@ mod tests {
     /// qa: `patch.start` with no workflow opens a session phase; the view the
     /// registry holds until the actor's first report must not show a graph.
     #[test]
-    #[ignore = "qa: opening::write passes session=false to rows::shape for a session driver"]
     fn a_session_start_shows_no_graph_before_its_actor_reports() {
         let dir = tempfile::tempdir().expect("dir");
         for args in [

@@ -291,6 +291,8 @@ pub(crate) struct CarriedPatch {
     patch: Option<PatchId>,
     branch: Option<Branch>,
     workflow: Option<ValidWorkflow>,
+    /// The current phase's driver, as its `PhaseStarted` pinned it.
+    driver: Option<Driver>,
     /// The current phase is a session: its runs' handoff is their last reply.
     session: bool,
     plan: Option<WorkdirPlan>,
@@ -326,14 +328,9 @@ impl CarriedPatch {
         self.workflow.as_ref().is_some_and(runs_claude)
     }
 
-    /// Whether the current phase is a session.
-    pub(crate) fn is_session(&self) -> bool {
-        self.session
-    }
-
-    /// The workflow of the current phase.
-    pub(crate) fn workflow(&self) -> Option<&ValidWorkflow> {
-        self.workflow.as_ref()
+    /// The driver of the current phase.
+    pub(crate) fn driver(&self) -> Option<&Driver> {
+        self.driver.as_ref()
     }
 
     /// Folds the log.
@@ -905,6 +902,7 @@ impl CarriedPatch {
             PatchEvent::PhaseStarted { driver, .. } => {
                 self.workflow = Some(driver.graph());
                 self.session = matches!(driver, Driver::Session { .. });
+                self.driver = Some(driver.clone());
             }
             PatchEvent::WorkdirReady { path, base, .. } => {
                 self.workdir = Some(path.clone());
