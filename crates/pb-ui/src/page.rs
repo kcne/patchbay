@@ -136,20 +136,22 @@ pub(crate) struct Segment {
 
 /// One pixel of line.
 const LINE: f32 = 1.0;
-/// How far below the steps a loop's back edge runs.
-pub(crate) const LOOP_DROP: f32 = pb_theme::SPACE_3;
+/// How far apart the runs under the steps are, the first one this far below.
+pub(crate) const LOOP_DROP: f32 = pb_theme::SPACE_4;
+/// The height of an edge's words.
+const WORDS_H: f32 = pb_theme::MONO_XS.line_height;
 
-/// The pieces of an edge from `from` to `to`: elbows going forward, a run
-/// under the steps going back.
+/// The pieces of an edge from `from` to `to`: elbows going forward, from its
+/// outcome's port on the right side; a run under the steps going back, in
+/// its own lane.
 pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
     let (Some(from), Some(to)) = (layout.place(&edge.from), layout.place(&edge.to)) else {
         return Vec::new();
     };
     let seg = |x: f32, y: f32, w: f32, h: f32| Segment { x, y, w, h };
-    let forward = to.x > from.x + SIZE_STEP_W;
-    if forward && !edge.back {
-        let (x1, y1) = (from.x + SIZE_STEP_W, from.y + SIZE_STEP_H / 2.0);
-        let (x2, y2) = (to.x, to.y + SIZE_STEP_H / 2.0);
+    if !edge.under {
+        let (x1, y1) = (from.x + SIZE_STEP_W, from.y + edge.out.along(SIZE_STEP_H));
+        let (x2, y2) = (to.x, to.y + edge.into.along(SIZE_STEP_H));
         let mid = x1 + (x2 - x1) / 2.0;
         return vec![
             seg(x1, y1, mid - x1, LINE),
@@ -157,13 +159,31 @@ pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
             seg(mid, y2, x2 - mid, LINE),
         ];
     }
-    let bottom = from.y.max(to.y) + SIZE_STEP_H + LOOP_DROP;
-    let (a, b) = (from.x + SIZE_STEP_W / 2.0, to.x + SIZE_STEP_W / 2.0);
+    #[allow(clippy::cast_precision_loss)]
+    let bottom = from.y.max(to.y) + SIZE_STEP_H + LOOP_DROP * (edge.lane + 1) as f32;
+    // It leaves the right half of its step's bottom, the shallowest lane
+    // outermost so the runs never cross; it comes back on the left half, so
+    // a self-loop is a loop too.
+    let a = from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0);
+    let b = to.x + edge.into.along(SIZE_STEP_W / 2.0);
     vec![
         seg(a, from.y + SIZE_STEP_H, LINE, bottom - from.y - SIZE_STEP_H),
         seg(a.min(b), bottom, (a - b).abs() + LINE, LINE),
         seg(b, to.y + SIZE_STEP_H, LINE, bottom - to.y - SIZE_STEP_H),
     ]
+}
+
+/// The top left of an edge's words: above its port going forward; beside
+/// the turn into its run under the steps going back, where no box covers them.
+pub(crate) fn words_at(layout: &GraphLayout, edge: &EdgeMark) -> Option<(f32, f32)> {
+    let pieces = route(layout, edge);
+    let first = pieces.first()?;
+    if edge.under {
+        let run = pieces.get(1)?;
+        Some((first.x + SPACE_1, run.y - WORDS_H / 2.0))
+    } else {
+        Some((first.x + SPACE_1, first.y - WORDS_H))
+    }
 }
 
 type StepPicked = Rc<dyn Fn(&StepId, &mut Window, &mut App)>;
@@ -242,10 +262,12 @@ impl RenderOnce for WorkflowGraph {
                 steps,
                 edges,
             } => {
-                let drop = if layout.back.is_empty() {
+                let lanes = edges.iter().filter(|edge| edge.under).count();
+                #[allow(clippy::cast_precision_loss)]
+                let drop = if lanes == 0 {
                     0.0
                 } else {
-                    LOOP_DROP
+                    LOOP_DROP * lanes as f32 + WORDS_H / 2.0
                 };
                 let mut canvas = div()
                     .relative()
@@ -298,7 +320,7 @@ impl WorkflowGraph {
                     .bg(color),
             );
         }
-        // Words sit by the edge's first piece: the port it leaves from, and `×N`.
+        // The outcome it leaves on, and `×N`.
         let words: Vec<String> = [
             edge.on.as_ref().map(ToString::to_string),
             edge.count_label(),
@@ -306,13 +328,13 @@ impl WorkflowGraph {
         .into_iter()
         .flatten()
         .collect();
-        if let (Some(first), false) = (pieces.first(), words.is_empty()) {
-            let (x, y) = Self::at(first.x, first.y);
+        if let (Some((x, y)), false) = (words_at(layout, edge), words.is_empty()) {
+            let (x, y) = Self::at(x, y);
             group = group.child(
                 typeset(div(), pb_theme::MONO_XS)
                     .absolute()
-                    .left(x + px(SPACE_1))
-                    .top(y - px(pb_theme::SPACE_4))
+                    .left(x)
+                    .top(y)
                     .text_color(if edge.taken > 0 { color } else { theme.text_3 })
                     .child(words.join(" ")),
             );
@@ -333,6 +355,7 @@ impl WorkflowGraph {
         let id = step.id.clone();
         let handler = self.on_pick.clone();
         let selector = format!("graph-step-{}", step.id);
+        let kind_selector = format!("graph-step-{}-{}", step.id, step.kind);
         div()
             .id(ElementId::Name(SharedString::from(format!(
                 "step-{}",
@@ -375,9 +398,20 @@ impl WorkflowGraph {
                     ),
             )
             .child(
-                typeset(div(), pb_theme::MONO_XS)
-                    .text_color(count_color)
-                    .child(format!("runs {}/{}", step.runs_used, step.max_runs)),
+                div()
+                    .flex()
+                    .gap(px(SPACE_2))
+                    .child(
+                        typeset(div(), pb_theme::MONO_XS)
+                            .debug_selector(|| kind_selector)
+                            .text_color(theme.text_3)
+                            .child(step.kind.to_string()),
+                    )
+                    .child(
+                        typeset(div(), pb_theme::MONO_XS)
+                            .text_color(count_color)
+                            .child(format!("runs {}/{}", step.runs_used, step.max_runs)),
+                    ),
             )
             .into_any_element()
     }
@@ -498,7 +532,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: every back edge runs on one line under the steps; ship-full's two loops overlap"]
     fn two_loops_from_one_step_run_apart() {
         let view = ship_full_view();
         let layout = lay_out(&view);
@@ -521,7 +554,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a self-loop routes to a 12 px stub under its step"]
     fn a_self_loop_is_drawn_as_a_loop() {
         // A self-loop is valid (validate.rs: "A self-loop always follows a run").
         let mut json = serde_json::to_value(ship_view()).expect("json");

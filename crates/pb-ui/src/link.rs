@@ -239,7 +239,10 @@ mod tests {
         let last = format!("patch:{}", id(2));
         let mut lines = Vec::new();
         while !lines.iter().any(|line: &String| line.contains(&last)) {
-            lines.push(seen.recv_timeout(LONG).expect("the link subscribes patch 2"));
+            lines.push(
+                seen.recv_timeout(LONG)
+                    .expect("the link subscribes patch 2"),
+            );
         }
 
         let first = format!("patch:{}", id(1));

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use pb_proto::{EdgeId, Outcome, PatchView, RunState, StepId, StepKind};
+use pb_proto::{EdgeId, EdgeView, Outcome, PatchView, RunState, StepId, StepKind};
 
 use crate::components::Tone;
 
@@ -47,6 +47,31 @@ pub(crate) struct EdgeMark {
     /// The edge the phase took last.
     pub(crate) latest: bool,
     pub(crate) back: bool,
+    /// Drawn under the steps: a back edge, or one whose end is not to the
+    /// right of its start (a `[layout]` can put it anywhere).
+    pub(crate) under: bool,
+    /// Where it leaves its step, among the step's edges drawn the same way.
+    pub(crate) out: Port,
+    /// Where it reaches its step, among that step's edges drawn the same way.
+    pub(crate) into: Port,
+    /// For an edge drawn under the steps, which run under them it takes, so
+    /// no two share a line.
+    pub(crate) lane: usize,
+}
+
+/// One of `of` places along a side of a step box, `index` from the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Port {
+    pub(crate) index: usize,
+    pub(crate) of: usize,
+}
+
+impl Port {
+    /// The port's offset along a side `length` long, the ports spread evenly.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn along(self, length: f32) -> f32 {
+        length * (self.index + 1) as f32 / (self.of + 1) as f32
+    }
 }
 
 impl EdgeMark {
@@ -212,12 +237,31 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
     let Some(graph) = &view.graph else {
         return Vec::new();
     };
-    let back = lay_out(view).back;
+    let layout = lay_out(view);
     let latest = view.edges_taken.last().map(|taken| taken.id);
-    graph
-        .edges
+    let under = |edge: &EdgeView| {
+        layout.back.contains(&edge.id)
+            || match (layout.place(&edge.from), layout.place(&edge.to)) {
+                (Some(from), Some(to)) => to.x <= from.x + pb_theme::SIZE_STEP_W,
+                _ => false,
+            }
+    };
+    let drawn: Vec<(&EdgeView, bool)> = graph.edges.iter().map(|e| (e, under(e))).collect();
+    // The port of the edge at `index` among the edges `side` puts on its step.
+    let port = |index: usize, side: fn(&EdgeView) -> &StepId| {
+        let (edge, way) = drawn[index];
+        let same = |(other, other_way): &&(&EdgeView, bool)| {
+            *other_way == way && side(other) == side(edge)
+        };
+        Port {
+            index: drawn[..index].iter().filter(same).count(),
+            of: drawn.iter().filter(same).count(),
+        }
+    };
+    drawn
         .iter()
-        .map(|edge| EdgeMark {
+        .enumerate()
+        .map(|(index, &(edge, under))| EdgeMark {
             id: edge.id,
             from: edge.from.clone(),
             to: edge.to.clone(),
@@ -229,7 +273,11 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
                 .filter(|taken| taken.id == edge.id)
                 .count(),
             latest: latest == Some(edge.id),
-            back: back.contains(&edge.id),
+            back: layout.back.contains(&edge.id),
+            under,
+            out: port(index, |edge| &edge.from),
+            into: port(index, |edge| &edge.to),
+            lane: drawn[..index].iter().filter(|(_, way)| *way).count(),
         })
         .collect()
 }
