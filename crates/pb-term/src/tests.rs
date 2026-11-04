@@ -391,3 +391,114 @@ fn replies_leave_in_order_on_one_channel() {
     assert!(all[1].starts_with("\x1b]11;rgb:"));
     assert_eq!(all[2], "\x1b[?2026;2$y");
 }
+
+#[test]
+fn a_grid_fits_the_bounds_by_whole_cells() {
+    let grid = GridSize::fit(805.0, 170.0, 8.0, 17.55);
+
+    assert_eq!(
+        grid,
+        GridSize {
+            columns: 100,
+            rows: 9,
+            cell_width: 8,
+            cell_height: 18,
+        }
+    );
+}
+
+#[test]
+fn a_grid_from_tiny_bounds_keeps_the_emulator_minimum() {
+    let grid = GridSize::fit(0.0, 3.0, 8.0, 17.55);
+
+    assert_eq!((grid.columns, grid.rows), (2, 1));
+}
+
+#[test]
+fn a_collapsed_grid_still_takes_input() {
+    let (mut terminal, _) = screen(&dark());
+
+    terminal.resize(GridSize {
+        columns: 0,
+        rows: 0,
+        cell_width: 8,
+        cell_height: 16,
+    });
+    show(&mut terminal, "abc\r\nde");
+
+    let frame = terminal.frame();
+    assert_eq!(frame.columns, 2);
+    assert_eq!(frame.rows.len(), 1);
+}
+
+#[test]
+fn a_terminal_made_with_no_cells_takes_input() {
+    let (out, _replies) = output();
+    let mut terminal = Terminal::new(
+        GridSize {
+            columns: 0,
+            rows: 0,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        &dark(),
+        out,
+    );
+
+    show(&mut terminal, "abc");
+
+    assert_eq!(terminal.frame().rows.len(), 1);
+}
+
+#[test]
+fn the_cursor_carries_the_text_colour_drawn_over_it() {
+    for palette in [Palette::dark(), Palette::light()] {
+        let (mut terminal, _) = screen(&palette);
+
+        let cursor = terminal.frame().cursor.expect("a cursor");
+
+        assert_eq!(cursor.color, rgb(palette.cursor));
+        assert_eq!(cursor.text, rgb(palette.cursor_text));
+    }
+}
+
+#[test]
+fn the_cursor_on_a_wide_glyph_covers_both_cells() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, "a漢\x1b[2G");
+    let on_glyph = terminal.frame().cursor.expect("a cursor");
+    show(&mut terminal, "\x1b[3G");
+    let on_spacer = terminal.frame().cursor.expect("a cursor");
+    show(&mut terminal, "\x1b[1G");
+    let on_narrow = terminal.frame().cursor.expect("a cursor");
+
+    assert_eq!((on_glyph.column, on_glyph.width), (1, 2));
+    assert_eq!((on_spacer.column, on_spacer.width), (1, 2));
+    assert_eq!((on_narrow.column, on_narrow.width), (0, 1));
+}
+
+#[test]
+fn a_hidden_block_element_is_not_drawn() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, "\x1b[8m█▀\x1b[0m");
+
+    let row = &terminal.frame().rows[0];
+    assert!(row.cells.iter().all(|c| c.blocks.is_empty()));
+}
+
+#[test]
+fn the_sync_timeout_is_the_one_the_emulator_sets() {
+    let (mut terminal, _) = screen(&dark());
+    let start = Instant::now();
+    terminal.feed(b"\x1b[?2026hlate");
+    terminal.tick(start);
+
+    terminal.tick(start + Terminal::sync_timeout() - Duration::from_millis(1));
+    let before = terminal.frame().rows[0].text();
+    terminal.tick(start + Terminal::sync_timeout());
+    let at = terminal.frame().rows[0].text();
+
+    assert_eq!((before.as_str(), at.as_str()), ("", "late"));
+}

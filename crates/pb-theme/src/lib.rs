@@ -171,6 +171,14 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_strokes_and_fades_are_tokens() {
+        const { assert!(SIZE_TERM_LINE > 0.0 && SIZE_TERM_LINE < SIZE_TERM_BAR) };
+        const { assert!(SIZE_TERM_DASH > 0.0 && SIZE_TERM_DASH_GAP > 0.0) };
+        const { assert!(SIZE_TERM_ADVANCE > 0.0 && SIZE_TERM_ADVANCE < TERMINAL.size) };
+        const { assert!(OPACITY_TERM_FAINT > 0.0 && OPACITY_TERM_FAINT < 1.0) };
+    }
+
+    #[test]
     fn jetbrains_mono_is_bundled() {
         let mut weights = Vec::new();
 
