@@ -39,7 +39,8 @@ pub struct Shell {
     /// The step the graph outlines: view state, cleared when the pick moves.
     picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
-    /// ⌘0 shrinks the whole graph into its panel; again, back to its size.
+    /// The whole graph shrunk into its panel, as each patch is first shown
+    /// and through resizes; ⌘0 toggles it with the graph at its size.
     graph_fitted: bool,
 }
 
@@ -90,7 +91,7 @@ impl Shell {
             watch,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
-            graph_fitted: false,
+            graph_fitted: true,
         }
     }
 
@@ -110,10 +111,12 @@ impl Shell {
         self.pick_moved(cx);
     }
 
-    /// The page follows the picked patch: the link subscribes to it, and the
-    /// step outline starts over.
+    /// The page follows the picked patch: the link subscribes to it, the
+    /// step outline starts over, and its graph opens fitted from its start.
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
         self.picked_step = None;
+        self.graph_fitted = true;
+        self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
         }
@@ -523,6 +526,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("down");
+        // The graph opens fitted: ⌘0 shows it at its size.
+        cx.simulate_keystrokes("cmd-0");
+        cx.run_until_parked();
         let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
         let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
         assert!(
@@ -768,5 +774,108 @@ mod qa_tests {
             last.right() <= panel.right(),
             "fitted, yet s9 {last:?} is outside {panel:?}"
         );
+    }
+
+    /// A shell over the Instrument layout that heard `patches` and `pages`,
+    /// with the first patch picked.
+    fn shown(
+        cx: &mut TestAppContext,
+        patches: Vec<pb_proto::PatchSummary>,
+        pages: Vec<pb_proto::PatchView>,
+    ) -> &mut gpui::VisualTestContext {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(patches));
+        for page in pages {
+            let _ = tell.send(Heard::Patch(Box::new(page)));
+        }
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Ten steps in a row: wider than any panel at full size.
+    fn wide_view(n: u8) -> pb_proto::PatchView {
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|i| (u32::try_from(i).expect("small"), steps[i], steps[i + 1]))
+            .collect();
+        let mut wide =
+            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
+        wide["summary"] = serde_json::to_value(patch(n, "running")).expect("json");
+        serde_json::from_value(wide).expect("a view")
+    }
+
+    fn assert_whole_graph_shown(cx: &mut gpui::VisualTestContext) {
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let first = cx.debug_bounds("graph-step-s0").expect("s0 is drawn");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
+        assert!(
+            first.left() >= panel.left() && last.right() <= panel.right(),
+            "s0 {first:?} to s9 {last:?} is not all inside {panel:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_patch_first_shown_fits_its_graph(cx: &mut TestAppContext) {
+        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn a_fitted_graph_stays_fitted_when_the_window_resizes(cx: &mut TestAppContext) {
+        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
+
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn the_next_patch_shown_is_fitted_again(cx: &mut TestAppContext) {
+        let cx = shown(
+            cx,
+            vec![patch(1, "running"), patch(2, "running")],
+            vec![wide_view(1), wide_view(2)],
+        );
+        // Full size on the first patch, then the next one.
+        cx.simulate_keystrokes("cmd-0");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn edge_labels_draw_on_one_line_reading_across(cx: &mut TestAppContext) {
+        let mut view = serde_json::to_value(crate::page::tests::ship_full_taken()).expect("json");
+        view["summary"] = serde_json::to_value(patch(1, "finished")).expect("json");
+        let view: pb_proto::PatchView = serde_json::from_value(view).expect("a view");
+        let cx = shown(cx, vec![patch(1, "finished")], vec![view]);
+
+        // recheck ×3, inspect, done, blocked, and the ×3 on qa → inspect → resolve.
+        for edge in [2, 3, 4, 5, 6, 7] {
+            let words = cx
+                .debug_bounds(Box::leak(format!("graph-words-{edge}").into_boxed_str()))
+                .unwrap_or_else(|| panic!("edge {edge}'s words are drawn"));
+            // One line tall: wrapped, `×3` alone stands two lines high.
+            assert!(
+                f32::from(words.size.height) <= pb_theme::MONO_XS.line_height + 0.5,
+                "edge {edge}'s words wrap: {words:?}"
+            );
+        }
     }
 }

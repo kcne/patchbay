@@ -199,7 +199,9 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
     }
 }
 
-/// `ship.toml` mid-run: a loop through inspect taken twice, resolve at its cap.
+/// `ship.toml` held at a cap: the loop through inspect taken three times,
+/// so inspect's cap ask is open (needs you) and resolve, at its cap too,
+/// waits on nothing (plain).
 fn sample_view() -> Result<PatchView, serde_json::Error> {
     let run = |key: &str, state: &str, outcome: Option<&str>, used: u32| {
         serde_json::json!({
@@ -219,17 +221,19 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
             step("inspect", vec![
                 run("p1/inspect#1", "done", Some("success"), 1),
                 run("p1/inspect#2", "done", Some("success"), 2),
+                run("p1/inspect#3", "done", Some("success"), 3),
             ]),
             step("resolve", vec![
                 run("p1/resolve#1", "done", Some("inspect"), 1),
                 run("p1/resolve#2", "done", Some("inspect"), 2),
-                run("p1/resolve#3", "live", None, 3),
+                run("p1/resolve#3", "done", Some("inspect"), 3),
             ]),
             step("pr", vec![]),
             step("blocked", vec![]),
         ],
         "edges_taken": [
             taken(0, "prep", "build"), taken(1, "build", "inspect"),
+            taken(2, "inspect", "resolve"), taken(4, "resolve", "inspect"),
             taken(2, "inspect", "resolve"), taken(4, "resolve", "inspect"),
             taken(2, "inspect", "resolve"), taken(4, "resolve", "inspect"),
         ],
@@ -239,7 +243,12 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
             edge(4, "resolve", "inspect", Some("inspect")),
             edge(5, "resolve", "blocked", Some("blocked")),
         ]},
-        "asks": []
+        "asks": [{
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "patch": "00000000-0000-0000-0000-000000000003",
+            "kind": "next", "why": "cap", "run": "p1/inspect#3",
+            "text": "`inspect` has had all 3 of its runs", "steps": []
+        }]
     });
     serde_json::from_value(view)
 }

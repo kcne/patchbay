@@ -155,7 +155,14 @@ pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
             from.y + edge.out.along_apart(SIZE_STEP_H, WORDS_H),
         );
         let (x2, y2) = (to.x, to.y + edge.into.along_apart(SIZE_STEP_H, WORDS_H));
-        let mid = x1 + (x2 - x1) / 2.0;
+        // It turns once its step's words are past, when the gap has room
+        // for them and the turn; else halfway, as a `[layout]` may squeeze it.
+        let room = layout.room(from.layer);
+        let mid = if x2 - x1 >= room + GAP_X / 2.0 {
+            x1 + room
+        } else {
+            x1 + (x2 - x1) / 2.0
+        };
         return vec![
             seg(x1, y1, mid - x1, LINE),
             seg(mid, y1.min(y2), LINE, (y2 - y1).abs() + LINE),
@@ -300,8 +307,9 @@ fn under_route(
     (pieces, a, bottom)
 }
 
-/// The top left of an edge's words: above its port going forward; beside
-/// the turn into its run under the steps going back, where no box covers them.
+/// The top left of an edge's words, drawn on one line: on its first piece,
+/// before its elbow, going forward; beside the turn into its run under the
+/// steps going back, where no box covers them.
 pub(crate) fn words_at(layout: &GraphLayout, edge: &EdgeMark) -> Option<(f32, f32)> {
     if edge.under {
         let (from, to) = (layout.place(&edge.from)?, layout.place(&edge.to)?);
@@ -499,23 +507,20 @@ impl WorkflowGraph {
                     .bg(color),
             );
         }
-        // The outcome it leaves on, and `×N`.
-        let words: Vec<String> = [
-            edge.on.as_ref().map(ToString::to_string),
-            edge.count_label(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if let (Some((x, y)), false) = (words_at(layout, edge), words.is_empty()) {
+        // The outcome it leaves on, and `×N`, on one line: the group has
+        // no width, so words left to wrap would stand one letter a line.
+        if let (Some((x, y)), Some(words)) = (words_at(layout, edge), edge.words()) {
             let (x, y) = Self::at(x, y, k);
+            let selector = format!("graph-words-{}", edge.id);
             group = group.child(
                 typeset(div(), scaled(pb_theme::MONO_XS, k))
+                    .debug_selector(|| selector)
                     .absolute()
                     .left(x)
                     .top(y)
+                    .whitespace_nowrap()
                     .text_color(if edge.taken > 0 { color } else { theme.text_3 })
-                    .child(words.join(" ")),
+                    .child(words),
             );
         }
         group.into_any_element()
@@ -527,9 +532,10 @@ impl WorkflowGraph {
         };
         let (x, y) = Self::at(place.x, place.y, k);
         let picked = self.picked.as_ref() == Some(&step.id);
+        // Needs-you means a person must act now; any other count is plain.
         let count_color = match step.count_tone {
             Tone::NeedsYou => theme.needs_you,
-            _ => theme.text_3,
+            _ => theme.text_2,
         };
         let id = step.id.clone();
         let handler = self.on_pick.clone();
@@ -597,9 +603,11 @@ impl WorkflowGraph {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use pb_proto::PatchView;
+
     use super::*;
-    use crate::graph::{edge_marks, lay_out, tests::ship_view};
+    use crate::graph::{edge_marks, lay_out, tests::ship_view, words_width};
 
     #[test]
     fn a_status_held_reads_in_the_largest_unit() {
@@ -671,7 +679,7 @@ mod tests {
 
     // qa: the header and the graph's drawing, against real workflows.
 
-    fn ship_full_view() -> pb_proto::PatchView {
+    pub(crate) fn ship_full_view() -> pb_proto::PatchView {
         // ship-full.toml: prep → build → qa → inspect → resolve; resolve goes
         // on to pr or blocked, or back to qa or to inspect.
         let mut json = serde_json::to_value(ship_view()).expect("json");
@@ -687,11 +695,133 @@ mod tests {
             edge(2, "qa", "inspect", None),
             edge(3, "inspect", "resolve", None),
             edge(4, "resolve", "pr", Some("done")),
-            edge(5, "resolve", "qa", Some("qa")),
+            edge(5, "resolve", "qa", Some("recheck")),
             edge(6, "resolve", "inspect", Some("inspect")),
             edge(7, "resolve", "blocked", Some("blocked")),
         ]);
         serde_json::from_value(json).expect("a patch view")
+    }
+
+    /// ship-full.toml as the owner saw it finished: qa and inspect looped
+    /// three times, so `×3` and the outcomes have their longest words.
+    pub(crate) fn ship_full_taken() -> pb_proto::PatchView {
+        let mut json = serde_json::to_value(ship_full_view()).expect("json");
+        let ends = [
+            (0, "prep", "build"),
+            (1, "build", "qa"),
+            (2, "qa", "inspect"),
+            (3, "inspect", "resolve"),
+            (5, "resolve", "qa"),
+            (2, "qa", "inspect"),
+            (3, "inspect", "resolve"),
+            (6, "resolve", "inspect"),
+            (3, "inspect", "resolve"),
+            (5, "resolve", "qa"),
+            (2, "qa", "inspect"),
+            (3, "inspect", "resolve"),
+            (5, "resolve", "qa"),
+            (2, "qa", "inspect"),
+            (3, "inspect", "resolve"),
+            (4, "resolve", "pr"),
+        ];
+        json["edges_taken"] = ends
+            .iter()
+            .map(|(id, from, to)| serde_json::json!({"id": id, "from": from, "to": to}))
+            .collect();
+        serde_json::from_value(json).expect("a patch view")
+    }
+
+    /// The box an edge's words take.
+    fn words_box(layout: &GraphLayout, mark: &EdgeMark) -> Option<Segment> {
+        let words = mark.words()?;
+        let (x, y) = words_at(layout, mark)?;
+        Some(Segment {
+            x,
+            y,
+            w: words_width(&words),
+            h: WORDS_H,
+        })
+    }
+
+    fn overlap(a: &Segment, b: &Segment) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    /// No two edges' words cover each other, and none covers a step box.
+    pub(crate) fn assert_words_apart(view: &PatchView) {
+        let layout = lay_out(view);
+        let marks = edge_marks(view);
+        let boxes: Vec<(String, Segment)> = marks
+            .iter()
+            .filter_map(|mark| Some((mark.words()?, words_box(&layout, mark)?)))
+            .collect();
+        assert!(!boxes.is_empty(), "no edge has words");
+        for (n, (words, at)) in boxes.iter().enumerate() {
+            for (other, other_at) in &boxes[n + 1..] {
+                assert!(
+                    !overlap(at, other_at),
+                    "`{words}` {at:?} covers `{other}` {other_at:?}"
+                );
+            }
+            for place in &layout.places {
+                let step = Segment {
+                    x: place.x,
+                    y: place.y,
+                    w: SIZE_STEP_W,
+                    h: SIZE_STEP_H,
+                };
+                assert!(
+                    !overlap(at, &step),
+                    "`{words}` {at:?} covers the {:?} box",
+                    place.step
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_labels_overlap_on_ship_full() {
+        assert_words_apart(&ship_full_taken());
+        assert_words_apart(&ship_full_view());
+    }
+
+    #[test]
+    fn a_forward_edges_words_sit_on_its_line_before_its_elbow() {
+        let view = ship_full_taken();
+        let layout = lay_out(&view);
+        for mark in edge_marks(&view).iter().filter(|mark| !mark.under) {
+            let Some(words) = words_box(&layout, mark) else {
+                continue;
+            };
+            let pieces = route(&layout, mark);
+            let (line, elbow) = (pieces[0], pieces[1]);
+            assert!(
+                words.x + words.w < elbow.x,
+                "{:?}: {words:?} runs past its elbow at x={}",
+                mark.words(),
+                elbow.x
+            );
+            assert!(
+                words.x >= line.x,
+                "{:?} starts before its port",
+                mark.words()
+            );
+            assert!(
+                (words.y + words.h - line.y).abs() < 1.0,
+                "{:?} does not sit on its line",
+                mark.words()
+            );
+        }
+    }
+
+    #[test]
+    fn a_layer_with_no_words_keeps_the_plain_gap() {
+        let view =
+            crate::graph::tests::graph_view(&["a", "b", "c"], &[(0, "a", "b"), (1, "b", "c")]);
+        let layout = lay_out(&view);
+        let xs: Vec<f32> = layout.places.iter().map(|place| place.x).collect();
+
+        assert_eq!(xs, [0.0, SIZE_STEP_W + GAP_X, 2.0 * (SIZE_STEP_W + GAP_X)]);
     }
 
     /// The horizontal pieces of a route, as (y, from x, to x).
@@ -767,6 +897,7 @@ mod qa_tests {
     use pb_proto::PatchView;
     use serde_json::json;
 
+    use super::tests::assert_words_apart;
     use super::*;
     use crate::graph::{edge_marks, lay_out, tests::ship_view};
 
@@ -797,6 +928,7 @@ mod qa_tests {
                 (2, "review", "blocked", Some("blocked")),
             ],
         );
+        assert_words_apart(&view);
         let layout = lay_out(&view);
         let marks = edge_marks(&view);
         let words: Vec<(f32, f32)> = marks
@@ -845,6 +977,7 @@ mod qa_tests {
                 (3, "review", "stop", Some("blocked")),
             ],
         );
+        assert_words_apart(&view);
         let layout = lay_out(&view);
         let words: Vec<(f32, f32)> = edge_marks(&view)
             .iter()

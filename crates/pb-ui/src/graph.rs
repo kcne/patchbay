@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use pb_proto::{EdgeId, EdgeView, Outcome, PatchView, RunState, StepId, StepKind};
+use pb_proto::{AskKind, EdgeId, EdgeView, Outcome, PatchView, RunState, StepId, StepKind};
 
 use crate::components::Tone;
 
@@ -25,9 +25,17 @@ pub(crate) struct GraphLayout {
     pub(crate) height: f32,
     /// Edges that go back to an earlier step: loops.
     pub(crate) back: BTreeSet<EdgeId>,
+    /// For each layer, how far right of its column the words of the edges
+    /// leaving it reach, and the elbows turn: at least half the gap.
+    pub(crate) rooms: Vec<f32>,
 }
 
 impl GraphLayout {
+    /// How far right of `layer`'s column its edges' words reach.
+    pub(crate) fn room(&self, layer: usize) -> f32 {
+        self.rooms.get(layer).copied().unwrap_or(GAP_X / 2.0)
+    }
+
     /// The place of `step`.
     pub(crate) fn place(&self, step: &StepId) -> Option<&Place> {
         self.places.iter().find(|place| place.step == *step)
@@ -92,10 +100,32 @@ impl Port {
 }
 
 impl EdgeMark {
-    /// `×N` when a loop took the edge more than once.
-    pub(crate) fn count_label(&self) -> Option<String> {
-        (self.taken > 1).then(|| format!("×{}", self.taken))
+    /// What its label says: the outcome it leaves on, and `×N`.
+    pub(crate) fn words(&self) -> Option<String> {
+        edge_words(self.on.as_ref(), self.taken)
     }
+}
+
+/// The outcome an edge leaves on, and `×N` when a loop took it more than once.
+fn edge_words(on: Option<&Outcome>, taken: usize) -> Option<String> {
+    let words: Vec<String> = [
+        on.map(ToString::to_string),
+        (taken > 1).then(|| format!("×{taken}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// How far one mono glyph advances, in ems: the fonts in the mono stack
+/// draw near 0.6, so a little more keeps the room on the safe side.
+const MONO_ADVANCE: f32 = 0.62;
+
+/// How wide `words` draw on one line in `MONO_XS`, in graph pixels.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn words_width(words: &str) -> f32 {
+    words.chars().count() as f32 * pb_theme::MONO_XS.size * MONO_ADVANCE
 }
 
 /// What the page draws for one step.
@@ -107,7 +137,8 @@ pub(crate) struct StepMark {
     pub(crate) led: Tone,
     pub(crate) runs_used: u32,
     pub(crate) max_runs: u32,
-    /// The colour of `runs n/max`: amber at the cap, where only a person goes on.
+    /// The colour of `runs n/max`: needs-you only while the step's cap ask
+    /// is open, since only then must a person act; else quiet.
     pub(crate) count_tone: Tone,
 }
 
@@ -142,6 +173,33 @@ pub(crate) fn lay_out(view: &PatchView) -> GraphLayout {
     let back = back_edges(ids.len(), &links);
     let layers = layers_of(ids.len(), &links, &back);
 
+    // Each layer's room: its edges' words, one line each, before the elbows.
+    let mut rooms = vec![GAP_X / 2.0; ids.len() + 1];
+    for edge in edges {
+        let (Some(from), Some(_)) = (index_of(&edge.from), index_of(&edge.to)) else {
+            continue;
+        };
+        let taken = view
+            .edges_taken
+            .iter()
+            .filter(|taken| taken.id == edge.id)
+            .count();
+        if let Some(words) = edge_words(edge.on.as_ref(), taken) {
+            let room = &mut rooms[layers[from]];
+            *room = room.max(words_width(&words) + pb_theme::SPACE_1 * 2.0);
+        }
+    }
+    // A layer's left: the layers before it, each with its room and the
+    // other half of the gap, where edges turn into the next column.
+    let lefts: Vec<f32> = rooms
+        .iter()
+        .scan(0.0, |left, room| {
+            let this = *left;
+            *left += pb_theme::SIZE_STEP_W + room + GAP_X / 2.0;
+            Some(this)
+        })
+        .collect();
+
     let mut rows_in_layer = vec![0usize; ids.len() + 1];
     let layout = view.graph.as_ref().map(|graph| &graph.layout);
     let mut places = Vec::new();
@@ -153,10 +211,7 @@ pub(crate) fn lay_out(view: &PatchView) -> GraphLayout {
             #[allow(clippy::cast_precision_loss)]
             Some([x, y]) => (*x as f32, *y as f32),
             #[allow(clippy::cast_precision_loss)]
-            None => (
-                layer as f32 * (pb_theme::SIZE_STEP_W + GAP_X),
-                row as f32 * (pb_theme::SIZE_STEP_H + GAP_Y),
-            ),
+            None => (lefts[layer], row as f32 * (pb_theme::SIZE_STEP_H + GAP_Y)),
         };
         places.push(Place {
             step: (*id).clone(),
@@ -182,6 +237,7 @@ pub(crate) fn lay_out(view: &PatchView) -> GraphLayout {
             .filter(|(_, from, to)| back.contains(&(*from, *to)))
             .map(|(id, _, _)| *id)
             .collect(),
+        rooms,
     }
 }
 
@@ -328,6 +384,15 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
 
 /// Per-step drawing facts.
 pub(crate) fn step_marks(view: &PatchView) -> Vec<StepMark> {
+    // The steps an open cap ask stops: a `next` ask the daemon gives the why
+    // `cap`, on the capped step's latest run.
+    let capped: BTreeSet<&StepId> = view
+        .asks
+        .iter()
+        .filter(|ask| ask.kind == AskKind::Next && ask.why.as_deref() == Some("cap"))
+        .filter_map(|ask| ask.run.as_ref()?.path.last())
+        .map(|segment| &segment.step)
+        .collect();
     view.steps
         .iter()
         .map(|step| {
@@ -347,7 +412,7 @@ pub(crate) fn step_marks(view: &PatchView) -> Vec<StepMark> {
                 led,
                 runs_used,
                 max_runs: step.max_runs,
-                count_tone: if runs_used >= step.max_runs {
+                count_tone: if capped.contains(&step.id) {
                     Tone::NeedsYou
                 } else {
                     Tone::Quiet
@@ -476,22 +541,37 @@ pub(crate) mod tests {
         let marks = edge_marks(&view);
 
         let looped = &marks[4];
-        assert_eq!(looped.count_label().as_deref(), Some("×2"));
+        assert_eq!(looped.words().as_deref(), Some("inspect ×2"));
         assert!(looped.latest && looped.back);
-        assert_eq!(marks[2].count_label(), None);
+        assert_eq!(marks[2].words(), None);
         assert!(!marks[2].latest);
         assert_eq!(marks[0].taken, 0);
     }
 
-    #[test]
-    fn a_step_at_its_cap_is_needs_you() {
+    /// An open ask in the queue: `next` with its why, on `run`.
+    fn ask(why: &str, run: &str) -> Value {
+        json!({
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "patch": "00000000-0000-0000-0000-000000000001",
+            "kind": "next", "why": why, "run": run, "text": null, "steps": []
+        })
+    }
+
+    /// prep at its cap: three runs of three, all done.
+    fn prep_at_its_cap() -> PatchView {
         let runs = [
             run("p1/prep#1", "done", Some("success"), 1),
             run("p1/prep#2", "done", Some("success"), 2),
-            run("p1/prep#3", "live", None, 3),
+            run("p1/prep#3", "done", Some("success"), 3),
         ];
         let mut view = ship_view();
         view.steps[0] = serde_json::from_value(step("prep", "agent", &runs)).expect("step");
+        view
+    }
+
+    #[test]
+    fn a_step_with_an_open_cap_ask_is_needs_you() {
+        let view = with(&prep_at_its_cap(), "asks", json!([ask("cap", "p1/prep#3")]));
 
         let steps = step_marks(&view);
 
@@ -499,6 +579,29 @@ pub(crate) mod tests {
         assert_eq!(steps[0].count_tone, Tone::NeedsYou);
         assert_eq!(steps[0].led, Tone::Running);
         assert_ne!(steps[1].count_tone, Tone::NeedsYou);
+    }
+
+    #[test]
+    fn a_finished_step_at_its_cap_is_not_amber() {
+        let steps = step_marks(&prep_at_its_cap());
+
+        assert_eq!((steps[0].runs_used, steps[0].max_runs), (3, 3));
+        assert_eq!(steps[0].count_tone, Tone::Quiet);
+    }
+
+    #[test]
+    fn an_ask_that_is_not_the_steps_cap_leaves_its_count_quiet() {
+        // A `next` ask for another reason, and a cap ask on another step.
+        let asks = json!([
+            ask("failed(workdir)", "p1/prep#3"),
+            ask("cap", "p1/build#1")
+        ]);
+        let view = with(&prep_at_its_cap(), "asks", asks);
+
+        let steps = step_marks(&view);
+
+        assert_eq!(steps[0].count_tone, Tone::Quiet);
+        assert_eq!(steps[1].count_tone, Tone::NeedsYou);
     }
 
     #[test]
