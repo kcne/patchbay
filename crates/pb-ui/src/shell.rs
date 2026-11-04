@@ -462,6 +462,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_step_box_shows_its_kind(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
+            1, "running",
+        )]));
+        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down");
+
+        let step = cx
+            .debug_bounds("graph-step-resolve")
+            .expect("resolve is drawn");
+        let kind = cx
+            .debug_bounds("graph-step-resolve-agent")
+            .expect("resolve's kind is drawn");
+        assert!(step.contains(&kind.center()), "the kind is in the box");
+    }
+
+    #[gpui::test]
     fn arrow_keys_move_the_pick(cx: &mut TestAppContext) {
         // Display order: Needs you (6), Running (1, 2), Finished (3).
         let patches = vec![

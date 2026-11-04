@@ -419,6 +419,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn each_outcome_leaves_its_step_from_its_own_port() {
+        let view = ship_view();
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+
+        let done = route(&layout, &marks[3]);
+        let blocked = route(&layout, &marks[5]);
+
+        assert_ne!((done[0].x, done[0].y), (blocked[0].x, blocked[0].y));
+        assert_ne!(words_at(&layout, &marks[3]), words_at(&layout, &marks[5]));
+    }
+
+    #[test]
+    fn a_loops_words_sit_under_its_step() {
+        let view = ship_view();
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+        let resolve = layout.place(&marks[4].from).expect("resolve has a place");
+
+        let (_, y) = words_at(&layout, &marks[4]).expect("the loop has words");
+
+        assert!(
+            y >= resolve.y + SIZE_STEP_H,
+            "`inspect` at y={y} is hidden under the resolve box"
+        );
+    }
+
     // qa: the header and the graph's drawing, against real workflows.
 
     fn ship_full_view() -> pb_proto::PatchView {
