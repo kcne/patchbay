@@ -849,4 +849,179 @@ mod qa_tests {
             }
         }
     }
+
+    /// Two pieces lying on one line for more than a pixel: they read as one
+    /// edge.
+    fn along_each_other(a: &Segment, b: &Segment) -> bool {
+        let upright = |s: &Segment| s.w <= LINE && s.h > LINE;
+        let flat = |s: &Segment| s.h <= LINE && s.w > LINE;
+        let shared = |a0: f32, a1: f32, b0: f32, b1: f32| a1.min(b1) - a0.max(b0) > LINE;
+        if upright(a) && upright(b) && (a.x - b.x).abs() < LINE {
+            return shared(a.y, a.y + a.h, b.y, b.y + b.h);
+        }
+        if flat(a) && flat(b) && (a.y - b.y).abs() < LINE {
+            return shared(a.x, a.x + a.w, b.x, b.x + b.w);
+        }
+        false
+    }
+
+    fn assert_no_two_edges_share_a_line(view: &PatchView) {
+        let layout = lay_out(view);
+        let marks = edge_marks(view);
+        for (i, a) in marks.iter().enumerate() {
+            for b in &marks[i + 1..] {
+                for pa in route(&layout, a) {
+                    for pb in route(&layout, b) {
+                        assert!(
+                            !along_each_other(&pa, &pb),
+                            "{:?}→{:?} {pa:?} runs along {:?}→{:?} {pb:?}",
+                            a.from,
+                            a.to,
+                            b.from,
+                            b.to
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// qa: a workflow with four loops, the fourth out of a step with a box
+    /// under it. Its gutter (four levels out) lands on the middle of the
+    /// gap, where the forward elbows out of that column turn: the loop and
+    /// an elbow then draw as one line.
+    #[test]
+    #[ignore = "qa: the fourth loop's gutter runs along the forward elbows in that gap"]
+    fn a_loop_round_a_stacked_box_never_runs_along_a_forward_elbow() {
+        let view = view_with(
+            &["review", "fix", "ask", "done"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "done", None),
+                (3, "ask", "done", None),
+                (4, "done", "review", Some("a")),
+                (5, "done", "review", Some("b")),
+                (6, "done", "review", Some("c")),
+                (7, "fix", "review", Some("again")),
+            ],
+        );
+
+        assert_no_two_edges_share_a_line(&view);
+    }
+
+    /// qa: the same shape with one loop: the gutter sits clear of the
+    /// elbows' turn.
+    #[test]
+    fn one_loop_round_a_stacked_box_keeps_off_the_forward_elbows() {
+        let view = view_with(
+            &["review", "fix", "ask", "done"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "done", None),
+                (3, "ask", "done", None),
+                (4, "fix", "review", Some("again")),
+                (5, "done", "fix", Some("redo")),
+            ],
+        );
+
+        assert_no_two_edges_share_a_line(&view);
+        assert_clear_of_boxes(&view);
+    }
+
+    /// qa: a self-loop on a step with a box stacked under it goes round
+    /// that box, out of one side and into the other.
+    #[test]
+    fn a_self_loop_on_a_stacked_step_goes_round_the_box_under_it() {
+        let view = view_with(
+            &["review", "fix", "ask"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "fix", Some("again")),
+            ],
+        );
+        let layout = lay_out(&view);
+        let fix = layout.place(&StepId::new("fix").expect("id")).expect("fix");
+        let ask = layout.place(&StepId::new("ask").expect("id")).expect("ask");
+        assert!(
+            ask.y > fix.y && (ask.x - fix.x).abs() < 1.0,
+            "ask under fix"
+        );
+
+        assert_clear_of_boxes(&view);
+        let mark = edge_marks(&view)
+            .into_iter()
+            .find(|mark| mark.from == mark.to)
+            .expect("the self-loop");
+        let pieces = route(&layout, &mark);
+        assert!(
+            pieces.iter().all(|p| p.w >= 0.0 && p.h >= 0.0),
+            "{pieces:?}"
+        );
+        let run = pieces
+            .iter()
+            .find(|p| p.h <= LINE && p.w > SIZE_STEP_W)
+            .expect("a run");
+        assert!(run.y > ask.y + SIZE_STEP_H, "the run {run:?} is under ask");
+        assert!(words_at(&layout, &mark).is_some());
+    }
+
+    /// qa: three loops out of one stacked step: each goes round the box
+    /// under it on its own line.
+    #[test]
+    fn several_loops_out_of_one_stacked_step_keep_apart_and_clear() {
+        let view = view_with(
+            &["review", "fix", "ask"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "review", Some("a")),
+                (3, "fix", "review", Some("b")),
+                (4, "fix", "review", Some("c")),
+            ],
+        );
+
+        assert_clear_of_boxes(&view);
+        assert_no_two_edges_share_a_line(&view);
+        let layout = lay_out(&view);
+        let words: Vec<(f32, f32)> = edge_marks(&view)
+            .iter()
+            .filter(|mark| mark.under)
+            .map(|mark| words_at(&layout, mark).expect("words"))
+            .collect();
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                assert!(
+                    (a.1 - b.1).abs() >= WORDS_H || (a.0 - b.0).abs() >= 40.0,
+                    "loop words at {a:?} and {b:?} overlap"
+                );
+            }
+        }
+    }
+
+    /// qa: a `[layout]` that stacks a box under the loop's target, half a
+    /// box to the left: the gutter beside the target must not cross it.
+    #[test]
+    #[ignore = "qa: with a [layout] box half under the target, the gutter runs through it"]
+    fn a_layout_with_a_box_half_under_the_target_keeps_the_loop_clear() {
+        let mut json = serde_json::to_value(view_with(
+            &["review", "fix", "ask"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "fix", "ask", None),
+                (2, "ask", "review", Some("again")),
+            ],
+        ))
+        .expect("json");
+        json["graph"]["layout"] = json!({
+            "review": [300, 0],
+            "fix": [600, 0],
+            "ask": [260, 100],
+        });
+        let view: PatchView = serde_json::from_value(json).expect("a view");
+        assert_clear_of_boxes(&view);
+        assert_no_two_edges_share_a_line(&view);
+    }
 }
