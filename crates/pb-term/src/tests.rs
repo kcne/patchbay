@@ -4,7 +4,12 @@ use pb_theme::Terminal as Palette;
 
 use super::*;
 
-const SIZE: GridSize = GridSize { columns: 40, rows: 10, cell_width: 8, cell_height: 16 };
+const SIZE: GridSize = GridSize {
+    columns: 40,
+    rows: 10,
+    cell_width: 8,
+    cell_height: 16,
+};
 
 fn screen(palette: &Palette) -> (Terminal, OutputReceiver) {
     let (out, replies) = output();
@@ -22,7 +27,10 @@ fn show(terminal: &mut Terminal, bytes: &str) {
 }
 
 fn replies(receiver: &OutputReceiver) -> Vec<String> {
-    receiver.try_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+    receiver
+        .try_iter()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect()
 }
 
 fn cell_at(terminal: &mut Terminal, row: usize, column: u16) -> Cell {
@@ -52,19 +60,41 @@ fn colours_resolve_through_the_theme_palette() {
     for palette in [Palette::dark(), Palette::light()] {
         let (mut terminal, _) = screen(&palette);
 
-        show(&mut terminal, "\x1b[31ma\x1b[38;5;2mb\x1b[38;5;196mc\x1b[38;2;1;2;3md\x1b[0;7me\x1b[0m\x1b[2mf\x1b[0;44mg");
+        show(
+            &mut terminal,
+            "\x1b[31ma\x1b[38;5;2mb\x1b[38;5;196mc\x1b[38;2;1;2;3md\x1b[0;7me\x1b[0m\x1b[2mf\x1b[0;44mg",
+        );
 
-        assert_eq!(cell_at(&mut terminal, 0, 0).foreground, rgb(palette.ansi[1]), "named");
-        assert_eq!(cell_at(&mut terminal, 0, 1).foreground, rgb(palette.ansi[2]), "indexed ansi");
-        assert_eq!(cell_at(&mut terminal, 0, 2).foreground, Rgb(255, 0, 0), "indexed cube");
-        assert_eq!(cell_at(&mut terminal, 0, 3).foreground, Rgb(1, 2, 3), "truecolour");
+        assert_eq!(
+            cell_at(&mut terminal, 0, 0).foreground,
+            rgb(palette.ansi[1]),
+            "named"
+        );
+        assert_eq!(
+            cell_at(&mut terminal, 0, 1).foreground,
+            rgb(palette.ansi[2]),
+            "indexed ansi"
+        );
+        assert_eq!(
+            cell_at(&mut terminal, 0, 2).foreground,
+            Rgb(255, 0, 0),
+            "indexed cube"
+        );
+        assert_eq!(
+            cell_at(&mut terminal, 0, 3).foreground,
+            Rgb(1, 2, 3),
+            "truecolour"
+        );
         let inverse = cell_at(&mut terminal, 0, 4);
         assert_eq!(inverse.foreground, rgb(palette.background), "inverse swaps");
         assert_eq!(inverse.background, Some(rgb(palette.foreground)));
         let dim = cell_at(&mut terminal, 0, 5);
         assert!(dim.faint);
         assert_eq!(dim.foreground, rgb(palette.foreground));
-        assert_eq!(cell_at(&mut terminal, 0, 6).background, Some(rgb(palette.ansi[4])));
+        assert_eq!(
+            cell_at(&mut terminal, 0, 6).background,
+            Some(rgb(palette.ansi[4]))
+        );
         assert_eq!(terminal.frame().background, rgb(palette.background));
     }
 }
@@ -73,12 +103,21 @@ fn colours_resolve_through_the_theme_palette() {
 fn an_osc_colour_override_wins_over_the_palette() {
     let (mut terminal, _) = screen(&dark());
 
-    show(&mut terminal, "\x1b]4;1;rgb:aa/bb/cc\x07\x1b]10;rgb:10/20/30\x07\x1b]11;rgb:40/50/60\x07\x1b[31mr\x1b[0mx");
+    show(
+        &mut terminal,
+        "\x1b]4;1;rgb:aa/bb/cc\x07\x1b]10;rgb:10/20/30\x07\x1b]11;rgb:40/50/60\x07\x1b[31mr\x1b[0mx",
+    );
 
     let frame_background = terminal.frame().background;
     assert_eq!(frame_background, Rgb(0x40, 0x50, 0x60));
-    assert_eq!(cell_at(&mut terminal, 0, 0).foreground, Rgb(0xaa, 0xbb, 0xcc));
-    assert_eq!(cell_at(&mut terminal, 0, 1).foreground, Rgb(0x10, 0x20, 0x30));
+    assert_eq!(
+        cell_at(&mut terminal, 0, 0).foreground,
+        Rgb(0xaa, 0xbb, 0xcc)
+    );
+    assert_eq!(
+        cell_at(&mut terminal, 0, 1).foreground,
+        Rgb(0x10, 0x20, 0x30)
+    );
 }
 
 #[test]
@@ -88,10 +127,20 @@ fn a_wide_glyph_takes_two_cells_and_draws_once() {
     show(&mut terminal, "a漢b");
 
     let row = &terminal.frame().rows[0];
-    let wide = row.cells.iter().find(|c| c.text == "漢").expect("the glyph");
+    let wide = row
+        .cells
+        .iter()
+        .find(|c| c.text == "漢")
+        .expect("the glyph");
     assert_eq!((wide.column, wide.width), (1, 2));
-    assert!(row.cells.iter().all(|c| c.column != 2), "the spacer is not drawn");
-    assert_eq!(row.cells.iter().find(|c| c.text == "b").map(|c| c.column), Some(3));
+    assert!(
+        row.cells.iter().all(|c| c.column != 2),
+        "the spacer is not drawn"
+    );
+    assert_eq!(
+        row.cells.iter().find(|c| c.text == "b").map(|c| c.column),
+        Some(3)
+    );
 }
 
 #[test]
@@ -101,14 +150,66 @@ fn block_elements_are_drawn_as_geometry() {
     show(&mut terminal, "█▀▄░▌");
 
     let cells = terminal.frame().rows[0].cells.clone();
-    assert!(cells.iter().all(|c| !c.blocks.is_empty()), "every block has rects");
-    assert_eq!(cells[0].blocks, [BlockRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0, alpha: 1.0 }]);
-    assert_eq!(cells[1].blocks, [BlockRect { x: 0.0, y: 0.0, width: 1.0, height: 0.5, alpha: 1.0 }]);
-    assert_eq!(cells[2].blocks, [BlockRect { x: 0.0, y: 0.5, width: 1.0, height: 0.5, alpha: 1.0 }]);
-    assert_eq!(cells[3].blocks, [BlockRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0, alpha: 0.25 }]);
-    assert_eq!(cells[4].blocks, [BlockRect { x: 0.0, y: 0.0, width: 0.5, height: 1.0, alpha: 1.0 }]);
+    assert!(
+        cells.iter().all(|c| !c.blocks.is_empty()),
+        "every block has rects"
+    );
+    assert_eq!(
+        cells[0].blocks,
+        [BlockRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            alpha: 1.0
+        }]
+    );
+    assert_eq!(
+        cells[1].blocks,
+        [BlockRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 0.5,
+            alpha: 1.0
+        }]
+    );
+    assert_eq!(
+        cells[2].blocks,
+        [BlockRect {
+            x: 0.0,
+            y: 0.5,
+            width: 1.0,
+            height: 0.5,
+            alpha: 1.0
+        }]
+    );
+    assert_eq!(
+        cells[3].blocks,
+        [BlockRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            alpha: 0.25
+        }]
+    );
+    assert_eq!(
+        cells[4].blocks,
+        [BlockRect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.5,
+            height: 1.0,
+            alpha: 1.0
+        }]
+    );
     assert_eq!(block_rects('a'), None);
-    assert_eq!(block_rects('\u{259f}').map(|r| r.len()), Some(3), "three quadrants");
+    assert_eq!(
+        block_rects('\u{259f}').map(|r| r.len()),
+        Some(3),
+        "three quadrants"
+    );
 }
 
 #[test]
@@ -120,8 +221,9 @@ fn every_underline_style_reaches_the_frame() {
         "\x1b[4:1ma\x1b[4:2mb\x1b[4:3mc\x1b[4:4md\x1b[4:5me\x1b[58;2;9;8;7mf\x1b[24mg",
     );
 
-    let styles: Vec<Option<UnderlineStyle>> =
-        (0..7).map(|c| cell_at(&mut terminal, 0, c).underline.map(|u| u.style)).collect();
+    let styles: Vec<Option<UnderlineStyle>> = (0..7)
+        .map(|c| cell_at(&mut terminal, 0, c).underline.map(|u| u.style))
+        .collect();
     assert_eq!(
         styles,
         [
@@ -134,9 +236,17 @@ fn every_underline_style_reaches_the_frame() {
             None
         ]
     );
-    assert_eq!(cell_at(&mut terminal, 0, 5).underline.map(|u| u.color), Some(Rgb(9, 8, 7)), "SGR 58");
+    assert_eq!(
+        cell_at(&mut terminal, 0, 5).underline.map(|u| u.color),
+        Some(Rgb(9, 8, 7)),
+        "SGR 58"
+    );
     let plain = cell_at(&mut terminal, 0, 0);
-    assert_eq!(plain.underline.map(|u| u.color), Some(plain.foreground), "else the text colour");
+    assert_eq!(
+        plain.underline.map(|u| u.color),
+        Some(plain.foreground),
+        "else the text colour"
+    );
 }
 
 #[test]
@@ -151,7 +261,11 @@ fn the_cursor_shape_follows_decscusr() {
 
     assert_eq!(
         shapes,
-        [Some(CursorShape::Block), Some(CursorShape::Underline), Some(CursorShape::Bar)]
+        [
+            Some(CursorShape::Block),
+            Some(CursorShape::Underline),
+            Some(CursorShape::Bar)
+        ]
     );
 }
 
@@ -163,7 +277,12 @@ fn a_colour_query_is_answered_from_the_palette() {
     show(&mut terminal, "\x1b]11;?\x07");
 
     let Rgb(r, g, b) = rgb(palette.background);
-    assert_eq!(replies(&replies_in), [format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x07")]);
+    assert_eq!(
+        replies(&replies_in),
+        [format!(
+            "\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x07"
+        )]
+    );
 }
 
 #[test]
@@ -191,7 +310,11 @@ fn synchronized_output_flushes_after_its_timeout() {
     terminal.feed(b"\x1b[?2026hlate");
 
     terminal.tick(start);
-    assert_eq!(terminal.frame().rows[0].text(), "", "held back inside the block");
+    assert_eq!(
+        terminal.frame().rows[0].text(),
+        "",
+        "held back inside the block"
+    );
     terminal.tick(start + Terminal::sync_timeout() + Duration::from_millis(1));
 
     assert_eq!(terminal.frame().rows[0].text(), "late");
@@ -201,7 +324,12 @@ fn synchronized_output_flushes_after_its_timeout() {
 fn resize_changes_the_grid_and_the_size_reply() {
     let (mut terminal, replies_in) = screen(&dark());
 
-    terminal.resize(GridSize { columns: 20, rows: 5, cell_width: 10, cell_height: 20 });
+    terminal.resize(GridSize {
+        columns: 20,
+        rows: 5,
+        cell_width: 10,
+        cell_height: 20,
+    });
     show(&mut terminal, "\x1b[14t\x1b[18t");
 
     assert_eq!(terminal.frame().rows.len(), 5);
@@ -233,15 +361,21 @@ fn a_flood_is_parsed_up_to_the_cap_per_frame() {
 
     terminal.tick(Instant::now());
     let after_one = terminal.pending_bytes();
-    assert!(flood.len() + 3 - after_one <= PARSE_CAP, "one tick parsed more than the cap");
+    assert!(
+        flood.len() + 3 - after_one <= PARSE_CAP,
+        "one tick parsed more than the cap"
+    );
     assert!(after_one > 0);
-    assert_eq!(terminal.frame().rows[9].text().contains("END"), false);
+    assert!(!terminal.frame().rows[9].text().contains("END"));
 
     while terminal.pending_bytes() > 0 {
         terminal.tick(Instant::now());
     }
 
-    assert!(terminal.frame().rows[9].text().starts_with("END"), "the rest arrived, in order");
+    assert!(
+        terminal.frame().rows[9].text().starts_with("END"),
+        "the rest arrived, in order"
+    );
 }
 
 #[test]
