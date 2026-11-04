@@ -725,7 +725,6 @@ mod qa_tests {
     /// workflow patch picked: the fitted graph must fit on its first page,
     /// not wait for some later frame.
     #[gpui::test]
-    #[ignore = "qa: fit reads last frame bounds, none before the first graph"]
     fn a_fit_chosen_before_any_graph_fits_the_first_graph(cx: &mut TestAppContext) {
         let (tell, heard) = mpsc::channel();
         let _ = tell.send(Heard::Patches(vec![

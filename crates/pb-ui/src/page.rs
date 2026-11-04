@@ -327,7 +327,7 @@ impl WorkflowGraph {
 }
 
 impl RenderOnce for WorkflowGraph {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let panel = div()
             .id("workflow-graph")
@@ -369,6 +369,18 @@ impl RenderOnce for WorkflowGraph {
                 let k = match (&self.scroll, self.fitted) {
                     (Some(scroll), true) => {
                         let panel = scroll.bounds().size;
+                        // No panel drawn yet to fit into (⌘0 on a session's
+                        // page): draw once more, once this frame has given it
+                        // a size. Once only, so a panel with no room doesn't
+                        // redraw forever.
+                        let asked = window.use_keyed_state("graph-fit-asked", cx, |_, _| false);
+                        let no_size = panel.width <= px(0.0) || panel.height <= px(0.0);
+                        if no_size && !*asked.read(cx) {
+                            asked.update(cx, |asked, _| *asked = true);
+                            window.defer(cx, |window, _| window.refresh());
+                        } else if !no_size {
+                            asked.update(cx, |asked, _| *asked = false);
+                        }
                         fit_scale(size, (f32::from(panel.width), f32::from(panel.height)))
                     }
                     _ => 1.0,
