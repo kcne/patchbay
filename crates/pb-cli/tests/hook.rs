@@ -199,6 +199,8 @@ fn hook_permission_request_prints_nothing_when_the_daemon_is_unreachable() {
 
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert_eq!(stderr.lines().count(), 1, "one warning: {stderr}");
 }
 
 #[test]
