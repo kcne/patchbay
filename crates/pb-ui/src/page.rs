@@ -186,6 +186,24 @@ pub(crate) fn words_at(layout: &GraphLayout, edge: &EdgeMark) -> Option<(f32, f3
     }
 }
 
+/// The scale that fits a graph `graph` (w, h) big into a panel `panel` big:
+/// smaller to fit, never larger. 1 before the panel has a size.
+pub(crate) fn fit_scale(graph: (f32, f32), panel: (f32, f32)) -> f32 {
+    if panel.0 <= 0.0 || panel.1 <= 0.0 || graph.0 <= 0.0 || graph.1 <= 0.0 {
+        return 1.0;
+    }
+    (panel.0 / graph.0).min(panel.1 / graph.1).min(1.0)
+}
+
+/// `style` drawn `scale` times its size.
+fn scaled(style: pb_theme::TextStyle, scale: f32) -> pb_theme::TextStyle {
+    pb_theme::TextStyle {
+        size: style.size * scale,
+        line_height: style.line_height * scale,
+        ..style
+    }
+}
+
 type StepPicked = Rc<dyn Fn(&StepId, &mut Window, &mut App)>;
 
 /// The workflow graph panel: every step and edge of the current phase, or one
@@ -196,6 +214,7 @@ pub struct WorkflowGraph {
     picked: Option<StepId>,
     on_pick: Option<StepPicked>,
     scroll: Option<ScrollHandle>,
+    fitted: bool,
     theme: Option<Theme>,
 }
 
@@ -206,6 +225,7 @@ impl WorkflowGraph {
             picked: None,
             on_pick: None,
             scroll: None,
+            fitted: false,
             theme: None,
         }
     }
@@ -225,6 +245,13 @@ impl WorkflowGraph {
     /// The scroll the panel keeps, so a key can bring the graph back to its start.
     pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
         self.scroll = Some(handle.clone());
+        self
+    }
+
+    /// Whether the whole graph is shrunk into the panel (⌘0), rather than
+    /// drawn at its size and scrolled.
+    pub fn fitted(mut self, fitted: bool) -> Self {
+        self.fitted = fitted;
         self
     }
 
@@ -269,16 +296,28 @@ impl RenderOnce for WorkflowGraph {
                 } else {
                     LOOP_DROP * lanes as f32 + WORDS_H / 2.0
                 };
+                let size = (
+                    layout.width + SPACE_4 * 2.0,
+                    layout.height + drop + SPACE_4 * 2.0,
+                );
+                // The panel's size from the last frame: the scroll keeps it.
+                let k = match (&self.scroll, self.fitted) {
+                    (Some(scroll), true) => {
+                        let panel = scroll.bounds().size;
+                        fit_scale(size, (f32::from(panel.width), f32::from(panel.height)))
+                    }
+                    _ => 1.0,
+                };
                 let mut canvas = div()
                     .relative()
                     .flex_none()
-                    .w(px(layout.width + SPACE_4 * 2.0))
-                    .h(px(layout.height + drop + SPACE_4 * 2.0));
+                    .w(px(size.0 * k))
+                    .h(px(size.1 * k));
                 for edge in edges {
-                    canvas = canvas.child(self.edge(layout, edge, &theme));
+                    canvas = canvas.child(self.edge(layout, edge, k, &theme));
                 }
                 for step in steps {
-                    canvas = canvas.child(self.step(layout, step, &theme));
+                    canvas = canvas.child(self.step(layout, step, k, &theme));
                 }
                 panel
                     .overflow_scroll()
@@ -293,12 +332,13 @@ impl RenderOnce for WorkflowGraph {
 }
 
 impl WorkflowGraph {
-    /// Graph pixels sit inside a margin, so edges and boxes line up.
-    fn at(x: f32, y: f32) -> (gpui::Pixels, gpui::Pixels) {
-        (px(x + SPACE_4), px(y + SPACE_4))
+    /// Graph pixels sit inside a margin, so edges and boxes line up, all
+    /// drawn `k` times their size.
+    fn at(x: f32, y: f32, k: f32) -> (gpui::Pixels, gpui::Pixels) {
+        (px((x + SPACE_4) * k), px((y + SPACE_4) * k))
     }
 
-    fn edge(&self, layout: &GraphLayout, edge: &EdgeMark, theme: &Theme) -> AnyElement {
+    fn edge(&self, layout: &GraphLayout, edge: &EdgeMark, k: f32, theme: &Theme) -> AnyElement {
         let color = if edge.latest {
             theme.text_1
         } else if edge.taken > 0 {
@@ -309,14 +349,15 @@ impl WorkflowGraph {
         let pieces = route(layout, edge);
         let mut group = div().absolute().top_0().left_0();
         for piece in &pieces {
-            let (x, y) = Self::at(piece.x, piece.y);
+            let (x, y) = Self::at(piece.x, piece.y, k);
+            // A line stays a pixel wide however small the graph is drawn.
             group = group.child(
                 div()
                     .absolute()
                     .left(x)
                     .top(y)
-                    .w(px(piece.w))
-                    .h(px(piece.h))
+                    .w(px((piece.w * k).max(LINE)))
+                    .h(px((piece.h * k).max(LINE)))
                     .bg(color),
             );
         }
@@ -329,9 +370,9 @@ impl WorkflowGraph {
         .flatten()
         .collect();
         if let (Some((x, y)), false) = (words_at(layout, edge), words.is_empty()) {
-            let (x, y) = Self::at(x, y);
+            let (x, y) = Self::at(x, y, k);
             group = group.child(
-                typeset(div(), pb_theme::MONO_XS)
+                typeset(div(), scaled(pb_theme::MONO_XS, k))
                     .absolute()
                     .left(x)
                     .top(y)
@@ -342,11 +383,11 @@ impl WorkflowGraph {
         group.into_any_element()
     }
 
-    fn step(&self, layout: &GraphLayout, step: &StepMark, theme: &Theme) -> AnyElement {
+    fn step(&self, layout: &GraphLayout, step: &StepMark, k: f32, theme: &Theme) -> AnyElement {
         let Some(place) = layout.place(&step.id) else {
             return div().into_any_element();
         };
-        let (x, y) = Self::at(place.x, place.y);
+        let (x, y) = Self::at(place.x, place.y, k);
         let picked = self.picked.as_ref() == Some(&step.id);
         let count_color = match step.count_tone {
             Tone::NeedsYou => theme.needs_you,
@@ -365,13 +406,13 @@ impl WorkflowGraph {
             .absolute()
             .left(x)
             .top(y)
-            .w(px(SIZE_STEP_W))
-            .h(px(SIZE_STEP_H))
-            .px(px(SPACE_3))
+            .w(px(SIZE_STEP_W * k))
+            .h(px(SIZE_STEP_H * k))
+            .px(px(SPACE_3 * k))
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(SPACE_1))
+            .gap(px(SPACE_1 * k))
             .rounded(px(pb_theme::RADIUS_1))
             .bg(theme.bg_panel)
             .border_1()
@@ -387,10 +428,10 @@ impl WorkflowGraph {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_2 * k))
                     .child(Led::new(step.led).theme(theme.clone()))
                     .child(
-                        typeset(div(), pb_theme::BODY)
+                        typeset(div(), scaled(pb_theme::BODY, k))
                             .flex_1()
                             .truncate()
                             .text_color(theme.text_1)
@@ -400,15 +441,15 @@ impl WorkflowGraph {
             .child(
                 div()
                     .flex()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_2 * k))
                     .child(
-                        typeset(div(), pb_theme::MONO_XS)
+                        typeset(div(), scaled(pb_theme::MONO_XS, k))
                             .debug_selector(|| kind_selector)
                             .text_color(theme.text_3)
                             .child(step.kind.to_string()),
                     )
                     .child(
-                        typeset(div(), pb_theme::MONO_XS)
+                        typeset(div(), scaled(pb_theme::MONO_XS, k))
                             .text_color(count_color)
                             .child(format!("runs {}/{}", step.runs_used, step.max_runs)),
                     ),

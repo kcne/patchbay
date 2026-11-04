@@ -39,6 +39,8 @@ pub struct Shell {
     /// The step the graph outlines: view state, cleared when the pick moves.
     picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
+    /// ⌘0 shrinks the whole graph into its panel; again, back to its size.
+    graph_fitted: bool,
 }
 
 impl Shell {
@@ -88,6 +90,7 @@ impl Shell {
             watch,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
+            graph_fitted: false,
         }
     }
 
@@ -116,8 +119,9 @@ impl Shell {
         }
     }
 
-    /// ⌘0: the graph back to its start, whole steps in view.
+    /// ⌘0: the whole graph in its panel, or back to its size from its start.
     fn fit_graph(&mut self, cx: &mut Context<'_, Self>) {
+        self.graph_fitted = !self.graph_fitted;
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
@@ -290,6 +294,7 @@ impl Shell {
                 WorkflowGraph::new(page_graph(view))
                     .picked(self.picked_step.clone())
                     .scroll(&self.graph_scroll)
+                    .fitted(self.graph_fitted)
                     .on_pick(cx.listener(|shell, step: &StepId, _, cx| {
                         shell.picked_step = Some(step.clone());
                         cx.notify();
@@ -498,7 +503,13 @@ mod tests {
         let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
             1, "running",
         )]));
-        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        // Ten steps in a row: wider than any test window's graph panel.
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
+            .collect();
+        let view = crate::graph::tests::graph_view(&steps, &edges);
+        let _ = tell.send(Heard::Patch(Box::new(view)));
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::skin::set(cx, pb_theme::Appearance::Dark);
@@ -513,7 +524,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("down");
         let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        let last = cx.debug_bounds("graph-step-pr").expect("pr is drawn");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
         assert!(
             last.right() > panel.right(),
             "the sample must be wider than the panel: {last:?} in {panel:?}"
@@ -523,7 +534,7 @@ mod tests {
         cx.run_until_parked();
 
         let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        for step in ["prep", "build", "inspect", "resolve", "pr", "blocked"] {
+        for step in steps {
             let step = cx
                 .debug_bounds(Box::leak(format!("graph-step-{step}").into_boxed_str()))
                 .expect("the step is drawn");
@@ -531,7 +542,10 @@ mod tests {
                 panel.contains(&step.origin) && step.right() <= panel.right(),
                 "{step:?} is outside {panel:?}"
             );
-            assert!(step.bottom() <= panel.bottom(), "{step:?} is below {panel:?}");
+            assert!(
+                step.bottom() <= panel.bottom(),
+                "{step:?} is below {panel:?}"
+            );
         }
     }
 

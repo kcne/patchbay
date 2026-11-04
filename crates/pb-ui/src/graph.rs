@@ -466,7 +466,7 @@ pub(crate) mod tests {
 
     // qa: lay_out over odd graphs a workflow file can hold.
 
-    fn graph_view(steps: &[&str], edges: &[(u32, &str, &str)]) -> PatchView {
+    pub(crate) fn graph_view(steps: &[&str], edges: &[(u32, &str, &str)]) -> PatchView {
         let steps: Vec<Value> = steps.iter().map(|id| step(id, "agent", &[])).collect();
         let edges: Vec<Value> = edges
             .iter()
