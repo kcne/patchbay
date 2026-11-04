@@ -4,11 +4,14 @@ mod frame;
 mod terminal;
 mod view;
 
-pub use frame::{
-    BlockRect, Cell, Cursor, CursorShape, Frame, Rgb, Row, Underline, UnderlineStyle, block_rects,
-};
-pub use terminal::{GridSize, Output, OutputReceiver, PARSE_CAP, Terminal, output};
-pub use view::{TerminalView, cell_size};
+pub use frame::{BlockRect, Cell, Cursor, CursorShape, Frame, Rgb, Row, Underline, UnderlineStyle};
+pub use terminal::{GridSize, Output, OutputReceiver, Terminal, output};
+pub use view::{TerminalView, cell_size, fit_grid};
+
+#[cfg(test)]
+use frame::block_rects;
+#[cfg(test)]
+use terminal::PARSE_CAP;
 
 #[cfg(test)]
 mod tests;

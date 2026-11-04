@@ -10,7 +10,7 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
-use alacritty_terminal::term::{Config, Term, TermDamage};
+use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermDamage};
 use alacritty_terminal::vte::ansi::{
     Color, CursorShape as GridCursorShape, NamedColor, Processor, Rgb as GridRgb, Timeout,
 };
@@ -20,9 +20,11 @@ use crate::frame::{
 };
 
 /// The most bytes one [`Terminal::tick`] parses, so a flood cannot stall a frame.
-pub const PARSE_CAP: usize = 1024 * 1024;
+pub(crate) const PARSE_CAP: usize = 1024 * 1024;
 
-/// How long a synchronized update (DECSET 2026) may stay open.
+/// How long a synchronized update (DECSET 2026) may stay open: vte's own
+/// `SYNC_UPDATE_TIMEOUT`, which it passes to `set_timeout` and does not export.
+/// `the_sync_timeout_is_the_one_the_emulator_sets` fails if they drift apart.
 const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// alacritty_terminal's `Colors` indices for the default colours.
@@ -37,6 +39,39 @@ pub struct GridSize {
     pub rows: u16,
     pub cell_width: u16,
     pub cell_height: u16,
+}
+
+impl GridSize {
+    /// As many whole cells as fit in `width` × `height` pixels, with cells of
+    /// `cell_width` × `cell_height` from the font metrics.
+    pub fn fit(width: f32, height: f32, cell_width: f32, cell_height: f32) -> Self {
+        let count = |space: f32, cell: f32| {
+            if cell > 0.0 {
+                (space / cell).floor().clamp(0.0, f32::from(u16::MAX)) as u16
+            } else {
+                0
+            }
+        };
+        let pixels = |cell: f32| cell.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+        Self {
+            columns: count(width, cell_width),
+            rows: count(height, cell_height),
+            cell_width: pixels(cell_width),
+            cell_height: pixels(cell_height),
+        }
+        .clamped()
+    }
+
+    /// At least the smallest grid alacritty_terminal can print into: it leaves
+    /// that clamp to its caller, and a 0×0 grid panics on the next character.
+    fn clamped(self) -> Self {
+        let at_least = |value: u16, least: usize| value.max(u16::try_from(least).unwrap_or(1));
+        Self {
+            columns: at_least(self.columns, MIN_COLUMNS),
+            rows: at_least(self.rows, MIN_SCREEN_LINES),
+            ..self
+        }
+    }
 }
 
 impl Dimensions for GridSize {
@@ -119,6 +154,7 @@ struct Palette {
     foreground: Rgb,
     background: Rgb,
     cursor: Rgb,
+    cursor_text: Rgb,
 }
 
 impl Palette {
@@ -128,6 +164,7 @@ impl Palette {
             foreground: Rgb::from_hsla(theme.foreground),
             background: Rgb::from_hsla(theme.background),
             cursor: Rgb::from_hsla(theme.cursor),
+            cursor_text: Rgb::from_hsla(theme.cursor_text),
         }
     }
 
@@ -172,6 +209,7 @@ pub struct Terminal {
 impl Terminal {
     /// A screen of `size` coloured by `palette`; replies go out on `output`.
     pub fn new(size: GridSize, palette: &pb_theme::Terminal, output: Output) -> Self {
+        let size = size.clamped();
         let requests = Requests::default();
         let term = Term::new(Config::default(), &size, requests.clone());
         let palette = Palette::new(palette);
@@ -224,11 +262,19 @@ impl Terminal {
     }
 
     /// Bytes fed but not yet parsed.
-    pub fn pending_bytes(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn pending_bytes(&self) -> usize {
         self.pending.len()
     }
 
+    /// The grid size in use, after the clamp.
+    pub fn size(&self) -> GridSize {
+        self.size
+    }
+
+    /// A new grid size; below alacritty's minimum it keeps the minimum.
     pub fn resize(&mut self, size: GridSize) {
+        let size = size.clamped();
         self.size = size;
         self.term.resize(size);
         self.all_dirty = true;
@@ -271,7 +317,8 @@ impl Terminal {
     }
 
     /// The rows the last [`frame`](Self::frame) call rebuilt.
-    pub fn rebuilt_rows(&self) -> &[usize] {
+    #[cfg(test)]
+    pub(crate) fn rebuilt_rows(&self) -> &[usize] {
         &self.rebuilt
     }
 
@@ -347,11 +394,14 @@ impl Terminal {
         let strikeout = flags.contains(Flags::STRIKEOUT);
 
         let mut text = String::new();
-        if !flags.contains(Flags::HIDDEN) && cell.c != ' ' {
-            text.push(cell.c);
-            text.extend(cell.zerowidth().unwrap_or_default());
+        let mut blocks = Vec::new();
+        if !flags.contains(Flags::HIDDEN) {
+            if cell.c != ' ' {
+                text.push(cell.c);
+                text.extend(cell.zerowidth().unwrap_or_default());
+            }
+            blocks = block_rects(cell.c).unwrap_or_default();
         }
-        let blocks = block_rects(cell.c).unwrap_or_default();
         if text.is_empty() && background.is_none() && underline.is_none() && !strikeout {
             return None;
         }
@@ -384,11 +434,20 @@ impl Terminal {
             GridCursorShape::Hidden => return None,
         };
         let row = u16::try_from(cursor.point.line.0).ok()?;
+        // On a wide glyph, or on its spacer, the cursor covers the whole glyph.
+        let mut column = cursor.point.column.0;
+        let flags = self.term.grid()[cursor.point].flags;
+        if flags.contains(Flags::WIDE_CHAR_SPACER) && column > 0 {
+            column -= 1;
+        }
+        let wide = flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER);
         Some(Cursor {
-            column: cursor.point.column.0 as u16,
+            column: column as u16,
             row,
+            width: if wide { 2 } else { 1 },
             shape,
             color: self.color_at(CURSOR),
+            text: self.palette.cursor_text,
         })
     }
 }

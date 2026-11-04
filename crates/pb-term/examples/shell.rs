@@ -1,5 +1,5 @@
 //! Runs `$SHELL` in a PTY and draws its output with `pb-term`. Output only: no
-//! keys yet (#358), and the grid keeps its size. Try `ls --color`, `htop`, `cat`.
+//! keys yet (#358). The grid follows the window's size. Try `ls --color`, `htop`, `cat`.
 //!
 //! `cargo run -p pb-term --example shell`
 
@@ -14,16 +14,23 @@ fn main() {
         WindowOptions, div, px, size,
     };
     use pb_term::{GridSize, OutputReceiver, Terminal, TerminalView};
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-    const COLUMNS: u16 = 100;
-    const ROWS: u16 = 30;
+    fn pty_size(grid: GridSize) -> PtySize {
+        PtySize {
+            rows: grid.rows,
+            cols: grid.columns,
+            pixel_width: grid.columns.saturating_mul(grid.cell_width),
+            pixel_height: grid.rows.saturating_mul(grid.cell_height),
+        }
+    }
 
     struct Screen {
         terminal: Terminal,
         replies: OutputReceiver,
         from_shell: mpsc::Receiver<Vec<u8>>,
         to_shell: Box<dyn Write + Send>,
+        pty: Box<dyn MasterPty + Send>,
     }
 
     impl Screen {
@@ -38,14 +45,21 @@ fn main() {
                 let _ = self.to_shell.write_all(&reply);
             }
         }
+
+        /// Keeps the grid, and the PTY's idea of it, the size of the window.
+        fn fit(&mut self, window: &Window) {
+            let grid = pb_term::fit_grid(window, window.viewport_size());
+            if grid != self.terminal.size() {
+                self.terminal.resize(grid);
+                // The shell may have exited; then its size no longer matters.
+                let _ = self.pty.resize(pty_size(self.terminal.size()));
+            }
+        }
     }
 
     impl Render for Screen {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<'_, Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+            self.fit(window);
             let frame = self.terminal.frame().clone();
             div()
                 .size_full()
@@ -56,12 +70,8 @@ fn main() {
 
     gpui_platform::application().run(|cx| {
         cx.text_system().add_fonts(pb_theme::fonts()).ok();
-        let pair = native_pty_system().openpty(PtySize {
-            rows: ROWS,
-            cols: COLUMNS,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        // The window resizes it to fit on its first frame.
+        let pair = native_pty_system().openpty(PtySize::default());
         let Ok(pair) = pair else {
             eprintln!("no PTY");
             cx.quit();
@@ -95,13 +105,9 @@ fn main() {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            let (cell_width, cell_height) = pb_term::cell_size(window);
-            let grid = GridSize {
-                columns: COLUMNS,
-                rows: ROWS,
-                cell_width,
-                cell_height,
-            };
+            let grid = pb_term::fit_grid(window, window.viewport_size());
+            // Ignored like a later resize: the shell may already have exited.
+            let _ = pair.master.resize(pty_size(grid));
             let (output, replies) = pb_term::output();
             let terminal = Terminal::new(grid, &pb_theme::Terminal::dark(), output);
             let screen = cx.new(|_| Screen {
@@ -109,12 +115,11 @@ fn main() {
                 replies,
                 from_shell,
                 to_shell: writer,
+                pty: pair.master,
             });
             let handle = screen.downgrade();
             // A frame is about 16 ms: parse what arrived, then redraw.
             cx.spawn(async move |cx| {
-                // Keep the PTY open for as long as the window lives.
-                let _pty = pair.master;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(16))
