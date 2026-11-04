@@ -8,7 +8,8 @@ use pb_core::{
     EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
 };
 use pb_proto::{
-    AskView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck, TakenEdge,
+    AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
+    TakenEdge,
 };
 
 /// The Patches-list row for what the decider folded.
@@ -92,12 +93,6 @@ fn graph(workflow: &ValidWorkflow) -> GraphView {
         edges,
         layout: workflow.layout.0.clone(),
     }
-}
-
-/// Every edge of the workflow, taken or not, and the file's `[layout]`.
-fn graph(workflow: &ValidWorkflow) -> GraphView {
-    let _ = workflow;
-    todo!()
 }
 
 /// The edges the phase took, with their ends. An id the workflow lacks is a
