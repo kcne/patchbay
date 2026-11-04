@@ -455,7 +455,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: status_text maps Finished to an empty string"]
+    fn a_stuck_patch_reads_stuck_in_the_lists_tone() {
+        let mut summary = crate::store::tests::patch(1, "running");
+        summary.stuck = Some(pb_proto::Stuck {
+            error: "the log does not fold".to_string(),
+        });
+
+        assert_eq!(status_word(&summary), "stuck");
+        assert_eq!(status_tone(&summary), Tone::Failed);
+    }
+
+    #[test]
     fn a_finished_patch_says_so_in_its_header() {
         assert_eq!(status_text(PatchStatus::Finished), "finished");
     }
