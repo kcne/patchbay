@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{AskId, Autonomy, PatchId, RunKey, StepId};
+use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 15] = [
+pub(crate) const METHOD_NAMES: [&str; 16] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -25,6 +25,7 @@ pub(crate) const METHOD_NAMES: [&str; 15] = [
     "ask.list",
     "ask.answer",
     "subscribe",
+    "run.hook",
 ];
 
 /// The methods that take no params.
@@ -85,6 +86,43 @@ pub enum Method {
     /// Starts pushing `event` notifications. Result: `Empty`.
     #[serde(rename = "subscribe")]
     Subscribe(Subscribe),
+    /// A harness's hook payload, forwarded as read; a worker method (D47).
+    /// Result: `RunHookResult`.
+    #[serde(rename = "run.hook")]
+    RunHook(RunHookParams),
+}
+
+/// `run.hook` params: a harness's hook payload, forwarded as read (worker method, D47).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunHookParams {
+    pub harness: HarnessId,
+    /// The hook's name as the CLI spells it: `stop`, `permission-request`.
+    pub event: String,
+    /// What the harness wrote on the hook's stdin, unchanged.
+    pub payload: serde_json::Value,
+}
+
+impl RunHookParams {
+    pub fn new(harness: HarnessId, event: impl Into<String>, payload: serde_json::Value) -> Self {
+        let _ = (harness, event.into(), payload);
+        todo!()
+    }
+}
+
+/// `run.hook` result: what to print for the harness, if anything.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunHookResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<serde_json::Value>,
+}
+
+impl RunHookResult {
+    pub fn new(reply: Option<serde_json::Value>) -> Self {
+        let _ = reply;
+        todo!()
+    }
 }
 
 /// `initialize` params.

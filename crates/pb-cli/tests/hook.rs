@@ -1,0 +1,284 @@
+//! `patchbay hook stop|permission-request` (#217): Claude Code's hook payload
+//! goes to the daemon as `run.hook`, identified by the run token, and the
+//! daemon's reply is printed as-is. Each test runs the real `patchbay` against
+//! a small fake daemon on a socket. No failure ever exits 2 (Stop would block).
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const TOKEN: &str = "run-token-1";
+
+/// What the fake daemon does with `run.hook`.
+enum OnHook {
+    /// Answers with this result.
+    Reply(Value),
+    /// Answers with a JSON-RPC error of this code.
+    Refuse(i64),
+    /// Reads the request, then closes the connection.
+    Hang,
+}
+
+/// How the fake daemon answers `initialize`.
+enum OnHello {
+    Accept,
+    Refuse(i64),
+}
+
+/// A temp dir holding the fake daemon's socket (short path: a socket's path is
+/// at most 104 bytes on macOS).
+struct Daemon {
+    _tmp: TempDir,
+    socket: PathBuf,
+    seen: JoinHandle<Vec<Value>>,
+}
+
+fn or_panic<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error}"),
+    }
+}
+
+fn error_line(id: &Value, code: i64) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": format!("refused with {code}")}})
+        .to_string()
+}
+
+/// Serves one connection; the thread returns the requests it read.
+fn daemon(on_hello: OnHello, on_hook: OnHook) -> Daemon {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let socket = tmp.path().join("d.sock");
+    let listener = or_panic(UnixListener::bind(&socket), "bind");
+    let seen = thread::spawn(move || {
+        let mut requests = Vec::new();
+        let Ok((stream, _)) = listener.accept() else {
+            return requests;
+        };
+        let mut writer = or_panic(stream.try_clone(), "clone");
+        for text in BufReader::new(stream).lines() {
+            let Ok(text) = text else { break };
+            let request: Value = or_panic(serde_json::from_str(&text), "request json");
+            let id = request["id"].clone();
+            let answer = match request["method"].as_str() {
+                Some("initialize") => match on_hello {
+                    OnHello::Accept => json!({"jsonrpc": "2.0", "id": id, "result":
+                        {"daemon_version": "0.0.1", "protocol_version": request["params"]["protocol_version"]}})
+                    .to_string(),
+                    OnHello::Refuse(code) => error_line(&id, code),
+                },
+                Some("run.hook") => match &on_hook {
+                    OnHook::Reply(result) => {
+                        json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+                    }
+                    OnHook::Refuse(code) => error_line(&id, *code),
+                    OnHook::Hang => {
+                        requests.push(request);
+                        break;
+                    }
+                },
+                _ => error_line(&id, -32601),
+            };
+            requests.push(request);
+            let _ = writeln!(writer, "{answer}");
+        }
+        requests
+    });
+    Daemon {
+        _tmp: tmp,
+        socket,
+        seen,
+    }
+}
+
+/// Runs `patchbay hook <event>` with `stdin`; the env as a run has it unless left out.
+fn hook(event: &str, stdin: &str, socket: Option<&PathBuf>, token: Option<&str>) -> Output {
+    let home = or_panic(TempDir::new_in("/tmp"), "home");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
+    // A hook never spawns a daemon: point the default place at nothing.
+    command
+        .args(["hook", event])
+        .env("PATCHBAY_HOME", home.path())
+        .env_remove("PATCHBAY_SOCKET")
+        .env_remove("PATCHBAY_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(socket) = socket {
+        command.env("PATCHBAY_SOCKET", socket);
+    }
+    if let Some(token) = token {
+        command.env("PATCHBAY_TOKEN", token);
+    }
+    let mut child = or_panic(command.spawn(), "spawn patchbay");
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin.as_bytes());
+    }
+    or_panic(child.wait_with_output(), "wait")
+}
+
+fn stop_payload() -> Value {
+    json!({"hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false,
+           "transcript_path": "/tmp/t.jsonl", "extra": {"kept": [1, 2, null]}})
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn nothing_listens() -> (TempDir, PathBuf) {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let socket = tmp.path().join("none.sock");
+    (tmp, socket)
+}
+
+#[test]
+fn hook_stop_prints_the_daemons_block() {
+    let reply = json!({"decision": "block", "reason": "write the handoff first"});
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": reply})));
+
+    let out = hook(
+        "stop",
+        &stop_payload().to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let printed: Value = or_panic(serde_json::from_slice(&out.stdout), "stdout json");
+    assert_eq!(printed, reply);
+}
+
+#[test]
+fn hook_stop_allows_when_the_daemon_is_unreachable() {
+    let (_keep, socket) = nothing_listens();
+
+    let out = hook(
+        "stop",
+        &stop_payload().to_string(),
+        Some(&socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert_eq!(stderr.lines().count(), 1, "one warning: {stderr}");
+}
+
+#[test]
+fn hook_permission_request_prints_the_daemons_decision() {
+    let reply = json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+        "decision": {"behavior": "allow"}}});
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": reply})));
+    let payload = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": {"command": "ls"}});
+
+    let out = hook(
+        "permission-request",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let printed: Value = or_panic(serde_json::from_slice(&out.stdout), "stdout json");
+    assert_eq!(printed, reply);
+}
+
+#[test]
+fn hook_permission_request_prints_nothing_when_the_daemon_is_unreachable() {
+    let (_keep, socket) = nothing_listens();
+
+    let out = hook("permission-request", "{}", Some(&socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+}
+
+#[test]
+fn hook_without_patchbay_socket_is_a_usage_error() {
+    let out = hook("stop", "{}", None, Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(1), "never 2");
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).contains("PATCHBAY_SOCKET"));
+}
+
+#[test]
+fn hook_without_patchbay_token_is_a_usage_error() {
+    let (_keep, socket) = nothing_listens();
+
+    let out = hook("stop", "{}", Some(&socket), None);
+
+    assert_eq!(out.status.code(), Some(1), "never 2");
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).contains("PATCHBAY_TOKEN"));
+}
+
+#[test]
+fn hook_sends_the_run_token_in_initialize() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+    let payload = stop_payload();
+
+    let out = hook(
+        "stop",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty(), "no reply, nothing printed");
+    let seen = or_panic(daemon.seen.join().map_err(|_| "daemon thread"), "join");
+    assert_eq!(seen[0]["method"], "initialize");
+    assert_eq!(seen[0]["params"]["token"], TOKEN);
+    assert_eq!(seen[1]["method"], "run.hook");
+    assert_eq!(seen[1]["params"]["harness"], "claude-code");
+    assert_eq!(seen[1]["params"]["event"], "stop");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}
+
+#[test]
+fn a_refused_hook_exits_1_never_2() {
+    // version_mismatch, invalid_params, method_not_found on initialize and on run.hook.
+    for code in [-32004, -32602, -32601] {
+        let refused_hello = daemon(OnHello::Refuse(code), OnHook::Reply(json!({})));
+        let out = hook("stop", "{}", Some(&refused_hello.socket), Some(TOKEN));
+        assert_eq!(out.status.code(), Some(1), "initialize {code}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            text(&out.stderr).contains("refused"),
+            "{}",
+            text(&out.stderr)
+        );
+
+        let refused_hook = daemon(OnHello::Accept, OnHook::Refuse(code));
+        let out = hook("stop", "{}", Some(&refused_hook.socket), Some(TOKEN));
+        assert_eq!(out.status.code(), Some(1), "run.hook {code}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            text(&out.stderr).contains("refused"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_connection_closed_mid_wait_prints_nothing() {
+    let daemon = daemon(OnHello::Accept, OnHook::Hang);
+
+    let out = hook("stop", "{}", Some(&daemon.socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty());
+    let seen = or_panic(daemon.seen.join().map_err(|_| "daemon thread"), "join");
+    let hooks = seen.iter().filter(|r| r["method"] == "run.hook").count();
+    assert_eq!(hooks, 1, "no resend");
+}
