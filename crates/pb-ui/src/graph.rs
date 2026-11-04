@@ -415,4 +415,133 @@ pub(crate) mod tests {
 
         assert_eq!(page_graph(&view), PageGraph::Session);
     }
+
+    // qa: lay_out over odd graphs a workflow file can hold.
+
+    fn graph_view(steps: &[&str], edges: &[(u32, &str, &str)]) -> PatchView {
+        let steps: Vec<Value> = steps.iter().map(|id| step(id, "agent", &[])).collect();
+        let edges: Vec<Value> = edges
+            .iter()
+            .map(|(id, from, to)| edge(*id, from, to, None))
+            .collect();
+        with(
+            &with(&ship_view(), "steps", json!(steps)),
+            "graph",
+            json!({"edges": edges}),
+        )
+    }
+
+    fn check_layers(view: &PatchView) {
+        let layout = lay_out(view);
+        assert_eq!(
+            layout.places.len(),
+            view.steps.len(),
+            "every step has a place"
+        );
+        for edge in &view.graph.as_ref().expect("a graph").edges {
+            let (Some(from), Some(to)) = (layout.place(&edge.from), layout.place(&edge.to)) else {
+                continue;
+            };
+            if !layout.back.contains(&edge.id) {
+                assert!(
+                    to.layer > from.layer,
+                    "forward edge {:?} goes right",
+                    edge.id
+                );
+            }
+        }
+        assert_eq!(lay_out(view), layout, "the layout is deterministic");
+    }
+
+    #[test]
+    fn a_cycle_with_no_root_still_lays_out() {
+        let view = graph_view(
+            &["a", "b", "c"],
+            &[(0, "a", "b"), (1, "b", "c"), (2, "c", "a")],
+        );
+        check_layers(&view);
+        assert_eq!(lay_out(&view).back, BTreeSet::from([EdgeId::new(2)]));
+    }
+
+    #[test]
+    fn an_edge_to_a_step_the_view_lacks_is_left_out() {
+        let view = graph_view(&["a", "b"], &[(0, "a", "b"), (1, "b", "gone")]);
+        check_layers(&view);
+        assert_eq!(edge_marks(&view).len(), 2);
+        assert!(lay_out(&view).back.is_empty());
+    }
+
+    #[test]
+    fn a_self_loop_is_a_back_edge() {
+        let view = graph_view(&["a", "b"], &[(0, "a", "b"), (1, "b", "b")]);
+        check_layers(&view);
+        assert_eq!(lay_out(&view).back, BTreeSet::from([EdgeId::new(1)]));
+    }
+
+    #[test]
+    fn every_ring_and_chord_lays_out_forward() {
+        // Rings of 2..6 steps with each chord i → j: every shape of loop and skip.
+        let names = ["a", "b", "c", "d", "e", "f"];
+        for size in 2..=names.len() {
+            for from in 0..size {
+                for to in 0..size {
+                    let mut edges: Vec<(u32, &str, &str)> = (0..size)
+                        .map(|i| (i as u32, names[i], names[(i + 1) % size]))
+                        .collect();
+                    edges.push((size as u32, names[from], names[to]));
+                    check_layers(&graph_view(&names[..size], &edges));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_for_a_step_the_view_lacks_changes_nothing() {
+        let mut json = serde_json::to_value(ship_view()).expect("json");
+        json["graph"]["layout"] = json!({"gone": [900, 900]});
+        let view: PatchView = serde_json::from_value(json).expect("a patch view");
+
+        assert_eq!(lay_out(&view), lay_out(&ship_view()));
+    }
+
+    #[test]
+    fn edges_taken_in_order_mark_only_the_last_latest() {
+        let view = with(
+            &ship_view(),
+            "edges_taken",
+            json!([
+                {"id": 0, "from": "prep", "to": "build"},
+                {"id": 1, "from": "build", "to": "inspect"},
+            ]),
+        );
+        let marks = edge_marks(&view);
+        let latest: Vec<u32> = marks
+            .iter()
+            .filter(|m| m.latest)
+            .map(|m| m.id.get())
+            .collect();
+        assert_eq!(latest, [1]);
+        assert_eq!((marks[0].taken, marks[1].taken), (1, 1));
+    }
+
+    #[test]
+    fn a_failed_last_run_lights_the_step_failed_and_no_run_is_quiet() {
+        let mut view = ship_view();
+        view.steps[1] = serde_json::from_value(step(
+            "build",
+            "agent",
+            &[
+                run("p1/build#1", "done", Some("success"), 1),
+                run("p1/build#2", "done", Some("fail"), 2),
+            ],
+        ))
+        .expect("step");
+
+        let steps = step_marks(&view);
+
+        assert_eq!(steps[1].led, Tone::Failed);
+        assert_eq!(steps[1].count_tone, Tone::Quiet);
+        assert_eq!(steps[0].led, Tone::Quiet);
+        assert_eq!(steps[0].runs_used, 0);
+    }
 }

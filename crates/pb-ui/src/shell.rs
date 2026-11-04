@@ -574,4 +574,46 @@ mod tests {
             window.height
         );
     }
+
+    /// qa: the list moves the pick when the picked patch leaves it (closed);
+    /// the page must follow the new pick, or it stays blank.
+    #[gpui::test]
+    #[ignore = "qa: Store::keep_pick moves the pick on Heard::Patches but the shell never sends it to the link"]
+    fn a_pick_the_list_moves_is_followed_by_the_page(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let (watch, watched) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, Some(watch), instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(picked(&shell, cx).as_deref(), Some("patch-1"));
+        let followed: Vec<PatchId> = watched.try_iter().collect();
+        assert_eq!(followed, [patch(1, "running").id]);
+
+        // patch-1 is closed: the list drops it and picks patch-2.
+        let _ = tell.send(Heard::Patches(vec![patch(2, "running")]));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+        let followed: Vec<PatchId> = watched.try_iter().collect();
+        assert_eq!(
+            followed,
+            [patch(2, "running").id],
+            "the page follows patch-2"
+        );
+    }
 }

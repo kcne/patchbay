@@ -419,4 +419,88 @@ mod tests {
                 .any(|piece| piece.y == SIZE_STEP_H + LOOP_DROP && piece.w > 1.0)
         );
     }
+
+    // qa: the header and the graph's drawing, against real workflows.
+
+    fn ship_full_view() -> pb_proto::PatchView {
+        // ship-full.toml: prep → build → qa → inspect → resolve; resolve goes
+        // on to pr or blocked, or back to qa or to inspect.
+        let mut json = serde_json::to_value(ship_view()).expect("json");
+        json["steps"] = serde_json::json!(
+            ["prep", "build", "qa", "inspect", "resolve", "pr", "blocked"].map(
+                |id| serde_json::json!({"id": id, "kind": "agent", "max_runs": 3, "runs": []})
+            )
+        );
+        let edge = |id: u32, from: &str, to: &str, on: Option<&str>| serde_json::json!({"id": id, "from": from, "to": to, "on": on});
+        json["graph"]["edges"] = serde_json::json!([
+            edge(0, "prep", "build", None),
+            edge(1, "build", "qa", None),
+            edge(2, "qa", "inspect", None),
+            edge(3, "inspect", "resolve", None),
+            edge(4, "resolve", "pr", Some("done")),
+            edge(5, "resolve", "qa", Some("qa")),
+            edge(6, "resolve", "inspect", Some("inspect")),
+            edge(7, "resolve", "blocked", Some("blocked")),
+        ]);
+        serde_json::from_value(json).expect("a patch view")
+    }
+
+    /// The horizontal pieces of a route, as (y, from x, to x).
+    fn runs(route: &[Segment]) -> Vec<(f32, f32, f32)> {
+        route
+            .iter()
+            .filter(|piece| piece.w > LINE)
+            .map(|piece| (piece.y, piece.x, piece.x + piece.w))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "qa: status_text maps Finished to an empty string"]
+    fn a_finished_patch_says_so_in_its_header() {
+        assert_eq!(status_text(PatchStatus::Finished), "finished");
+    }
+
+    #[test]
+    #[ignore = "qa: every back edge runs on one line under the steps; ship-full's two loops overlap"]
+    fn two_loops_from_one_step_run_apart() {
+        let view = ship_full_view();
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+        assert!(marks[5].back && marks[6].back);
+
+        let to_qa = runs(&route(&layout, &marks[5]));
+        let to_inspect = runs(&route(&layout, &marks[6]));
+
+        // Two loops on one line overlap: a person can't tell which was taken.
+        for (y, start, end) in &to_qa {
+            for (other_y, other_start, other_end) in &to_inspect {
+                let overlap = start.max(*other_start) < end.min(*other_end);
+                assert!(
+                    !(y == other_y && overlap),
+                    "resolve→qa {to_qa:?} and resolve→inspect {to_inspect:?} share a line"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "qa: a self-loop routes to a 12 px stub under its step"]
+    fn a_self_loop_is_drawn_as_a_loop() {
+        // A self-loop is valid (validate.rs: "A self-loop always follows a run").
+        let mut json = serde_json::to_value(ship_view()).expect("json");
+        json["graph"]["edges"]
+            .as_array_mut()
+            .expect("edges")
+            .push(serde_json::json!({"id": 6, "from": "build", "to": "build", "on": "retry"}));
+        let view: pb_proto::PatchView = serde_json::from_value(json).expect("a patch view");
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+
+        let pieces = route(&layout, &marks[6]);
+
+        assert!(
+            !runs(&pieces).is_empty(),
+            "a self-loop needs a visible run, not a stub: {pieces:?}"
+        );
+    }
 }

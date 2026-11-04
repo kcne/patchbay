@@ -226,4 +226,53 @@ mod tests {
             Err(std::fs::TryLockError::WouldBlock)
         ));
     }
+
+    /// qa: `patch.start` with no workflow opens a session phase; the view the
+    /// registry holds until the actor's first report must not show a graph.
+    #[test]
+    #[ignore = "qa: opening::write passes session=false to rows::shape for a session driver"]
+    fn a_session_start_shows_no_graph_before_its_actor_reports() {
+        let dir = tempfile::tempdir().expect("dir");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@patchbay.invalid"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(output.status.success(), "git {args:?}");
+        }
+        let driver = session();
+        let checked = Checked {
+            params: PatchStart {
+                repo: dir.path().display().to_string(),
+                workflow: None,
+                brief: "chat".to_string(),
+                name: None,
+                branch: None,
+                autonomy: None,
+            },
+            wanted: PatchName::new("chat").expect("name"),
+            checked: start::Checked {
+                workflow: driver.graph(),
+                repo: dir.path().to_path_buf(),
+                program: "claude".into(),
+                home: None,
+            },
+            driver,
+        };
+        let taken = Taken {
+            names: &[],
+            branches: &[],
+        };
+
+        let (summary, shape, _log) = open(dir.path(), checked, taken).expect("opens");
+
+        let view = super::super::rows::view(summary, &shape, vec![]);
+        assert_eq!(view.graph, None, "a session phase has no graph");
+    }
 }
