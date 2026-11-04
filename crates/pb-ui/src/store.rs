@@ -1,12 +1,16 @@
 //! The view model: the patches the daemon lists and the state of the link.
 
-use pb_proto::{PatchId, PatchStatus, PatchSummary};
+use std::collections::HashMap;
+
+use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView};
 
 /// What the daemon link tells the store.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Heard {
     Patches(Vec<PatchSummary>),
+    /// One patch's view: the page's snapshot, then each change.
+    Patch(Box<PatchView>),
     Lost(String),
     Back,
 }
@@ -68,6 +72,8 @@ pub struct Store {
     pub patches: Vec<PatchSummary>,
     pub link: Link,
     pub pick: Option<PatchId>,
+    /// The latest view of every patch the page asked for.
+    views: HashMap<PatchId, PatchView>,
 }
 
 impl Store {
@@ -78,6 +84,7 @@ impl Store {
                 self.patches = patches;
                 self.keep_pick(&before);
             }
+            Heard::Patch(_view) => todo!(),
             Heard::Lost(why) => {
                 // Until the first connect works there is nothing to reconnect to.
                 self.link = match self.link {
@@ -87,6 +94,11 @@ impl Store {
             }
             Heard::Back => self.link = Link::Connected,
         }
+    }
+
+    /// The picked patch's view, once the daemon has sent it.
+    pub fn page(&self) -> Option<&PatchView> {
+        todo!()
     }
 
     /// Open patches grouped as the list shows them; empty groups are left out.
@@ -463,5 +475,39 @@ pub(crate) mod tests {
         let bar = (store.counts(), store.repo_label(), store.link.clone());
 
         insta::assert_debug_snapshot!(bar);
+    }
+
+    #[test]
+    fn the_page_updates_from_patch_events() {
+        let mut store = stored(vec![patch(1, "running")]);
+        store.move_pick(Step::Down);
+        let first = crate::graph::tests::ship_view();
+        store.hear(Heard::Patch(Box::new(first.clone())));
+        assert_eq!(store.page().map(|view| view.edges_taken.len()), Some(0));
+
+        let mut json = serde_json::to_value(&first).expect("json");
+        json["steps"][0]["runs"] = serde_json::json!([{
+            "key": "p1/prep#1", "state": "done", "outcome": "success",
+            "runs_used": 1, "terminal": null, "handoff": false
+        }]);
+        json["edges_taken"] = serde_json::json!([{"id": 0, "from": "prep", "to": "build"}]);
+        store.hear(Heard::Patch(Box::new(
+            serde_json::from_value(json).expect("a patch view"),
+        )));
+
+        let page = store.page().expect("the page");
+        assert_eq!(page.steps[0].runs.len(), 1);
+        assert_eq!(page.edges_taken.len(), 1);
+    }
+
+    #[test]
+    fn the_page_shows_nothing_for_another_patchs_view() {
+        let mut store = stored(vec![patch(1, "running"), patch(2, "running")]);
+        store.move_pick(Step::Down);
+        store.hear(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+
+        store.move_pick(Step::Down);
+
+        assert!(store.page().is_none());
     }
 }
