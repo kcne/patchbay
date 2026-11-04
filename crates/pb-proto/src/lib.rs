@@ -23,7 +23,8 @@ pub use method::{
     Resolution, ReviewAnswer, RunHookParams, RunHookResult, WorkflowSource,
 };
 pub use pb_core::{
-    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
+    AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,
+    TerminalId,
 };
 pub use schema::protocol_schema;
 pub use subscribe::{

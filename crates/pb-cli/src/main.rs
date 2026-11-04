@@ -4,6 +4,7 @@
 
 mod answer;
 mod daemon;
+mod hook;
 mod mcp;
 mod naming;
 mod show;
@@ -62,6 +63,8 @@ enum Command {
     },
     /// The patches and the ask queue, live, full-screen.
     Tui,
+    /// Claude Code's hook for a run: forwards its payload to the daemon and prints the reply.
+    Hook { event: hook::HookEvent },
     /// Serves the operator's read tools to an MCP host on stdio.
     Mcp,
     /// Claude Code's statusline: the open asks, then the user's own statusline with `--then-user`.
@@ -181,6 +184,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failed(1, "tui", &error.to_string()),
         },
+        Command::Hook { event } => hook::run(event),
         Command::Statusline { then_user } => statusline(then_user),
         Command::Mcp => match mcp::run() {
             Ok(()) => ExitCode::SUCCESS,
