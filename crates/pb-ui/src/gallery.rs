@@ -300,6 +300,13 @@ mod tests {
         cx
     }
 
+    #[test]
+    fn the_sample_workflow_parses() {
+        let view = sample_view().expect("the sample is a patch view");
+
+        assert!(view.graph.is_some());
+    }
+
     #[gpui::test]
     fn the_gallery_shows_every_component_in_both_themes(cx: &mut TestAppContext) {
         let cx = open(cx);
