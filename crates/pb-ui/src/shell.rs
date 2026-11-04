@@ -60,10 +60,16 @@ impl Shell {
             loop {
                 while let Ok(item) = heard.try_recv() {
                     let applied = this.update(cx, |shell, cx| {
-                        shell.store.update(cx, |store, cx| {
+                        let moved = shell.store.update(cx, |store, cx| {
+                            let before = store.pick;
                             store.hear(item);
                             cx.notify();
+                            store.pick != before
                         });
+                        // The list moves the pick when the picked patch leaves it.
+                        if moved {
+                            shell.pick_moved(cx);
+                        }
                     });
                     if applied.is_err() {
                         return;
@@ -578,7 +584,6 @@ mod tests {
     /// qa: the list moves the pick when the picked patch leaves it (closed);
     /// the page must follow the new pick, or it stays blank.
     #[gpui::test]
-    #[ignore = "qa: Store::keep_pick moves the pick on Heard::Patches but the shell never sends it to the link"]
     fn a_pick_the_list_moves_is_followed_by_the_page(cx: &mut TestAppContext) {
         let (tell, heard) = mpsc::channel();
         let (watch, watched) = mpsc::channel();
