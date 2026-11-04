@@ -163,11 +163,17 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
             .flex()
             .flex_col()
             .gap(px(SPACE_2))
-            .child(
-                WorkflowGraph::new(page_graph(&sample_view()))
+            .child(match sample_view() {
+                Ok(view) => WorkflowGraph::new(page_graph(&view))
                     .picked(StepId::new("resolve").ok())
-                    .theme(theme.clone()),
-            )
+                    .theme(theme.clone())
+                    .into_any_element(),
+                // A broken sample shows plainly, never as another graph.
+                Err(error) => div()
+                    .text_color(theme.failed)
+                    .child(format!("the sample workflow does not parse: {error}"))
+                    .into_any_element(),
+            })
             .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
             .into_any_element(),
         _ => div()
@@ -194,7 +200,7 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
 }
 
 /// `ship.toml` mid-run: a loop through inspect taken twice, resolve at its cap.
-fn sample_view() -> PatchView {
+fn sample_view() -> Result<PatchView, serde_json::Error> {
     let run = |key: &str, state: &str, outcome: Option<&str>, used: u32| {
         serde_json::json!({
             "key": key, "state": state, "outcome": outcome, "runs_used": used,
@@ -235,10 +241,10 @@ fn sample_view() -> PatchView {
         ]},
         "asks": []
     });
-    serde_json::from_value(view).unwrap_or_else(|_| session_view())
+    serde_json::from_value(view)
 }
 
-/// A session phase: one step, no graph.
+/// A session phase: no graph, so the panel says so in one line.
 fn session_view() -> PatchView {
     PatchView {
         summary: sample(3, "the-patch-page", PatchStatus::Running),
