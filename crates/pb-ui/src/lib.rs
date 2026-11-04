@@ -7,6 +7,7 @@ pub mod gallery;
 pub(crate) mod graph;
 pub(crate) mod layout;
 pub mod link;
+pub mod page;
 pub mod shell;
 pub mod skin;
 pub mod store;

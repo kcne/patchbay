@@ -88,6 +88,7 @@ pub struct Key {
     label: SharedString,
     hint: Option<SharedString>,
     filled: bool,
+    disabled: bool,
     theme: Option<Theme>,
 }
 
@@ -97,8 +98,15 @@ impl Key {
             label: label.into(),
             hint: None,
             filled: false,
+            disabled: false,
             theme: None,
         }
+    }
+
+    /// A key that does nothing yet: grey, no hover.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
@@ -120,13 +128,16 @@ impl Key {
 impl RenderOnce for Key {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let (fg, bg) = if self.filled {
+        let disabled = self.disabled;
+        let (fg, bg) = if disabled {
+            (theme.text_3, gpui::transparent_black())
+        } else if self.filled {
             (theme.key_fill_fg, theme.key_fill_bg)
         } else {
             (theme.text_1, gpui::transparent_black())
         };
         let hover = theme.bg_raised;
-        let filled = self.filled;
+        let filled = self.filled && !disabled;
         typeset(div(), pb_theme::LABEL)
             .id(ElementId::Name(self.label.clone()))
             .h(px(pb_theme::SIZE_CONTROL))

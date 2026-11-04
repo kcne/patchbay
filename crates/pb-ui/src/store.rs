@@ -84,7 +84,9 @@ impl Store {
                 self.patches = patches;
                 self.keep_pick(&before);
             }
-            Heard::Patch(_view) => todo!(),
+            Heard::Patch(view) => {
+                self.views.insert(view.summary.id, *view);
+            }
             Heard::Lost(why) => {
                 // Until the first connect works there is nothing to reconnect to.
                 self.link = match self.link {
@@ -98,7 +100,7 @@ impl Store {
 
     /// The picked patch's view, once the daemon has sent it.
     pub fn page(&self) -> Option<&PatchView> {
-        todo!()
+        self.views.get(&self.pick?)
     }
 
     /// Open patches grouped as the list shows them; empty groups are left out.

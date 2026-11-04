@@ -14,7 +14,8 @@ fn main() {
         shell::bind_keys(cx);
 
         let (tell, heard) = std::sync::mpsc::channel();
-        link::spawn(tell);
+        let (watch, watched) = std::sync::mpsc::channel();
+        link::spawn(tell, watched);
 
         let bounds = Bounds::centered(None, window::OPEN_SIZE, cx);
         let opened = cx.open_window(window::options(bounds, "Patchbay"), |window, cx| {
@@ -24,7 +25,7 @@ fn main() {
                     skin::set(cx, skin::appearance_of(window.appearance()));
                 })
                 .detach();
-            let shell = cx.new(|cx| shell::Shell::new(cx, heard));
+            let shell = cx.new(|cx| shell::Shell::new(cx, heard, watch));
             let focus = gpui::Focusable::focus_handle(shell.read(cx), cx);
             window.focus(&focus, cx);
             shell

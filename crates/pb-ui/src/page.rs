@@ -1,0 +1,422 @@
+//! The patch page's components: the header and the workflow graph.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use pb_proto::{PatchStatus, PatchSummary, StepId};
+use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Theme};
+
+use crate::components::{Key, Led, Tone};
+use crate::graph::{EdgeMark, GraphLayout, PageGraph, StepMark};
+use crate::skin::{tokens, typeset};
+
+/// How long a status has held, as the header says it: `45s`, `3m`, `2h`, `4d`.
+/// None when the daemon doesn't know (the epoch, for a stuck row).
+pub(crate) fn held_for(since_second: i64, now_second: i64) -> Option<String> {
+    if since_second <= 0 {
+        return None;
+    }
+    let seconds = (now_second - since_second).max(0);
+    Some(match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    })
+}
+
+fn status_text(status: PatchStatus) -> &'static str {
+    match status {
+        PatchStatus::NeedsYou => "needs you",
+        PatchStatus::Running => "running",
+        PatchStatus::Waiting => "waiting",
+        PatchStatus::Paused => "paused",
+        PatchStatus::Closed => "closed",
+        _ => "",
+    }
+}
+
+fn status_tone(status: PatchStatus) -> Tone {
+    match status {
+        PatchStatus::NeedsYou => Tone::NeedsYou,
+        PatchStatus::Running => Tone::Running,
+        _ => Tone::Quiet,
+    }
+}
+
+/// The page's top line: the patch's name, status and how long it held, its
+/// step and branch, and Pop out (not yet working).
+#[derive(IntoElement)]
+pub struct PatchHeader {
+    summary: PatchSummary,
+    held: Option<String>,
+    theme: Option<Theme>,
+}
+
+impl PatchHeader {
+    pub fn new(summary: &PatchSummary, now_second: i64) -> Self {
+        Self {
+            held: held_for(summary.status_since.as_second(), now_second),
+            summary: summary.clone(),
+            theme: None,
+        }
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for PatchHeader {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let summary = self.summary;
+        let status = match &self.held {
+            Some(held) => format!("{} {held}", status_text(summary.status)),
+            None => status_text(summary.status).to_string(),
+        };
+        let place = [
+            summary.step.as_ref().map(ToString::to_string),
+            Some(summary.branch.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ");
+        let name = summary.name.clone();
+        div()
+            .debug_selector(|| "patch-header".to_string())
+            .h(px(pb_theme::SIZE_PANEL_HEAD))
+            .flex_none()
+            .px(px(SPACE_4))
+            .flex()
+            .items_center()
+            .gap(px(SPACE_3))
+            .border_b_1()
+            .border_color(theme.line)
+            .child(
+                typeset(div(), pb_theme::HEADING)
+                    .text_color(theme.text_1)
+                    .child(name),
+            )
+            .child(Led::new(status_tone(summary.status)).theme(theme.clone()))
+            .child(
+                typeset(div(), pb_theme::SMALL)
+                    .text_color(theme.text_2)
+                    .child(status),
+            )
+            .child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme.text_3)
+                    .child(place),
+            )
+            .child(
+                Key::new("Pop out")
+                    .hint("⌘O")
+                    .disabled(true)
+                    .theme(theme.clone()),
+            )
+    }
+}
+
+/// A straight piece of an edge, in graph pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Segment {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+/// One pixel of line.
+const LINE: f32 = 1.0;
+/// How far below the steps a loop's back edge runs.
+pub(crate) const LOOP_DROP: f32 = pb_theme::SPACE_3;
+
+/// The pieces of an edge from `from` to `to`: elbows going forward, a run
+/// under the steps going back.
+pub(crate) fn route(layout: &GraphLayout, edge: &EdgeMark) -> Vec<Segment> {
+    let (Some(from), Some(to)) = (layout.place(&edge.from), layout.place(&edge.to)) else {
+        return Vec::new();
+    };
+    let seg = |x: f32, y: f32, w: f32, h: f32| Segment { x, y, w, h };
+    let forward = to.x > from.x + SIZE_STEP_W;
+    if forward && !edge.back {
+        let (x1, y1) = (from.x + SIZE_STEP_W, from.y + SIZE_STEP_H / 2.0);
+        let (x2, y2) = (to.x, to.y + SIZE_STEP_H / 2.0);
+        let mid = x1 + (x2 - x1) / 2.0;
+        return vec![
+            seg(x1, y1, mid - x1, LINE),
+            seg(mid, y1.min(y2), LINE, (y2 - y1).abs() + LINE),
+            seg(mid, y2, x2 - mid, LINE),
+        ];
+    }
+    let bottom = from.y.max(to.y) + SIZE_STEP_H + LOOP_DROP;
+    let (a, b) = (from.x + SIZE_STEP_W / 2.0, to.x + SIZE_STEP_W / 2.0);
+    vec![
+        seg(a, from.y + SIZE_STEP_H, LINE, bottom - from.y - SIZE_STEP_H),
+        seg(a.min(b), bottom, (a - b).abs() + LINE, LINE),
+        seg(b, to.y + SIZE_STEP_H, LINE, bottom - to.y - SIZE_STEP_H),
+    ]
+}
+
+type StepPicked = Rc<dyn Fn(&StepId, &mut Window, &mut App)>;
+
+/// The workflow graph panel: every step and edge of the current phase, or one
+/// line when the phase is a session.
+#[derive(IntoElement)]
+pub struct WorkflowGraph {
+    graph: PageGraph,
+    picked: Option<StepId>,
+    on_pick: Option<StepPicked>,
+    scroll: Option<ScrollHandle>,
+    theme: Option<Theme>,
+}
+
+impl WorkflowGraph {
+    pub(crate) fn new(graph: PageGraph) -> Self {
+        Self {
+            graph,
+            picked: None,
+            on_pick: None,
+            scroll: None,
+            theme: None,
+        }
+    }
+
+    /// The step whose box is outlined.
+    pub fn picked(mut self, step: Option<StepId>) -> Self {
+        self.picked = step;
+        self
+    }
+
+    /// Runs when a step is clicked.
+    pub fn on_pick(mut self, handler: impl Fn(&StepId, &mut Window, &mut App) + 'static) -> Self {
+        self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    /// The scroll the panel keeps, so a key can bring the graph back to its start.
+    pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for WorkflowGraph {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
+        let panel = div()
+            .id("workflow-graph")
+            .debug_selector(|| "workflow-graph".to_string())
+            .h(px(SIZE_GRAPH))
+            .flex_none()
+            .w_full()
+            .border_b_1()
+            .border_color(theme.line)
+            .bg(theme.bg_ground);
+        match &self.graph {
+            PageGraph::Session => panel
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    typeset(div(), pb_theme::SMALL)
+                        .text_color(theme.text_3)
+                        .child("A session has no workflow graph."),
+                )
+                .into_any_element(),
+            PageGraph::Graph {
+                layout,
+                steps,
+                edges,
+            } => {
+                let drop = if layout.back.is_empty() {
+                    0.0
+                } else {
+                    LOOP_DROP
+                };
+                let mut canvas = div()
+                    .relative()
+                    .flex_none()
+                    .w(px(layout.width + SPACE_4 * 2.0))
+                    .h(px(layout.height + drop + SPACE_4 * 2.0));
+                for edge in edges {
+                    canvas = canvas.child(self.edge(layout, edge, &theme));
+                }
+                for step in steps {
+                    canvas = canvas.child(self.step(layout, step, &theme));
+                }
+                panel
+                    .overflow_scroll()
+                    .when_some(self.scroll.as_ref(), |panel, handle| {
+                        panel.track_scroll(handle)
+                    })
+                    .child(canvas)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl WorkflowGraph {
+    /// Graph pixels sit inside a margin, so edges and boxes line up.
+    fn at(x: f32, y: f32) -> (gpui::Pixels, gpui::Pixels) {
+        (px(x + SPACE_4), px(y + SPACE_4))
+    }
+
+    fn edge(&self, layout: &GraphLayout, edge: &EdgeMark, theme: &Theme) -> AnyElement {
+        let color = if edge.latest {
+            theme.text_1
+        } else if edge.taken > 0 {
+            theme.text_2
+        } else {
+            theme.line_strong
+        };
+        let pieces = route(layout, edge);
+        let mut group = div().absolute().top_0().left_0();
+        for piece in &pieces {
+            let (x, y) = Self::at(piece.x, piece.y);
+            group = group.child(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(px(piece.w))
+                    .h(px(piece.h))
+                    .bg(color),
+            );
+        }
+        // Words sit by the edge's first piece: the port it leaves from, and `×N`.
+        let words: Vec<String> = [
+            edge.on.as_ref().map(ToString::to_string),
+            edge.count_label(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let (Some(first), false) = (pieces.first(), words.is_empty()) {
+            let (x, y) = Self::at(first.x, first.y);
+            group = group.child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .absolute()
+                    .left(x + px(SPACE_1))
+                    .top(y - px(pb_theme::SPACE_4))
+                    .text_color(if edge.taken > 0 { color } else { theme.text_3 })
+                    .child(words.join(" ")),
+            );
+        }
+        group.into_any_element()
+    }
+
+    fn step(&self, layout: &GraphLayout, step: &StepMark, theme: &Theme) -> AnyElement {
+        let Some(place) = layout.place(&step.id) else {
+            return div().into_any_element();
+        };
+        let (x, y) = Self::at(place.x, place.y);
+        let picked = self.picked.as_ref() == Some(&step.id);
+        let count_color = match step.count_tone {
+            Tone::NeedsYou => theme.needs_you,
+            _ => theme.text_3,
+        };
+        let id = step.id.clone();
+        let handler = self.on_pick.clone();
+        let selector = format!("graph-step-{}", step.id);
+        div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "step-{}",
+                step.id
+            ))))
+            .debug_selector(|| selector)
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(px(SIZE_STEP_W))
+            .h(px(SIZE_STEP_H))
+            .px(px(SPACE_3))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(SPACE_1))
+            .rounded(px(pb_theme::RADIUS_1))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(if picked {
+                theme.accent
+            } else {
+                theme.line_strong
+            })
+            .when_some(handler, |element, handler| {
+                element.on_click(move |_, window, cx| handler(&id, window, cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(Led::new(step.led).theme(theme.clone()))
+                    .child(
+                        typeset(div(), pb_theme::BODY)
+                            .flex_1()
+                            .truncate()
+                            .text_color(theme.text_1)
+                            .child(step.id.to_string()),
+                    ),
+            )
+            .child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .text_color(count_color)
+                    .child(format!("runs {}/{}", step.runs_used, step.max_runs)),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{edge_marks, lay_out, tests::ship_view};
+
+    #[test]
+    fn a_status_held_reads_in_the_largest_unit() {
+        assert_eq!(held_for(1000, 1045).as_deref(), Some("45s"));
+        assert_eq!(held_for(1000, 1000 + 180).as_deref(), Some("3m"));
+        assert_eq!(held_for(1000, 1000 + 7200).as_deref(), Some("2h"));
+        assert_eq!(held_for(1000, 1000 + 4 * 86400).as_deref(), Some("4d"));
+    }
+
+    #[test]
+    fn an_unknown_time_shows_no_age() {
+        assert_eq!(held_for(0, 5000), None);
+    }
+
+    #[test]
+    fn a_loop_runs_under_its_steps_and_a_forward_edge_in_an_elbow() {
+        let view = ship_view();
+        let layout = lay_out(&view);
+        let marks = edge_marks(&view);
+
+        let forward = route(&layout, &marks[0]);
+        let looped = route(&layout, &marks[4]);
+
+        assert_eq!(forward.len(), 3);
+        // Its long run sits a drop below the two steps it joins.
+        assert!(
+            looped
+                .iter()
+                .any(|piece| piece.y == SIZE_STEP_H + LOOP_DROP && piece.w > 1.0)
+        );
+    }
+}

@@ -5,15 +5,25 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pb_proto::{PatchId, PatchStatus, PatchSummary, RunState, Stuck};
+use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
 use pb_theme::{Appearance, SPACE_2, SPACE_4, SPACE_6, Theme};
 
 use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
+use crate::graph::page_graph;
+use crate::page::{PatchHeader, WorkflowGraph};
 use crate::skin::typeset;
 use crate::store::{Counts, GroupKind, Link};
 
 /// The components the gallery shows, by name; one entry each, in each theme.
-pub const ENTRIES: [&str; 5] = ["Led", "Key", "GroupHead", "PatchRow", "TitleBar"];
+pub const ENTRIES: [&str; 7] = [
+    "Led",
+    "Key",
+    "GroupHead",
+    "PatchRow",
+    "TitleBar",
+    "PatchHeader",
+    "WorkflowGraph",
+];
 
 /// The gallery view: one column per theme.
 #[derive(Debug, Default)]
@@ -137,6 +147,29 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
                 .theme(theme.clone()),
             )
             .into_any_element(),
+        "PatchHeader" => div()
+            .flex()
+            .flex_col()
+            .child(
+                PatchHeader::new(&sample(3, "the-patch-page", PatchStatus::Running), 0)
+                    .theme(theme.clone()),
+            )
+            .child(
+                PatchHeader::new(&sample(1, "ask-queue", PatchStatus::NeedsYou), 0)
+                    .theme(theme.clone()),
+            )
+            .into_any_element(),
+        "WorkflowGraph" => div()
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_2))
+            .child(
+                WorkflowGraph::new(page_graph(&sample_view()))
+                    .picked(StepId::new("resolve").ok())
+                    .theme(theme.clone()),
+            )
+            .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
+            .into_any_element(),
         _ => div()
             .flex()
             .flex_col()
@@ -157,6 +190,62 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
                 .theme(theme.clone()),
             )
             .into_any_element(),
+    }
+}
+
+/// `ship.toml` mid-run: a loop through inspect taken twice, resolve at its cap.
+fn sample_view() -> PatchView {
+    let run = |key: &str, state: &str, outcome: Option<&str>, used: u32| {
+        serde_json::json!({
+            "key": key, "state": state, "outcome": outcome, "runs_used": used,
+            "terminal": null, "handoff": false
+        })
+    };
+    let step = |id: &str, runs: Vec<serde_json::Value>| serde_json::json!({"id": id, "kind": "agent", "max_runs": 3, "runs": runs});
+    let edge = |id: u32, from: &str, to: &str, on: Option<&str>| serde_json::json!({"id": id, "from": from, "to": to, "on": on});
+    let taken =
+        |id: u32, from: &str, to: &str| serde_json::json!({"id": id, "from": from, "to": to});
+    let view = serde_json::json!({
+        "summary": sample(3, "the-patch-page", PatchStatus::Running),
+        "steps": [
+            step("prep", vec![run("p1/prep#1", "done", Some("success"), 1)]),
+            step("build", vec![run("p1/build#1", "done", Some("success"), 1)]),
+            step("inspect", vec![
+                run("p1/inspect#1", "done", Some("success"), 1),
+                run("p1/inspect#2", "done", Some("success"), 2),
+            ]),
+            step("resolve", vec![
+                run("p1/resolve#1", "done", Some("inspect"), 1),
+                run("p1/resolve#2", "done", Some("inspect"), 2),
+                run("p1/resolve#3", "live", None, 3),
+            ]),
+            step("pr", vec![]),
+            step("blocked", vec![]),
+        ],
+        "edges_taken": [
+            taken(0, "prep", "build"), taken(1, "build", "inspect"),
+            taken(2, "inspect", "resolve"), taken(4, "resolve", "inspect"),
+            taken(2, "inspect", "resolve"), taken(4, "resolve", "inspect"),
+        ],
+        "graph": {"edges": [
+            edge(0, "prep", "build", None), edge(1, "build", "inspect", None),
+            edge(2, "inspect", "resolve", None), edge(3, "resolve", "pr", Some("done")),
+            edge(4, "resolve", "inspect", Some("inspect")),
+            edge(5, "resolve", "blocked", Some("blocked")),
+        ]},
+        "asks": []
+    });
+    serde_json::from_value(view).unwrap_or_else(|_| session_view())
+}
+
+/// A session phase: one step, no graph.
+fn session_view() -> PatchView {
+    PatchView {
+        summary: sample(3, "the-patch-page", PatchStatus::Running),
+        steps: Vec::new(),
+        edges_taken: Vec::new(),
+        graph: None,
+        asks: Vec::new(),
     }
 }
 
