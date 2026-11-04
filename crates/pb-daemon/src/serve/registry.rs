@@ -252,7 +252,14 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .context("the log has no PatchOpened")?;
     let shape = carried
         .workflow()
-        .map(|workflow| rows::shape(workflow, carried.state(), carried.handoffs()))
+        .map(|workflow| {
+            rows::shape(
+                workflow,
+                carried.is_session(),
+                carried.state(),
+                carried.handoffs(),
+            )
+        })
         .unwrap_or_default();
     let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
         && Patch::wants(carried.state()).is_empty();

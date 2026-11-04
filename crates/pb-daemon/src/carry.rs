@@ -326,6 +326,11 @@ impl CarriedPatch {
         self.workflow.as_ref().is_some_and(runs_claude)
     }
 
+    /// Whether the current phase is a session.
+    pub(crate) fn is_session(&self) -> bool {
+        self.session
+    }
+
     /// The workflow of the current phase.
     pub(crate) fn workflow(&self) -> Option<&ValidWorkflow> {
         self.workflow.as_ref()
