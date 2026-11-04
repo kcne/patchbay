@@ -4,8 +4,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
-use pb_core::{PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow};
-use pb_proto::{AskView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck, TakenEdge};
+use pb_core::{
+    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
+};
+use pb_proto::{
+    AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
+    TakenEdge,
+};
 
 /// The Patches-list row for what the decider folded.
 pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSummary {
@@ -31,18 +36,28 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
 pub(super) struct Shape {
     steps: Vec<StepView>,
     edges_taken: Vec<TakenEdge>,
+    graph: Option<GraphView>,
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
 }
 
-/// The steps of the current phase's workflow in order, each with the runs
-/// it had, and the edges the phase took.
+/// The steps of the current phase's driver in order, each with the runs it
+/// had, and the edges the phase took. Only a workflow driver has a graph: a
+/// session's one `session` step is not a workflow the person drew.
 pub(super) fn shape(
-    workflow: &ValidWorkflow,
+    driver: &Driver,
     state: &PatchState,
     handoffs: &BTreeMap<RunKey, Option<PathBuf>>,
 ) -> Shape {
+    let session;
+    let workflow = match driver.workflow() {
+        Some(workflow) => workflow,
+        None => {
+            session = driver.graph();
+            &session
+        }
+    };
     let runs = state.runs();
     let steps = workflow
         .workflow()
@@ -62,7 +77,29 @@ pub(super) fn shape(
     Shape {
         steps,
         edges_taken: taken_edges(workflow, state),
+        graph: driver.workflow().map(graph),
         handoffs: handoffs.clone(),
+    }
+}
+
+/// Every edge of the workflow, taken or not, and the file's `[layout]`.
+fn graph(workflow: &ValidWorkflow) -> GraphView {
+    let workflow = workflow.workflow();
+    let edges = workflow
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| EdgeView {
+            id: EdgeId::new(u32::try_from(index).unwrap_or(u32::MAX)),
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            on: edge.on.clone(),
+            label: edge.label.clone(),
+        })
+        .collect();
+    GraphView {
+        edges,
+        layout: workflow.layout.0.clone(),
     }
 }
 
@@ -109,6 +146,7 @@ pub(super) fn view(summary: PatchSummary, shape: &Shape, asks: Vec<AskView>) -> 
         summary,
         steps: shape.steps.clone(),
         edges_taken: shape.edges_taken.clone(),
+        graph: shape.graph.clone(),
         asks,
     }
 }
@@ -264,6 +302,66 @@ harness = "claude-code"
 
         assert_eq!(row.status, PatchStatus::NeedsYou);
         assert_eq!(row.status_since, at(9));
+    }
+
+    fn custom(on: &str) -> Outcome {
+        Outcome::Custom(pb_core::CustomOutcome::new(on).unwrap())
+    }
+
+    #[test]
+    fn patch_view_carries_the_phase_graph() {
+        let workflow = Workflow::from_toml(
+            WorkflowId::new("ship").unwrap(),
+            include_str!("../../../../.patchbay/workflows/ship.toml"),
+        )
+        .unwrap()
+        .validate()
+        .unwrap();
+        let state = PatchState::default();
+        let folded_summary = summary(
+            PatchId::from_uuid(Uuid::from_u128(1)),
+            &history()
+                .iter()
+                .fold(PatchState::default(), |state, event| {
+                    Patch::evolve(state, event)
+                })
+                .summary()
+                .unwrap(),
+        );
+
+        let shape = shape(
+            &Driver::Workflow(Box::new(workflow)),
+            &state,
+            &BTreeMap::new(),
+        );
+        let view = view(folded_summary, &shape, vec![]);
+
+        let graph = view.graph.unwrap();
+        let on = |from: &str, to: &str| {
+            graph
+                .edges
+                .iter()
+                .find(|edge| edge.from.as_str() == from && edge.to.as_str() == to)
+                .map(|edge| edge.on.clone())
+        };
+        assert_eq!(graph.edges.len(), 6);
+        assert_eq!(on("resolve", "pr"), Some(Some(custom("done"))));
+        assert_eq!(on("resolve", "inspect"), Some(Some(custom("inspect"))));
+        assert_eq!(on("resolve", "blocked"), Some(Some(custom("blocked"))));
+        assert_eq!(on("prep", "build"), Some(None));
+    }
+
+    #[test]
+    fn a_session_phase_has_no_graph_in_the_view() {
+        let session = Driver::Session {
+            harness: pb_core::HarnessId::ClaudeCode,
+            model: None,
+            effort: None,
+        };
+
+        let shape = shape(&session, &PatchState::default(), &BTreeMap::new());
+
+        assert_eq!(shape.graph, None);
     }
 
     #[test]

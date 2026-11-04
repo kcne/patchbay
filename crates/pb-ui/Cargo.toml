@@ -29,6 +29,7 @@ gpui-component.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # runtime_shaders: shaders compile when the app starts, so building needs no full Xcode.
@@ -38,7 +39,6 @@ gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 insta.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

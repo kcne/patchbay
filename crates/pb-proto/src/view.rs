@@ -1,5 +1,7 @@
 //! Snapshots the daemon folds from a patch's events; events never cross the wire (D25).
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
@@ -60,7 +62,39 @@ pub struct PatchView {
     pub steps: Vec<StepView>,
     /// The edges the current phase took, in order, with their ends.
     pub edges_taken: Vec<TakenEdge>,
+    /// The current phase's workflow as a graph; none for a session phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<GraphView>,
     pub asks: Vec<AskView>,
+}
+
+/// The current phase's workflow as a graph: every edge, and the file's `[layout]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphView {
+    pub edges: Vec<EdgeView>,
+    /// Step positions the workflow file sets; empty when the client lays out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout: BTreeMap<StepId, [i32; 2]>,
+}
+
+impl GraphView {
+    /// The edge with this id.
+    pub fn edge(&self, id: EdgeId) -> Option<&EdgeView> {
+        self.edges.iter().find(|edge| edge.id == id)
+    }
+}
+
+/// One edge of the workflow, taken or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EdgeView {
+    pub id: EdgeId,
+    pub from: StepId,
+    pub to: StepId,
+    /// The outcome port it leaves from; none for the step's default outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// An edge the current phase took, with its ends.

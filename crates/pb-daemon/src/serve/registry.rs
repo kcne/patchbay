@@ -251,8 +251,8 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .summary()
         .context("the log has no PatchOpened")?;
     let shape = carried
-        .workflow()
-        .map(|workflow| rows::shape(workflow, carried.state(), carried.handoffs()))
+        .driver()
+        .map(|driver| rows::shape(driver, carried.state(), carried.handoffs()))
         .unwrap_or_default();
     let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
         && Patch::wants(carried.state()).is_empty();
@@ -2031,5 +2031,74 @@ mod tests {
             assert!(paused.try_recv().is_err(), "answered without an actor");
             registry.stop().await;
         });
+    }
+
+    /// qa: replay. A daemon that restarts folds the log; a session phase after
+    /// a workflow phase must show the same view the live actor reported.
+    #[test]
+    fn a_folded_session_phase_after_a_workflow_has_no_graph() {
+        use pb_core::{
+            Autonomy, Brief, Driver, HarnessId, Origin, PatchName, WorkdirSpec, Workflow,
+            WorkflowId,
+        };
+        let at = |second: i64| jiff::Timestamp::from_second(1_800_000_000 + second).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let patch = PatchId::from_uuid(Uuid::from_u128(1));
+        let workflow = Workflow::from_toml(
+            WorkflowId::new("ship").unwrap(),
+            include_str!("../../../../.patchbay/workflows/ship.toml"),
+        )
+        .unwrap()
+        .validate()
+        .unwrap();
+        let events = [
+            PatchEvent::PatchOpened {
+                patch,
+                name: PatchName::new("rate-limit").unwrap(),
+                brief: Brief::new("Rate-limit the API"),
+                workdir: WorkdirSpec::Worktree {
+                    repo: PathBuf::from("/repo"),
+                    path: PathBuf::from("/worktrees/rate-limit"),
+                },
+                branch: Branch::new("pb/rate-limit"),
+                autonomy: Autonomy::Manual,
+                at: at(0),
+            },
+            PatchEvent::PhaseStarted {
+                phase: "p1/prep#1".parse::<RunKey>().unwrap().phase,
+                driver: Driver::Workflow(Box::new(workflow.clone())),
+                origin: Origin::Brief,
+                input: None,
+                at: at(1),
+            },
+            PatchEvent::PhaseStarted {
+                phase: "p2/session#1".parse::<RunKey>().unwrap().phase,
+                driver: Driver::Session {
+                    harness: HarnessId::ClaudeCode,
+                    model: None,
+                    effort: None,
+                },
+                origin: Origin::Brief,
+                input: None,
+                at: at(2),
+            },
+        ];
+        let mut log = PatchLog::create(data.path(), patch).unwrap();
+        log.append(&events[..2]).unwrap();
+        drop(log);
+
+        let folded = fold(data.path(), patch).unwrap();
+        let view = rows::view(folded.summary, &folded.shape, vec![]);
+        assert_eq!(view.graph.map(|graph| graph.edges.len()), Some(6));
+
+        let mut log = PatchLog::open_unlocked(data.path(), patch).unwrap();
+        log.append(&events[2..]).unwrap();
+        drop(log);
+
+        let folded = fold(data.path(), patch).unwrap();
+        let view = rows::view(folded.summary, &folded.shape, vec![]);
+        assert_eq!(view.graph, None);
+        let ids: Vec<_> = view.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, ["session"]);
     }
 }

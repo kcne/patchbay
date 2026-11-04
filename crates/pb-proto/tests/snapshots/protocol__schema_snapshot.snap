@@ -1204,6 +1204,17 @@ expression: protocol_schema()
             "$ref": "#/$defs/TakenEdge"
           }
         },
+        "graph": {
+          "description": "The current phase's workflow as a graph; none for a session phase.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "asks": {
           "type": "array",
           "items": {
@@ -1361,6 +1372,74 @@ expression: protocol_schema()
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "GraphView": {
+      "description": "The current phase's workflow as a graph: every edge, and the file's `[layout]`.",
+      "type": "object",
+      "properties": {
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EdgeView"
+          }
+        },
+        "layout": {
+          "description": "Step positions the workflow file sets; empty when the client lays out.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_-]+$": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        }
+      },
+      "required": [
+        "edges"
+      ]
+    },
+    "EdgeView": {
+      "description": "One edge of the workflow, taken or not.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EdgeId"
+        },
+        "from": {
+          "$ref": "#/$defs/StepId"
+        },
+        "to": {
+          "$ref": "#/$defs/StepId"
+        },
+        "on": {
+          "description": "The outcome port it leaves from; none for the step's default outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to"
+      ]
     },
     "Frame": {
       "description": "One chunk of a terminal's output.",

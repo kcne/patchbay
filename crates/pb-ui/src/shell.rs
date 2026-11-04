@@ -1,28 +1,32 @@
 //! The window: renders any layout tree, with the store behind the panels.
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, actions, div,
-    px,
+    IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window,
+    actions, div, point, px,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
+use pb_proto::{PatchId, StepId};
 use pb_theme::Theme;
 
 use crate::components::{GroupHead, PatchRow, TitleBar};
+use crate::graph::page_graph;
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
+use crate::page::{PatchHeader, WorkflowGraph};
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
 
-actions!(patchbay, [SelectNext, SelectPrevious]);
+actions!(patchbay, [SelectNext, SelectPrevious, FitGraph]);
 
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("down", SelectNext, Some("Shell")),
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell")),
+        gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
     ]);
 }
 
@@ -30,17 +34,26 @@ pub struct Shell {
     store: Entity<Store>,
     tree: Node,
     focus: FocusHandle,
+    /// Tells the daemon link which patch the page follows.
+    watch: Option<Sender<PatchId>>,
+    /// The step the graph outlines: view state, cleared when the pick moves.
+    picked_step: Option<StepId>,
+    graph_scroll: ScrollHandle,
+    /// The whole graph shrunk into its panel, as each patch is first shown
+    /// and through resizes; ⌘0 toggles it with the graph at its size.
+    graph_fitted: bool,
 }
 
 impl Shell {
-    pub fn new(cx: &mut Context<'_, Self>, heard: Receiver<Heard>) -> Self {
-        Self::with_tree(cx, heard, instrument())
+    pub fn new(cx: &mut Context<'_, Self>, heard: Receiver<Heard>, watch: Sender<PatchId>) -> Self {
+        Self::with_tree(cx, heard, Some(watch), instrument())
     }
 
     /// The shell over any layout tree; `new` uses the Instrument layout.
     pub(crate) fn with_tree(
         cx: &mut Context<'_, Self>,
         heard: Receiver<Heard>,
+        watch: Option<Sender<PatchId>>,
         tree: Node,
     ) -> Self {
         let store = cx.new(|_| Store::default());
@@ -50,10 +63,16 @@ impl Shell {
             loop {
                 while let Ok(item) = heard.try_recv() {
                     let applied = this.update(cx, |shell, cx| {
-                        shell.store.update(cx, |store, cx| {
+                        let moved = shell.store.update(cx, |store, cx| {
+                            let before = store.pick;
                             store.hear(item);
                             cx.notify();
+                            store.pick != before
                         });
+                        // The list moves the pick when the picked patch leaves it.
+                        if moved {
+                            shell.pick_moved(cx);
+                        }
                     });
                     if applied.is_err() {
                         return;
@@ -69,6 +88,10 @@ impl Shell {
             store,
             tree,
             focus: cx.focus_handle(),
+            watch,
+            picked_step: None,
+            graph_scroll: ScrollHandle::new(),
+            graph_fitted: true,
         }
     }
 
@@ -77,6 +100,33 @@ impl Shell {
             store.move_pick(step);
             cx.notify();
         });
+        self.pick_moved(cx);
+    }
+
+    fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
+        self.store.update(cx, |store, cx| {
+            store.pick = Some(id);
+            cx.notify();
+        });
+        self.pick_moved(cx);
+    }
+
+    /// The page follows the picked patch: the link subscribes to it, the
+    /// step outline starts over, and its graph opens fitted from its start.
+    fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
+        self.picked_step = None;
+        self.graph_fitted = true;
+        self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
+        if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
+            let _ = watch.send(pick);
+        }
+    }
+
+    /// ⌘0: the whole graph in its panel, or back to its size from its start.
+    fn fit_graph(&mut self, cx: &mut Context<'_, Self>) {
+        self.graph_fitted = !self.graph_fitted;
+        self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
     }
 
     /// `path` is the slot indices from the root: it names each resizable group.
@@ -205,25 +255,62 @@ impl Shell {
                     );
                     for patch in &group.patches {
                         let id = patch.id;
-                        let store = self.store.clone();
                         list = list.child(
                             PatchRow::new(patch, group.kind)
                                 .picked(self.store.read(cx).pick == Some(id))
-                                .on_click(move |_, _, cx| {
-                                    store.update(cx, |store, cx| {
-                                        store.pick = Some(id);
-                                        cx.notify();
-                                    });
-                                })
+                                .on_click(cx.listener(move |shell, _, _, cx| shell.pick(id, cx)))
                                 .theme(theme.clone()),
                         );
                     }
                 }
                 list.into_any_element()
             }
-            Panel::PatchPage => empty(theme, "Pick a patch to see it here."),
+            Panel::PatchPage => self.page(theme, cx),
             Panel::AskRail => empty(theme, "Nothing is asking for you."),
         }
+    }
+}
+
+impl Shell {
+    /// The picked patch's page: header, workflow graph, and an empty state
+    /// where the terminal goes.
+    fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(summary) = store
+            .pick
+            .and_then(|pick| store.patches.iter().find(|patch| patch.id == pick))
+        else {
+            return empty(theme, "Pick a patch to see it here.");
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let mut page = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(PatchHeader::new(summary, now).theme(theme.clone()));
+        if let Some(view) = store.page() {
+            page = page.child(
+                WorkflowGraph::new(page_graph(view))
+                    .picked(self.picked_step.clone())
+                    .scroll(&self.graph_scroll)
+                    .fitted(self.graph_fitted)
+                    .on_pick(cx.listener(|shell, step: &StepId, _, cx| {
+                        shell.picked_step = Some(step.clone());
+                        cx.notify();
+                    }))
+                    .theme(theme.clone()),
+            );
+        }
+        page.child(
+            div()
+                .flex_1()
+                .child(empty(theme, "The terminal opens here.")),
+        )
+        .into_any_element()
     }
 }
 
@@ -259,6 +346,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(Step::Down, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(Step::Up, cx)))
+            .on_action(cx.listener(|this, _: &FitGraph, _, cx| this.fit_graph(cx)))
             .size_full()
             .bg(theme.bg_ground)
             .child(self.node(&tree, &[], &theme, cx))
@@ -299,7 +387,7 @@ mod tests {
         });
         let (tell, heard) = mpsc::channel();
         let _ = tell.send(Heard::Patches(patches));
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, tree));
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, tree));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -351,6 +439,120 @@ mod tests {
             "the title bar is under the list"
         );
         assert!(list.contains(&row.center()), "the row is in the list");
+    }
+
+    #[gpui::test]
+    fn a_picked_patch_shows_its_header_and_graph(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
+            1, "running",
+        )]));
+        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("workflow-graph").is_none());
+
+        cx.simulate_keystrokes("down");
+
+        assert!(cx.debug_bounds("patch-header").is_some());
+        assert!(cx.debug_bounds("workflow-graph").is_some());
+        assert!(cx.debug_bounds("graph-step-resolve").is_some());
+    }
+
+    #[gpui::test]
+    fn a_step_box_shows_its_kind(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
+            1, "running",
+        )]));
+        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down");
+
+        let step = cx
+            .debug_bounds("graph-step-resolve")
+            .expect("resolve is drawn");
+        let kind = cx
+            .debug_bounds("graph-step-resolve-agent")
+            .expect("resolve's kind is drawn");
+        assert!(step.contains(&kind.center()), "the kind is in the box");
+    }
+
+    #[gpui::test]
+    fn fitting_brings_the_whole_graph_into_its_panel(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
+            1, "running",
+        )]));
+        // Ten steps in a row: wider than any test window's graph panel.
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
+            .collect();
+        let view = crate::graph::tests::graph_view(&steps, &edges);
+        let _ = tell.send(Heard::Patch(Box::new(view)));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        // The graph opens fitted: ⌘0 shows it at its size.
+        cx.simulate_keystrokes("cmd-0");
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
+        assert!(
+            last.right() > panel.right(),
+            "the sample must be wider than the panel: {last:?} in {panel:?}"
+        );
+
+        cx.simulate_keystrokes("cmd-0");
+        cx.run_until_parked();
+
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        for step in steps {
+            let step = cx
+                .debug_bounds(Box::leak(format!("graph-step-{step}").into_boxed_str()))
+                .expect("the step is drawn");
+            assert!(
+                panel.contains(&step.origin) && step.right() <= panel.right(),
+                "{step:?} is outside {panel:?}"
+            );
+            assert!(
+                step.bottom() <= panel.bottom(),
+                "{step:?} is below {panel:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -471,5 +673,209 @@ mod tests {
             list.bottom(),
             window.height
         );
+    }
+
+    /// qa: the list moves the pick when the picked patch leaves it (closed);
+    /// the page must follow the new pick, or it stays blank.
+    #[gpui::test]
+    fn a_pick_the_list_moves_is_followed_by_the_page(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let (watch, watched) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, Some(watch), instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(picked(&shell, cx).as_deref(), Some("patch-1"));
+        let followed: Vec<PatchId> = watched.try_iter().collect();
+        assert_eq!(followed, [patch(1, "running").id]);
+
+        // patch-1 is closed: the list drops it and picks patch-2.
+        let _ = tell.send(Heard::Patches(vec![patch(2, "running")]));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+        let followed: Vec<PatchId> = watched.try_iter().collect();
+        assert_eq!(
+            followed,
+            [patch(2, "running").id],
+            "the page follows patch-2"
+        );
+    }
+}
+
+#[cfg(test)]
+mod qa_tests {
+    use std::sync::mpsc;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::layout::instrument;
+    use crate::store::tests::patch;
+
+    /// qa: ⌘0 pressed on a session's page (no graph drawn yet), then a
+    /// workflow patch picked: the fitted graph must fit on its first page,
+    /// not wait for some later frame.
+    #[gpui::test]
+    fn a_fit_chosen_before_any_graph_fits_the_first_graph(cx: &mut TestAppContext) {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        let mut session = serde_json::to_value(crate::graph::tests::ship_view()).expect("json");
+        session["graph"] = serde_json::Value::Null;
+        let session: pb_proto::PatchView = serde_json::from_value(session).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(session)));
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
+            .collect();
+        let mut wide =
+            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
+        wide["summary"] = serde_json::to_value(patch(2, "running")).expect("json");
+        let wide: pb_proto::PatchView = serde_json::from_value(wide).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(wide)));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("cmd-0");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
+        assert!(
+            last.right() <= panel.right(),
+            "fitted, yet s9 {last:?} is outside {panel:?}"
+        );
+    }
+
+    /// A shell over the Instrument layout that heard `patches` and `pages`,
+    /// with the first patch picked.
+    fn shown(
+        cx: &mut TestAppContext,
+        patches: Vec<pb_proto::PatchSummary>,
+        pages: Vec<pb_proto::PatchView>,
+    ) -> &mut gpui::VisualTestContext {
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(patches));
+        for page in pages {
+            let _ = tell.send(Heard::Patch(Box::new(page)));
+        }
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) =
+            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Ten steps in a row: wider than any panel at full size.
+    fn wide_view(n: u8) -> pb_proto::PatchView {
+        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+        let edges: Vec<(u32, &str, &str)> = (0..9)
+            .map(|i| (u32::try_from(i).expect("small"), steps[i], steps[i + 1]))
+            .collect();
+        let mut wide =
+            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
+        wide["summary"] = serde_json::to_value(patch(n, "running")).expect("json");
+        serde_json::from_value(wide).expect("a view")
+    }
+
+    fn assert_whole_graph_shown(cx: &mut gpui::VisualTestContext) {
+        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
+        let first = cx.debug_bounds("graph-step-s0").expect("s0 is drawn");
+        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
+        assert!(
+            first.left() >= panel.left() && last.right() <= panel.right(),
+            "s0 {first:?} to s9 {last:?} is not all inside {panel:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_patch_first_shown_fits_its_graph(cx: &mut TestAppContext) {
+        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn a_fitted_graph_stays_fitted_when_the_window_resizes(cx: &mut TestAppContext) {
+        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
+
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn the_next_patch_shown_is_fitted_again(cx: &mut TestAppContext) {
+        let cx = shown(
+            cx,
+            vec![patch(1, "running"), patch(2, "running")],
+            vec![wide_view(1), wide_view(2)],
+        );
+        // Full size on the first patch, then the next one.
+        cx.simulate_keystrokes("cmd-0");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+
+        assert_whole_graph_shown(cx);
+    }
+
+    #[gpui::test]
+    fn edge_labels_draw_on_one_line_reading_across(cx: &mut TestAppContext) {
+        let mut view = serde_json::to_value(crate::page::tests::ship_full_taken()).expect("json");
+        view["summary"] = serde_json::to_value(patch(1, "finished")).expect("json");
+        let view: pb_proto::PatchView = serde_json::from_value(view).expect("a view");
+        let cx = shown(cx, vec![patch(1, "finished")], vec![view]);
+
+        // recheck ×3, inspect, done, blocked, and the ×3 on qa → inspect → resolve.
+        for edge in [2, 3, 4, 5, 6, 7] {
+            let words = cx
+                .debug_bounds(Box::leak(format!("graph-words-{edge}").into_boxed_str()))
+                .unwrap_or_else(|| panic!("edge {edge}'s words are drawn"));
+            // One line tall: wrapped, `×3` alone stands two lines high.
+            assert!(
+                f32::from(words.size.height) <= pb_theme::MONO_XS.line_height + 0.5,
+                "edge {edge}'s words wrap: {words:?}"
+            );
+        }
     }
 }

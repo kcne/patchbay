@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use pb_core::{
     Action, AskKind, By, Cleanup, CloseReason, Decider, Driver, Patch, PatchCommand, PatchError,
-    PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, ValidWorkflow, Via,
+    PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, Via,
 };
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
@@ -218,7 +218,7 @@ fn carry(
     let mut events = Reporting {
         patch,
         state: carried.state().clone(),
-        workflow: carried.workflow().cloned(),
+        driver: carried.driver().cloned(),
         handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
     };
@@ -715,10 +715,10 @@ fn record_answer(
 /// Tells the registry the patch's open asks.
 fn report_asks(patch: PatchId, carried: &CarriedPatch, inbox: &mpsc::UnboundedSender<Inbox>) {
     let _ = inbox.send(Inbox::Asks(patch, carried.open_asks()));
-    if let Some(workflow) = carried.workflow() {
+    if let Some(driver) = carried.driver() {
         let _ = inbox.send(Inbox::Shape(
             patch,
-            rows::shape(workflow, carried.state(), carried.handoffs()),
+            rows::shape(driver, carried.state(), carried.handoffs()),
         ));
     }
 }
@@ -736,8 +736,9 @@ fn row(patch: PatchId, carried: &CarriedPatch) -> anyhow::Result<PatchSummary> {
 struct Reporting {
     patch: PatchId,
     state: PatchState,
-    /// The current phase's workflow, which orders the view's steps.
-    workflow: Option<ValidWorkflow>,
+    /// The current phase's driver: its steps order the view, and only a
+    /// workflow driver has a graph.
+    driver: Option<Driver>,
     /// Every run the patch spawned, with where its valid handoff was.
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
@@ -746,10 +747,10 @@ struct Reporting {
 impl EventSink for Reporting {
     fn event(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(mem::take(&mut self.state), event);
-        if let PatchEvent::PhaseStarted { driver, .. } = event
-            && let Some(workflow) = driver.workflow()
-        {
-            self.workflow = Some(workflow.clone());
+        // A session phase has steps but no graph: its view must not keep the
+        // earlier phase's workflow.
+        if let PatchEvent::PhaseStarted { driver, .. } = event {
+            self.driver = Some(driver.clone());
         }
         if let PatchEvent::RunSpawned { key, .. } = event {
             self.handoffs.insert(key.clone(), None);
@@ -766,10 +767,10 @@ impl EventSink for Reporting {
         if let PatchEvent::WorkdirReady { path, .. } = event {
             let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
         }
-        if let Some(workflow) = &self.workflow {
+        if let Some(driver) = &self.driver {
             let _ = self.inbox.send(Inbox::Shape(
                 self.patch,
-                rows::shape(workflow, &self.state, &self.handoffs),
+                rows::shape(driver, &self.state, &self.handoffs),
             ));
         }
         if let Some(folded) = self.state.summary() {
@@ -797,6 +798,82 @@ mod tests {
     use crate::foreground::TerminalLines;
     use crate::start::branch;
     use crate::workflow_file::load;
+
+    /// A workflow phase, then a Follow up with a session driver: the view
+    /// shows the session phase's one step and no graph.
+    #[test]
+    fn a_session_phase_after_a_workflow_has_no_graph() {
+        use pb_core::{Branch, Driver, HarnessId, Origin, Workflow, WorkflowId};
+        let at = |second: i64| jiff::Timestamp::from_second(1_800_000_000 + second).unwrap();
+        let patch = PatchId::from_uuid(uuid::Uuid::from_u128(1));
+        let workflow = Workflow::from_toml(
+            WorkflowId::new("ship").unwrap(),
+            include_str!("../../../../.patchbay/workflows/ship.toml"),
+        )
+        .unwrap()
+        .validate()
+        .unwrap();
+        let second = "p2/session#1".parse::<RunKey>().unwrap().phase;
+        let events = [
+            PatchEvent::PatchOpened {
+                patch,
+                name: PatchName::new("rate-limit").unwrap(),
+                brief: Brief::new("Rate-limit the API"),
+                workdir: WorkdirSpec::Worktree {
+                    repo: PathBuf::from("/repo"),
+                    path: PathBuf::from("/worktrees/rate-limit"),
+                },
+                branch: Branch::new("pb/rate-limit"),
+                autonomy: Autonomy::Manual,
+                at: at(0),
+            },
+            PatchEvent::PhaseStarted {
+                phase: "p1/prep#1".parse::<RunKey>().unwrap().phase,
+                driver: Driver::Workflow(Box::new(workflow)),
+                origin: Origin::Brief,
+                input: None,
+                at: at(1),
+            },
+            PatchEvent::PhaseStarted {
+                phase: second,
+                driver: Driver::Session {
+                    harness: HarnessId::ClaudeCode,
+                    model: None,
+                    effort: None,
+                },
+                origin: Origin::Brief,
+                input: None,
+                at: at(2),
+            },
+        ];
+        let (inbox, mut received) = mpsc::unbounded_channel();
+        let mut reporting = Reporting {
+            patch,
+            state: PatchState::default(),
+            driver: None,
+            handoffs: BTreeMap::new(),
+            inbox,
+        };
+
+        for event in &events {
+            reporting.event(event);
+        }
+
+        let mut shape = None;
+        let mut summary = None;
+        while let Ok(message) = received.try_recv() {
+            match message {
+                Inbox::Shape(_, found) => shape = Some(found),
+                Inbox::Summary(found) => summary = Some(found),
+                _ => {}
+            }
+        }
+        let view = rows::view(summary.unwrap(), &shape.unwrap(), vec![]);
+        assert_eq!(view.graph, None);
+        let ids: Vec<_> = view.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, ["session"]);
+        assert_eq!(view.steps[0].max_runs, 3);
+    }
 
     #[test]
     fn an_actor_that_panics_leaves_its_patch_stuck() {

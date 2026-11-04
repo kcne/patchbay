@@ -1,10 +1,11 @@
 //! The daemon link: one thread owns the `pb-client` connection and tells the store what it hears.
 
-use std::sync::mpsc::Sender;
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use pb_client::{Client, ConnectError};
-use pb_proto::{Event, EventBody, Method, PatchList, Topic};
+use pb_proto::{Event, EventBody, Method, PatchId, PatchList, Topic};
 
 use crate::store::Heard;
 
@@ -14,17 +15,22 @@ const WAIT: Duration = Duration::from_millis(250);
 const SHORTEST: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_secs(1);
 
-/// Starts the link thread. It ends when `tell` has no listener left.
-pub fn spawn(tell: Sender<Heard>) {
+/// Starts the link thread. It ends when `tell` has no listener left. `watch`
+/// carries the patches the page wants to follow; each is subscribed once.
+pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell, || Client::connect("patchbay-app")))
+        .spawn(move || run(&tell, &watch, || Client::connect("patchbay-app")))
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
 
 /// `connect` is the first connection; the real one also starts the daemon.
-fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, ConnectError>) {
+fn run(
+    tell: &Sender<Heard>,
+    watch: &Receiver<PatchId>,
+    mut connect: impl FnMut() -> Result<Client, ConnectError>,
+) {
     let mut wait = SHORTEST;
     let mut client = loop {
         match connect() {
@@ -40,8 +46,9 @@ fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, Connect
     };
     // `reconnect` subscribes again by itself; only the first pass subscribes.
     let mut subscribed = false;
+    let mut follow = Follow::default();
     loop {
-        if !listen(&mut client, tell, &mut subscribed) {
+        if !listen(&mut client, tell, watch, &mut subscribed, &mut follow) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -54,9 +61,24 @@ fn run(tell: &Sender<Heard>, mut connect: impl FnMut() -> Result<Client, Connect
     }
 }
 
+/// The patches the page asked to follow: `followed` the client subscribed
+/// (and `reconnect` subscribes again), `pending` still to subscribe, kept
+/// when a subscribe fails so the next connection tries again.
+#[derive(Default)]
+struct Follow {
+    followed: HashSet<PatchId>,
+    pending: Vec<PatchId>,
+}
+
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
 /// true when the connection broke (after telling the store).
-fn listen(client: &mut Client, tell: &Sender<Heard>, subscribed: &mut bool) -> bool {
+fn listen(
+    client: &mut Client,
+    tell: &Sender<Heard>,
+    watch: &Receiver<PatchId>,
+    subscribed: &mut bool,
+    follow: &mut Follow,
+) -> bool {
     let first = client
         .call::<PatchList>(Method::PatchList)
         .map(|list| list.patches)
@@ -77,12 +99,33 @@ fn listen(client: &mut Client, tell: &Sender<Heard>, subscribed: &mut bool) -> b
         Err(error) => return tell.send(Heard::Lost(error.to_string())).is_ok(),
     }
     loop {
+        // The daemon sends a patch's snapshot right after its subscribe.
+        while let Ok(patch) = watch.try_recv() {
+            if !follow.followed.contains(&patch) && !follow.pending.contains(&patch) {
+                follow.pending.push(patch);
+            }
+        }
+        while let Some(&patch) = follow.pending.first() {
+            if let Err(error) = client.subscribe(vec![Topic::Patch(patch)]) {
+                return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+            follow.pending.remove(0);
+            follow.followed.insert(patch);
+        }
         match client.next_event(WAIT) {
             Ok(Some(Event {
                 body: EventBody::Patches(patches),
                 ..
             })) => {
                 if tell.send(Heard::Patches(patches)).is_err() {
+                    return false;
+                }
+            }
+            Ok(Some(Event {
+                body: EventBody::Patch(view),
+                ..
+            })) => {
+                if tell.send(Heard::Patch(view)).is_err() {
                     return false;
                 }
             }
@@ -147,7 +190,8 @@ mod tests {
             serve(second, &seen_tx, false);
         });
         let (tell, heard) = mpsc::channel();
-        std::thread::spawn(move || run(&tell, || Client::connect_to(&socket, "test")));
+        let (_follow, watch) = mpsc::channel();
+        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
 
         let mut snapshots = 0;
         while snapshots < 2 {
@@ -170,6 +214,43 @@ mod tests {
     }
 
     #[test]
+    fn a_watched_patch_is_subscribed_once() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_lines(stream, &seen_tx, false);
+        });
+        let (tell, _heard) = mpsc::channel();
+        let (follow, watch) = mpsc::channel();
+        let id = |n: u32| -> PatchId {
+            serde_json::from_value(json!(format!("00000000-0000-0000-0000-00000000000{n}")))
+                .expect("a patch id")
+        };
+        follow.send(id(1)).expect("watch");
+        follow.send(id(1)).expect("watch again");
+        // The link takes watched ids in order: once it subscribes patch 2, it
+        // has dealt with both asks for patch 1.
+        follow.send(id(2)).expect("watch another");
+        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
+
+        let last = format!("patch:{}", id(2));
+        let mut lines = Vec::new();
+        while !lines.iter().any(|line: &String| line.contains(&last)) {
+            lines.push(
+                seen.recv_timeout(LONG)
+                    .expect("the link subscribes patch 2"),
+            );
+        }
+
+        let first = format!("patch:{}", id(1));
+        let subscribes = lines.iter().filter(|line| line.contains(&first)).count();
+        assert_eq!(subscribes, 1, "patch 1 is subscribed once: {lines:#?}");
+    }
+
+    #[test]
     fn the_wait_doubles_up_to_the_longest() {
         let mut wait = SHORTEST;
         let mut seen = Vec::new();
@@ -179,5 +260,70 @@ mod tests {
         }
 
         assert_eq!(seen, [100, 200, 400, 800, 1000]);
+    }
+
+    /// qa: a fake daemon that reports each request's whole line.
+    fn serve_lines(stream: UnixStream, seen: &mpsc::Sender<String>, hang_up: bool) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let method = request["method"].as_str().unwrap_or_default().to_string();
+            let result = match method.as_str() {
+                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "patch.list" => json!({"patches": []}),
+                _ => json!({}),
+            };
+            let _ = seen.send(line.clone());
+            let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+            if writeln!(writer, "{answer}").is_err() || (hang_up && method == "subscribe") {
+                return;
+            }
+        }
+    }
+
+    /// qa: the picked patch reaches the link just as the daemon goes away;
+    /// after the reconnect the page must still follow it.
+    #[test]
+    fn a_patch_watched_as_the_link_breaks_is_followed_after_the_reconnect() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve_lines(first, &seen_tx, true);
+            let _ = seen_tx.send("--- second connection ---".into());
+            let (second, _) = listener.accept().expect("accept 2");
+            serve_lines(second, &seen_tx, false);
+        });
+        let (tell, heard) = mpsc::channel();
+        let (follow, watch) = mpsc::channel();
+        let patch: PatchId = serde_json::from_value(json!("00000000-0000-0000-0000-000000000001"))
+            .expect("a patch id");
+        follow.send(patch).expect("watch");
+        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
+
+        // The second connection must subscribe the patch; a link that lost
+        // it never does, and the wait runs out.
+        let topic = format!("patch:{patch}");
+        let mut lines: Vec<String> = Vec::new();
+        let mut second = false;
+        loop {
+            let line = seen
+                .recv_timeout(LONG)
+                .unwrap_or_else(|_| panic!("the second connection subscribes {topic}: {lines:#?}"));
+            second |= line.starts_with("---");
+            let done = second && line.contains(&topic);
+            lines.push(line);
+            if done {
+                break;
+            }
+        }
+        drop(heard);
     }
 }
