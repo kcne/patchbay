@@ -15,7 +15,7 @@ use crate::skin::typeset;
 use crate::store::{Counts, GroupKind, Link};
 
 /// The components the gallery shows, by name; one entry each, in each theme.
-pub const ENTRIES: [&str; 7] = [
+pub const ENTRIES: [&str; 8] = [
     "Led",
     "Key",
     "GroupHead",
@@ -23,6 +23,7 @@ pub const ENTRIES: [&str; 7] = [
     "TitleBar",
     "PatchHeader",
     "WorkflowGraph",
+    "Terminal",
 ];
 
 /// The gallery view: one column per theme.
@@ -30,7 +31,7 @@ pub const ENTRIES: [&str; 7] = [
 pub struct Gallery;
 
 impl Render for Gallery {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         div()
             .id("gallery")
             .size_full()
@@ -38,13 +39,13 @@ impl Render for Gallery {
             .flex()
             .flex_row()
             .items_start()
-            .child(column(Appearance::Dark))
-            .child(column(Appearance::Light))
+            .child(column(Appearance::Dark, window))
+            .child(column(Appearance::Light, window))
     }
 }
 
 /// One theme's column: every entry, painted with that theme's tokens.
-fn column(appearance: Appearance) -> impl IntoElement {
+fn column(appearance: Appearance, window: &Window) -> impl IntoElement {
     let theme = Theme::for_appearance(appearance);
     let name = theme_name(appearance);
     let mut column = div()
@@ -72,10 +73,39 @@ fn column(appearance: Appearance) -> impl IntoElement {
                         .text_color(theme.text_3)
                         .child(entry),
                 )
-                .child(specimen(entry, &theme)),
+                .child(specimen(entry, &theme, appearance, window)),
         );
     }
     column
+}
+
+/// A hard-case program output (colours, wide glyphs, blocks, underlines)
+/// replayed through the terminal, in the theme's palette.
+fn terminal_specimen(appearance: Appearance, window: &Window) -> AnyElement {
+    const COLUMNS: u16 = 72;
+    const ROWS: u16 = 18;
+    let palette = match appearance {
+        Appearance::Dark => pb_theme::Terminal::dark(),
+        _ => pb_theme::Terminal::light(),
+    };
+    let (cell_width, cell_height) = pb_term::cell_size(window);
+    let (output, _replies) = pb_term::output();
+    let size = pb_term::GridSize {
+        columns: COLUMNS,
+        rows: ROWS,
+        cell_width,
+        cell_height,
+    };
+    let mut terminal = pb_term::Terminal::new(size, &palette, output);
+    terminal.feed(include_bytes!("../../pb-term/tests/fixtures/fidelity.vt"));
+    terminal.tick(std::time::Instant::now());
+    let frame = terminal.frame().clone();
+    div()
+        .w_full()
+        .h(px(f32::from(ROWS) * pb_theme::TERMINAL.line_height))
+        .bg(frame.background.to_hsla())
+        .child(pb_term::TerminalView::new(&frame))
+        .into_any_element()
 }
 
 fn theme_name(appearance: Appearance) -> &'static str {
@@ -86,7 +116,7 @@ fn theme_name(appearance: Appearance) -> &'static str {
 }
 
 /// The states of one component worth comparing with its design preview.
-fn specimen(entry: &str, theme: &Theme) -> AnyElement {
+fn specimen(entry: &str, theme: &Theme, appearance: Appearance, window: &Window) -> AnyElement {
     let row = || div().flex().flex_row().items_center().gap(px(SPACE_4));
     match entry {
         "Led" => row()
@@ -176,6 +206,7 @@ fn specimen(entry: &str, theme: &Theme) -> AnyElement {
             })
             .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
             .into_any_element(),
+        "Terminal" => terminal_specimen(appearance, window),
         _ => div()
             .flex()
             .flex_col()
@@ -338,6 +369,25 @@ mod tests {
                     "no {entry} in the {theme} column"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_terminal_is_a_gallery_entry() {
+        assert!(ENTRIES.contains(&"Terminal"));
+    }
+
+    #[gpui::test]
+    fn the_terminal_specimen_shows_its_rows_in_both_themes(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        for theme in ["Dark", "Light"] {
+            let Some(bounds) = cx.debug_bounds(selector(format!("gallery-{theme}-Terminal")))
+            else {
+                panic!("no Terminal in the {theme} column");
+            };
+            // 18 rows of terminal text, each one terminal line high.
+            let rows = f32::from(bounds.size.height) / pb_theme::TERMINAL.line_height;
+            assert!(rows >= 18.0, "{theme}: only {rows} rows tall");
         }
     }
 

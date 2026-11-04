@@ -337,10 +337,22 @@ pub const SIZE_KNOB: f32 = 32.0;
 pub const SIZE_DEVICE_COL: f32 = 56.0;
 /// Fixed device height (M2). Every device is exactly this tall.
 pub const SIZE_DEVICE_H: f32 = 168.0;
+/// Terminal underlines, strike-through and underline dots.
+pub const SIZE_TERM_LINE: f32 = 1.0;
+/// Terminal bar and underline cursors; the gap between double underlines.
+pub const SIZE_TERM_BAR: f32 = 2.0;
+/// One dash of a dashed terminal underline.
+pub const SIZE_TERM_DASH: f32 = 3.0;
+/// The gap between dashes of a dashed terminal underline.
+pub const SIZE_TERM_DASH_GAP: f32 = 2.0;
+/// Terminal cell width when the font reports no advance: JetBrains Mono's 0.6 em at 13px.
+pub const SIZE_TERM_ADVANCE: f32 = 7.8;
 
 // Opacity.
 /// Disabled keys and fields.
 pub const OPACITY_DISABLED: f32 = 0.35;
+/// Faint terminal text (SGR 2).
+pub const OPACITY_TERM_FAINT: f32 = 0.6;
 
 pub const FONT_STACK_SANS: &[&str] = &["system-ui", "-apple-system", "SF Pro Text", "sans-serif"];
 pub const FONT_STACK_MONO: &[&str] = &[
@@ -423,7 +435,7 @@ pub const MONO: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
-/// Terminal text. lineHeight is unitless: a multiple of the font size, not pixels (note for #343).
+/// Terminal text. Here lineHeight is unitless (13px × 1.35); the generated TERMINAL.line_height is already pixels (17.55).
 pub const TERMINAL: TextStyle = TextStyle {
     family: Family::Mono,
     size: 13.0,
