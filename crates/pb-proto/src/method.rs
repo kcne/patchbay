@@ -105,8 +105,11 @@ pub struct RunHookParams {
 
 impl RunHookParams {
     pub fn new(harness: HarnessId, event: impl Into<String>, payload: serde_json::Value) -> Self {
-        let _ = (harness, event.into(), payload);
-        todo!()
+        Self {
+            harness,
+            event: event.into(),
+            payload,
+        }
     }
 }
 
@@ -120,8 +123,7 @@ pub struct RunHookResult {
 
 impl RunHookResult {
     pub fn new(reply: Option<serde_json::Value>) -> Self {
-        let _ = reply;
-        todo!()
+        Self { reply }
     }
 }
 
