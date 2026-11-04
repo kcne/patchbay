@@ -1105,4 +1105,100 @@ mod qa_tests {
         assert_clear_of_boxes(&view);
         assert_no_two_edges_share_a_line(&view);
     }
+
+    /// Two pieces of one edge lying on one line: the edge folds onto itself
+    /// and its two ends read as one.
+    fn assert_no_edge_runs_along_itself(view: &PatchView) {
+        let layout = lay_out(view);
+        for mark in edge_marks(view) {
+            let pieces = route(&layout, &mark);
+            for (i, a) in pieces.iter().enumerate() {
+                for b in &pieces[i + 1..] {
+                    assert!(
+                        !along_each_other(a, b),
+                        "{:?}→{:?} {a:?} runs along its own {b:?}",
+                        mark.from,
+                        mark.to
+                    );
+                }
+            }
+        }
+    }
+
+    /// inspect: two loops out of a stacked step back to two earlier steps,
+    /// after loops that touch only one of their columns each, must still
+    /// take different gutters.
+    #[test]
+    fn loops_out_of_one_stacked_step_to_two_earlier_steps_take_their_own_gutters() {
+        let view = view_with(
+            &["s0", "s1", "s2", "s3", "s3b"],
+            &[
+                (0, "s0", "s1", None),
+                (1, "s1", "s2", None),
+                (2, "s2", "s3", Some("a")),
+                (3, "s2", "s3b", Some("b")),
+                (4, "s2", "s0", Some("c")),
+                (5, "s2", "s0", Some("d")),
+                (6, "s2", "s1", Some("e")),
+                (7, "s3", "s0", Some("f")),
+                (8, "s3", "s1", Some("g")),
+            ],
+        );
+
+        assert_no_two_edges_share_a_line(&view);
+        assert_clear_of_boxes(&view);
+    }
+
+    /// inspect: a `[layout]` that covers a step's right side with a box
+    /// below: its self-loop goes out on the left, and its way back in must
+    /// take another gutter there, not fold onto the way out.
+    #[test]
+    fn a_self_loop_whose_right_side_is_covered_keeps_its_two_ends_apart() {
+        let mut json = serde_json::to_value(view_with(
+            &["review", "fix", "ask"],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "fix", Some("again")),
+            ],
+        ))
+        .expect("json");
+        json["graph"]["layout"] = json!({
+            "review": [0, 0],
+            "fix": [300, 0],
+            "ask": [380, 100],
+        });
+        let view: PatchView = serde_json::from_value(json).expect("a view");
+
+        assert_no_edge_runs_along_itself(&view);
+        assert_no_two_edges_share_a_line(&view);
+    }
+
+    /// A loop's two ends never share one gutter, on every shape these tests
+    /// draw loops round.
+    #[test]
+    fn no_loop_folds_onto_itself() {
+        let shapes: [&[(u32, &str, &str, Option<&str>)]; 3] = [
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "fix", Some("again")),
+            ],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "ask", "fix", Some("up")),
+                (3, "fix", "ask", Some("down")),
+            ],
+            &[
+                (0, "review", "fix", Some("fail")),
+                (1, "review", "ask", Some("blocked")),
+                (2, "fix", "review", Some("a")),
+                (3, "ask", "review", Some("b")),
+            ],
+        ];
+        for edges in shapes {
+            assert_no_edge_runs_along_itself(&view_with(&["review", "fix", "ask"], edges));
+        }
+    }
 }
