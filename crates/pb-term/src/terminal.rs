@@ -340,7 +340,9 @@ impl Terminal {
         }
         let underline = underline_style(flags).map(|style| Underline {
             style,
-            color: cell.underline_color().map_or(foreground, |c| self.resolve(c)),
+            color: cell
+                .underline_color()
+                .map_or(foreground, |c| self.resolve(c)),
         });
         let strikeout = flags.contains(Flags::STRIKEOUT);
 
@@ -355,7 +357,11 @@ impl Terminal {
         }
         Some(Cell {
             column: column as u16,
-            width: if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 },
+            width: if flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            },
             text,
             foreground,
             background,

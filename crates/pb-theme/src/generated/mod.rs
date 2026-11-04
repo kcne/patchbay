@@ -423,7 +423,7 @@ pub const MONO: TextStyle = TextStyle {
     weight: 400,
     letter_spacing_em: 0.0,
 };
-/// Terminal text. lineHeight is unitless: a multiple of the font size, not pixels (note for #343).
+/// Terminal text. Here lineHeight is unitless (13px × 1.35); the generated TERMINAL.line_height is already pixels (17.55).
 pub const TERMINAL: TextStyle = TextStyle {
     family: Family::Mono,
     size: 13.0,

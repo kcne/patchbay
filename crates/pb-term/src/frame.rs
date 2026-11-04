@@ -129,8 +129,20 @@ pub struct Frame {
 
 /// The parts of a cell that U+2580–259F fill, or None for any other character.
 pub fn block_rects(character: char) -> Option<Vec<BlockRect>> {
-    let rect = |x, y, width, height| BlockRect { x, y, width, height, alpha: 1.0 };
-    let shade = |alpha| BlockRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0, alpha };
+    let rect = |x, y, width, height| BlockRect {
+        x,
+        y,
+        width,
+        height,
+        alpha: 1.0,
+    };
+    let shade = |alpha| BlockRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        alpha,
+    };
     let eighths = |n: u32| n as f32 / 8.0;
     // Quadrants as (upper left, upper right, lower left, lower right).
     let quadrants = |parts: [bool; 4]| {
