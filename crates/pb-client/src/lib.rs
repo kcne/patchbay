@@ -156,6 +156,8 @@ pub struct Client {
     connection: Connection,
     place: Place,
     name: String,
+    /// The run token a worker says hello with.
+    token: Option<String>,
     hello: InitializeResult,
     /// What `subscribe` asked for, in order, to ask again after a break.
     topics: Vec<Topic>,
@@ -166,30 +168,35 @@ pub struct Client {
 impl Client {
     /// Reaches the daemon's socket, spawning `patchbayd serve --detach` when nothing listens; says hello as `name`.
     pub fn connect(name: &str) -> Result<Self, ConnectError> {
-        Self::open(Place::Default, name)
+        Self::open(Place::Default, name, None)
     }
 
     /// Same at `socket`, never spawning (tests; later proxies, D48).
     pub fn connect_to(socket: &Path, name: &str) -> Result<Self, ConnectError> {
-        Self::open(Place::Socket(socket.to_path_buf()), name)
+        Self::open(Place::Socket(socket.to_path_buf()), name, None)
     }
 
     /// Same at `socket`, never spawning, saying hello with a run token: a worker (D47).
+    /// A worker's `call` waits as long as the daemon takes; it never reconnects by itself.
     pub fn connect_to_as_worker(
         socket: &Path,
         name: &str,
         token: &str,
     ) -> Result<Self, ConnectError> {
-        let _ = (socket, name, token);
-        todo!()
+        Self::open(
+            Place::Socket(socket.to_path_buf()),
+            name,
+            Some(token.to_string()),
+        )
     }
 
-    fn open(place: Place, name: &str) -> Result<Self, ConnectError> {
-        let (connection, hello) = reach(&place, name)?;
+    fn open(place: Place, name: &str, token: Option<String>) -> Result<Self, ConnectError> {
+        let (connection, hello) = reach(&place, name, token.as_deref())?;
         Ok(Self {
             connection,
             place,
             name: name.to_string(),
+            token,
             hello,
             topics: Vec::new(),
             last_seq: HashMap::new(),
@@ -243,7 +250,7 @@ impl Client {
     /// Reaches the daemon again the same way, re-initializes, resubscribes:
     /// terminal topics one call each from their last seq.
     pub fn reconnect(&mut self) -> Result<(), ConnectError> {
-        let (mut connection, hello) = reach(&self.place, &self.name)?;
+        let (mut connection, hello) = reach(&self.place, &self.name, self.token.as_deref())?;
         let (terminals, others): (Vec<&Topic>, Vec<&Topic>) = self
             .topics
             .iter()
@@ -267,7 +274,11 @@ impl Client {
 }
 
 /// A connection at `place` that has said hello.
-fn reach(place: &Place, name: &str) -> Result<(Connection, InitializeResult), ConnectError> {
+fn reach(
+    place: &Place,
+    name: &str,
+    token: Option<&str>,
+) -> Result<(Connection, InitializeResult), ConnectError> {
     let stream = match place {
         Place::Default => socket::reach()?,
         Place::Socket(path) => {
@@ -281,7 +292,7 @@ fn reach(place: &Place, name: &str) -> Result<(Connection, InitializeResult), Co
     let hello = connection.call(Method::Initialize(InitializeParams {
         client: name.to_string(),
         protocol_version: PROTOCOL_VERSION,
-        token: None,
+        token: token.map(str::to_string),
     }))?;
     Ok((connection, hello))
 }
