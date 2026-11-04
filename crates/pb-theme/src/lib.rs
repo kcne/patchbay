@@ -164,6 +164,13 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_line_height_is_in_pixels() {
+        // tokens.json gives 1.35 × 13px; the generated value is the product.
+        assert!((TERMINAL.line_height - 17.55).abs() < 0.001);
+        assert!((TERMINAL.size - 13.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn jetbrains_mono_is_bundled() {
         let mut weights = Vec::new();
 
