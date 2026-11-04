@@ -276,17 +276,31 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
         }
     };
     let layer = |step: &StepId| layout.place(step).map(|place| place.layer);
-    // The loops before `index` that touch one of its columns.
-    let gutter = |index: usize| {
-        let (edge, _) = drawn[index];
-        let ends = [layer(&edge.from), layer(&edge.to)];
-        drawn[..index]
-            .iter()
-            .filter(|(other, way)| {
-                *way && (ends.contains(&layer(&other.from)) || ends.contains(&layer(&other.to)))
-            })
-            .count()
-    };
+    // Each loop's gutter: the lowest slot no earlier loop sharing one of its
+    // columns holds. A loop with both ends in one column holds two slots
+    // there, so its way back in can take the next one when both ends land
+    // on one side.
+    let mut held: Vec<(usize, [Option<usize>; 2], usize)> = Vec::new();
+    let gutters: Vec<usize> = drawn
+        .iter()
+        .map(|&(edge, way)| {
+            if !way {
+                return 0;
+            }
+            let ends = [layer(&edge.from), layer(&edge.to)];
+            let width = if ends[0] == ends[1] { 2 } else { 1 };
+            let taken: BTreeSet<usize> = held
+                .iter()
+                .filter(|(_, others, _)| others.iter().any(|end| ends.contains(end)))
+                .flat_map(|(slot, _, w)| *slot..slot + w)
+                .collect();
+            let slot = (0..)
+                .find(|slot| (*slot..slot + width).all(|s| !taken.contains(&s)))
+                .unwrap_or(0);
+            held.push((slot, ends, width));
+            slot
+        })
+        .collect();
     drawn
         .iter()
         .enumerate()
@@ -307,7 +321,7 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
             out: port(index, |edge| &edge.from),
             into: port(index, |edge| &edge.to),
             level: drawn[..index].iter().filter(|(_, way)| *way).count(),
-            gutter: gutter(index),
+            gutter: gutters[index],
         })
         .collect()
 }

@@ -239,6 +239,19 @@ fn under_route(
     } else {
         None
     };
+    // Both ends down one gutter would fold the loop onto itself: its way
+    // back in takes the next gutter out, on the side its way out took, and
+    // meets the box one step higher so its stub passes over the way out.
+    let folded = matches!((a, b), (Some(a), Some(b)) if (a - b).abs() < LINE);
+    let b = match a {
+        Some(a) if folded => Some(gutter_x(
+            layout,
+            to,
+            gutter_offset(edge.gutter + 1),
+            a > to.x,
+        )),
+        _ => b,
+    };
     let (from_boxed, to_boxed) = (a.is_some(), b.is_some());
     let a = a.unwrap_or(from.x + SIZE_STEP_W - edge.out.along(SIZE_STEP_W / 2.0));
     let b = b.unwrap_or(to.x + edge.into.along(SIZE_STEP_W / 2.0));
@@ -277,7 +290,7 @@ fn under_route(
     }
     pieces.push(seg(lo, bottom, hi - lo + LINE, LINE));
     if to_boxed {
-        let y = side(to, edge.into);
+        let y = side(to, edge.into) - if folded { SPACE_1 } else { 0.0 };
         pieces.push(seg(b, y, LINE, bottom - y));
         pieces.push(stub(to, b, y));
     } else {
@@ -1178,7 +1191,8 @@ mod qa_tests {
     /// draw loops round.
     #[test]
     fn no_loop_folds_onto_itself() {
-        let shapes: [&[(u32, &str, &str, Option<&str>)]; 3] = [
+        type Edges<'a> = &'a [(u32, &'a str, &'a str, Option<&'a str>)];
+        let shapes: [Edges<'_>; 3] = [
             &[
                 (0, "review", "fix", Some("fail")),
                 (1, "review", "ask", Some("blocked")),
