@@ -3,24 +3,33 @@
 
 use gpui::{
     App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Styled, TextAlign, TextRun, UnderlineStyle as TextUnderline, Window, canvas, fill, font,
+    Size, Styled, TextAlign, TextRun, UnderlineStyle as TextUnderline, Window, canvas, fill, font,
     outline, point, px, size,
 };
 
+use crate::GridSize;
 use crate::frame::{Cell, Cursor, CursorShape, Frame, Underline, UnderlineStyle};
 
-/// Faint text (SGR 2) is drawn at this opacity.
-const FAINT_OPACITY: f32 = 0.6;
-/// A block cursor lets the text under it show through.
-const BLOCK_CURSOR_OPACITY: f32 = 0.6;
-/// Thickness of bars, underline lines and dots, in px.
-const LINE: f32 = 1.0;
-const BAR: f32 = 2.0;
+use pb_theme::{
+    OPACITY_TERM_FAINT, SIZE_TERM_ADVANCE, SIZE_TERM_BAR as BAR, SIZE_TERM_DASH,
+    SIZE_TERM_DASH_GAP, SIZE_TERM_LINE as LINE,
+};
 
 /// The pixel size of one cell, rounded for the program's size queries.
 pub fn cell_size(window: &Window) -> (u16, u16) {
     let (width, height) = cell_metrics(window);
     (width.round() as u16, height.round() as u16)
+}
+
+/// The grid that fits `bounds` in whole cells of the terminal font.
+pub fn fit_grid(window: &Window, bounds: Size<Pixels>) -> GridSize {
+    let (width, height) = cell_metrics(window);
+    GridSize::fit(
+        f32::from(bounds.width),
+        f32::from(bounds.height),
+        width,
+        height,
+    )
 }
 
 /// The width of one mono glyph and the terminal line height.
@@ -29,7 +38,7 @@ fn cell_metrics(window: &Window) -> (f32, f32) {
     let id = system.resolve_font(&mono(false, false));
     let advance = system
         .ch_advance(id, px(pb_theme::TERMINAL.size))
-        .map_or(pb_theme::TERMINAL.size * 0.6, f32::from);
+        .map_or(SIZE_TERM_ADVANCE, f32::from);
     (advance, pb_theme::TERMINAL.line_height)
 }
 
@@ -111,6 +120,9 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
     }
     if let Some(cursor) = frame.cursor {
         paint_cursor(cursor, grid, window);
+        if cursor.shape == CursorShape::Block {
+            paint_under_block_cursor(frame, cursor, grid, window, cx);
+        }
     }
 }
 
@@ -197,7 +209,7 @@ fn shape_and_paint(
         text.push_str(&cell.text);
         let mut color = cell.foreground.to_hsla();
         if cell.faint {
-            color = color.opacity(FAINT_OPACITY);
+            color = color.opacity(OPACITY_TERM_FAINT);
         }
         let run = TextRun {
             len: cell.text.len(),
@@ -265,7 +277,7 @@ fn paint_underline(
             }
         }
         UnderlineStyle::Dashed => {
-            let (dash, gap): (f32, f32) = (3.0, 2.0);
+            let (dash, gap) = (SIZE_TERM_DASH, SIZE_TERM_DASH_GAP);
             let mut from = 0.0;
             while from < span {
                 line(from, dash.min(span - from), bottom);
@@ -287,20 +299,45 @@ fn paint_underline(
 fn paint_cursor(cursor: Cursor, grid: Grid, window: &mut Window) {
     let origin = grid.at(cursor.column, usize::from(cursor.row));
     let color = cursor.color.to_hsla();
-    let cell = size(px(grid.width), px(grid.height));
+    let width = f32::from(cursor.width) * grid.width;
+    let cell = size(px(width), px(grid.height));
     let quad = match cursor.shape {
-        CursorShape::Block => fill(
-            Bounds::new(origin, cell),
-            color.opacity(BLOCK_CURSOR_OPACITY),
-        ),
+        CursorShape::Block => fill(Bounds::new(origin, cell), color),
         CursorShape::Bar => fill(Bounds::new(origin, size(px(BAR), px(grid.height))), color),
         CursorShape::Underline => {
             let at = origin + point(px(0.0), px(grid.height - BAR));
-            fill(Bounds::new(at, size(px(grid.width), px(BAR))), color)
+            fill(Bounds::new(at, size(px(width), px(BAR))), color)
         }
         CursorShape::HollowBlock => {
             outline(Bounds::new(origin, cell), color, gpui::BorderStyle::Solid)
         }
     };
     window.paint_quad(quad);
+}
+
+/// The glyph (or block element) under a solid block cursor, repainted in `term-cursor-text` so it
+/// reads against the cursor, as Ghostty draws it.
+fn paint_under_block_cursor(
+    frame: &Frame,
+    cursor: Cursor,
+    grid: Grid,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let row = usize::from(cursor.row);
+    let Some(cell) = frame
+        .rows
+        .get(row)
+        .and_then(|line| line.cells.iter().find(|cell| cell.column == cursor.column))
+    else {
+        return;
+    };
+    let mut under = cell.clone();
+    under.foreground = cursor.text;
+    under.faint = false;
+    if !under.blocks.is_empty() {
+        paint_blocks(&under, row, grid, window);
+    } else if !under.text.is_empty() {
+        shape_and_paint(&[&under], grid.at(under.column, row), grid, window, cx);
+    }
 }

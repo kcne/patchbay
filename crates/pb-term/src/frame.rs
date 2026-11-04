@@ -112,8 +112,12 @@ pub enum CursorShape {
 pub struct Cursor {
     pub column: u16,
     pub row: u16,
+    /// 2 on a wide glyph, so the cursor covers all of it.
+    pub width: u8,
     pub shape: CursorShape,
     pub color: Rgb,
+    /// The colour of the glyph under a block cursor (`term-cursor-text`).
+    pub text: Rgb,
 }
 
 /// The whole screen.
@@ -128,7 +132,7 @@ pub struct Frame {
 }
 
 /// The parts of a cell that U+2580–259F fill, or None for any other character.
-pub fn block_rects(character: char) -> Option<Vec<BlockRect>> {
+pub(crate) fn block_rects(character: char) -> Option<Vec<BlockRect>> {
     let rect = |x, y, width, height| BlockRect {
         x,
         y,
