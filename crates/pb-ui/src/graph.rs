@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use pb_proto::{EdgeId, Outcome, PatchView, StepId, StepKind};
+use pb_proto::{EdgeId, Outcome, PatchView, RunState, StepId, StepKind};
 
 use crate::components::Tone;
 
@@ -52,7 +52,7 @@ pub(crate) struct EdgeMark {
 impl EdgeMark {
     /// `×N` when a loop took the edge more than once.
     pub(crate) fn count_label(&self) -> Option<String> {
-        todo!()
+        (self.taken > 1).then(|| format!("×{}", self.taken))
     }
 }
 
@@ -81,28 +81,200 @@ pub(crate) enum PageGraph {
     },
 }
 
+/// Space between layers, and between steps of one layer.
+const GAP_X: f32 = pb_theme::SPACE_8 * 2.0;
+const GAP_Y: f32 = pb_theme::SPACE_6;
+
 /// Where each step sits: `[layout]` when present, else layers from the start.
 pub(crate) fn lay_out(view: &PatchView) -> GraphLayout {
-    let _ = view;
-    todo!()
+    let empty = Vec::new();
+    let edges = view.graph.as_ref().map_or(&empty, |graph| &graph.edges);
+    let ids: Vec<&StepId> = view.steps.iter().map(|step| &step.id).collect();
+    let index_of = |id: &StepId| ids.iter().position(|other| *other == id);
+    // (edge, from, to) over steps the view lists.
+    let links: Vec<(EdgeId, usize, usize)> = edges
+        .iter()
+        .filter_map(|edge| Some((edge.id, index_of(&edge.from)?, index_of(&edge.to)?)))
+        .collect();
+
+    let back = back_edges(ids.len(), &links);
+    let layers = layers_of(ids.len(), &links, &back);
+
+    let mut rows_in_layer = vec![0usize; ids.len() + 1];
+    let layout = view.graph.as_ref().map(|graph| &graph.layout);
+    let mut places = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        let layer = layers[index];
+        let row = rows_in_layer[layer];
+        rows_in_layer[layer] += 1;
+        let (x, y) = match layout.and_then(|layout| layout.get(*id)) {
+            #[allow(clippy::cast_precision_loss)]
+            Some([x, y]) => (*x as f32, *y as f32),
+            #[allow(clippy::cast_precision_loss)]
+            None => (
+                layer as f32 * (pb_theme::SIZE_STEP_W + GAP_X),
+                row as f32 * (pb_theme::SIZE_STEP_H + GAP_Y),
+            ),
+        };
+        places.push(Place {
+            step: (*id).clone(),
+            layer,
+            x,
+            y,
+        });
+    }
+    let width = places
+        .iter()
+        .map(|place| place.x + pb_theme::SIZE_STEP_W)
+        .fold(0.0, f32::max);
+    let height = places
+        .iter()
+        .map(|place| place.y + pb_theme::SIZE_STEP_H)
+        .fold(0.0, f32::max);
+    GraphLayout {
+        places,
+        width,
+        height,
+        back: links
+            .iter()
+            .filter(|(_, from, to)| back.contains(&(*from, *to)))
+            .map(|(id, _, _)| *id)
+            .collect(),
+    }
+}
+
+/// The edges that close a loop: a depth-first walk from every step with no
+/// way in (then any step left), in file order, that meets a step still on
+/// its path. Returned as (from, to) step indices.
+fn back_edges(count: usize, links: &[(EdgeId, usize, usize)]) -> BTreeSet<(usize, usize)> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        OnPath,
+        Done,
+    }
+    fn walk(
+        at: usize,
+        links: &[(EdgeId, usize, usize)],
+        marks: &mut [Mark],
+        back: &mut BTreeSet<(usize, usize)>,
+    ) {
+        marks[at] = Mark::OnPath;
+        for (_, from, to) in links {
+            if *from != at {
+                continue;
+            }
+            match marks[*to] {
+                Mark::OnPath => {
+                    back.insert((*from, *to));
+                }
+                Mark::New => walk(*to, links, marks, back),
+                Mark::Done => {}
+            }
+        }
+        marks[at] = Mark::Done;
+    }
+
+    let mut marks = vec![Mark::New; count];
+    let mut back = BTreeSet::new();
+    let roots = (0..count).filter(|step| links.iter().all(|(_, _, to)| to != step));
+    for root in roots.chain(0..count) {
+        if marks[root] == Mark::New {
+            walk(root, links, &mut marks, &mut back);
+        }
+    }
+    back
+}
+
+/// Each step's layer: the longest path to it over forward edges.
+fn layers_of(
+    count: usize,
+    links: &[(EdgeId, usize, usize)],
+    back: &BTreeSet<(usize, usize)>,
+) -> Vec<usize> {
+    let forward: Vec<(usize, usize)> = links
+        .iter()
+        .map(|(_, from, to)| (*from, *to))
+        .filter(|link| !back.contains(link))
+        .collect();
+    let mut layers = vec![0usize; count];
+    // The forward edges have no cycle, so `count` passes settle every layer.
+    for _ in 0..count {
+        for (from, to) in &forward {
+            layers[*to] = layers[*to].max(layers[*from] + 1);
+        }
+    }
+    layers
 }
 
 /// Per-edge drawing facts.
 pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
-    let _ = view;
-    todo!()
+    let Some(graph) = &view.graph else {
+        return Vec::new();
+    };
+    let back = lay_out(view).back;
+    let latest = view.edges_taken.last().map(|taken| taken.id);
+    graph
+        .edges
+        .iter()
+        .map(|edge| EdgeMark {
+            id: edge.id,
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            on: edge.on.clone(),
+            label: edge.label.clone(),
+            taken: view
+                .edges_taken
+                .iter()
+                .filter(|taken| taken.id == edge.id)
+                .count(),
+            latest: latest == Some(edge.id),
+            back: back.contains(&edge.id),
+        })
+        .collect()
 }
 
 /// Per-step drawing facts.
 pub(crate) fn step_marks(view: &PatchView) -> Vec<StepMark> {
-    let _ = view;
-    todo!()
+    view.steps
+        .iter()
+        .map(|step| {
+            let runs_used = step.runs.iter().map(|run| run.runs_used).max().unwrap_or(0);
+            let led = step.runs.last().map_or(Tone::Quiet, |run| match run.state {
+                RunState::Live => Tone::Running,
+                RunState::Done | RunState::Exited => match run.outcome {
+                    Some(Outcome::Fail) => Tone::Failed,
+                    Some(_) => Tone::Running,
+                    None => Tone::Quiet,
+                },
+                _ => Tone::Quiet,
+            });
+            StepMark {
+                id: step.id.clone(),
+                kind: step.kind,
+                led,
+                runs_used,
+                max_runs: step.max_runs,
+                count_tone: if runs_used >= step.max_runs {
+                    Tone::NeedsYou
+                } else {
+                    Tone::Quiet
+                },
+            }
+        })
+        .collect()
 }
 
 /// What the graph panel shows for `view`.
 pub(crate) fn page_graph(view: &PatchView) -> PageGraph {
-    let _ = view;
-    todo!()
+    if view.graph.is_none() {
+        return PageGraph::Session;
+    }
+    PageGraph::Graph {
+        layout: lay_out(view),
+        steps: step_marks(view),
+        edges: edge_marks(view),
+    }
 }
 
 #[cfg(test)]
