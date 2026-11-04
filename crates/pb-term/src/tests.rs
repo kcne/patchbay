@@ -52,7 +52,7 @@ fn colours_resolve_through_the_theme_palette() {
     for palette in [Palette::dark(), Palette::light()] {
         let (mut terminal, _) = screen(&palette);
 
-        show(&mut terminal, "\x1b[31ma\x1b[38;5;2mb\x1b[38;5;196mc\x1b[38;2;1;2;3md\x1b[7me\x1b[0m\x1b[2mf\x1b[0;44mg");
+        show(&mut terminal, "\x1b[31ma\x1b[38;5;2mb\x1b[38;5;196mc\x1b[38;2;1;2;3md\x1b[0;7me\x1b[0m\x1b[2mf\x1b[0;44mg");
 
         assert_eq!(cell_at(&mut terminal, 0, 0).foreground, rgb(palette.ansi[1]), "named");
         assert_eq!(cell_at(&mut terminal, 0, 1).foreground, rgb(palette.ansi[2]), "indexed ansi");
@@ -226,7 +226,7 @@ fn only_damaged_lines_are_rebuilt() {
 #[test]
 fn a_flood_is_parsed_up_to_the_cap_per_frame() {
     let (mut terminal, _) = screen(&dark());
-    let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+    let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\r\n";
     let flood = line.repeat(3 * 1024 * 1024 / line.len());
     terminal.feed(flood.as_bytes());
     terminal.feed(b"END");

@@ -129,6 +129,43 @@ pub struct Frame {
 
 /// The parts of a cell that U+2580–259F fill, or None for any other character.
 pub fn block_rects(character: char) -> Option<Vec<BlockRect>> {
-    let _ = character;
-    todo!()
+    let rect = |x, y, width, height| BlockRect { x, y, width, height, alpha: 1.0 };
+    let shade = |alpha| BlockRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0, alpha };
+    let eighths = |n: u32| n as f32 / 8.0;
+    // Quadrants as (upper left, upper right, lower left, lower right).
+    let quadrants = |parts: [bool; 4]| {
+        let corners = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)];
+        corners
+            .iter()
+            .zip(parts)
+            .filter(|(_, on)| *on)
+            .map(|((x, y), _)| rect(*x, *y, 0.5, 0.5))
+            .collect()
+    };
+    let code = u32::from(character);
+    Some(match code {
+        0x2580 => vec![rect(0.0, 0.0, 1.0, 0.5)],
+        0x2581..=0x2588 => {
+            let height = eighths(code - 0x2580);
+            vec![rect(0.0, 1.0 - height, 1.0, height)]
+        }
+        0x2589..=0x258F => vec![rect(0.0, 0.0, eighths(0x2590 - code), 1.0)],
+        0x2590 => vec![rect(0.5, 0.0, 0.5, 1.0)],
+        0x2591 => vec![shade(0.25)],
+        0x2592 => vec![shade(0.5)],
+        0x2593 => vec![shade(0.75)],
+        0x2594 => vec![rect(0.0, 0.0, 1.0, eighths(1))],
+        0x2595 => vec![rect(eighths(7), 0.0, eighths(1), 1.0)],
+        0x2596 => quadrants([false, false, true, false]),
+        0x2597 => quadrants([false, false, false, true]),
+        0x2598 => quadrants([true, false, false, false]),
+        0x2599 => quadrants([true, false, true, true]),
+        0x259A => quadrants([true, false, false, true]),
+        0x259B => quadrants([true, true, true, false]),
+        0x259C => quadrants([true, true, false, true]),
+        0x259D => quadrants([false, true, false, false]),
+        0x259E => quadrants([false, true, true, false]),
+        0x259F => quadrants([false, true, true, true]),
+        _ => return None,
+    })
 }
