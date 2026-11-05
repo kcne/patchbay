@@ -624,7 +624,7 @@ fn patchbay_beside(exe: &Path, warned: &AtomicBool, warn: &mut dyn FnMut(&str)) 
     if beside.is_file() {
         return Some(beside);
     }
-    if !warned.load(Ordering::Relaxed) {
+    if !warned.swap(true, Ordering::Relaxed) {
         warn(&format!(
             "{} isn't there: runs get no hooks",
             beside.display()
