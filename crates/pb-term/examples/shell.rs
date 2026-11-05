@@ -1,5 +1,6 @@
 //! Runs `$SHELL` in a PTY and draws its output with `pb-term`. Output only: no
-//! keys yet (#358). The grid follows the window's size. Try `ls --color`, `htop`, `cat`.
+//! keys yet (#358), but you can select, ⌘C, scroll back and ⌘-click links. The grid follows
+//! the window's size. Try `ls --color`, `htop`, `cat`.
 //!
 //! `cargo run -p pb-term --example shell`
 
@@ -10,10 +11,10 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use gpui::{
-        AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Styled, Window,
-        WindowOptions, div, px, size,
+        AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
+        Window, WindowOptions, div, px, size,
     };
-    use pb_term::{GridSize, OutputReceiver, Terminal, TerminalView};
+    use pb_term::{GridSize, OutputReceiver, Terminal, TerminalPane};
     use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
     fn pty_size(grid: GridSize) -> PtySize {
@@ -26,7 +27,7 @@ fn main() {
     }
 
     struct Screen {
-        terminal: Terminal,
+        pane: Entity<TerminalPane>,
         replies: OutputReceiver,
         from_shell: mpsc::Receiver<Vec<u8>>,
         to_shell: Box<dyn Write + Send>,
@@ -35,36 +36,42 @@ fn main() {
 
     impl Screen {
         /// One frame: take what the shell wrote, parse it, answer its queries.
-        fn pump(&mut self) {
-            for bytes in self.from_shell.try_iter() {
-                self.terminal.feed(&bytes);
-            }
-            self.terminal.tick(Instant::now());
-            for reply in self.replies.try_iter() {
-                // The shell may have exited; then nobody reads the reply.
-                let _ = self.to_shell.write_all(&reply);
-            }
+        fn pump(&mut self, cx: &mut Context<'_, Self>) {
+            let (from_shell, replies, to_shell) =
+                (&self.from_shell, &self.replies, &mut self.to_shell);
+            self.pane.update(cx, |pane, cx| {
+                let terminal = pane.terminal_mut();
+                for bytes in from_shell.try_iter() {
+                    terminal.feed(&bytes);
+                }
+                terminal.tick(Instant::now());
+                for reply in replies.try_iter() {
+                    // The shell may have exited; then nobody reads the reply.
+                    let _ = to_shell.write_all(&reply);
+                }
+                cx.notify();
+            });
         }
 
         /// Keeps the grid, and the PTY's idea of it, the size of the window.
-        fn fit(&mut self, window: &Window) {
+        fn fit(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
             let grid = pb_term::fit_grid(window, window.viewport_size());
-            if grid != self.terminal.size() {
-                self.terminal.resize(grid);
-                // The shell may have exited; then its size no longer matters.
-                let _ = self.pty.resize(pty_size(self.terminal.size()));
-            }
+            let pty = &mut self.pty;
+            self.pane.update(cx, |pane, _| {
+                let terminal = pane.terminal_mut();
+                if grid != terminal.size() {
+                    terminal.resize(grid);
+                    // The shell may have exited; then its size no longer matters.
+                    let _ = pty.resize(pty_size(terminal.size()));
+                }
+            });
         }
     }
 
     impl Render for Screen {
-        fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-            self.fit(window);
-            let frame = self.terminal.frame().clone();
-            div()
-                .size_full()
-                .bg(frame.background.to_hsla())
-                .child(TerminalView::new(&frame))
+        fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            self.fit(window, cx);
+            div().size_full().child(self.pane.clone())
         }
     }
 
@@ -110,8 +117,9 @@ fn main() {
             let _ = pair.master.resize(pty_size(grid));
             let (output, replies) = pb_term::output();
             let terminal = Terminal::new(grid, &pb_theme::Terminal::dark(), output);
+            let pane = cx.new(|cx| TerminalPane::new(terminal, cx));
             let screen = cx.new(|_| Screen {
-                terminal,
+                pane,
                 replies,
                 from_shell,
                 to_shell: writer,
@@ -125,7 +133,7 @@ fn main() {
                         .timer(Duration::from_millis(16))
                         .await;
                     let alive = handle.update(cx, |screen, cx| {
-                        screen.pump();
+                        screen.pump(cx);
                         cx.notify();
                     });
                     if alive.is_err() {

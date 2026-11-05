@@ -645,6 +645,18 @@ fn scrolling_is_clamped_to_the_history() {
 }
 
 #[test]
+fn a_view_point_follows_the_scroll() {
+    let mut terminal = tall();
+    show(&mut terminal, &numbered(200));
+    assert_eq!(terminal.view_point(0, 3), at(0, 3));
+
+    terminal.scroll(10);
+
+    assert_eq!(terminal.view_point(0, 3), at(-10, 3));
+    assert_eq!(terminal.view_point(2, 500), at(-8, 39));
+}
+
+#[test]
 fn no_history_means_no_scrollbar() {
     let (mut terminal, _) = screen(&dark());
     show(&mut terminal, "hello");
@@ -658,7 +670,10 @@ fn new_output_while_scrolled_back_keeps_the_view() {
     show(&mut terminal, &numbered(200));
     terminal.scroll(10);
 
-    show(&mut terminal, "\r\nmore 1\r\nmore 2\r\nmore 3\r\nmore 4\r\nmore 5");
+    show(
+        &mut terminal,
+        "\r\nmore 1\r\nmore 2\r\nmore 3\r\nmore 4\r\nmore 5",
+    );
 
     let rows = screen_text(&mut terminal);
     assert_eq!(rows[0], "line 166");
@@ -706,7 +721,10 @@ fn an_osc8_link_is_found_under_the_pointer() {
 #[test]
 fn a_plain_url_is_detected() {
     let (mut terminal, _) = screen(&dark());
-    show(&mut terminal, "see https://github.com/kcne/patchbay/pull/1.");
+    show(
+        &mut terminal,
+        "see https://github.com/kcne/patchbay/pull/1.",
+    );
 
     let link = terminal.link_at(at(0, 10));
 

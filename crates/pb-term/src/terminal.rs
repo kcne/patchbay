@@ -341,15 +341,12 @@ impl Terminal {
         let decorated = offset != 0 || self.term.selection.is_some() || self.hovered.is_some();
         // A selection, a hovered link or scrolled-back history are not in the emulator's
         // damage, so while they show (and once more when they go) every row is rebuilt.
-        let damaged = if self.all_dirty
-            || self.frame.rows.len() != rows
-            || decorated
-            || self.decorated
-        {
-            (0..rows).collect()
-        } else {
-            reported
-        };
+        let damaged =
+            if self.all_dirty || self.frame.rows.len() != rows || decorated || self.decorated {
+                (0..rows).collect()
+            } else {
+                reported
+            };
         self.term.reset_damage();
         self.all_dirty = false;
         self.decorated = decorated;
@@ -378,6 +375,17 @@ impl Terminal {
         &self.frame
     }
 
+    /// The grid point under screen row `row` (0 is the top of the view) and `column`,
+    /// whatever the view is scrolled to.
+    pub fn view_point(&self, row: usize, column: u16) -> Point {
+        let offset = self.term.grid().display_offset();
+        let last_column = self.size.columns.saturating_sub(1);
+        Point {
+            row: i32::try_from(row).unwrap_or(i32::MAX) - i32::try_from(offset).unwrap_or(0),
+            column: column.min(last_column),
+        }
+    }
+
     /// Starts a selection at `point`. A plain click selects nothing until
     /// [`select_to`](Self::select_to) moves the end; a word or a line is selected at once.
     pub fn select_start(&mut self, point: Point, kind: SelectionKind) {
@@ -401,7 +409,9 @@ impl Terminal {
 
     /// The selected text, None when nothing is selected.
     pub fn selection_text(&self) -> Option<String> {
-        self.term.selection_to_string().filter(|text| !text.is_empty())
+        self.term
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
     }
 
     /// Scrolls the view back (positive) or forward; clamped; none on the alternate screen.
@@ -737,7 +747,11 @@ impl LinkSpan {
 
 /// Only web and mail links open; `file:` or a custom scheme can launch an app.
 fn is_openable(uri: &str) -> bool {
-    let scheme = uri.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let scheme = uri
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     matches!(scheme.as_str(), "http" | "https" | "mailto")
 }
 
@@ -747,7 +761,10 @@ fn url_around(text: &[char], under: usize) -> Option<(usize, usize)> {
     let forbidden = |c: char| {
         c.is_control()
             || c.is_whitespace()
-            || matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\' | '⟨' | '⟩')
+            || matches!(
+                c,
+                '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\' | '⟨' | '⟩'
+            )
     };
     let starts_with = |at: usize, scheme: &str| {
         scheme
@@ -757,7 +774,10 @@ fn url_around(text: &[char], under: usize) -> Option<(usize, usize)> {
     };
     for start in 0..=under {
         let at_word_start = start == 0 || !text[start - 1].is_alphanumeric();
-        let Some(scheme) = SCHEMES.iter().find(|s| at_word_start && starts_with(start, s)) else {
+        let Some(scheme) = SCHEMES
+            .iter()
+            .find(|s| at_word_start && starts_with(start, s))
+        else {
             continue;
         };
         let mut end = start + scheme.chars().count();
