@@ -7013,3 +7013,36 @@ fn qa_two_blocks_on_an_unchanged_handoff_log_its_file_once() {
         "one unchanged file, logged once: {types:?}"
     );
 }
+
+/// A Stop hook `claude` runs after it closed its stdout and stderr is still
+/// answered while the daemon waits for the process to exit.
+#[test]
+fn a_stop_hook_after_the_streams_close_is_still_answered() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nexec >/dev/null 2>&1\nsleep 0.3\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "closed", 1);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(reply.expect("a block")["decision"], "block");
+    assert!(
+        fixture
+            .log_types(&patch)
+            .contains(&"StopBlocked".to_string())
+    );
+}
