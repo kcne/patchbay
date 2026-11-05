@@ -809,3 +809,92 @@ fn worktree_spec() -> WorkdirSpec {
         path: PathBuf::from("/worktrees/rate-limit"),
     }
 }
+
+fn handoffs_written(events: &[PatchEvent]) -> Vec<HandoffSha> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PatchEvent::HandoffWritten { sha, .. } => Some(sha.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn file_with_sha(key: &RunKey, text: &str, sha: &str) -> Option<HandoffCheck> {
+    file(key, text).map(|check| HandoffCheck {
+        sha: HandoffSha::new(sha),
+        ..check
+    })
+}
+
+#[test]
+fn an_unchanged_handoff_is_logged_once_across_blocked_stops() {
+    let mut commands = impl_live();
+    let lacking = "## What I did\nx\n";
+    commands.extend([
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(blocks(&log), 2);
+    assert_eq!(handoffs_written(&log), [HandoffSha::new("abc123")]);
+}
+
+#[test]
+fn an_unchanged_handoff_is_not_logged_again_when_a_report_lets_the_stop_through() {
+    let (_, log) = drive(&[
+        open(ROUTE),
+        workdir_ready(),
+        started(key("triage", 1), 1),
+        turn_ended(
+            key("triage", 1),
+            1,
+            file(&key("triage", 1), "## Notes\n"),
+            true,
+            1,
+        ),
+        report(key("triage", 1), custom("small")),
+        turn_ended(
+            key("triage", 1),
+            1,
+            file(&key("triage", 1), "## Notes\n"),
+            true,
+            1,
+        ),
+    ]);
+
+    assert_eq!(blocks(&log), 1);
+    assert_eq!(run_done(&log).len(), 1);
+    assert_eq!(handoffs_written(&log), [HandoffSha::new("abc123")]);
+}
+
+#[test]
+fn a_changed_handoff_is_logged_again_after_a_block() {
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## What I did\nx\n", "aaa"),
+            true,
+            1,
+        ),
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), FILLED, "bbb"),
+            true,
+            1,
+        ),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(
+        handoffs_written(&log),
+        [HandoffSha::new("aaa"), HandoffSha::new("bbb")]
+    );
+}
