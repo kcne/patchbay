@@ -118,19 +118,19 @@ impl CarriedPatch {
             let now = clock.now();
             match signal {
                 AgentSignal::Hook(call) => {
-                    let gate = Gate {
+                    let hook_world = HookWorld {
                         clock,
                         ids: &mut *ids,
                         events: &mut *events,
                     };
-                    let reply = match self.hook(log, gate, (key, terminal), &handoff, &call.params)
-                    {
-                        Ok(reply) => reply,
-                        Err(error) => {
-                            failure.get_or_insert(error);
-                            None
-                        }
-                    };
+                    let reply =
+                        match self.hook(log, hook_world, (key, terminal), &handoff, &call.params) {
+                            Ok(reply) => reply,
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                                None
+                            }
+                        };
                     let _ = call.reply.send(Ok(RunHookResult::new(reply)));
                     return;
                 }
@@ -506,7 +506,7 @@ impl CarriedPatch {
     fn hook(
         &mut self,
         log: &mut PatchLog,
-        gate: Gate<'_>,
+        hook_world: HookWorld<'_>,
         (key, terminal): (&RunKey, TerminalId),
         handoff: &Path,
         hook: &RunHookParams,
@@ -516,10 +516,16 @@ impl CarriedPatch {
             return Ok(None);
         }
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
-        let check = read_handoff(&mut |text| gate.events.warning(text), &workdir, handoff);
-        let now = gate.clock.now();
-        if let Some(warning) = self.record_report(log, &mut *gate.events, key, handoff, now)? {
-            gate.events.warning(&warning);
+        let check = read_handoff(
+            &mut |text| hook_world.events.warning(text),
+            &workdir,
+            handoff,
+        );
+        let now = hook_world.clock.now();
+        if let Some(warning) =
+            self.record_report(log, &mut *hook_world.events, key, handoff, now)?
+        {
+            hook_world.events.warning(&warning);
         }
         let cmd = PatchCommand::TurnEnded {
             key: key.clone(),
@@ -527,13 +533,14 @@ impl CarriedPatch {
             handoff: check,
             can_block: true,
             restore_point: None,
-            ask: gate.ids.ask(),
+            ask: hook_world.ids.ask(),
             now,
         };
         let decided = match self.decide(&cmd) {
             Ok(decided) => decided,
             Err(error) => {
-                gate.events
+                hook_world
+                    .events
                     .warning(&format!("{key}: stop not gated: {error}"));
                 return Ok(None);
             }
@@ -545,7 +552,7 @@ impl CarriedPatch {
         let Some(reason) = reason else {
             return Ok(None);
         };
-        self.append_to(log, gate.events, &decided)?;
+        self.append_to(log, hook_world.events, &decided)?;
         Ok(Some(
             serde_json::json!({"decision": "block", "reason": reason}),
         ))
@@ -553,7 +560,7 @@ impl CarriedPatch {
 }
 
 /// What a hook may use of the world while the run's process goes on.
-struct Gate<'a> {
+struct HookWorld<'a> {
     clock: &'a dyn Clock,
     ids: &'a mut dyn Ids,
     events: &'a mut dyn EventSink,
