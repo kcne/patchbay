@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 
 use pb_theme::Terminal as Palette;
 
+use gpui::Focusable as _;
+
 use super::*;
 
 const SIZE: GridSize = GridSize {
@@ -774,4 +776,24 @@ fn output_into_the_selection_clears_it() {
 
     assert_eq!(terminal.selection_text(), None);
     assert!(terminal.frame().rows[0].cells.iter().all(|c| !c.selected));
+}
+
+#[gpui::test]
+fn cmd_c_copies_the_selection_to_the_clipboard(cx: &mut gpui::TestAppContext) {
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        let (out, _) = output();
+        TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx)
+    });
+    pane.update(cx, |pane, _| {
+        let terminal = pane.terminal_mut();
+        show(terminal, "alpha beta");
+        terminal.select_start(at(0, 6), SelectionKind::Simple);
+        terminal.select_to(at(0, 9));
+    });
+    cx.update(|window, cx| pane.focus_handle(cx).focus(window, cx));
+
+    cx.simulate_keystrokes("cmd-c");
+
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("beta"));
 }

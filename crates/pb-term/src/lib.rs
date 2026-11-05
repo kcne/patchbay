@@ -6,7 +6,7 @@ mod view;
 
 pub use frame::{BlockRect, Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle};
 pub use terminal::{GridSize, Link, Output, OutputReceiver, Point, SelectionKind, Terminal, output};
-pub use view::{TerminalView, cell_size, fit_grid};
+pub use view::{TerminalPane, TerminalView, cell_size, fit_grid};
 
 #[cfg(test)]
 use frame::block_rects;

@@ -2,12 +2,12 @@
 //! underlines, cursor. Sizes and the font come from `pb-theme`.
 
 use gpui::{
-    App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
+    App, Bounds, Context, FocusHandle, Focusable, Render, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
     Size, Styled, TextAlign, TextRun, UnderlineStyle as TextUnderline, Window, canvas, fill, font,
     outline, point, px, size,
 };
 
-use crate::GridSize;
+use crate::{GridSize, Terminal};
 use crate::frame::{Cell, Cursor, CursorShape, Frame, Underline, UnderlineStyle};
 
 use pb_theme::{
@@ -339,5 +339,40 @@ fn paint_under_block_cursor(
         paint_blocks(&under, row, grid, window);
     } else if !under.text.is_empty() {
         shape_and_paint(&[&under], grid.at(under.column, row), grid, window, cx);
+    }
+}
+
+/// An interactive terminal: owns a [`Terminal`], turns mouse, scroll and ⌘C into its
+/// calls, and paints it with [`TerminalView`].
+pub struct TerminalPane {
+    terminal: Terminal,
+    focus: FocusHandle,
+}
+
+impl TerminalPane {
+    pub fn new(terminal: Terminal, cx: &mut Context<'_, Self>) -> Self {
+        Self {
+            terminal,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// The screen, for the owner that feeds it the program's output.
+    pub fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.terminal
+    }
+}
+
+impl Focusable for TerminalPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TerminalPane {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        todo!();
+        #[allow(unreachable_code)]
+        gpui::div()
     }
 }
