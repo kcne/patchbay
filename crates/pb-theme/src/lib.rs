@@ -164,6 +164,12 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_link_is_the_accent() {
+        assert_eq!(Terminal::dark().link, Theme::dark().accent);
+        assert_eq!(Terminal::light().link, Theme::light().accent);
+    }
+
+    #[test]
     fn the_terminal_line_height_is_in_pixels() {
         // tokens.json gives 1.35 × 13px; the generated value is the product.
         assert!((TERMINAL.line_height - 17.55).abs() < 0.001);
