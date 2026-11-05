@@ -384,6 +384,23 @@ expression: protocol_schema()
             "method",
             "params"
           ]
+        },
+        {
+          "description": "A harness's hook payload, forwarded as read; a worker method (D47).\nResult: `RunHookResult`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "run.hook"
+            },
+            "params": {
+              "$ref": "#/$defs/RunHookParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
         }
       ]
     },
@@ -808,6 +825,32 @@ expression: protocol_schema()
       "description": "What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.",
       "type": "string",
       "pattern": "^(patches|asks|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
+    },
+    "RunHookParams": {
+      "description": "`run.hook` params: a harness's hook payload, forwarded as read (worker method, D47).",
+      "type": "object",
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "event": {
+          "description": "The hook's name as the CLI spells it: `stop`, `permission-request`.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "What the harness wrote on the hook's stdin, unchanged."
+        }
+      },
+      "required": [
+        "harness",
+        "event",
+        "payload"
+      ]
+    },
+    "HarnessId": {
+      "description": "`claude-code`, `codex` or `acp:<name>`.",
+      "type": "string",
+      "pattern": "^(claude-code|codex|acp:.+)$"
     },
     "Notification": {
       "description": "A push from the daemon; no answer is expected.",

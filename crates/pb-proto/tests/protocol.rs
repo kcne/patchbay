@@ -4,16 +4,17 @@
 use std::collections::BTreeMap;
 
 use pb_core::{
-    AskId, AskKind, Autonomy, EdgeId, Outcome, PatchId, PatchStatus, StepId, StepKind, TerminalId,
+    AskId, AskKind, Autonomy, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, StepId, StepKind,
+    TerminalId,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
     Event, EventBody, Frame, FrameKind, GraphView, InitializeParams, InitializeResult, Line,
     Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchFollowUp, PatchList,
     PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId,
-    Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunState, RunView, StepView,
-    Stuck, Subscribe, TakenEdge, Topic, WorkflowSource, check_version, code, from_line,
-    protocol_schema, to_line,
+    Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams, RunHookResult,
+    RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, Topic, WorkflowSource, check_version,
+    code, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -189,8 +190,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.5.0"));
-    assert!(check_version(&version("0.5.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.6.0"));
+    assert!(check_version(&version("0.6.7")).is_ok());
 }
 
 #[test]
@@ -570,7 +571,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.5.0");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.6.0");
 }
 
 #[test]
@@ -638,4 +639,24 @@ fn a_graph_finds_its_edge_by_id() {
 
     assert_eq!(graph.edge(EdgeId::new(0)), Some(&graph.edges[0]));
     assert_eq!(graph.edge(EdgeId::new(9)), None);
+}
+
+#[test]
+fn run_hook_round_trips() {
+    let payload = serde_json::json!({"hook_event_name": "Stop", "stop_hook_active": false, "nested": [1, {"a": null}]});
+    let params = RunHookParams::new(HarnessId::ClaudeCode, "stop", payload.clone());
+    let line = Line::Request(request(1, Method::RunHook(params.clone())));
+
+    let text = to_line(&line).unwrap();
+
+    assert!(text.contains("\"method\":\"run.hook\""), "{text}");
+    assert!(text.contains("\"harness\":\"claude-code\""), "{text}");
+    assert_eq!(through_line(line.clone()), line);
+    assert_eq!(params.payload, payload);
+
+    let reply = serde_json::json!({"decision": "block", "reason": "no handoff"});
+    result_round_trips(RunHookResult::new(Some(reply)));
+    result_round_trips(RunHookResult::new(None));
+    let silent = serde_json::to_value(RunHookResult::new(None)).unwrap();
+    assert_eq!(silent, serde_json::json!({}));
 }
