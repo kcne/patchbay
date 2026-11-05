@@ -7046,3 +7046,85 @@ fn a_stop_hook_after_the_streams_close_is_still_answered() {
             .contains(&"StopBlocked".to_string())
     );
 }
+
+/// qa round 2: `claude` closed its streams and waits; a close must still
+/// stop it, not leave the patch waiting on a process nobody reads.
+#[test]
+fn qa_a_close_stops_a_run_whose_streams_already_closed() {
+    let fixture = Fixture::new();
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\nsleep 30",
+        Fixture::init_line(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    noted(&fixture, "closed", 1);
+
+    let started = std::time::Instant::now();
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    let view = eventually("the run is done", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        (view.steps[0].runs[0].state == RunState::Done).then_some(view)
+    });
+    assert_eq!(view.steps[0].runs[0].outcome, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// qa round 2: after its streams close, `claude` is blocked twice on one
+/// unchanged file and then exits: the file is logged once, and the exit
+/// still does the gate.
+#[test]
+fn qa_blocks_after_the_streams_close_log_an_unchanged_file_once() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Notes\\nNone.\\n' > \"$PATCHBAY_HANDOFF\"\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &format!("{AGENT}handoff.required = [\"Summary\"]\n"),
+            "gate",
+        )),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "closed", 1);
+
+    let first = or_panic(hook.hook("stop"), "run.hook stop");
+    let second = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert!(first.is_some() && second.is_some(), "{first:?} {second:?}");
+    eventually("the no report ask opens", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "HandoffWritten").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| *t == "StopBlocked").count(),
+        2,
+        "{types:?}"
+    );
+}
