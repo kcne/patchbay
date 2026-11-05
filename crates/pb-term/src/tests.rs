@@ -858,7 +858,10 @@ fn a_dropped_selection_does_not_come_back_on_shift_click() {
 #[test]
 fn the_hovered_link_follows_output_that_scrolls_the_grid() {
     let (mut terminal, _) = screen(&dark());
-    show(&mut terminal, &format!("{}https://x.dev/a", "\r\n".repeat(9)));
+    show(
+        &mut terminal,
+        &format!("{}https://x.dev/a", "\r\n".repeat(9)),
+    );
     terminal.set_link_hover(Some(at(9, 3)));
     assert!(terminal.frame().rows[9].cells.iter().any(|c| c.link));
 
@@ -867,7 +870,10 @@ fn the_hovered_link_follows_output_that_scrolls_the_grid() {
 
     let frame = terminal.frame();
     assert!(
-        frame.rows.iter().all(|row| row.cells.iter().all(|c| !c.link)),
+        frame
+            .rows
+            .iter()
+            .all(|row| row.cells.iter().all(|c| !c.link)),
         "a cell is underlined though no link is under the pointer"
     );
 }
@@ -883,7 +889,11 @@ fn a_click_without_a_drag_keeps_damage_tracking() {
     show(&mut terminal, "x");
     terminal.frame();
 
-    assert_eq!(terminal.rebuilt_rows(), [4], "cursor on row 4: only it changed");
+    assert_eq!(
+        terminal.rebuilt_rows(),
+        [4],
+        "cursor on row 4: only it changed"
+    );
 }
 
 #[test]
