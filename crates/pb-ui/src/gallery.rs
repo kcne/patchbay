@@ -82,30 +82,40 @@ fn column(appearance: Appearance, window: &Window) -> impl IntoElement {
 /// A hard-case program output (colours, wide glyphs, blocks, underlines)
 /// replayed through the terminal, in the theme's palette.
 fn terminal_specimen(appearance: Appearance, window: &Window) -> AnyElement {
-    const COLUMNS: u16 = 72;
-    const ROWS: u16 = 18;
+    let (cell_width, cell_height) = pb_term::cell_size(window);
+    let frame = terminal_specimen_frame(appearance, cell_width, cell_height);
+    div()
+        .w_full()
+        .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
+        .bg(frame.background.to_hsla())
+        .child(pb_term::TerminalView::new(&frame))
+        .into_any_element()
+}
+
+/// The rows of the terminal specimen.
+const TERMINAL_ROWS: u16 = 18;
+
+/// What the terminal specimen paints, with cells of `cell_width` × `cell_height`.
+fn terminal_specimen_frame(
+    appearance: Appearance,
+    cell_width: u16,
+    cell_height: u16,
+) -> pb_term::Frame {
     let palette = match appearance {
         Appearance::Dark => pb_theme::Terminal::dark(),
         _ => pb_theme::Terminal::light(),
     };
-    let (cell_width, cell_height) = pb_term::cell_size(window);
     let (output, _replies) = pb_term::output();
     let size = pb_term::GridSize {
-        columns: COLUMNS,
-        rows: ROWS,
+        columns: 72,
+        rows: TERMINAL_ROWS,
         cell_width,
         cell_height,
     };
     let mut terminal = pb_term::Terminal::new(size, &palette, output);
     terminal.feed(include_bytes!("../../pb-term/tests/fixtures/fidelity.vt"));
     terminal.tick(std::time::Instant::now());
-    let frame = terminal.frame().clone();
-    div()
-        .w_full()
-        .h(px(f32::from(ROWS) * pb_theme::TERMINAL.line_height))
-        .bg(frame.background.to_hsla())
-        .child(pb_term::TerminalView::new(&frame))
-        .into_any_element()
+    terminal.frame().clone()
 }
 
 fn theme_name(appearance: Appearance) -> &'static str {
@@ -388,6 +398,22 @@ mod tests {
             // 18 rows of terminal text, each one terminal line high.
             let rows = f32::from(bounds.size.height) / pb_theme::TERMINAL.line_height;
             assert!(rows >= 18.0, "{theme}: only {rows} rows tall");
+        }
+    }
+
+    #[test]
+    fn the_terminal_specimen_shows_a_selection_and_a_hovered_link() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let frame = terminal_specimen_frame(appearance, 8, 16);
+
+            assert!(
+                frame.rows[1].cells.iter().any(|cell| cell.selected),
+                "{appearance:?}: no selected cell on row 1"
+            );
+            assert!(
+                frame.rows[17].cells.iter().any(|cell| cell.link),
+                "{appearance:?}: no hovered link on row 17"
+            );
         }
     }
 
