@@ -338,12 +338,12 @@ impl Terminal {
     pub fn resize(&mut self, size: GridSize) {
         let size = size.clamped();
         self.size = size;
+        let anchor_line = self.anchor_line();
         self.term.resize(size);
         self.all_dirty = true;
-        // The emulator drops the selection when the columns change.
-        if self.term.selection.is_none() {
-            self.forget_selection();
-        }
+        // The emulator moves the selection when the rows change and drops it
+        // when the columns change; the anchor and hovered link follow.
+        self.follow_output(anchor_line);
     }
 
     /// Colours the screen with another theme's palette.
