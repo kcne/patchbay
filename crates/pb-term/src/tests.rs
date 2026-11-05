@@ -796,6 +796,124 @@ fn output_into_the_selection_clears_it() {
     assert!(terminal.frame().rows[0].cells.iter().all(|c| !c.selected));
 }
 
+#[test]
+fn output_that_overwrites_the_selection_drops_it() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta");
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 4));
+
+    show(&mut terminal, "\rXYZ");
+
+    assert_eq!(terminal.selection_text(), None);
+    assert!(terminal.frame().rows[0].cells.iter().all(|c| !c.selected));
+}
+
+/// Ten rows `line0`..`line9`, the screen full.
+fn ten_lines(terminal: &mut Terminal) {
+    let lines: Vec<String> = (0..10).map(|n| format!("line{n}")).collect();
+    show(terminal, &lines.join("\r\n"));
+}
+
+#[test]
+fn a_selection_follows_output_that_scrolls_the_grid() {
+    let (mut terminal, _) = screen(&dark());
+    ten_lines(&mut terminal);
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 4));
+
+    show(&mut terminal, &"\r\nnew".repeat(5));
+    assert_eq!(terminal.selection_text().as_deref(), Some("line0"));
+    // line0 is now 5 rows into the history; line1 is just below it.
+    terminal.select_to(at(-4, 4));
+
+    assert_eq!(terminal.selection_text().as_deref(), Some("line0\nline1"));
+}
+
+#[test]
+fn a_click_follows_output_that_scrolls_the_grid() {
+    let (mut terminal, _) = screen(&dark());
+    ten_lines(&mut terminal);
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+
+    show(&mut terminal, &"\r\nnew".repeat(5));
+    terminal.select_to(at(-5, 4));
+
+    assert_eq!(terminal.selection_text().as_deref(), Some("line0"));
+}
+
+#[test]
+fn a_dropped_selection_does_not_come_back_on_shift_click() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta");
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 4));
+
+    show(&mut terminal, "\x1b[2J");
+    terminal.select_to(at(0, 9));
+
+    assert_eq!(terminal.selection_text(), None);
+}
+
+#[test]
+fn the_hovered_link_follows_output_that_scrolls_the_grid() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, &format!("{}https://x.dev/a", "\r\n".repeat(9)));
+    terminal.set_link_hover(Some(at(9, 3)));
+    assert!(terminal.frame().rows[9].cells.iter().any(|c| c.link));
+
+    // The link scrolls up from under the pointer; `new` takes its row.
+    show(&mut terminal, &"\r\nnew".repeat(5));
+
+    let frame = terminal.frame();
+    assert!(
+        frame.rows.iter().all(|row| row.cells.iter().all(|c| !c.link)),
+        "a cell is underlined though no link is under the pointer"
+    );
+}
+
+#[test]
+fn a_click_without_a_drag_keeps_damage_tracking() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "\r\n\r\n\r\n\r\n");
+    terminal.frame();
+    terminal.select_start(at(0, 2), SelectionKind::Simple);
+    terminal.frame();
+
+    show(&mut terminal, "x");
+    terminal.frame();
+
+    assert_eq!(terminal.rebuilt_rows(), [4], "cursor on row 4: only it changed");
+}
+
+#[test]
+fn a_hovered_link_is_underlined_in_the_link_colour() {
+    let palette = dark();
+    let (mut terminal, _) = screen(&palette);
+    show(&mut terminal, "see https://x.dev now");
+
+    terminal.set_link_hover(Some(at(0, 6)));
+
+    let underline = cell_at(&mut terminal, 0, 6).underline.map(|u| u.color);
+    assert_eq!(underline, Some(Rgb::from_hsla(palette.link)));
+}
+
+#[test]
+fn a_plain_file_url_is_shown_but_does_not_open() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "open file:///tmp/x.txt now");
+
+    let link = terminal.link_at(at(0, 8));
+
+    assert_eq!(
+        link,
+        Some(Link {
+            uri: "file:///tmp/x.txt".into(),
+            openable: false
+        })
+    );
+}
+
 #[gpui::test]
 fn cmd_c_copies_the_selection_to_the_clipboard(cx: &mut gpui::TestAppContext) {
     let (pane, cx) = cx.add_window_view(|_, cx| {
