@@ -713,8 +713,9 @@ fn a_plain_url_is_detected() {
         Some("https://github.com/kcne/patchbay/pull/1")
     );
     assert_eq!(terminal.link_at(at(0, 1)), None);
-    // the trailing dot is not part of the link
-    assert_eq!(terminal.link_at(at(0, 45)), None);
+    // 44 characters wrap at column 40: the dot is row 1, column 3 and not part of the link
+    assert_eq!(terminal.link_at(at(1, 2)).map(|l| l.openable), Some(true));
+    assert_eq!(terminal.link_at(at(1, 3)), None);
 }
 
 #[test]
