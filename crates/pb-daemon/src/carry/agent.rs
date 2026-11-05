@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -612,11 +612,24 @@ fn read_handoff(warn: &mut dyn FnMut(&str), workdir: &Path, path: &Path) -> Opti
 /// `just install` and `cargo build` leave them. None, with a warning, where
 /// it is missing: the run then has no hooks and its exit does the gate.
 fn patchbay_binary() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.parent()?.join("patchbay");
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let exe = std::env::current_exe().ok()?;
+    patchbay_beside(&exe, &WARNED, &mut |text| tracing::warn!("{text}"))
+}
+
+/// `patchbay` beside `exe`, else None, warning only the first time `warned`
+/// sees it missing: one line per daemon, not one per run.
+fn patchbay_beside(exe: &Path, warned: &AtomicBool, warn: &mut dyn FnMut(&str)) -> Option<PathBuf> {
+    let beside = exe.parent()?.join("patchbay");
     if beside.is_file() {
         return Some(beside);
     }
-    tracing::warn!("{} isn't there: runs get no hooks", beside.display());
+    if !warned.load(Ordering::Relaxed) {
+        warn(&format!(
+            "{} isn't there: runs get no hooks",
+            beside.display()
+        ));
+    }
     None
 }
 
@@ -640,4 +653,37 @@ fn outcomes_of(workflow: &Workflow, step: &Step) -> Vec<Outcome> {
         outcomes.push(Outcome::Changes);
     }
     outcomes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+
+    use super::patchbay_beside;
+
+    #[test]
+    fn a_missing_patchbay_is_warned_about_once() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let exe = dir.path().join("patchbayd");
+        let warned = AtomicBool::new(false);
+        let mut warnings = Vec::new();
+
+        let first = patchbay_beside(&exe, &warned, &mut |text| warnings.push(text.to_string()));
+        let second = patchbay_beside(&exe, &warned, &mut |text| warnings.push(text.to_string()));
+
+        assert_eq!((first, second), (None, None));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn patchbay_beside_the_daemon_is_found() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        fs::write(dir.path().join("patchbay"), "").expect("a stand-in");
+        let warned = AtomicBool::new(false);
+
+        let found = patchbay_beside(&dir.path().join("patchbayd"), &warned, &mut |_| {});
+
+        assert_eq!(found, Some(dir.path().join("patchbay")));
+    }
 }
