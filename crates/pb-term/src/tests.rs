@@ -502,3 +502,275 @@ fn the_sync_timeout_is_the_one_the_emulator_sets() {
 
     assert_eq!((before.as_str(), at.as_str()), ("", "late"));
 }
+
+// --- selection, scrollback, links (#356) ---
+
+const TALL: GridSize = GridSize {
+    columns: 40,
+    rows: 24,
+    cell_width: 8,
+    cell_height: 16,
+};
+
+fn tall() -> Terminal {
+    let (out, _) = output();
+    Terminal::new(TALL, &dark(), out)
+}
+
+fn at(row: i32, column: u16) -> Point {
+    Point { row, column }
+}
+
+/// "line 0" … "line {count-1}", one per row.
+fn numbered(count: usize) -> String {
+    (0..count)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn screen_text(terminal: &mut Terminal) -> Vec<String> {
+    terminal.frame().rows.iter().map(Row::text).collect()
+}
+
+#[test]
+fn dragging_selects_and_the_frame_marks_the_cells() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta\r\ngamma delta");
+
+    terminal.select_start(at(0, 2), SelectionKind::Simple);
+    terminal.select_to(at(1, 3));
+
+    assert_eq!(terminal.selection_text().as_deref(), Some("pha beta\ngamm"));
+    let marked = |terminal: &mut Terminal, row: usize| -> Vec<u16> {
+        terminal.frame().rows[row]
+            .cells
+            .iter()
+            .filter(|c| c.selected)
+            .map(|c| c.column)
+            .collect()
+    };
+    assert_eq!(marked(&mut terminal, 0).first(), Some(&2));
+    assert!(!marked(&mut terminal, 0).contains(&1));
+    assert_eq!(marked(&mut terminal, 1), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn a_click_without_a_drag_selects_nothing() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta");
+
+    terminal.select_start(at(0, 2), SelectionKind::Simple);
+
+    assert_eq!(terminal.selection_text(), None);
+}
+
+#[test]
+fn double_click_selects_a_word_and_triple_click_a_line() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta\r\ngamma delta");
+
+    terminal.select_start(at(0, 7), SelectionKind::Word);
+    terminal.select_to(at(0, 7));
+    assert_eq!(terminal.selection_text().as_deref(), Some("beta"));
+
+    terminal.select_start(at(1, 3), SelectionKind::Line);
+    terminal.select_to(at(1, 3));
+    assert_eq!(terminal.selection_text().as_deref(), Some("gamma delta\n"));
+}
+
+#[test]
+fn shift_click_extends_the_selection() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta gamma");
+
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 4));
+    terminal.select_to(at(0, 9));
+
+    assert_eq!(terminal.selection_text().as_deref(), Some("alpha beta"));
+}
+
+#[test]
+fn a_selection_spanning_scrollback_copies_in_order() {
+    let (mut terminal, _) = screen(&dark());
+    // 50 "a" wrap over two rows; then 15 more lines push the top into history.
+    let mut text = format!("{}\r\nb", "a".repeat(50));
+    for _ in 0..15 {
+        text.push_str("\r\nz");
+    }
+    show(&mut terminal, &text);
+    // 18 rows were printed on a 10-row screen: 8 are history, "a…" starts at -8.
+
+    terminal.select_start(at(-8, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 0));
+
+    let expected = format!("{}\nb\nz\nz\nz\nz\nz\nz", "a".repeat(50));
+    assert_eq!(terminal.selection_text(), Some(expected));
+}
+
+#[test]
+fn scrolling_back_shows_history_and_the_scrollbar_position() {
+    let mut terminal = tall();
+    show(&mut terminal, &numbered(200));
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(0));
+
+    terminal.scroll(10);
+
+    let rows = screen_text(&mut terminal);
+    assert_eq!(rows[0], "line 166");
+    assert_eq!(rows[23], "line 189");
+    assert_eq!(
+        terminal.frame().scrollbar,
+        Some(Scrollbar {
+            offset: 10,
+            history: 176,
+            rows: 24
+        })
+    );
+}
+
+#[test]
+fn scrolling_is_clamped_to_the_history() {
+    let mut terminal = tall();
+    show(&mut terminal, &numbered(30));
+
+    terminal.scroll(1000);
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(6));
+    terminal.scroll(-1000);
+
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(0));
+}
+
+#[test]
+fn no_history_means_no_scrollbar() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "hello");
+
+    assert_eq!(terminal.frame().scrollbar, None);
+}
+
+#[test]
+fn new_output_while_scrolled_back_keeps_the_view() {
+    let mut terminal = tall();
+    show(&mut terminal, &numbered(200));
+    terminal.scroll(10);
+
+    show(&mut terminal, "\r\nmore 1\r\nmore 2\r\nmore 3\r\nmore 4\r\nmore 5");
+
+    let rows = screen_text(&mut terminal);
+    assert_eq!(rows[0], "line 166");
+    let bar = terminal.frame().scrollbar;
+    assert_eq!(bar.map(|s| s.offset), Some(15));
+    assert_eq!(bar.map(|s| s.history), Some(181));
+}
+
+#[test]
+fn the_alternate_screen_has_no_scrollback() {
+    let mut terminal = tall();
+    show(&mut terminal, &numbered(100));
+
+    show(&mut terminal, "\x1b[?1049h\x1b[Halt screen");
+    terminal.scroll(10);
+    assert_eq!(terminal.frame().scrollbar, None);
+    assert_eq!(screen_text(&mut terminal)[0], "alt screen");
+
+    show(&mut terminal, "\x1b[?1049l");
+    terminal.scroll(10);
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(10));
+}
+
+#[test]
+fn an_osc8_link_is_found_under_the_pointer() {
+    let (mut terminal, _) = screen(&dark());
+    show(
+        &mut terminal,
+        "go \x1b]8;;https://x.dev\x07click here\x1b]8;;\x07 now",
+    );
+
+    let link = terminal.link_at(at(0, 5));
+
+    assert_eq!(
+        link,
+        Some(Link {
+            uri: "https://x.dev".into(),
+            openable: true
+        })
+    );
+    assert_eq!(terminal.link_at(at(0, 1)), None);
+    assert_eq!(terminal.link_at(at(0, 20)), None);
+}
+
+#[test]
+fn a_plain_url_is_detected() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "see https://github.com/kcne/patchbay/pull/1.");
+
+    let link = terminal.link_at(at(0, 10));
+
+    assert_eq!(
+        link.map(|l| l.uri).as_deref(),
+        Some("https://github.com/kcne/patchbay/pull/1")
+    );
+    assert_eq!(terminal.link_at(at(0, 1)), None);
+    // the trailing dot is not part of the link
+    assert_eq!(terminal.link_at(at(0, 45)), None);
+}
+
+#[test]
+fn only_web_and_mail_links_open() {
+    let (mut terminal, _) = screen(&dark());
+    show(
+        &mut terminal,
+        "\x1b]8;;file:///Applications/Calculator.app\x07calc\x1b]8;;\x07 \x1b]8;;x-custom:run\x07run\x1b]8;;\x07 \x1b]8;;mailto:a@b.dev\x07mail\x1b]8;;\x07",
+    );
+
+    let calc = terminal.link_at(at(0, 1));
+    let custom = terminal.link_at(at(0, 6));
+    let mail = terminal.link_at(at(0, 11));
+
+    assert_eq!(calc.map(|l| l.openable), Some(false));
+    assert_eq!(custom.map(|l| l.openable), Some(false));
+    assert_eq!(mail.map(|l| l.openable), Some(true));
+}
+
+#[test]
+fn cmd_hover_underlines_the_whole_link() {
+    let (mut terminal, _) = screen(&dark());
+    // 20 + 30 characters wrap over two 40-column rows.
+    show(
+        &mut terminal,
+        &format!("https://example.com/{} tail", "a".repeat(30)),
+    );
+    let linked = |terminal: &mut Terminal, row: usize| -> Vec<u16> {
+        terminal.frame().rows[row]
+            .cells
+            .iter()
+            .filter(|c| c.link)
+            .map(|c| c.column)
+            .collect()
+    };
+    assert!(linked(&mut terminal, 0).is_empty());
+
+    terminal.set_link_hover(Some(at(0, 5)));
+
+    assert_eq!(linked(&mut terminal, 0), (0..40).collect::<Vec<u16>>());
+    assert_eq!(linked(&mut terminal, 1), (0..10).collect::<Vec<u16>>());
+
+    terminal.set_link_hover(None);
+    assert!(linked(&mut terminal, 0).is_empty());
+}
+
+#[test]
+fn output_into_the_selection_clears_it() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "alpha beta");
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(0, 4));
+    assert!(terminal.selection_text().is_some());
+
+    show(&mut terminal, "\r\x1b[2KXYZ");
+
+    assert_eq!(terminal.selection_text(), None);
+    assert!(terminal.frame().rows[0].cells.iter().all(|c| !c.selected));
+}

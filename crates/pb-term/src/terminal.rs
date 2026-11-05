@@ -191,6 +191,31 @@ impl Palette {
     }
 }
 
+/// A place in the terminal's grid, scroll-independent: row 0 is the top of the
+/// live screen and history rows are negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    pub row: i32,
+    pub column: u16,
+}
+
+/// How a selection grows: by cell, by word, by line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SelectionKind {
+    Simple,
+    Word,
+    Line,
+}
+
+/// A link in the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub uri: String,
+    /// Only web and mail links open; the agent's output is untrusted.
+    pub openable: bool,
+}
+
 /// One terminal's screen.
 pub struct Terminal {
     term: Term<Requests>,
@@ -219,6 +244,7 @@ impl Terminal {
             background: palette.background,
             foreground: palette.foreground,
             cursor: None,
+            scrollbar: None,
         };
         Self {
             term,
@@ -314,6 +340,41 @@ impl Terminal {
         self.frame.background = self.color_at(BACKGROUND);
         self.frame.cursor = self.build_cursor();
         &self.frame
+    }
+
+    /// Starts a selection at `point`.
+    pub fn select_start(&mut self, _point: Point, _kind: SelectionKind) {
+        todo!()
+    }
+
+    /// Moves the selection's end.
+    pub fn select_to(&mut self, _point: Point) {
+        todo!()
+    }
+
+    /// Drops the selection.
+    pub fn clear_selection(&mut self) {
+        todo!()
+    }
+
+    /// The selected text, None when nothing is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        todo!()
+    }
+
+    /// Scrolls the view back (positive) or forward; clamped; none on the alternate screen.
+    pub fn scroll(&mut self, _lines: i32) {
+        todo!()
+    }
+
+    /// The link under `point`, if any.
+    pub fn link_at(&self, _point: Point) -> Option<Link> {
+        todo!()
+    }
+
+    /// Marks the link under `point` (or none) as hovered, so the frame underlines it.
+    pub fn set_link_hover(&mut self, _point: Option<Point>) {
+        todo!()
     }
 
     /// The rows the last [`frame`](Self::frame) call rebuilt.
@@ -420,6 +481,8 @@ impl Terminal {
             faint: flags.contains(Flags::DIM),
             strikeout,
             underline,
+            selected: false,
+            link: false,
             blocks,
         })
     }
