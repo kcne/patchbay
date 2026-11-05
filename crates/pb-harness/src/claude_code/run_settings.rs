@@ -24,7 +24,7 @@ pub struct RunSettings<'a> {
 pub fn settings(input: &RunSettings<'_>) -> Value {
     let mut file = Map::new();
     if let Some(patchbay) = input.patchbay {
-        let pb = patchbay.to_string_lossy();
+        let pb = shell_quoted(&patchbay.to_string_lossy());
         file.insert(
             "hooks".to_string(),
             json!({
@@ -65,6 +65,19 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
     }
     file.insert("permissions".to_string(), Value::Object(rules));
     Value::Object(file)
+}
+
+/// `path` as one `sh` word: Claude Code runs a hook command through a shell,
+/// so a folder with a space would split it. A plain path stays as it is.
+fn shell_quoted(path: &str) -> String {
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    if plain {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
 }
 
 /// A permission ask waits for the queue for up to a day (D15).

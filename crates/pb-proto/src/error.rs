@@ -29,6 +29,8 @@ pub mod code {
     pub const RESUBSCRIBE: i64 = -32003;
     /// The client speaks another protocol major.
     pub const VERSION_MISMATCH: i64 = -32004;
+    /// A run token this daemon never issued, or a worker call with none.
+    pub const UNKNOWN_RUN: i64 = -32005;
 }
 
 /// Every code with its name, for the generated protocol doc.
@@ -43,6 +45,7 @@ pub fn error_codes() -> Vec<(&'static str, i64)> {
         ("unfinished_work", code::UNFINISHED_WORK),
         ("resubscribe", code::RESUBSCRIBE),
         ("version_mismatch", code::VERSION_MISMATCH),
+        ("unknown_run", code::UNKNOWN_RUN),
     ]
 }
 
@@ -101,6 +104,8 @@ pub enum ErrorData {
         daemon: ProtocolVersion,
         client: ProtocolVersion,
     },
+    /// The run token is not one this daemon issued.
+    UnknownRun,
     /// A name this build doesn't know, sent by a newer compatible peer; the
     /// code and message still tell the client what failed.
     #[serde(other)]

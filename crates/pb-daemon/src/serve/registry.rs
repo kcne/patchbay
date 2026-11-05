@@ -27,8 +27,10 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
+use super::tokens::Tokens;
 use super::{opening, rows};
 use crate::carry::CarriedPatch;
+use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
 use crate::start::Taken;
 use crate::stop::{self, Ending};
@@ -106,6 +108,18 @@ pub(super) enum Inbox {
     Forget(PatchId, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client sends a finished phase its next message.
     Proceed(PatchId, Proceeding, Reply),
+    /// A headless run's terminal started: its hooks go to `1`.
+    IssueToken(RunToken, std::sync::mpsc::Sender<HookCall>),
+    /// A terminal ended: its token stays known, its hooks are allowed.
+    RetireToken(RunToken),
+    /// A connection says it is a worker with this token: whether it is one of ours.
+    KnowsToken(RunToken, oneshot::Sender<bool>),
+    /// A worker's hook. No token, or one never issued, is `unknown_run`.
+    Hook(
+        Option<RunToken>,
+        pb_proto::RunHookParams,
+        oneshot::Sender<Result<pb_proto::RunHookResult, RpcError>>,
+    ),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -364,6 +378,7 @@ struct Registry {
     /// Ended by a stop, so a login shell a check reads doesn't hold it up.
     checks_ending: Ending,
     tools: Actors,
+    tokens: Tokens,
     stopping: bool,
     subscribers: HashMap<ConnectionId, Subscriber>,
     /// What was last pushed on each topic: a push happens only when it changes.
@@ -394,6 +409,7 @@ pub(super) async fn keep(
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
         tools,
+        tokens: Tokens::default(),
         stopping: false,
         subscribers: HashMap::new(),
         pushed_patches: Vec::new(),
@@ -472,6 +488,14 @@ pub(super) async fn keep(
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
+            Inbox::IssueToken(token, calls) => registry.tokens.issue(token, calls),
+            Inbox::RetireToken(token) => registry.tokens.retire(&token),
+            Inbox::KnowsToken(token, reply) => {
+                let _ = reply.send(registry.tokens.knows(&token));
+            }
+            Inbox::Hook(token, params, reply) => {
+                registry.tokens.hook(token.as_ref(), params, reply);
+            }
             Inbox::Subscribe(connection, subscriber, reply) => {
                 let known = registry.known(&subscriber);
                 if known.is_ok() {
@@ -1316,6 +1340,7 @@ mod tests {
                 endings: crate::stop::Endings::default(),
                 handle: tokio::runtime::Handle::current(),
             },
+            tokens: Tokens::default(),
             stopping: false,
             subscribers: HashMap::new(),
             pushed_patches: Vec::new(),

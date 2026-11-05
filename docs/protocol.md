@@ -44,6 +44,7 @@ Protocol version 0.6.0. JSON-RPC 2.0, one JSON object per line. Every connection
 | -32002 | `unfinished_work` |
 | -32003 | `resubscribe` |
 | -32004 | `version_mismatch` |
+| -32005 | `unknown_run` |
 
 ## Types
 

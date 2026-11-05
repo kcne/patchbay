@@ -14,7 +14,7 @@ use pb_proto::{
     PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId,
     Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams, RunHookResult,
     RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, Topic, WorkflowSource, check_version,
-    code, from_line, protocol_schema, to_line,
+    code, error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -659,4 +659,17 @@ fn run_hook_round_trips() {
     result_round_trips(RunHookResult::new(None));
     let silent = serde_json::to_value(RunHookResult::new(None)).unwrap();
     assert_eq!(silent, serde_json::json!({}));
+}
+
+#[test]
+fn unknown_run_is_an_error_name_with_its_own_code() {
+    let text = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"no such run","data":{"name":"unknown_run"}}}"#;
+
+    let line = from_line(text).unwrap();
+
+    let Line::Error(error) = line else {
+        panic!("not an error: {line:?}");
+    };
+    assert!(error_codes().contains(&("unknown_run", -32005)));
+    assert_eq!(format!("{:?}", error.error.data), "Some(UnknownRun)");
 }

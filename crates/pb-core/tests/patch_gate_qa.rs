@@ -809,3 +809,236 @@ fn worktree_spec() -> WorkdirSpec {
         path: PathBuf::from("/worktrees/rate-limit"),
     }
 }
+
+fn handoffs_written(events: &[PatchEvent]) -> Vec<HandoffSha> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PatchEvent::HandoffWritten { sha, .. } => Some(sha.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn file_with_sha(key: &RunKey, text: &str, sha: &str) -> Option<HandoffCheck> {
+    file(key, text).map(|check| HandoffCheck {
+        sha: HandoffSha::new(sha),
+        ..check
+    })
+}
+
+#[test]
+fn an_unchanged_handoff_is_logged_once_across_blocked_stops() {
+    let mut commands = impl_live();
+    let lacking = "## What I did\nx\n";
+    commands.extend([
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(blocks(&log), 2);
+    assert_eq!(handoffs_written(&log), [HandoffSha::new("abc123")]);
+}
+
+#[test]
+fn an_unchanged_handoff_is_not_logged_again_when_a_report_lets_the_stop_through() {
+    let (_, log) = drive(&[
+        open(ROUTE),
+        workdir_ready(),
+        started(key("triage", 1), 1),
+        turn_ended(
+            key("triage", 1),
+            1,
+            file(&key("triage", 1), "## Notes\n"),
+            true,
+            1,
+        ),
+        report(key("triage", 1), custom("small")),
+        turn_ended(
+            key("triage", 1),
+            1,
+            file(&key("triage", 1), "## Notes\n"),
+            true,
+            1,
+        ),
+    ]);
+
+    assert_eq!(blocks(&log), 1);
+    assert_eq!(run_done(&log).len(), 1);
+    assert_eq!(handoffs_written(&log), [HandoffSha::new("abc123")]);
+}
+
+#[test]
+fn a_changed_handoff_is_logged_again_after_a_block() {
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## What I did\nx\n", "aaa"),
+            true,
+            1,
+        ),
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), FILLED, "bbb"),
+            true,
+            1,
+        ),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(
+        handoffs_written(&log),
+        [HandoffSha::new("aaa"), HandoffSha::new("bbb")]
+    );
+}
+
+// qa round 2: the per-turn handoff dedupe across replay, exits and reviews.
+
+#[test]
+fn qa_a_replayed_log_still_knows_which_handoff_its_blocks_logged() {
+    // The daemon restarts between two blocked stops on the same file.
+    let lacking = "## What I did\nx\n";
+    let mut commands = impl_live();
+    commands.push(turn_ended(
+        key("impl", 1),
+        1,
+        file(&key("impl", 1), lacking),
+        true,
+        1,
+    ));
+    let (live, log) = drive(&commands);
+    let replayed = log
+        .iter()
+        .map(|event| ok(PatchEvent::from_json(event.to_json())))
+        .fold(Patch::initial(), |state, event| {
+            Patch::evolve(state, &event)
+        });
+    assert_eq!(replayed, live);
+
+    let (_, next) = decide_then_fold(
+        replayed,
+        &turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+    );
+
+    assert_eq!(blocks(&next), 1);
+    assert_eq!(handoffs_written(&next), []);
+}
+
+#[test]
+fn qa_a_handoff_changed_and_changed_back_is_logged_each_time() {
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## What I did\nx\n", "aaa"),
+            true,
+            1,
+        ),
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## Known gaps\nx\n", "bbb"),
+            true,
+            1,
+        ),
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## What I did\nx\n", "aaa"),
+            true,
+            1,
+        ),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(
+        handoffs_written(&log),
+        [
+            HandoffSha::new("aaa"),
+            HandoffSha::new("bbb"),
+            HandoffSha::new("aaa")
+        ]
+    );
+    assert_eq!(run_done(&log).len(), 1);
+}
+
+#[test]
+fn qa_a_valid_stop_after_a_blocked_one_on_the_same_file_carries_it_in_run_done() {
+    // Blocked on a lacking file, then the same path is filled: a new sha.
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), "## What I did\nx\n", "aaa"),
+            true,
+            1,
+        ),
+        turn_ended(
+            key("impl", 1),
+            1,
+            file_with_sha(&key("impl", 1), FILLED, "bbb"),
+            true,
+            1,
+        ),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    let done = run_done(&log);
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        done[0].2.as_ref().map(|handoff| handoff.sha.clone()),
+        Some(HandoffSha::new("bbb"))
+    );
+}
+
+#[test]
+fn qa_the_exit_after_blocks_on_an_unchanged_file_still_finishes_with_it() {
+    // Two blocks on a lacking file, then the third stop can't block: the
+    // run is done with no outcome, and nothing is logged twice.
+    let lacking = "## What I did\nx\n";
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), false, 1),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    assert_eq!(handoffs_written(&log), [HandoffSha::new("abc123")]);
+    assert_eq!(run_done(&log), [(key("impl", 1), None, None)]);
+    assert_eq!(
+        next_asks(&log),
+        [(Some(key("impl", 1)), Some(Why::NoReport))]
+    );
+}
+
+#[test]
+fn qa_a_forked_run_logs_its_own_handoff() {
+    let lacking = "## What I did\nx\n";
+    let mut commands = impl_live();
+    commands.extend([
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        turn_ended(key("impl", 1), 1, file(&key("impl", 1), lacking), true, 1),
+        continue_run(1),
+        started(key("impl", 2), 2),
+        turn_ended(key("impl", 2), 2, file(&key("impl", 1), lacking), true, 2),
+    ]);
+
+    let (_, log) = drive(&commands);
+
+    // Same path and sha as impl 1's, but impl 2 never logged it.
+    assert_eq!(handoffs_written(&log).len(), 2);
+}

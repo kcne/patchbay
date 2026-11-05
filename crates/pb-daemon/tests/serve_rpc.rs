@@ -12,12 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use pb_core::{AskId, PatchId, PatchStatus, RunKey, TerminalId};
+use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody, Handoff,
     InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
-    PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError, RunState,
-    Subscribe, Topic, WorkflowSource, code,
+    PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
+    RunHookParams, RunHookResult, RunState, Subscribe, Topic, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -43,6 +43,8 @@ struct Fixture {
     repo: PathBuf,
     home: PathBuf,
     claude: PathBuf,
+    /// The `patchbayd` the fixture runs.
+    program: PathBuf,
 }
 
 impl Fixture {
@@ -62,7 +64,20 @@ impl Fixture {
             repo,
             home,
             claude,
+            program: PathBuf::from(env!("CARGO_BIN_EXE_patchbayd")),
         }
+    }
+
+    /// Runs a copy of `patchbayd` with a `patchbay` beside it, as installed:
+    /// the cargo test build does not always have built the CLI.
+    fn installed(mut self) -> Self {
+        let bin = self.root.join("bin");
+        or_panic(fs::create_dir(&bin), "bin dir");
+        let program = bin.join("patchbayd");
+        or_panic(fs::copy(&self.program, &program), "copy patchbayd");
+        or_panic(fs::write(bin.join("patchbay"), ""), "patchbay stand-in");
+        self.program = program;
+        self
     }
 
     /// Writes the fake `claude`. Before `body` runs it records call `$n`'s argv
@@ -106,7 +121,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+        let mut command = Command::new(&self.program);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -425,6 +440,27 @@ impl Client {
             token: None,
         }));
         assert!(matches!(line, Line::Response(_)), "initialize: {line:?}");
+    }
+
+    /// `initialize` as a run's worker, with the token its terminal was given.
+    fn initialize_with(&mut self, token: &str) -> Line {
+        self.call(Method::Initialize(InitializeParams {
+            client: "patchbay-hook".to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: Some(token.to_string()),
+        }))
+    }
+
+    /// `run.hook` for Claude Code's `event`: the reply to print, if any.
+    fn hook(&mut self, event: &str) -> Result<Option<Value>, RpcError> {
+        let params = RunHookParams::new(HarnessId::ClaudeCode, event, serde_json::json!({}));
+        match self.call(Method::RunHook(params)) {
+            Line::Response(response) => {
+                Ok(or_panic(response.result_as::<RunHookResult>(), "RunHookResult").reply)
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("run.hook: {other:?}"),
+        }
     }
 
     /// `ask.list`.
@@ -6486,4 +6522,609 @@ fn a_closed_patch_is_forgotten_on_command_once_its_workdir_is_gone() {
     assert!(!fixture.remembers(&mut client, &patch));
     assert!(fixture.remembers(&mut client, &open));
     assert_eq!(fixture.restore_refs().matches(&patch).count(), 0);
+}
+
+// The handoff gate over `run.hook` (#218). The fake `claude` writes what it
+// was given to `calls/` and waits for `release`; the test plays its hooks.
+
+/// A fake `claude` that binds `SESSION`, records its token, socket and
+/// handoff path, and exits clean once `release` exists, writing no handoff.
+fn fake_gated(fixture: &Fixture, release: &Path) {
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\necho \"$PATCHBAY_SOCKET\" > {calls}/socket-$n\necho \"$PATCHBAY_HANDOFF\" > {calls}/handoff-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+}
+
+/// What call `n` of the fake wrote to `calls/<what>-<n>`, once it did.
+fn noted(fixture: &Fixture, what: &str, n: u32) -> String {
+    let file = fixture.root.join("calls").join(format!("{what}-{n}"));
+    eventually("the fake claude noted it", || {
+        fs::read_to_string(&file)
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+    })
+    .trim_end()
+    .to_string()
+}
+
+/// A worker connection for run call `n`'s terminal.
+fn worker(fixture: &Fixture, n: u32) -> Client {
+    let mut client = fixture.connect();
+    let token = noted(fixture, "token", n);
+    let line = client.initialize_with(&token);
+    assert!(matches!(line, Line::Response(_)), "initialize: {line:?}");
+    client
+}
+
+const SUMMARY: &str = "## Summary\nDone.\n";
+
+#[test]
+fn stop_without_a_handoff_is_blocked_with_the_reason() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+
+    let reply = reply.expect("a block");
+    assert_eq!(reply["decision"], "block");
+    let reason = reply["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("$PATCHBAY_HANDOFF"), "{reason}");
+    assert!(
+        fixture
+            .log_types(&patch)
+            .contains(&"StopBlocked".to_string())
+    );
+}
+
+#[test]
+fn stop_after_two_blocks_ends_the_run_with_no_report() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    for _ in 0..2 {
+        let reply = or_panic(hook.hook("stop"), "run.hook stop");
+        assert!(reply.is_some(), "blocked");
+    }
+
+    let third = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(third, None);
+    eventually("the no report ask opens", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(types.iter().filter(|t| *t == "StopBlocked").count(), 2);
+    assert_eq!(types.iter().filter(|t| *t == "RunDone").count(), 1);
+}
+
+#[test]
+fn stop_with_a_valid_handoff_is_allowed_and_the_run_is_done() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    let handoff = PathBuf::from(noted(&fixture, "handoff", 1));
+    or_panic(
+        fs::create_dir_all(handoff.parent().expect("a folder")),
+        "handoff dir",
+    );
+    or_panic(fs::write(&handoff, SUMMARY), "handoff");
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(reply, None);
+    eventually("the run is done", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunDone".to_string())
+            .then_some(())
+    });
+    let done: Vec<Value> = fixture
+        .log(&patch)
+        .into_iter()
+        .filter(|event| event["type"] == "RunDone")
+        .collect();
+    assert_eq!(done[0]["outcome"], "success");
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"StopBlocked".to_string())
+    );
+}
+
+#[test]
+fn stop_from_a_stale_terminal_is_allowed_and_records_nothing() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    or_panic(fs::write(&release, ""), "release");
+    eventually("the terminal ended", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let before = fixture.log(&patch);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+
+    assert_eq!(reply, None);
+    assert_eq!(fixture.log(&patch), before);
+}
+
+#[test]
+fn hooks_are_wired_with_the_socket_and_a_terminal_token() {
+    let fixture = Fixture::new().installed();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let first = noted(&fixture, "token", 1);
+    or_panic(fs::write(&release, ""), "release");
+    let ask = client.ask_of(&patch);
+    or_panic(client.answer(ask.id, AnswerAction::Continue), "continue");
+    let second = noted(&fixture, "token", 2);
+
+    let socket = noted(&fixture, "socket", 1);
+    let settings = fixture.argv(1);
+    let at = settings
+        .iter()
+        .position(|arg| arg == "--settings")
+        .expect("--settings");
+    let settings = or_panic(fs::read_to_string(&settings[at + 1]), "settings.json");
+
+    assert_eq!(
+        socket,
+        fixture.home.join("patchbayd.sock").display().to_string()
+    );
+    assert!(!first.is_empty() && first != second, "{first} {second}");
+    assert!(settings.contains("hook stop"), "{settings}");
+    assert!(settings.contains("hook permission-request"), "{settings}");
+}
+
+#[test]
+fn a_hook_with_an_unknown_token_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut with_token = fixture.connect();
+    let mut without = fixture.connect();
+
+    let initialize = with_token.initialize_with("never-issued");
+    let hook = without.hook("stop");
+
+    let Line::Error(error) = initialize else {
+        panic!("initialize: {initialize:?}");
+    };
+    assert_eq!(error.error.code, -32005);
+    assert_eq!(hook.expect_err("refused").code, -32005);
+}
+
+#[test]
+fn a_permission_request_gets_no_decision_yet() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+
+    let reply = or_panic(
+        hook.hook("permission-request"),
+        "run.hook permission-request",
+    );
+
+    assert_eq!(reply, None);
+}
+
+#[test]
+fn the_exit_after_an_allowed_stop_records_the_gate_once() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    for _ in 0..3 {
+        or_panic(hook.hook("stop"), "run.hook stop");
+    }
+
+    or_panic(fs::write(&release, ""), "release");
+
+    eventually("the no report ask opens", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "StopBlocked").count(),
+        2,
+        "{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| *t == "RunDone").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| *t == "AskOpened").count(),
+        1,
+        "{types:?}"
+    );
+}
+
+// qa (#218): the handoff gate over `run.hook`, attacked.
+
+/// A route step `triage` that goes to the shell step `small` or `big`.
+const QA_ROUTE: &str = "name = \"Triage\"\nstart = \"triage\"\n\n[[step]]\nid = \"triage\"\nkind = \"route\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"small\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"big\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"small\"\non = \"small\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"big\"\non = \"big\"\n";
+
+/// A fake `claude` that records its token, runs `before` (with
+/// `$PATCHBAY_HANDOFF` and `$PATCHBAY_RUN` set), notes `calls/ready-$n`, and
+/// exits clean once `release` exists.
+fn qa_fake_gated_after(fixture: &Fixture, before: &str, release: &Path) {
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\n{before}\necho ready > {calls}/ready-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+}
+
+#[test]
+fn qa_hooks_run_when_patchbay_sits_in_a_folder_with_a_space() {
+    // The daemon's own folder, as a dev build in a worktree under
+    // `~/Library/Application Support/Patchbay/worktrees` has it.
+    let mut fixture = Fixture::new();
+    let bin = fixture.root.join("my bin");
+    or_panic(fs::create_dir(&bin), "bin dir");
+    let program = bin.join("patchbayd");
+    or_panic(fs::copy(&fixture.program, &program), "copy patchbayd");
+    let ran = fixture.root.join("calls").join("ran");
+    or_panic(
+        fs::write(
+            bin.join("patchbay"),
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()),
+        ),
+        "patchbay stand-in",
+    );
+    or_panic(
+        fs::set_permissions(bin.join("patchbay"), fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    fixture.program = program;
+    // The fake runs the Stop hook's command as Claude Code does: through a shell.
+    fixture.fake(&format!(
+        "{}\nprev=; s=; for a in \"$@\"; do [ \"$prev\" = --settings ] && s=$a; prev=$a; done\n\
+         cmd=$(tr ',' '\\n' < \"$s\" | grep 'hook stop' | sed 's/.*\"command\": *\"//; s/\".*//')\n\
+         sh -c \"$cmd\" < /dev/null\n{WRITE_HANDOFF}",
+        Fixture::init_line()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    eventually("the run is done", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunDone".to_string())
+            .then_some(())
+    });
+
+    let ran = fs::read_to_string(&ran).unwrap_or_default();
+    assert_eq!(ran.trim_end(), "hook stop", "the Stop hook's command ran");
+}
+
+#[test]
+fn qa_route_step_stop_without_a_report_is_blocked_naming_the_outcomes() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    qa_fake_gated_after(
+        &fixture,
+        "printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"",
+        &release,
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(QA_ROUTE, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "ready", 1);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+
+    let reply = reply.expect("a block");
+    let reason = reply["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("report one of: big, small") || reason.contains("small, big"),
+        "{reason}"
+    );
+    assert!(!reason.contains("$PATCHBAY_HANDOFF"), "{reason}");
+    assert!(
+        fixture
+            .log_types(&patch)
+            .contains(&"StopBlocked".to_string())
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn qa_route_step_stop_with_a_report_is_allowed_and_ends_on_it_once() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    qa_fake_gated_after(
+        &fixture,
+        "printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\nprintf '{\"run\":\"%s\",\"outcome\":\"small\"}' \"$PATCHBAY_RUN\" > \"$PATCHBAY_HANDOFF.outcome.json\"",
+        &release,
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(QA_ROUTE, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "ready", 1);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(reply, None);
+    let done = eventually("the route run is done", || {
+        fixture
+            .log(&patch)
+            .into_iter()
+            .find(|event| event["type"] == "RunDone")
+    });
+    assert_eq!(done["outcome"], "small");
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "OutcomeReported").count(),
+        1,
+        "{types:?}"
+    );
+    assert!(!types.contains(&"StopBlocked".to_string()), "{types:?}");
+}
+
+#[test]
+fn qa_a_worker_of_an_ended_terminal_may_still_initialize_and_is_allowed() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let token = noted(&fixture, "token", 1);
+    or_panic(fs::write(&release, ""), "release");
+    eventually("the terminal ended", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let before = fixture.log(&patch);
+    let mut late = fixture.connect();
+
+    let line = late.initialize_with(&token);
+    let reply = late.hook("stop");
+
+    assert!(matches!(line, Line::Response(_)), "initialize: {line:?}");
+    assert_eq!(or_panic(reply, "run.hook stop"), None);
+    assert_eq!(fixture.log(&patch), before);
+}
+
+#[test]
+fn qa_a_session_run_is_never_refused_at_stop_and_records_nothing() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("chat")), "patch.start");
+    let mut hook = worker(&fixture, 1);
+    let before = fixture.log(&patch);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+
+    assert_eq!(reply, None);
+    assert_eq!(fixture.log(&patch), before);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn qa_two_blocks_on_an_unchanged_handoff_log_its_file_once() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    qa_fake_gated_after(
+        &fixture,
+        "printf '## Notes\\nNone.\\n' > \"$PATCHBAY_HANDOFF\"",
+        &release,
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &format!("{AGENT}handoff.required = [\"Summary\"]\n"),
+            "gate",
+        )),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "ready", 1);
+    let replies: Vec<_> = (0..3)
+        .map(|_| or_panic(hook.hook("stop"), "run.hook stop"))
+        .collect();
+    assert!(replies[0].is_some() && replies[1].is_some(), "{replies:?}");
+
+    or_panic(fs::write(&release, ""), "release");
+
+    eventually("the no report ask opens", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "HandoffWritten").count(),
+        1,
+        "one unchanged file, logged once: {types:?}"
+    );
+}
+
+/// A Stop hook `claude` runs after it closed its stdout and stderr is still
+/// answered while the daemon waits for the process to exit.
+#[test]
+fn a_stop_hook_after_the_streams_close_is_still_answered() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nexec >/dev/null 2>&1\nsleep 0.3\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "closed", 1);
+
+    let reply = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(reply.expect("a block")["decision"], "block");
+    assert!(
+        fixture
+            .log_types(&patch)
+            .contains(&"StopBlocked".to_string())
+    );
+}
+
+/// qa round 2: `claude` closed its streams and waits; a close must still
+/// stop it, not leave the patch waiting on a process nobody reads.
+#[test]
+fn qa_a_close_stops_a_run_whose_streams_already_closed() {
+    let fixture = Fixture::new();
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\nsleep 30",
+        Fixture::init_line(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    noted(&fixture, "closed", 1);
+
+    let started = std::time::Instant::now();
+    let closed = client.close(&patch, Resolution::Dropped, Cleanup::Keep, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    let view = eventually("the run is done", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        (view.steps[0].runs[0].state == RunState::Done).then_some(view)
+    });
+    assert_eq!(view.steps[0].runs[0].outcome, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// qa round 2: after its streams close, `claude` is blocked twice on one
+/// unchanged file and then exits: the file is logged once, and the exit
+/// still does the gate.
+#[test]
+fn qa_blocks_after_the_streams_close_log_an_unchanged_file_once() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Notes\\nNone.\\n' > \"$PATCHBAY_HANDOFF\"\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &format!("{AGENT}handoff.required = [\"Summary\"]\n"),
+            "gate",
+        )),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    noted(&fixture, "closed", 1);
+
+    let first = or_panic(hook.hook("stop"), "run.hook stop");
+    let second = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&release, ""), "release");
+
+    assert!(first.is_some() && second.is_some(), "{first:?} {second:?}");
+    eventually("the no report ask opens", || {
+        (fixture.ask_kinds(&patch) == ["no-report"]).then_some(())
+    });
+    let types = fixture.log_types(&patch);
+    assert_eq!(
+        types.iter().filter(|t| *t == "HandoffWritten").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| *t == "StopBlocked").count(),
+        2,
+        "{types:?}"
+    );
 }

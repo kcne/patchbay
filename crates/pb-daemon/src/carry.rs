@@ -28,6 +28,7 @@ use pb_proto::{RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
 
 use crate::handoff::{ShellHandoff, shell_handoff};
+use crate::hooks::HookCall;
 use crate::log::PatchLog;
 use crate::recording::{Recording, Recordings};
 use crate::stop::Ending;
@@ -65,6 +66,11 @@ pub(crate) trait AgentRuns {
     /// Starts `run.spec` and waits for it to end, calling `on` for `Spawned`
     /// once it runs and for each stream line Patchbay uses as it arrives.
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone;
+
+    /// The socket the runs' hooks reach the daemon on; none where no daemon listens.
+    fn socket(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Where what happened goes as it is recorded: the human lines.
@@ -99,6 +105,8 @@ pub(crate) enum AgentSignal {
     Shown(Vec<u8>),
     /// Claude's `result` line, which says what the run cost.
     Result(ResultLine),
+    /// A hook the run's `claude` ran, which waits for the answer (#218).
+    Hook(HookCall),
 }
 
 /// What Claude's `result` line says about the run. Absent where it didn't say.
@@ -417,7 +425,7 @@ impl CarriedPatch {
         self.append_to(log, &mut *world.events, events)
     }
 
-    fn append_to(
+    pub(crate) fn append_to(
         &mut self,
         log: &mut PatchLog,
         sink: &mut dyn EventSink,
