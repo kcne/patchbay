@@ -831,6 +831,21 @@ fn a_selection_follows_output_that_scrolls_the_grid() {
 }
 
 #[test]
+fn a_selection_follows_a_resize_that_moves_the_grid() {
+    let (mut terminal, _) = screen(&dark());
+    ten_lines(&mut terminal);
+    terminal.select_start(at(5, 0), SelectionKind::Simple);
+    terminal.select_to(at(5, 4));
+
+    // Four fewer rows push line0..line3 into the history; line5 is now on row 1.
+    terminal.resize(GridSize { rows: 6, ..SIZE });
+    assert_eq!(terminal.selection_text().as_deref(), Some("line5"));
+    terminal.select_to(at(0, 0));
+
+    assert_eq!(terminal.selection_text().as_deref(), Some("line4\nl"));
+}
+
+#[test]
 fn a_click_follows_output_that_scrolls_the_grid() {
     let (mut terminal, _) = screen(&dark());
     ten_lines(&mut terminal);
