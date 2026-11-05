@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use anyhow::Context;
 use jiff::Timestamp;
 use pb_core::{
-    CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand, RunKey,
-    SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
+    CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand,
+    PatchEvent, RunKey, SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
 };
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
@@ -18,11 +18,13 @@ use pb_harness::claude_code::{
     Signal, StepRef, continue_session, first_message, headless, jobs_for, settings,
 };
 use pb_harness::report_file;
+use pb_proto::{RunHookParams, RunHookResult};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, RunEnd, RunRecording, ShellEnd, World, exit_code,
-    symlink_under, take_restore_point, within, write_handoff,
+    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, Ids, RunEnd, RunRecording, ShellEnd,
+    World, exit_code, symlink_under, take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -111,9 +113,27 @@ impl CarriedPatch {
         let events = &mut *world.events;
         let recordings = world.recordings;
         let run_recording = &mut world.run;
+        let ids = &mut *world.ids;
         let done = world.agents.run(AgentRun { spec }, &mut |signal| {
             let now = clock.now();
             match signal {
+                AgentSignal::Hook(call) => {
+                    let gate = Gate {
+                        clock,
+                        ids: &mut *ids,
+                        events: &mut *events,
+                    };
+                    let reply = match self.hook(log, gate, (key, terminal), &handoff, &call.params)
+                    {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                            None
+                        }
+                    };
+                    let _ = call.reply.send(Ok(RunHookResult::new(reply)));
+                    return;
+                }
                 AgentSignal::Shown(text) => {
                     if let Some(run) = run_recording {
                         run.recording.output(now, &text);
@@ -268,8 +288,9 @@ impl CarriedPatch {
     }
 
     /// The run's `settings.json`, beside its plugin folder and written fresh
-    /// for each launch. It holds the step's rules and no hooks until `patchbay
-    /// hook` exists (#217, #218): a hook command that fails blocks every stop.
+    /// for each launch. It holds the step's rules and, where a daemon listens
+    /// and `patchbay` is beside it, the `Stop` and `PermissionRequest` hooks
+    /// (#218): a hook command that can't reach a daemon blocks every stop.
     fn write_settings(
         &self,
         world: &World<'_>,
@@ -288,8 +309,9 @@ impl CarriedPatch {
             Step::Route(step) => step.permissions.as_ref(),
             _ => None,
         };
+        let patchbay = world.agents.socket().and_then(|_| patchbay_binary());
         let file = settings(&RunSettings {
-            patchbay: None,
+            patchbay: patchbay.as_deref(),
             permissions,
         });
         let path = run_dir.join("settings.json");
@@ -338,6 +360,7 @@ impl CarriedPatch {
                 &outcomes,
             ),
         };
+        let socket = world.agents.socket();
         let run = HeadlessRun {
             step: step_ref,
             message: match continuation {
@@ -354,8 +377,7 @@ impl CarriedPatch {
             plugin_dir,
             claude: world.claude,
             settings,
-            // The daemon listens on no socket until #218.
-            socket: None,
+            socket: socket.as_deref(),
         };
         Ok(match continuation {
             None => headless(&run),
@@ -411,7 +433,9 @@ impl CarriedPatch {
     }
 
     /// A clean exit: the handoff file and any report for this run go to the
-    /// decider, which finishes the run or opens a `no report` ask (D36).
+    /// decider, which finishes the run or opens a `no report` ask (D36). A
+    /// stop the `Stop` hook already allowed is not gated twice: it recorded
+    /// nothing, so this is the run's one pass.
     fn turn_ended(
         &mut self,
         log: &mut PatchLog,
@@ -425,21 +449,10 @@ impl CarriedPatch {
         if self.session {
             write_reply(world, &workdir, handoff);
         }
-        let check = read_handoff(world, &workdir, handoff);
-        match report_file::read(handoff) {
-            Ok(Some(report)) if report.run() == key => {
-                let cmd = PatchCommand::Report {
-                    key: key.clone(),
-                    outcome: report.outcome().clone(),
-                    now: world.clock.now(),
-                };
-                match self.decide(&cmd) {
-                    Ok(events) => self.append(log, world, &events)?,
-                    Err(error) => world.warn(&format!("{key}: report ignored: {error}")),
-                }
-            }
-            Ok(_) => {}
-            Err(error) => world.warn(&format!("{key}: no report: {error}")),
+        let check = read_handoff(&mut |text| world.warn(text), &workdir, handoff);
+        let now = world.clock.now();
+        if let Some(warning) = self.record_report(log, &mut *world.events, key, handoff, now)? {
+            world.warn(&warning);
         }
         let cmd = PatchCommand::TurnEnded {
             key: key.clone(),
@@ -453,6 +466,97 @@ impl CarriedPatch {
         world.end_recording();
         self.record(log, world, cmd)
     }
+
+    /// Records the outcome the run's report file holds, if it is this run's
+    /// and a legal one. Says why when it isn't.
+    fn record_report(
+        &mut self,
+        log: &mut PatchLog,
+        events: &mut dyn EventSink,
+        key: &RunKey,
+        handoff: &Path,
+        now: Timestamp,
+    ) -> anyhow::Result<Option<String>> {
+        match report_file::read(handoff) {
+            Ok(Some(report)) if report.run() == key => {
+                let cmd = PatchCommand::Report {
+                    key: key.clone(),
+                    outcome: report.outcome().clone(),
+                    now,
+                };
+                match self.decide(&cmd) {
+                    Ok(decided) => {
+                        self.append_to(log, events, &decided)?;
+                        Ok(None)
+                    }
+                    Err(error) => Ok(Some(format!("{key}: report ignored: {error}"))),
+                }
+            }
+            Ok(_) => Ok(None),
+            Err(error) => Ok(Some(format!("{key}: no report: {error}"))),
+        }
+    }
+
+    /// A hook of run `key`'s `claude`, answered while the process waits.
+    /// `Stop` is the handoff gate: the stop is refused, with the reason, while
+    /// the handoff is invalid or a route step has not reported, at most twice
+    /// per run (D23). An allowed stop records nothing here: the exit that
+    /// follows is the gate's one recorded pass. A permission request gets no
+    /// decision until #219.
+    fn hook(
+        &mut self,
+        log: &mut PatchLog,
+        gate: Gate<'_>,
+        (key, terminal): (&RunKey, TerminalId),
+        handoff: &Path,
+        hook: &RunHookParams,
+    ) -> anyhow::Result<Option<Value>> {
+        // A session run's handoff is its last reply, which exists only at its end.
+        if hook.event != "stop" || self.session {
+            return Ok(None);
+        }
+        let workdir = self.workdir.clone().context("the patch has no workdir")?;
+        let check = read_handoff(&mut |text| gate.events.warning(text), &workdir, handoff);
+        let now = gate.clock.now();
+        if let Some(warning) = self.record_report(log, &mut *gate.events, key, handoff, now)? {
+            gate.events.warning(&warning);
+        }
+        let cmd = PatchCommand::TurnEnded {
+            key: key.clone(),
+            terminal,
+            handoff: check,
+            can_block: true,
+            restore_point: None,
+            ask: gate.ids.ask(),
+            now,
+        };
+        let decided = match self.decide(&cmd) {
+            Ok(decided) => decided,
+            Err(error) => {
+                gate.events
+                    .warning(&format!("{key}: stop not gated: {error}"));
+                return Ok(None);
+            }
+        };
+        let reason = decided.iter().find_map(|event| match event {
+            PatchEvent::StopBlocked { reason, .. } => Some(reason.clone()),
+            _ => None,
+        });
+        let Some(reason) = reason else {
+            return Ok(None);
+        };
+        self.append_to(log, gate.events, &decided)?;
+        Ok(Some(
+            serde_json::json!({"decision": "block", "reason": reason}),
+        ))
+    }
+}
+
+/// What a hook may use of the world while the run's process goes on.
+struct Gate<'a> {
+    clock: &'a dyn Clock,
+    ids: &'a mut dyn Ids,
+    events: &'a mut dyn EventSink,
 }
 
 /// A session run's handoff is its last reply, which the agent never wrote to
@@ -476,9 +580,9 @@ fn write_reply(world: &mut World<'_>, workdir: &Path, handoff: &Path) {
 /// The handoff file as the decider reads it, if the run wrote one. Anything
 /// but a plain file, or behind a link in a folder, counts as none: it could
 /// point outside the workdir.
-fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<HandoffCheck> {
+fn read_handoff(warn: &mut dyn FnMut(&str), workdir: &Path, path: &Path) -> Option<HandoffCheck> {
     if let Some(link) = symlink_under(workdir, path) {
-        world.warn(&format!(
+        warn(&format!(
             "handoff {}: {} is a symlink",
             within(workdir, path),
             within(workdir, &link)
@@ -490,7 +594,7 @@ fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<Ha
     }
     let text = fs::read_to_string(path)
         .map_err(|error| {
-            world.warn(&format!("handoff {}: {error}", path.display()));
+            warn(&format!("handoff {}: {error}", path.display()));
         })
         .ok()?;
     let sha: String = Sha256::digest(text.as_bytes())
@@ -502,6 +606,18 @@ fn read_handoff(world: &mut World<'_>, workdir: &Path, path: &Path) -> Option<Ha
         sha: HandoffSha::new(sha),
         text,
     })
+}
+
+/// The `patchbay` binary the run's hooks call: beside `patchbayd`, as
+/// `just install` and `cargo build` leave them. None, with a warning, where
+/// it is missing: the run then has no hooks and its exit does the gate.
+fn patchbay_binary() -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok()?.parent()?.join("patchbay");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    tracing::warn!("{} isn't there: runs get no hooks", beside.display());
+    None
 }
 
 /// The outcomes `step`'s run may report, as `PATCHBAY_OUTCOMES` lists them.

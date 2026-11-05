@@ -9,21 +9,28 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
-use pb_harness::claude_code::{StreamError, claude_program, signal};
+use pb_harness::claude_code::{LaunchSpec, StreamError, claude_program, signal};
 use serde_json::Value;
 use tracing::warn;
 
 use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
+use crate::hooks::{HookCall, Hooks};
 use crate::login_env::StepEnvironment;
 use crate::shell::{Stream, forward, lined, show};
 use crate::stop::Ending;
 
 /// Runs agent and route steps with this process's terminal as their output,
 /// in the login shell's environment.
+/// How often a run's output is set aside to look for a hook that waits.
+const HOOK_POLL: Duration = Duration::from_millis(20);
+
 pub(crate) struct ForegroundClaude<'a> {
     environment: &'a StepEnvironment,
     ending: Ending,
+    /// Where the runs' hooks go; none where no daemon listens.
+    hooks: Option<Hooks>,
 }
 
 impl<'a> ForegroundClaude<'a> {
@@ -31,7 +38,15 @@ impl<'a> ForegroundClaude<'a> {
         Self {
             environment,
             ending: ending.clone(),
+            hooks: None,
         }
+    }
+
+    /// Gives every run a token and the daemon's socket, so its `Stop` and
+    /// `PermissionRequest` hooks reach the daemon (#218).
+    pub(crate) fn with_hooks(mut self, hooks: Hooks) -> Self {
+        self.hooks = Some(hooks);
+        self
     }
 
     /// The `claude` program: `PATCHBAY_CLAUDE`, else `claude` on the login
@@ -73,8 +88,36 @@ fn is_program(path: &std::path::Path) -> bool {
 
 impl AgentRuns for ForegroundClaude<'_> {
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        let mut spec = run.spec;
+        // The run's hooks arrive on `calls` while its process runs.
+        let (calls, hook_calls) = mpsc::channel();
+        let token = self.hooks.as_ref().map(|hooks| hooks.tokens.issue(calls));
+        if let Some(token) = &token {
+            spec.env
+                .push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
+        }
+        let done = self.spawn_and_wait(spec, &hook_calls, on);
+        if let (Some(hooks), Some(token)) = (&self.hooks, &token) {
+            hooks.tokens.retire(token);
+        }
+        done
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        self.hooks.as_ref().map(|hooks| hooks.socket.clone())
+    }
+}
+
+impl ForegroundClaude<'_> {
+    /// Starts `spec`'s process and waits for it, passing its output, and the
+    /// hooks it runs, to `on`.
+    fn spawn_and_wait(
+        &mut self,
+        spec: LaunchSpec,
+        hook_calls: &mpsc::Receiver<HookCall>,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> AgentDone {
         let environment = self.environment.get().to_vec();
-        let spec = run.spec;
         self.ending.spawning();
         let spawned = Command::new(&spec.program)
             .env_clear()
@@ -117,16 +160,26 @@ impl AgentRuns for ForegroundClaude<'_> {
                 scope.spawn(move || forward(err, Stream::Err, lines));
             }
             drop(lines);
-            for (stream, line) in received {
-                match stream {
-                    Stream::Err => {
-                        show(stream, &line);
+            loop {
+                // A hook waits for its answer, and `claude` says nothing meanwhile.
+                while let Ok(call) = hook_calls.try_recv() {
+                    on(AgentSignal::Hook(call));
+                }
+                match received.recv_timeout(HOOK_POLL) {
+                    Ok((Stream::Err, line)) => {
+                        show(Stream::Err, &line);
                         on(AgentSignal::Shown(lined(&line)));
                     }
-                    Stream::Out => stream_line(&String::from_utf8_lossy(&line), on),
+                    Ok((Stream::Out, line)) => stream_line(&String::from_utf8_lossy(&line), on),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
+        // A hook that came as the process ended is still answered.
+        while let Ok(call) = hook_calls.try_recv() {
+            on(AgentSignal::Hook(call));
+        }
         let waited = child.wait();
         // A run the daemon asked to stop ends however it ends; nothing is recorded of it.
         let stopped = self.ending.ended();

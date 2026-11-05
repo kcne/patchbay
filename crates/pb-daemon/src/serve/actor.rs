@@ -21,10 +21,12 @@ use tracing::{error, info_span, warn};
 use super::asks::{self, Answer, AnswerReply, Proceeding};
 use super::registry::Inbox;
 use super::rows;
+use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
 use crate::carry::{Carried, CarriedPatch, EventSink, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
+use crate::hooks::Hooks;
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
 use crate::recording::Recordings;
@@ -229,7 +231,10 @@ fn carry(
         restore_points: &restore_points,
         ending,
         shells: &mut ForegroundShell::new(&environment, ending),
-        agents: &mut ForegroundClaude::new(&environment, ending),
+        agents: &mut ForegroundClaude::new(&environment, ending).with_hooks(Hooks {
+            socket: tools.data.join("patchbayd.sock"),
+            tokens: Box::new(InboxTokens(tools.inbox.clone())),
+        }),
         claude: &program,
         events: &mut events,
         recordings: &tools.recordings,

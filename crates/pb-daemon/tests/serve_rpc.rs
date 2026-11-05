@@ -43,6 +43,8 @@ struct Fixture {
     repo: PathBuf,
     home: PathBuf,
     claude: PathBuf,
+    /// The `patchbayd` the fixture runs.
+    program: PathBuf,
 }
 
 impl Fixture {
@@ -62,7 +64,20 @@ impl Fixture {
             repo,
             home,
             claude,
+            program: PathBuf::from(env!("CARGO_BIN_EXE_patchbayd")),
         }
+    }
+
+    /// Runs a copy of `patchbayd` with a `patchbay` beside it, as installed:
+    /// the cargo test build does not always have built the CLI.
+    fn installed(mut self) -> Self {
+        let bin = self.root.join("bin");
+        or_panic(fs::create_dir(&bin), "bin dir");
+        let program = bin.join("patchbayd");
+        or_panic(fs::copy(&self.program, &program), "copy patchbayd");
+        or_panic(fs::write(bin.join("patchbay"), ""), "patchbay stand-in");
+        self.program = program;
+        self
     }
 
     /// Writes the fake `claude`. Before `body` runs it records call `$n`'s argv
@@ -106,7 +121,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+        let mut command = Command::new(&self.program);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -6670,7 +6685,7 @@ fn stop_from_a_stale_terminal_is_allowed_and_records_nothing() {
 
 #[test]
 fn hooks_are_wired_with_the_socket_and_a_terminal_token() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().installed();
     let release = fixture.root.join("release");
     fake_gated(&fixture, &release);
     let _daemon = fixture.serve();
