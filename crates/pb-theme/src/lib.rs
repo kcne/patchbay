@@ -51,6 +51,8 @@ pub struct Terminal {
     pub cursor_text: Hsla,
     pub selection: Hsla,
     pub selection_fg: Hsla,
+    /// The underline of a hovered link.
+    pub link: Hsla,
 }
 
 /// The two font families of the design: system UI text and bundled mono.

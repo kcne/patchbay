@@ -227,6 +227,7 @@ pub fn generate(tokens: &Tokens) -> Result<String> {
             ("cursor_text", "term-cursor-text"),
             ("selection", "term-selection"),
             ("selection_fg", "term-selection-fg"),
+            ("link", "term-link"),
         ] {
             writeln!(out, "            {field}: {},", pick(token)?)?;
         }
