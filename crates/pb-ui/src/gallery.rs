@@ -80,7 +80,8 @@ fn column(appearance: Appearance, window: &Window) -> impl IntoElement {
 }
 
 /// A hard-case program output (colours, wide glyphs, blocks, underlines)
-/// replayed through the terminal, in the theme's palette.
+/// replayed through the terminal, in the theme's palette, with a selection and a
+/// hovered link.
 fn terminal_specimen(appearance: Appearance, window: &Window) -> AnyElement {
     let (cell_width, cell_height) = pb_term::cell_size(window);
     let frame = terminal_specimen_frame(appearance, cell_width, cell_height);
@@ -114,7 +115,14 @@ fn terminal_specimen_frame(
     };
     let mut terminal = pb_term::Terminal::new(size, &palette, output);
     terminal.feed(include_bytes!("../../pb-term/tests/fixtures/fidelity.vt"));
+    // The last row holds a link; the person has selected part of the second row and is
+    // holding ⌘ over the link.
+    terminal.feed(b"\x1b[18;1H\x1b[2Kpull request https://github.com/kcne/patchbay/pull/356");
     terminal.tick(std::time::Instant::now());
+    let point = |row, column| pb_term::Point { row, column };
+    terminal.select_start(point(1, 2), pb_term::SelectionKind::Simple);
+    terminal.select_to(point(1, 20));
+    terminal.set_link_hover(Some(point(17, 25)));
     terminal.frame().clone()
 }
 
