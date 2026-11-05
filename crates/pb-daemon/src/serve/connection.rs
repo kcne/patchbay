@@ -8,8 +8,8 @@ use pb_core::{PatchId, RunKey, TerminalId};
 use pb_proto::{
     AnswerAction, AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame,
     Handoff, InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList,
-    PatchStarted, PatchSummary, PatchView, Request, RequestId, Response, RpcError, Subscribe,
-    Topic, check_version, code,
+    PatchStarted, PatchSummary, PatchView, Request, RequestId, Response, RpcError, RunHookResult,
+    Subscribe, Topic, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::asks::{Answer, Proceeding, refused, via};
 use super::registry::{ConnectionId, Inbox, Subscriber};
+use super::tokens::unknown_run;
+use crate::hooks::RunToken;
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
 /// What one connection keeps between lines.
@@ -24,6 +26,8 @@ struct Session {
     id: ConnectionId,
     /// Who `initialize` said is calling; it decides the `via` of the answers.
     client: Option<String>,
+    /// The terminal's token, when `initialize` said this is a run's worker.
+    token: Option<RunToken>,
     subscriptions: Subscriptions,
 }
 
@@ -198,6 +202,7 @@ pub(super) async fn serve(
     let mut session = Session {
         id: ConnectionId::next(),
         client: None,
+        token: None,
         subscriptions: Subscriptions::default(),
     };
     loop {
@@ -294,6 +299,17 @@ async fn call(
     match method {
         Method::Initialize(params) => {
             check_version(&params.protocol_version)?;
+            if let Some(token) = params.token {
+                let token = RunToken::new(token);
+                let (send, receive) = oneshot::channel();
+                inbox
+                    .send(Inbox::KnowsToken(token.clone(), send))
+                    .map_err(|_| internal())?;
+                if !receive.await.map_err(|_| internal())? {
+                    return Err(unknown_run());
+                }
+                session.token = Some(token);
+            }
             session.client = Some(params.client);
             Response::new(
                 id,
@@ -410,6 +426,16 @@ async fn call(
                 .map_err(|_| internal())?;
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
+        }
+        Method::RunHook(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Hook(session.token.clone(), params, send))
+                .map_err(|_| internal())?;
+            // A reply that never comes means the run's thread ended first:
+            // nobody is left to refuse the stop.
+            let result = receive.await.unwrap_or(Ok(RunHookResult::new(None)))?;
+            Response::new(id, &result).map_err(|_| internal())
         }
         Method::Subscribe(params) => {
             subscribe(params, (inbox, recordings), session).await?;

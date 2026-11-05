@@ -8,6 +8,7 @@ mod carry;
 mod foreground;
 mod handoff;
 mod headless;
+mod hooks;
 mod log;
 mod logging;
 mod login_env;
