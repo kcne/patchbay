@@ -1791,6 +1791,19 @@
           ]
         },
         {
+          "description": "The run token is not one this daemon issued.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "const": "unknown_run"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        {
           "description": "A name this build doesn't know, sent by a newer compatible peer; the\ncode and message still tell the client what failed.",
           "type": "object",
           "properties": {
