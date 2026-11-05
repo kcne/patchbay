@@ -175,6 +175,9 @@ struct Run {
     blocks: u8,
     /// The outcome its agent reported last.
     reported: Option<Outcome>,
+    /// The handoff file its blocked stops logged since its last passed stop:
+    /// another stop on the same file logs nothing new.
+    logged: Option<HandoffRef>,
     /// Orders it among all the patch's runs, from 1.
     seq: u32,
     /// It was done with a valid handoff, which a Follow up can start from.
@@ -1913,7 +1916,7 @@ impl PatchState {
         }
         let mut events = Vec::new();
         if let Some(handoff) = &ending.handoff {
-            events.push(gate::handoff_written(key, handoff, now)?);
+            events.extend(gate::handoff_written(key, run, handoff, now)?);
         }
         if step.review().is_some() {
             events.extend(self.request_review(key, run, outcome, ending, ask, now)?);
@@ -2132,6 +2135,7 @@ impl PatchState {
                     run.handed_off = handoff.is_some();
                     run.ended_with = outcome.clone();
                     run.review = None;
+                    run.logged = None;
                 }
                 self.close_permission_ask(key);
             }
@@ -2176,6 +2180,8 @@ impl PatchState {
                         handoff: handoff.clone(),
                         restore_point: restore_point.clone(),
                     });
+                    // A passed stop ends the turn; the next one logs afresh.
+                    run.logged = None;
                 }
                 self.close_permission_ask(key);
             }
@@ -2190,8 +2196,14 @@ impl PatchState {
                 }
                 self.close_permission_ask(key);
             }
-            // The store keeps the file; the decider needs only RunDone's copy.
-            PatchEvent::HandoffWritten { .. } => {}
+            PatchEvent::HandoffWritten { key, path, sha, .. } => {
+                if let Some(run) = self.runs.get_mut(key) {
+                    run.logged = Some(HandoffRef {
+                        path: path.clone(),
+                        sha: sha.clone(),
+                    });
+                }
+            }
             PatchEvent::SessionBound { key, session, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.session = Some(session.clone());
@@ -2251,6 +2263,7 @@ impl PatchState {
                 restore_to: answering.restore_to,
                 blocks: 0,
                 reported: None,
+                logged: None,
                 seq,
                 handed_off: false,
                 review: None,

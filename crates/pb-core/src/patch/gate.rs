@@ -100,7 +100,7 @@ impl PatchState {
         }
         let mut events = Vec::new();
         if let Some(handoff) = &handoff {
-            events.push(handoff_written(key, handoff, now)?);
+            events.extend(handoff_written(key, run, handoff, now)?);
         }
         if stop.can_block && run.blocks < MAX_BLOCKS {
             events.push(PatchEvent::StopBlocked {
@@ -234,21 +234,26 @@ impl HandoffCheck {
     }
 }
 
-/// Run `key`'s handoff `handoff` goes into the log.
+/// Run `key`'s handoff `handoff` goes into the log, unless `run` already
+/// logged this very file: a blocked stop and the next one often see the same.
 pub(super) fn handoff_written(
     key: &RunKey,
+    run: &Run,
     handoff: &HandoffRef,
     now: Timestamp,
-) -> Result<PatchEvent, PatchError> {
+) -> Result<Option<PatchEvent>, PatchError> {
     if handoff.path.to_str().is_none() {
         return Err(PatchError::HandoffPathNotUtf8(handoff.path.clone()));
     }
-    Ok(PatchEvent::HandoffWritten {
+    if run.logged.as_ref() == Some(handoff) {
+        return Ok(None);
+    }
+    Ok(Some(PatchEvent::HandoffWritten {
         key: key.clone(),
         path: handoff.path.clone(),
         sha: handoff.sha.clone(),
         at: now,
-    })
+    }))
 }
 
 /// Outcomes as a reason lists them: `small, big`.
