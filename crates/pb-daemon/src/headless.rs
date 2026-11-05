@@ -21,11 +21,11 @@ use crate::login_env::StepEnvironment;
 use crate::shell::{Stream, forward, lined, show};
 use crate::stop::Ending;
 
-/// Runs agent and route steps with this process's terminal as their output,
-/// in the login shell's environment.
 /// How often a run's output is set aside to look for a hook that waits.
 const HOOK_POLL: Duration = Duration::from_millis(20);
 
+/// Runs agent and route steps with this process's terminal as their output,
+/// in the login shell's environment.
 pub(crate) struct ForegroundClaude<'a> {
     environment: &'a StepEnvironment,
     ending: Ending,
@@ -176,11 +176,26 @@ impl ForegroundClaude<'_> {
                 }
             }
         });
-        // A hook that came as the process ended is still answered.
+        // `claude` may close its streams and then run a hook: keep answering
+        // hooks until it exits, and the ones that came as it did.
+        let waited = loop {
+            while let Ok(call) = hook_calls.try_recv() {
+                on(AgentSignal::Hook(call));
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => match hook_calls.recv_timeout(HOOK_POLL) {
+                    Ok(call) => on(AgentSignal::Hook(call)),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    // No hook can come any more: just wait.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait(),
+                },
+                Err(error) => break Err(error),
+            }
+        };
         while let Ok(call) = hook_calls.try_recv() {
             on(AgentSignal::Hook(call));
         }
-        let waited = child.wait();
         // A run the daemon asked to stop ends however it ends; nothing is recorded of it.
         let stopped = self.ending.ended();
         let end = match waited {
