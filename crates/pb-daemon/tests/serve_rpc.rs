@@ -6813,7 +6813,6 @@ fn qa_fake_gated_after(fixture: &Fixture, before: &str, release: &Path) {
 }
 
 #[test]
-#[ignore = "qa: the hook command is the unquoted patchbay path, so a folder with a space breaks every hook"]
 fn qa_hooks_run_when_patchbay_sits_in_a_folder_with_a_space() {
     // The daemon's own folder, as a dev build in a worktree under
     // `~/Library/Application Support/Patchbay/worktrees` has it.
@@ -6978,7 +6977,6 @@ fn qa_a_session_run_is_never_refused_at_stop_and_records_nothing() {
 }
 
 #[test]
-#[ignore = "qa: each blocked stop and the exit log HandoffWritten again for the same unchanged file"]
 fn qa_two_blocks_on_an_unchanged_handoff_log_its_file_once() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");

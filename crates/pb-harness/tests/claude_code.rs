@@ -909,6 +909,26 @@ fn settings_hold_the_stop_and_permission_hooks() {
 }
 
 #[test]
+fn hook_commands_quote_a_patchbay_path_with_a_space_or_quote() {
+    let pb = PathBuf::from("/Users/me/Library/Application Support/it's/patchbay");
+
+    let value = claude_code::settings(&RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+    });
+
+    let quoted = r#"'/Users/me/Library/Application Support/it'\''s/patchbay'"#;
+    assert_eq!(
+        value["hooks"]["Stop"][0]["hooks"][0]["command"],
+        json!(format!("{quoted} hook stop"))
+    );
+    assert_eq!(
+        value["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
+        json!(format!("{quoted} hook permission-request"))
+    );
+}
+
+#[test]
 fn step_permissions_compile_into_settings() {
     let rules = permissions(json!({
         "allow": ["Bash(cargo *)"], "ask": ["Bash(git push *)"], "deny": ["Read(.env)"],
