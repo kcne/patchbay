@@ -29,7 +29,7 @@ pub mod code {
     pub const RESUBSCRIBE: i64 = -32003;
     /// The client speaks another protocol major.
     pub const VERSION_MISMATCH: i64 = -32004;
-    /// A run token no live terminal holds, or a worker call with no token.
+    /// A run token this daemon never issued, or a worker call with none.
     pub const UNKNOWN_RUN: i64 = -32005;
 }
 
