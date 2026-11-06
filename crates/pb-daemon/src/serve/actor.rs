@@ -551,6 +551,8 @@ fn answer(
                 return Err(error);
             }
         };
+        // Before the reply: a pause closed the run's permission ask.
+        report_asks(patch, carried, inbox);
         let _ = reply.send(Ok(summary));
     }
     // Still paused, say after a refused answer: no actor holds it, so a
