@@ -6768,7 +6768,7 @@ fn request_permission(mut hook: Client) -> thread::JoinHandle<HookReply> {
 
 /// The reply of a hook that was answered.
 fn hook_reply(handle: thread::JoinHandle<HookReply>) -> Option<Value> {
-    let reply = handle.join().expect("the hook thread");
+    let reply = or_panic(handle.join().map_err(|_| "panicked"), "the hook thread");
     or_panic(reply, "run.hook permission-request")
 }
 
