@@ -1847,8 +1847,23 @@ impl PatchState {
         terminal: TerminalId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
-        let _ = (key, terminal, now);
-        todo!("permission_released")
+        let run = self.run(key)?;
+        if !self.in_current_terminal(key, run, terminal)? {
+            return Ok(vec![]);
+        }
+        let Some(open) = self.permission_ask_of(key) else {
+            return Ok(vec![]);
+        };
+        Ok(vec![PatchEvent::Answered {
+            ask: Some(open.ask),
+            choice: Some("deny".to_string()),
+            text: None,
+            action: None,
+            review: None,
+            by: By::Patchbay,
+            via: Via::Harness,
+            at: now,
+        }])
     }
 
     /// Run `key`'s open `permission` ask, if it has one.
