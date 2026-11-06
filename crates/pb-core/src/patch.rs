@@ -2129,7 +2129,11 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
-            PatchEvent::PatchPaused { .. } => self.paused = true,
+            PatchEvent::PatchPaused { .. } => {
+                // A pause kills the live run: no harness waits any more.
+                self.paused = true;
+                self.asks.retain(|open| open.kind != AskKind::Permission);
+            }
             PatchEvent::PatchResumed { .. } => self.paused = false,
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { branch, .. } => {

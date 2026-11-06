@@ -8045,6 +8045,19 @@ fn terminal_end_closes_an_open_permission_ask() {
 }
 
 #[test]
+fn a_pause_closes_an_open_permission_ask() {
+    let mut log = permission_open();
+    log.push(PatchEvent::PatchPaused {
+        by: By::Person,
+        at: at(4),
+    });
+
+    given::<Patch>(log)
+        .when(permission_answer(Some("allow"), None))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+}
+
+#[test]
 fn deny_text_is_the_agents_reason() {
     given::<Patch>(permission_open())
         .when(permission_answer(Some("deny"), Some("not on main")))
