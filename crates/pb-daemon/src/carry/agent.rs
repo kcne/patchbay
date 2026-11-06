@@ -130,6 +130,25 @@ impl CarriedPatch {
             let now = clock.now();
             match signal {
                 AgentSignal::Hook(call) => {
+                    if call.params.event == "permission-request" {
+                        // A new request can come before a tick saw the old hook go.
+                        match self.release_gone_hook(
+                            log,
+                            (&mut *events, clock),
+                            (key, terminal),
+                            (&mut held, ending.asked()),
+                        ) {
+                            Ok(true) => {
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                            }
+                        }
+                    }
                     let hook_world = HookWorld {
                         clock,
                         ids: &mut *ids,
@@ -594,11 +613,37 @@ impl CarriedPatch {
         Ok(Some(ask))
     }
 
+    /// A held hook that went away closes its permission ask as a deny by
+    /// Patchbay; true if it did. While the run is `ending` (a pause, stop or
+    /// close), a hook gone with claude's process group is no deny: the run's
+    /// end closes the ask, with no event.
+    fn release_gone_hook(
+        &mut self,
+        log: &mut PatchLog,
+        (events, clock): (&mut dyn EventSink, &dyn Clock),
+        (key, terminal): (&RunKey, TerminalId),
+        (held, ending): (&mut Option<HeldPermission>, bool),
+    ) -> anyhow::Result<bool> {
+        if ending
+            || !held
+                .as_ref()
+                .is_some_and(|waiting| waiting.reply.is_closed())
+        {
+            return Ok(false);
+        }
+        *held = None;
+        let cmd = PatchCommand::PermissionReleased {
+            key: key.clone(),
+            terminal,
+            now: clock.now(),
+        };
+        self.record_if_new(log, events, &cmd)?;
+        Ok(true)
+    }
+
     /// One moment of a live run: a hook that went away closes the held
     /// permission ask as a deny by Patchbay; otherwise the clients' waiting
-    /// answers are taken, and the one to that ask goes to the hook. While the
-    /// run is `ending` (a pause, stop or close), a hook gone with claude's
-    /// process group is no deny: the run's end closes the ask, with no event.
+    /// answers are taken, and the one to that ask goes to the hook.
     fn live_permission(
         &mut self,
         log: &mut PatchLog,
@@ -610,18 +655,7 @@ impl CarriedPatch {
         let Some(live) = live else {
             return Ok(());
         };
-        if !ending
-            && held
-                .as_ref()
-                .is_some_and(|waiting| waiting.reply.is_closed())
-        {
-            *held = None;
-            let cmd = PatchCommand::PermissionReleased {
-                key: key.clone(),
-                terminal,
-                now: clock.now(),
-            };
-            self.record_if_new(log, events, &cmd)?;
+        if self.release_gone_hook(log, (&mut *events, clock), (key, terminal), (held, ending))? {
             live.asks_changed(self.open_asks());
         }
         live.answers(&mut |answer| {
