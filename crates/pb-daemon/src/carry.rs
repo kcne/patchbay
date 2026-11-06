@@ -27,6 +27,7 @@ use pb_harness::claude_code::{LaunchSpec, Signal};
 use pb_proto::{RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
 
+use crate::answer_command;
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::hooks::HookCall;
 use crate::log::PatchLog;
@@ -107,6 +108,36 @@ pub(crate) enum AgentSignal {
     Result(ResultLine),
     /// A hook the run's `claude` ran, which waits for the answer (#218).
     Hook(HookCall),
+    /// A moment passed with the run live (every 20 ms): what it waits on can
+    /// be answered, and a hook that went away noticed.
+    Tick,
+}
+
+/// Why a live run does not take an answer.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    /// The ask is closed, or never was.
+    Closed(AskId),
+    /// Another reason, in words for the person.
+    Because(String),
+}
+
+/// The commands clients send a patch while its run is live (#219). Only the
+/// answer to the run's open `permission` ask is taken; every other command
+/// stays queued for after the run.
+pub(crate) trait LiveCommands {
+    /// Takes the answers waiting: `record` is called with each one, and the
+    /// client gets its result at once. A recorded answer gives the asks
+    /// still open, which the queue is told before the client hears.
+    fn answers(
+        &mut self,
+        record: &mut dyn FnMut(
+            answer_command::Answer,
+        ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+    ) -> anyhow::Result<()>;
+
+    /// The patch's open asks changed while the run is live: tell the queue.
+    fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>);
 }
 
 /// What Claude's `result` line says about the run. Absent where it didn't say.
@@ -192,6 +223,8 @@ pub(crate) struct World<'a> {
     pub(crate) recordings: &'a Recordings,
     /// The run in progress and its recording; none between runs.
     pub(crate) run: Option<RunRecording>,
+    /// The clients' commands, where the patch's actor takes them while a run is live.
+    pub(crate) live: Option<&'a mut dyn LiveCommands>,
     /// App Support: the patches' logs and kept handoffs, and the worktrees' folder.
     pub(crate) data: &'a Path,
     /// The person's home folder: their skill library is in it. None when
@@ -884,6 +917,13 @@ impl CarriedPatch {
         }
     }
 
+    /// A run that ended no longer waits: its `permission` ask leaves the
+    /// queue with no event (D38), as in the core's own state.
+    fn close_permission_ask(&mut self, key: &RunKey) {
+        self.asks
+            .retain(|_, ask| !(ask.kind == AskKind::Permission && ask.run.as_ref() == Some(key)));
+    }
+
     /// Folds one event into the decider's state and the daemon's view.
     fn apply(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
@@ -941,9 +981,11 @@ impl CarriedPatch {
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
+                self.close_permission_ask(key);
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
+                self.close_permission_ask(key);
                 if let Some(handoff) = handoff {
                     self.handoffs
                         .insert(key.clone(), Some(handoff.path.clone()));
@@ -1284,6 +1326,7 @@ mod tests {
             events: &mut crate::foreground::TerminalLines,
             recordings: &recordings,
             run: None,
+            live: None,
             data,
             home: None,
         };

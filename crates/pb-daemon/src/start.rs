@@ -275,6 +275,7 @@ fn open_and_carry(
         events: &mut TerminalLines,
         recordings: &Recordings::new(data),
         run: None,
+        live: None,
         data,
         home,
     };
@@ -528,6 +529,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -607,6 +609,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -635,6 +638,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -791,6 +795,7 @@ mod tests {
             events: &mut sink,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };

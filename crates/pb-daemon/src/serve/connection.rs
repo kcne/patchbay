@@ -205,15 +205,35 @@ pub(super) async fn serve(
         token: None,
         subscriptions: Subscriptions::default(),
     };
+    // Lines that came in while a call was waiting.
+    let mut backlog = std::collections::VecDeque::new();
     loop {
         // Held until the answer is written, not just made.
         let mut _busy = None;
         // One writer for answers and events, so a line is never cut in two.
         let mut text = tokio::select! {
-            line = lines.next_line() => {
+            line = async {
+                match backlog.pop_front() {
+                    Some(text) => Ok(Some(text)),
+                    None => lines.next_line().await,
+                }
+            } => {
                 let Ok(Some(text)) = line else { return };
                 _busy = busy.upgrade();
-                let Some(answer) = answer(&text, &inbox, &recordings, &mut session).await else {
+                // A call can wait a day (a permission hook); a client that
+                // hangs up meanwhile drops the call, so its waiting end sees it.
+                let pending = answer(&text, &inbox, &recordings, &mut session);
+                tokio::pin!(pending);
+                let answered = loop {
+                    tokio::select! {
+                        answered = &mut pending => break answered,
+                        line = lines.next_line() => match line {
+                            Ok(Some(text)) => backlog.push_back(text),
+                            _ => return,
+                        },
+                    }
+                };
+                let Some(answer) = answered else {
                     continue;
                 };
                 answer

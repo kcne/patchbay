@@ -1,6 +1,7 @@
 //! A patch's actor: one blocking thread that owns the patch's log and
 //! `CarriedPatch`, carries it, and tells the registry what happened.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
-use crate::carry::{Carried, CarriedPatch, EventSink, World};
+use crate::carry::{Carried, CarriedPatch, EventSink, LiveCommands, Refused, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
@@ -67,6 +68,96 @@ pub(super) enum Command {
     Proceed(Proceeding, Reply),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
+}
+
+/// The commands waiting for a patch's actor: those the receiver holds, and
+/// those taken off it but not done yet.
+struct Queue<'a> {
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    asked: Vec<Command>,
+}
+
+impl Queue<'_> {
+    /// Everything asked so far, in order.
+    fn take(&mut self) -> Vec<Command> {
+        while let Ok(command) = self.commands.try_recv() {
+            self.asked.push(command);
+        }
+        mem::take(&mut self.asked)
+    }
+
+    /// Takes no more commands; what raced the end, in order.
+    fn close(&mut self) -> Vec<Command> {
+        self.commands.close();
+        self.take()
+    }
+}
+
+/// What the carry sees of the queue while a run is live (#219): only the
+/// answers, one at a time, never a command it does not own.
+struct Live<'a> {
+    queue: &'a RefCell<Queue<'a>>,
+    patch: PatchId,
+    inbox: &'a mpsc::UnboundedSender<Inbox>,
+}
+
+impl LiveCommands for Live<'_> {
+    fn answers(
+        &mut self,
+        record: &mut dyn FnMut(
+            crate::answer_command::Answer,
+        ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+    ) -> anyhow::Result<()> {
+        let waiting = self.queue.borrow_mut().take();
+        let mut kept = Vec::new();
+        let mut commands = waiting.into_iter();
+        while let Some(command) = commands.next() {
+            let Command::Answer(answer, reply) = command else {
+                kept.push(command);
+                continue;
+            };
+            let params = answer.params;
+            if params.action.is_some() || params.review.is_some() {
+                let _ = reply.send(Err(asks::refused(
+                    "a run is live: its ask takes allow or deny".to_string(),
+                )));
+                continue;
+            }
+            let recorded = record(crate::answer_command::Answer {
+                ask: params.ask,
+                choice: params.choice,
+                text: params.text,
+                action: None,
+                review: None,
+                via: answer.via,
+            });
+            match recorded {
+                Ok(Ok(open)) => {
+                    // Before the reply: the next answer to the ask finds it closed.
+                    self.asks_changed(open);
+                    let _ = reply.send(Ok(()));
+                }
+                Ok(Err(Refused::Closed(ask))) => {
+                    let _ = reply.send(Err(asks::ask_closed(ask)));
+                }
+                Ok(Err(Refused::Because(why))) => {
+                    let _ = reply.send(Err(asks::refused(why)));
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(failed(&format!("{error:#}"))));
+                    kept.extend(commands);
+                    self.queue.borrow_mut().asked = kept;
+                    return Err(error);
+                }
+            }
+        }
+        self.queue.borrow_mut().asked = kept;
+        Ok(())
+    }
+
+    fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
+        let _ = self.inbox.send(Inbox::Asks(self.patch, asks));
+    }
 }
 
 /// Where an actor answers a client.
@@ -224,6 +315,16 @@ fn carry(
         handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
     };
+    // The commands clients send; the carry takes the live run's answers.
+    let queue = RefCell::new(Queue {
+        commands,
+        asked: Vec::new(),
+    });
+    let mut live = Live {
+        queue: &queue,
+        patch,
+        inbox: &tools.inbox,
+    };
     let mut world = World {
         clock: &clock,
         ids: &mut ids,
@@ -239,24 +340,22 @@ fn carry(
         events: &mut events,
         recordings: &tools.recordings,
         run: None,
+        live: Some(&mut live),
         data: &tools.data,
         home: home.as_deref(),
     };
-    let mut asked = Vec::new();
     let mut handed_over = false;
     let mut landed = false;
     loop {
         // What was asked while the last carry ran, or before this actor began.
-        while let Ok(command) = commands.try_recv() {
-            asked.push(command);
-        }
+        let asked = queue.borrow_mut().take();
         match answer(
             patch,
             &mut carried,
             &mut log,
             &mut world,
             &tools.inbox,
-            mem::take(&mut asked),
+            asked,
         )? {
             Next::Carry => {}
             Next::End => break,
@@ -270,8 +369,9 @@ fn carry(
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
                 // Until a client asks something; the daemon's stop is a command too.
-                match tools.handle.block_on(commands.recv()) {
-                    Some(command) => asked.push(command),
+                let received = tools.handle.block_on(queue.borrow_mut().commands.recv());
+                match received {
+                    Some(command) => queue.borrow_mut().asked.push(command),
                     None => break,
                 }
             }
@@ -286,11 +386,7 @@ fn carry(
         let _ = tools.inbox.send(Inbox::Landed(patch));
     }
     // A command that raced the end of this actor is answered, never dropped.
-    commands.close();
-    let mut late = Vec::new();
-    while let Ok(command) = commands.try_recv() {
-        late.push(command);
-    }
+    let late = queue.borrow_mut().close();
     let carry_on = answer_late(
         patch,
         &mut carried,
@@ -1015,6 +1111,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
