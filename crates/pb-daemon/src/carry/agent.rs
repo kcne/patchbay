@@ -629,6 +629,11 @@ impl CarriedPatch {
                     Refused::Closed(answer.ask)
                 }));
             };
+            if answer.acts {
+                return Ok(Err(Refused::Because(
+                    "a run is live: its ask takes allow or deny".to_string(),
+                )));
+            }
             let cmd = PatchCommand::Answer {
                 ask: waiting.ask,
                 choice: answer.choice,
@@ -834,7 +839,126 @@ mod tests {
     use std::fs;
     use std::sync::atomic::AtomicBool;
 
-    use super::patchbay_beside;
+    use pb_core::{
+        AskId, AskKind, PatchEvent, PatchId, PhaseNumber, RunKey, RunNumber, StepId, TerminalId,
+        Via,
+    };
+    use tokio::sync::oneshot;
+
+    use super::{HeldPermission, patchbay_beside};
+    use crate::carry::{CarriedPatch, LiveAnswer, LiveCommands, Refused};
+    use crate::foreground::{RandomIds, SystemClock, TerminalLines};
+    use crate::log::PatchLog;
+
+    /// Clients' answers while a run is live, and what each was told.
+    struct Answers {
+        waiting: Vec<LiveAnswer>,
+        told: Vec<Refused>,
+    }
+
+    impl LiveCommands for Answers {
+        fn answers(
+            &mut self,
+            record: &mut dyn FnMut(
+                LiveAnswer,
+            )
+                -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+        ) -> anyhow::Result<()> {
+            for answer in self.waiting.drain(..) {
+                if let Err(refused) = record(answer)? {
+                    self.told.push(refused);
+                }
+            }
+            Ok(())
+        }
+
+        fn asks_changed(&mut self, _asks: Vec<pb_proto::AskView>) {}
+    }
+
+    fn ask_id(n: u128) -> AskId {
+        AskId::from_uuid(uuid::Uuid::from_u128(n))
+    }
+
+    fn answer(ask: AskId, acts: bool) -> LiveAnswer {
+        LiveAnswer {
+            ask,
+            choice: Some("allow".to_string()),
+            text: None,
+            acts,
+            via: Via::Cli,
+        }
+    }
+
+    /// Feeds `waiting` to a live run holding `held`'s permission ask, with
+    /// a `next` ask (id 1) open beside it; gives what the clients were told.
+    fn told(held: Option<AskId>, waiting: Vec<LiveAnswer>) -> (Vec<Refused>, bool) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut log = PatchLog::create(dir.path(), PatchId::from_uuid(uuid::Uuid::from_u128(9)))
+            .expect("log");
+        let mut carried = CarriedPatch::default();
+        carried.apply(&PatchEvent::AskOpened {
+            ask: ask_id(1),
+            kind: AskKind::Next,
+            run: None,
+            why: None,
+            text: "what next?".to_string(),
+            choices: Vec::new(),
+            at: jiff::Timestamp::from_second(1_800_000_000).expect("time"),
+        });
+        let key = RunKey::graph(
+            PhaseNumber::FIRST,
+            StepId::new("impl").expect("step"),
+            RunNumber::new(1).expect("run"),
+        );
+        let (reply, _hook) = oneshot::channel();
+        let mut held = held.map(|ask| HeldPermission { ask, reply });
+        let mut live = Answers {
+            waiting,
+            told: Vec::new(),
+        };
+        carried
+            .live_permission(
+                &mut log,
+                (&mut TerminalLines, &mut RandomIds, &SystemClock),
+                (&key, TerminalId::from_uuid(uuid::Uuid::from_u128(3))),
+                &mut held,
+                Some(&mut live),
+            )
+            .expect("live permission");
+        (live.told, held.is_some())
+    }
+
+    #[test]
+    fn an_answer_to_another_open_ask_while_the_run_is_live_is_refused_with_a_reason() {
+        let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(1), false)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Because(why)] if why.contains("once the run ends")),
+            "{told:?}"
+        );
+        assert!(still_held);
+    }
+
+    #[test]
+    fn an_answer_with_an_action_to_a_closed_ask_is_refused_as_closed() {
+        let (told, _) = told(Some(ask_id(2)), vec![answer(ask_id(7), true)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Closed(ask)] if *ask == ask_id(7)),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn an_answer_with_an_action_to_the_held_permission_ask_is_refused_and_it_stays_held() {
+        let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(2), true)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Because(why)] if why.contains("allow or deny")),
+            "{told:?}"
+        );
+        assert!(still_held);
+    }
 
     #[test]
     fn a_missing_patchbay_is_warned_about_once() {

@@ -7543,7 +7543,6 @@ fn qa_a_second_request_while_one_waits_gets_no_decision_and_the_first_still_wait
 }
 
 #[test]
-#[ignore = "qa: a pause kills the run but its permission ask stays in the queue"]
 fn qa_pausing_with_a_permission_ask_open_closes_it_and_lets_the_hook_go() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
@@ -7566,7 +7565,6 @@ fn qa_pausing_with_a_permission_ask_open_closes_it_and_lets_the_hook_go() {
 }
 
 #[test]
-#[ignore = "qa: after a restart the old permission ask stays listed while the resumed run is live"]
 fn qa_after_a_daemon_crash_the_old_permission_ask_is_closed() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
@@ -7588,7 +7586,16 @@ fn qa_after_a_daemon_crash_the_old_permission_ask_is_closed() {
     });
     let late = answer_permission(&mut client, ask.id, "allow", None);
     assert_eq!(late.expect_err("closed").code, code::ASK_CLOSED);
-    assert!(answered_events(&fixture, &patch).is_empty());
+    // The crash's own `next` ask is answered `continue` by Patchbay; the
+    // dead permission ask is never answered.
+    let permission = serde_json::json!(ask.id);
+    assert!(
+        answered_events(&fixture, &patch)
+            .iter()
+            .all(|event| event["ask"] != permission),
+        "{:#?}",
+        answered_events(&fixture, &patch)
+    );
     or_panic(fs::write(&release, ""), "release");
 }
 
@@ -7614,7 +7621,6 @@ fn qa_the_permission_ask_leaves_a_subscriber_s_queue_once_answered() {
 }
 
 #[test]
-#[ignore = "qa: a paused patch's dead permission ask takes allow and records it"]
 fn qa_an_answer_to_the_permission_ask_of_a_paused_patch_is_refused_as_closed() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");

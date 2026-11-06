@@ -24,7 +24,7 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
-use crate::carry::{Carried, CarriedPatch, EventSink, LiveCommands, Refused, World};
+use crate::carry::{Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, Refused, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
@@ -86,6 +86,23 @@ impl Queue<'_> {
         mem::take(&mut self.asked)
     }
 
+    /// Waits until something is asked; false once no client can ask. A
+    /// command the live run took off the channel but did not own is
+    /// answered first: waiting on the channel would leave its client
+    /// hanging. The daemon's stop is a command too.
+    fn wait(&mut self, handle: &Handle) -> bool {
+        if !self.asked.is_empty() {
+            return true;
+        }
+        match handle.block_on(self.commands.recv()) {
+            Some(command) => {
+                self.asked.push(command);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Takes no more commands; what raced the end, in order.
     fn close(&mut self) -> Vec<Command> {
         self.commands.close();
@@ -105,7 +122,7 @@ impl LiveCommands for Live<'_> {
     fn answers(
         &mut self,
         record: &mut dyn FnMut(
-            crate::answer_command::Answer,
+            LiveAnswer,
         ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
     ) -> anyhow::Result<()> {
         let waiting = self.queue.borrow_mut().take();
@@ -117,18 +134,11 @@ impl LiveCommands for Live<'_> {
                 continue;
             };
             let params = answer.params;
-            if params.action.is_some() || params.review.is_some() {
-                let _ = reply.send(Err(asks::refused(
-                    "a run is live: its ask takes allow or deny".to_string(),
-                )));
-                continue;
-            }
-            let recorded = record(crate::answer_command::Answer {
+            let recorded = record(LiveAnswer {
                 ask: params.ask,
+                acts: params.action.is_some() || params.review.is_some(),
                 choice: params.choice,
                 text: params.text,
-                action: None,
-                review: None,
                 via: answer.via,
             });
             match recorded {
@@ -368,11 +378,8 @@ fn carry(
         report_asks(patch, &carried, &tools.inbox);
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
-                // Until a client asks something; the daemon's stop is a command too.
-                let received = tools.handle.block_on(queue.borrow_mut().commands.recv());
-                match received {
-                    Some(command) => queue.borrow_mut().asked.push(command),
-                    None => break,
+                if !queue.borrow_mut().wait(&tools.handle) {
+                    break;
                 }
             }
             Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
@@ -896,6 +903,23 @@ mod tests {
 
     use super::*;
     use crate::carry::{Clock, Ids, ShellDone, ShellEnd, ShellRun, ShellRuns};
+
+    #[test]
+    fn a_command_the_live_run_took_off_is_answered_before_waiting_on_the_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        // A client still connected, so the channel never ends on its own.
+        let (_client, mut commands) = mpsc::unbounded_channel();
+        let (reply, _answer) = oneshot::channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            asked: vec![Command::Pause(reply)],
+        };
+
+        assert!(queue.wait(runtime.handle()));
+        assert!(matches!(&queue.take()[..], [Command::Pause(_)]));
+    }
     use crate::foreground::TerminalLines;
     use crate::start::branch;
     use crate::workflow_file::load;

@@ -27,7 +27,6 @@ use pb_harness::claude_code::{LaunchSpec, Signal};
 use pb_proto::{RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
 
-use crate::answer_command;
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::hooks::HookCall;
 use crate::log::PatchLog;
@@ -122,6 +121,19 @@ pub(crate) enum Refused {
     Because(String),
 }
 
+/// A client's answer while a run is live: only a choice and its words reach
+/// the held `permission` ask.
+#[derive(Debug)]
+pub(crate) struct LiveAnswer {
+    pub(crate) ask: AskId,
+    pub(crate) choice: Option<String>,
+    pub(crate) text: Option<String>,
+    /// The answer carries an action or a review, which a `permission` ask
+    /// does not take.
+    pub(crate) acts: bool,
+    pub(crate) via: pb_core::Via,
+}
+
 /// The commands clients send a patch while its run is live (#219). Only the
 /// answer to the run's open `permission` ask is taken; every other command
 /// stays queued for after the run.
@@ -132,7 +144,7 @@ pub(crate) trait LiveCommands {
     fn answers(
         &mut self,
         record: &mut dyn FnMut(
-            answer_command::Answer,
+            LiveAnswer,
         ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
     ) -> anyhow::Result<()>;
 
@@ -481,6 +493,11 @@ impl CarriedPatch {
     ) -> anyhow::Result<Carried> {
         loop {
             if self.end_live_terminal(log, world)? {
+                // A terminal left by a crash closed its run's asks: the queue
+                // hears before the next run, which may be long.
+                if let Some(live) = world.live.as_mut() {
+                    live.asks_changed(self.open_asks());
+                }
                 continue;
             }
             let wants = Patch::wants(&self.state);
@@ -982,6 +999,10 @@ impl CarriedPatch {
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
                 self.close_permission_ask(key);
+            }
+            // A pause kills the live run, so no harness waits any more.
+            PatchEvent::PatchPaused { .. } => {
+                self.asks.retain(|_, ask| ask.kind != AskKind::Permission);
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
