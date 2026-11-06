@@ -349,6 +349,30 @@ mod tests {
         }
     }
 
+    // qa #219: the words around allow and deny.
+    #[test]
+    fn qa_permission_words_take_surrounding_and_inner_whitespace() {
+        let (Ok(allow), Ok(deny)) = (permission("  allow \n"), permission("deny\t open  a PR "))
+        else {
+            panic!("allow and deny are answers");
+        };
+
+        assert_eq!(allow.choice.as_deref(), Some("allow"));
+        assert_eq!(allow.text, None);
+        assert_eq!(deny.choice.as_deref(), Some("deny"));
+        assert_eq!(deny.text.as_deref(), Some("open  a PR"));
+    }
+
+    #[test]
+    fn qa_an_empty_line_or_a_word_starting_with_deny_is_a_usage_error() {
+        for line in ["", "   ", "denying", "allowed"] {
+            assert!(
+                matches!(permission(line), Err(Failure::Usage(_))),
+                "{line:?}: not a usage error"
+            );
+        }
+    }
+
     #[test]
     fn answer_followup_with_a_workflow_strips_the_separator() {
         let followup = |text: &str| {
