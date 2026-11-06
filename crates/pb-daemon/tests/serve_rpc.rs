@@ -7635,3 +7635,64 @@ fn qa_an_answer_to_the_permission_ask_of_a_paused_patch_is_refused_as_closed() {
     assert!(answered_events(&fixture, &patch).is_empty());
     or_panic(fs::write(&release, ""), "release");
 }
+
+#[test]
+#[ignore = "qa: a pause kills the hook with claude's process group, and the dead hook is recorded as a deny by Patchbay"]
+fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    // As real Claude Code: SIGINT doesn't end it at once, and its
+    // `patchbay hook` child is in its process group, so it dies first.
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    let params = RunHookParams::new(
+        HarnessId::ClaudeCode,
+        "permission-request",
+        publish_request(),
+    );
+    let line = or_panic(
+        pb_proto::to_line(&Line::Request(Request {
+            id: RequestId::Number(99),
+            method: Method::RunHook(params),
+        })),
+        "request line",
+    );
+    or_panic(writeln!(hook.stream, "{line}"), "write the hook");
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Permission);
+
+    let pausing = {
+        let mut pauser = fixture.connect();
+        let patch = patch.clone();
+        thread::spawn(move || pauser.pause(&patch))
+    };
+    eventually("claude got the pause's signal", || {
+        calls.join("interrupted").exists().then_some(())
+    });
+    // The hook process dies with the group while claude is still exiting.
+    drop(hook);
+    let paused = or_panic(
+        or_panic(pausing.join().map_err(|_| "panicked"), "the pause thread"),
+        "patch.pause",
+    );
+
+    assert_eq!(paused.status, PatchStatus::Paused);
+    assert!(
+        answered_events(&fixture, &patch).is_empty(),
+        "a pause is no deny: {:#?}",
+        answered_events(&fixture, &patch)
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
