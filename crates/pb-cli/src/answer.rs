@@ -220,8 +220,19 @@ pub(crate) fn request(
 
 /// A `permission` ask's line: `allow`, or `deny` and the reason the agent reads.
 fn permission_choice(line: &str) -> Result<(String, Option<String>), Failure> {
-    let _ = line;
-    todo!("permission_choice")
+    let line = line.trim();
+    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    match word {
+        "allow" if rest.is_empty() => Ok(("allow".to_string(), None)),
+        "deny" => Ok((
+            "deny".to_string(),
+            (!rest.is_empty()).then(|| rest.to_string()),
+        )),
+        _ => Err(Failure::Usage(
+            "a permission ask takes `allow` or `deny [reason]`".to_string(),
+        )),
+    }
 }
 
 fn closed(ask: AskId) -> Failure {
