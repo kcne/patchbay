@@ -7637,7 +7637,6 @@ fn qa_an_answer_to_the_permission_ask_of_a_paused_patch_is_refused_as_closed() {
 }
 
 #[test]
-#[ignore = "qa: a pause kills the hook with claude's process group, and the dead hook is recorded as a deny by Patchbay"]
 fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");

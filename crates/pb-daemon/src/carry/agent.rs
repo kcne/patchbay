@@ -124,6 +124,7 @@ impl CarriedPatch {
         let run_recording = &mut world.run;
         let ids = &mut *world.ids;
         let live = &mut world.live;
+        let ending = world.ending;
         let mut held: Option<HeldPermission> = None;
         let done = world.agents.run(AgentRun { spec }, &mut |signal| {
             let now = clock.now();
@@ -179,7 +180,7 @@ impl CarriedPatch {
                         log,
                         (&mut *events, &mut *ids, clock),
                         (key, terminal),
-                        &mut held,
+                        (&mut held, ending.asked()),
                         live.as_mut().map(|live| &mut **live),
                     );
                     if let Err(error) = result {
@@ -595,21 +596,24 @@ impl CarriedPatch {
 
     /// One moment of a live run: a hook that went away closes the held
     /// permission ask as a deny by Patchbay; otherwise the clients' waiting
-    /// answers are taken, and the one to that ask goes to the hook.
+    /// answers are taken, and the one to that ask goes to the hook. While the
+    /// run is `ending` (a pause, stop or close), a hook gone with claude's
+    /// process group is no deny: the run's end closes the ask, with no event.
     fn live_permission(
         &mut self,
         log: &mut PatchLog,
         (events, ids, clock): (&mut dyn EventSink, &mut dyn Ids, &dyn Clock),
         (key, terminal): (&RunKey, TerminalId),
-        held: &mut Option<HeldPermission>,
+        (held, ending): (&mut Option<HeldPermission>, bool),
         live: Option<&mut (dyn LiveCommands + '_)>,
     ) -> anyhow::Result<()> {
         let Some(live) = live else {
             return Ok(());
         };
-        if held
-            .as_ref()
-            .is_some_and(|waiting| waiting.reply.is_closed())
+        if !ending
+            && held
+                .as_ref()
+                .is_some_and(|waiting| waiting.reply.is_closed())
         {
             *held = None;
             let cmd = PatchCommand::PermissionReleased {
@@ -921,7 +925,7 @@ mod tests {
                 &mut log,
                 (&mut TerminalLines, &mut RandomIds, &SystemClock),
                 (&key, TerminalId::from_uuid(uuid::Uuid::from_u128(3))),
-                &mut held,
+                (&mut held, false),
                 Some(&mut live),
             )
             .expect("live permission");
