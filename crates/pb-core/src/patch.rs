@@ -424,6 +424,13 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
+    /// Run `key`'s permission hook went away in `terminal` before anyone
+    /// answered: Patchbay records the close as a deny.
+    PermissionReleased {
+        key: RunKey,
+        terminal: TerminalId,
+        now: Timestamp,
+    },
 }
 
 /// What happened to a patch; the log of these is the patch (D8). Never an
@@ -1123,6 +1130,9 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.permission_requested(key, *terminal, text, *ask, *now),
+            PatchCommand::PermissionReleased { key, terminal, now } => {
+                state.permission_released(key, *terminal, *now)
+            }
             PatchCommand::TurnEnded {
                 key,
                 terminal,
@@ -1312,6 +1322,7 @@ impl PatchState {
             | PatchCommand::LimitReached { key, terminal, .. }
             | PatchCommand::TurnEnded { key, terminal, .. }
             | PatchCommand::PermissionRequested { key, terminal, .. }
+            | PatchCommand::PermissionReleased { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
@@ -1826,6 +1837,18 @@ impl PatchState {
             choices: answer::PERMISSION_CHOICES.map(str::to_string).to_vec(),
             at: now,
         }])
+    }
+
+    /// Run `key`'s hook went away: its open `permission` ask closes as a deny
+    /// by Patchbay. A stale terminal or no open ask changes nothing.
+    fn permission_released(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let _ = (key, terminal, now);
+        todo!("permission_released")
     }
 
     /// Run `key`'s open `permission` ask, if it has one.

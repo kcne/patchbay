@@ -8216,3 +8216,85 @@ fn replay_of_a_permission_ask_equals_live_state() {
     assert!(log.contains(&permission_answered("deny", Some("no"))));
     assert_eq!(replayed, live);
 }
+
+// The hook went away (#219).
+
+fn permission_released_in(terminal: TerminalId) -> PatchCommand {
+    PatchCommand::PermissionReleased {
+        key: key("impl", 1),
+        terminal,
+        now: at(6),
+    }
+}
+
+#[test]
+fn a_hook_that_goes_away_closes_the_ask_as_a_deny_by_patchbay() {
+    given::<Patch>(permission_open())
+        .when(permission_released_in(terminal_id()))
+        .then([PatchEvent::Answered {
+            ask: Some(ask_id()),
+            choice: Some("deny".to_string()),
+            text: None,
+            action: None,
+            review: None,
+            by: By::Patchbay,
+            via: Via::Harness,
+            at: at(6),
+        }]);
+}
+
+#[test]
+fn a_release_with_no_open_ask_changes_nothing() {
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(permission_released_in(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn a_release_from_a_stale_terminal_changes_nothing() {
+    given::<Patch>(impl_exited_no_ask())
+        .when(permission_released_in(terminal_id()))
+        .then([]);
+}
+
+#[test]
+fn a_late_answer_after_a_release_is_refused_as_closed() {
+    let mut log = permission_open();
+    log.push(PatchEvent::Answered {
+        ask: Some(ask_id()),
+        choice: Some("deny".to_string()),
+        text: None,
+        action: None,
+        review: None,
+        by: By::Patchbay,
+        via: Via::Harness,
+        at: at(6),
+    });
+
+    given::<Patch>(log)
+        .when(permission_answer(Some("allow"), None))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+}
+
+#[test]
+fn the_next_request_after_a_closed_ask_opens_a_new_one() {
+    let mut log = permission_open();
+    log.push(permission_answered("deny", None));
+    let request = PatchCommand::PermissionRequested {
+        key: key("impl", 1),
+        terminal: terminal_id(),
+        text: "Bash: cargo publish".to_string(),
+        ask: other_ask_id(),
+        now: at(7),
+    };
+
+    given::<Patch>(log).when(request).then([PatchEvent::AskOpened {
+        ask: other_ask_id(),
+        kind: AskKind::Permission,
+        run: Some(key("impl", 1)),
+        why: None,
+        text: "Bash: cargo publish".to_string(),
+        choices: vec!["allow".to_string(), "deny".to_string()],
+        at: at(7),
+    }]);
+}

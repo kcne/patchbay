@@ -463,6 +463,18 @@ impl Client {
         }
     }
 
+    /// `run.hook` for `event` with `payload`: the reply to print, if any.
+    fn hook_with(&mut self, event: &str, payload: Value) -> Result<Option<Value>, RpcError> {
+        let params = RunHookParams::new(HarnessId::ClaudeCode, event, payload);
+        match self.call(Method::RunHook(params)) {
+            Line::Response(response) => {
+                Ok(or_panic(response.result_as::<RunHookResult>(), "RunHookResult").reply)
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("run.hook: {other:?}"),
+        }
+    }
+
     /// `ask.list`.
     fn asks(&mut self) -> Vec<AskView> {
         match self.call(Method::AskList) {
@@ -6734,25 +6746,256 @@ fn a_hook_with_an_unknown_token_is_refused() {
     assert_eq!(hook.expect_err("refused").code, -32005);
 }
 
+// A permission request waits on the queue (#219).
+
+/// The payload of Claude Code's `PermissionRequest` hook for `cargo publish`.
+fn publish_request() -> Value {
+    serde_json::json!({
+        "session_id": SESSION,
+        "tool_name": "Bash",
+        "tool_input": {"command": "cargo publish"},
+        "cwd": "/tmp",
+        "permission_mode": "default",
+    })
+}
+
+type HookReply = Result<Option<Value>, RpcError>;
+
+/// `permission-request` on `hook`'s connection, waiting on a thread.
+fn request_permission(mut hook: Client) -> thread::JoinHandle<HookReply> {
+    thread::spawn(move || hook.hook_with("permission-request", publish_request()))
+}
+
+/// The reply of a hook that was answered.
+fn hook_reply(handle: thread::JoinHandle<HookReply>) -> Option<Value> {
+    let reply = handle.join().expect("the hook thread");
+    or_panic(reply, "run.hook permission-request")
+}
+
+fn answer_permission(
+    client: &mut Client,
+    ask: AskId,
+    choice: &str,
+    text: Option<&str>,
+) -> Result<(), RpcError> {
+    client.answer_with(AskAnswer {
+        ask,
+        choice: Some(choice.to_string()),
+        text: text.map(str::to_string),
+        action: None,
+        review: None,
+        confirm: false,
+    })
+}
+
+/// A live gated run with a permission request waiting.
+fn waiting_for_permission(
+    fixture: &Fixture,
+    release: &Path,
+) -> (Client, String, thread::JoinHandle<HookReply>, AskView) {
+    fake_gated(fixture, release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let hook = request_permission(worker(fixture, 1));
+    let ask = client.ask_of(&patch);
+    (client, patch, hook, ask)
+}
+
 #[test]
-fn a_permission_request_gets_no_decision_yet() {
+fn manual_run_tool_call_opens_a_permission_ask() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
-    fake_gated(&fixture, &release);
     let _daemon = fixture.serve();
+
+    let (_client, _patch, hook, ask) = waiting_for_permission(&fixture, &release);
+
+    assert_eq!(ask.kind, pb_core::AskKind::Permission);
+    assert_eq!(ask.text.as_deref(), Some("Bash: cargo publish"));
+    assert_eq!(ask.choices, ["allow", "deny"]);
+    assert!(!hook.is_finished(), "the hook replied before an answer");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn allow_answer_lets_the_tool_run() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, ask) = waiting_for_permission(&fixture, &release);
+
+    or_panic(
+        answer_permission(&mut client, ask.id, "allow", None),
+        "ask.answer",
+    );
+
+    let reply = hook_reply(hook).expect("a decision");
+    assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    assert!(fixture.log_types(&patch).contains(&"Answered".to_string()));
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn deny_answer_reaches_the_agent_as_a_denial() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, ask) = waiting_for_permission(&fixture, &release);
+
+    or_panic(
+        answer_permission(&mut client, ask.id, "deny", Some("open a PR instead")),
+        "ask.answer",
+    );
+
+    let reply = hook_reply(hook).expect("a decision");
+    let decision = &reply["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "deny");
+    assert_eq!(decision["message"], "open a PR instead");
+    assert!(decision.get("interrupt").is_none(), "{decision}");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn run_ending_with_a_permission_ask_open_closes_it() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, _ask) = waiting_for_permission(&fixture, &release);
+
+    or_panic(fs::write(&release, ""), "release");
+
+    assert_eq!(hook_reply(hook), None);
+    eventually("the permission ask leaves the queue", || {
+        client
+            .asks()
+            .iter()
+            .all(|ask| ask.kind != pb_core::AskKind::Permission)
+            .then_some(())
+    });
+    assert!(!fixture.log_types(&patch).contains(&"Answered".to_string()));
+}
+
+#[test]
+fn a_permission_ask_is_listed_while_the_run_is_live() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    fake_gated(&fixture, &release);
+    let mut watcher = fixture.connect();
+    watcher.initialize("test");
+    or_panic(watcher.subscribe(vec![Topic::Asks]), "subscribe");
     let mut client = fixture.connect();
     or_panic(
         client.start(fixture.start_params(AGENT, "gate")),
         "patch.start",
     );
-    let mut hook = worker(&fixture, 1);
+    let _hook = request_permission(worker(&fixture, 1));
 
-    let reply = or_panic(
-        hook.hook("permission-request"),
-        "run.hook permission-request",
+    let seen =
+        watcher.asks_until(|asks| asks.iter().any(|a| a.kind == pb_core::AskKind::Permission));
+
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let listed = client.ask_of(&seen[0].patch.to_string());
+    assert_eq!(listed.kind, pb_core::AskKind::Permission);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn another_ask_answered_while_the_run_is_live_is_refused() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, _hook, _ask) = waiting_for_permission(&fixture, &release);
+
+    let refused = answer_permission(
+        &mut client,
+        AskId::from_uuid(Uuid::from_u128(77)),
+        "allow",
+        None,
     );
 
-    assert_eq!(reply, None);
+    let error = refused.expect_err("an answer to another ask is refused");
+    assert_eq!(error.code, code::ASK_CLOSED);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_hook_that_goes_away_closes_the_ask_as_a_deny_by_patchbay() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let hook = worker(&fixture, 1);
+    let stream = or_panic(hook.stream.try_clone(), "clone");
+    let _waiting = request_permission(hook);
+    client.ask_of(&patch);
+
+    or_panic(
+        stream.shutdown(std::net::Shutdown::Both),
+        "the hook goes away",
+    );
+
+    eventually("the ask leaves the queue", || {
+        client.asks().is_empty().then_some(())
+    });
+    let log = fixture.log(&patch);
+    let answered = log
+        .iter()
+        .find(|event| event["type"] == "Answered")
+        .expect("Answered");
+    assert_eq!(answered["choice"], "deny");
+    assert_eq!(answered["by"]["kind"], "patchbay");
+    assert_eq!(answered["via"], "harness");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn the_next_request_after_a_closed_ask_opens_a_new_one() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, ask) = waiting_for_permission(&fixture, &release);
+    or_panic(
+        answer_permission(&mut client, ask.id, "allow", None),
+        "ask.answer",
+    );
+    hook_reply(hook);
+
+    let _second = request_permission(worker(&fixture, 1));
+
+    let next = eventually("a new permission ask", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|open| open.kind == pb_core::AskKind::Permission && open.id != ask.id)
+    });
+    assert_eq!(next.patch.to_string(), patch);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_late_answer_is_refused_as_closed() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, ask) = waiting_for_permission(&fixture, &release);
+    or_panic(
+        answer_permission(&mut client, ask.id, "allow", None),
+        "ask.answer",
+    );
+    hook_reply(hook);
+
+    let late = answer_permission(&mut client, ask.id, "deny", None);
+
+    assert_eq!(late.expect_err("closed").code, code::ASK_CLOSED);
+    or_panic(fs::write(&release, ""), "release");
 }
 
 #[test]
