@@ -747,6 +747,17 @@ mod tests {
         shells: &mut dyn ShellRuns,
         agents: &mut dyn crate::carry::AgentRuns,
     ) -> (Vec<bool>, PathBuf) {
+        let (done_at_ask, recordings, _) = carry_one_step_logged(dir, step, shells, agents);
+        (done_at_ask, recordings)
+    }
+
+    /// As `carry_one_step`, with the patch's log as it was left.
+    fn carry_one_step_logged(
+        dir: &Path,
+        step: &str,
+        shells: &mut dyn ShellRuns,
+        agents: &mut dyn crate::carry::AgentRuns,
+    ) -> (Vec<bool>, PathBuf, Vec<pb_core::PatchEvent>) {
         let repo = dir.join("repo");
         fs::create_dir(&repo).expect("repo");
         git(&repo, &["init", "-q", "-b", "main"]);
@@ -803,7 +814,91 @@ mod tests {
         carried.record(&mut log, &mut world, open).expect("open");
         let carried = carried.carry(&mut log, &mut world).expect("carry");
         assert!(matches!(carried, Carried::Waits(_)));
-        (sink.done_at_ask, data.join("recordings"))
+        let events = log.read().expect("the log");
+        (sink.done_at_ask, data.join("recordings"), events)
+    }
+
+    /// An agent run that asks for a permission, has that hook go away, and
+    /// asks again before any moment passes: Claude Code timing out its hook
+    /// and asking anew. Holds the second hook's end until the run ends.
+    #[derive(Default)]
+    struct AsksAgainAtOnce {
+        second: Option<
+            tokio::sync::oneshot::Receiver<Result<pb_proto::RunHookResult, pb_proto::RpcError>>,
+        >,
+    }
+
+    impl crate::carry::AgentRuns for AsksAgainAtOnce {
+        fn run(
+            &mut self,
+            _run: crate::carry::AgentRun,
+            on: &mut dyn FnMut(crate::carry::AgentSignal),
+        ) -> crate::carry::AgentDone {
+            let request = || {
+                pb_proto::RunHookParams::new(
+                    pb_core::HarnessId::ClaudeCode,
+                    "permission-request",
+                    serde_json::json!({
+                        "session_id": "s",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "cargo publish"},
+                        "cwd": "/tmp",
+                        "permission_mode": "default",
+                    }),
+                )
+            };
+            on(crate::carry::AgentSignal::Spawned);
+            let (reply, first) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            drop(first);
+            let (reply, second) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            self.second = Some(second);
+            crate::carry::AgentDone {
+                end: ShellEnd::Exit(0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_permission_request_after_its_hook_went_away_opens_a_new_ask_at_once() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = AsksAgainAtOnce::default();
+
+        let (_, _, events) = carry_one_step_logged(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        let permission_asks: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                pb_core::PatchEvent::AskOpened {
+                    ask,
+                    kind: pb_core::AskKind::Permission,
+                    ..
+                } => Some(*ask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(permission_asks.len(), 2, "{events:#?}");
+        let denied: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                pb_core::PatchEvent::Answered { ask, .. } => Some(*ask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(denied, [Some(permission_asks[0])], "{events:#?}");
     }
 
     /// The text of the one recording in `recordings`' last frame.
