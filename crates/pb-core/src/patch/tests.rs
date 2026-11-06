@@ -8288,13 +8288,15 @@ fn the_next_request_after_a_closed_ask_opens_a_new_one() {
         now: at(7),
     };
 
-    given::<Patch>(log).when(request).then([PatchEvent::AskOpened {
-        ask: other_ask_id(),
-        kind: AskKind::Permission,
-        run: Some(key("impl", 1)),
-        why: None,
-        text: "Bash: cargo publish".to_string(),
-        choices: vec!["allow".to_string(), "deny".to_string()],
-        at: at(7),
-    }]);
+    given::<Patch>(log)
+        .when(request)
+        .then([PatchEvent::AskOpened {
+            ask: other_ask_id(),
+            kind: AskKind::Permission,
+            run: Some(key("impl", 1)),
+            why: None,
+            text: "Bash: cargo publish".to_string(),
+            choices: vec!["allow".to_string(), "deny".to_string()],
+            at: at(7),
+        }]);
 }
