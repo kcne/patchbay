@@ -7701,12 +7701,15 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
     let calls = fixture.root.join("calls");
-    // As real Claude Code: SIGINT doesn't end it at once.
+    let answered = fixture.root.join("answered");
+    // As real Claude Code: SIGINT doesn't end it at once. It exits only once
+    // the second request was answered, however slow the machine.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 2; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; while [ ! -e {answered} ]; do sleep 0.05; done; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
         Fixture::init_line(),
         release.display(),
-        calls = calls.display()
+        calls = calls.display(),
+        answered = answered.display()
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -7751,6 +7754,7 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
         !pausing.is_finished(),
         "claude exited before the second request"
     );
+    or_panic(fs::write(&answered, ""), "answered");
     let paused = or_panic(
         or_panic(pausing.join().map_err(|_| "panicked"), "the pause thread"),
         "patch.pause",
