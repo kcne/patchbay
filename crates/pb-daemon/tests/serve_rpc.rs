@@ -7695,3 +7695,79 @@ fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
     );
     or_panic(fs::write(&release, ""), "release");
 }
+
+#[test]
+fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_answer() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let calls = fixture.root.join("calls");
+    // As real Claude Code: SIGINT doesn't end it at once.
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 2; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        Fixture::init_line(),
+        release.display(),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut hook = worker(&fixture, 1);
+    let params = RunHookParams::new(
+        HarnessId::ClaudeCode,
+        "permission-request",
+        publish_request(),
+    );
+    let line = or_panic(
+        pb_proto::to_line(&Line::Request(Request {
+            id: RequestId::Number(99),
+            method: Method::RunHook(params),
+        })),
+        "request line",
+    );
+    or_panic(writeln!(hook.stream, "{line}"), "write the hook");
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Permission);
+
+    let pausing = {
+        let mut pauser = fixture.connect();
+        let patch = patch.clone();
+        thread::spawn(move || pauser.pause(&patch))
+    };
+    eventually("claude got the pause's signal", || {
+        calls.join("interrupted").exists().then_some(())
+    });
+    // The first hook dies with the group; a request comes in before claude exits.
+    drop(hook);
+    let again = request_permission(worker(&fixture, 1));
+    assert_eq!(
+        hook_reply(again),
+        None,
+        "a run being paused takes no new ask"
+    );
+    assert!(
+        !pausing.is_finished(),
+        "claude exited before the second request"
+    );
+    let paused = or_panic(
+        or_panic(pausing.join().map_err(|_| "panicked"), "the pause thread"),
+        "patch.pause",
+    );
+
+    assert_eq!(paused.status, PatchStatus::Paused);
+    assert!(
+        answered_events(&fixture, &patch).is_empty(),
+        "a pause is no deny: {:#?}",
+        answered_events(&fixture, &patch)
+    );
+    eventually("no permission ask is left in the queue", || {
+        client
+            .asks()
+            .iter()
+            .all(|open| open.patch.to_string() != patch)
+            .then_some(())
+    });
+    or_panic(fs::write(&release, ""), "release");
+}
