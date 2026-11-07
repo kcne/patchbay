@@ -154,6 +154,12 @@ impl CarriedPatch {
                         ids: &mut *ids,
                         events: &mut *events,
                     };
+                    if call.params.event == "permission-request" && failure.is_some() {
+                        // The run reports a failure once it ends: an ask held now
+                        // would keep claude waiting on its hook until it times out.
+                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        return;
+                    }
                     if call.params.event == "permission-request" {
                         match self.permission_requested(
                             log,
@@ -193,6 +199,11 @@ impl CarriedPatch {
                 }
                 AgentSignal::Tick => {
                     if failure.is_some() {
+                        // Nothing more is recorded; let a held hook go, no decision,
+                        // so claude carries on and the run can end and report.
+                        if let Some(held) = held.take() {
+                            let _ = held.reply.send(Ok(RunHookResult::new(None)));
+                        }
                         return;
                     }
                     let result = self.live_permission(
