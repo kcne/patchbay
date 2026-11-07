@@ -913,9 +913,9 @@ mod tests {
     }
 
     /// An agent run that holds a permission ask, then has the patch's log go
-    /// read-only and asks again with the first hook still waiting: that ask
-    /// can't be recorded. Notes what each hook heard once the second was
-    /// answered and once a tick had passed.
+    /// read-only, so its session's start can't be recorded, and asks again.
+    /// Notes whether each hook heard back: the second at once, the first by
+    /// the next tick.
     struct AsksOnceTheLogFails {
         data: PathBuf,
         heard: Vec<(&'static str, bool)>,
@@ -951,6 +951,12 @@ mod tests {
                 let log = entry.expect("entry").path().join("log.jsonl");
                 fs::set_permissions(&log, fs::Permissions::from_mode(0o444)).expect("read-only");
             }
+            on(crate::carry::AgentSignal::Stream(
+                pb_harness::claude_code::Signal::SessionStarted {
+                    session: pb_core::SessionId::new("s".to_owned()).expect("session"),
+                    version: "2.0.0".to_owned(),
+                },
+            ));
             let (reply, mut second) = tokio::sync::oneshot::channel();
             on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
                 params: request(),
