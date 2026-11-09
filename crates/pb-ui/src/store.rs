@@ -95,6 +95,8 @@ pub struct Store {
     asks: Vec<AskView>,
     /// Refused answers the ask rail has not shown yet.
     refusals: Vec<(AskId, Refusal)>,
+    /// Answers the daemon took that the ask rail has not heard yet.
+    confirmed: Vec<AskId>,
 }
 
 impl Store {
@@ -110,8 +112,9 @@ impl Store {
             }
             Heard::Asks(asks) => self.asks = asks,
             Heard::Answered { ask, result } => {
-                if let Err(why) = result {
-                    self.refusals.push((ask, why));
+                match result {
+                    Ok(()) => self.confirmed.push(ask),
+                    Err(why) => self.refusals.push((ask, why)),
                 }
             }
             Heard::Lost(why) => {
@@ -141,6 +144,11 @@ impl Store {
     /// The answers the daemon refused since the last call.
     pub fn take_refusals(&mut self) -> Vec<(AskId, Refusal)> {
         std::mem::take(&mut self.refusals)
+    }
+
+    /// The answers the daemon took since the last call.
+    pub fn take_confirmed(&mut self) -> Vec<AskId> {
+        std::mem::take(&mut self.confirmed)
     }
 
     /// The picked patch's view, once the daemon has sent it.

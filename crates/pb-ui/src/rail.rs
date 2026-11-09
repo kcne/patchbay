@@ -403,6 +403,9 @@ impl AskRail {
             .map(|ask| ask.id)
             .collect();
         let mut back = None;
+        for ask in self.store.update(cx, |store, _| store.take_confirmed()) {
+            self.sent.remove(&ask);
+        }
         for (ask, refusal) in self.store.update(cx, |store, _| store.take_refusals()) {
             if let Some((view, sent)) = self.sent.remove(&ask) {
                 // Closed before the refusal came (answered elsewhere): the
@@ -427,7 +430,8 @@ impl AskRail {
         }
         // The card's own ask keeps its draft: it may be leaving for the notice.
         let kept = self.gone.as_ref().map(|gone| gone.ask.id).or(self.at);
-        self.sent.retain(|id, _| open.contains(id));
+        // A sent answer stays until the daemon takes or refuses it, even when
+        // its ask closes first: a refusal may still follow.
         self.refused.retain(|id, _| open.contains(id));
         self.drafts
             .retain(|id, _| open.contains(id) || Some(*id) == kept);
