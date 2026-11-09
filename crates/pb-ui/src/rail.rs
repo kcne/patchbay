@@ -1394,6 +1394,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_refusal_for_an_ask_that_closed_meanwhile_raises_the_notice(cx: &mut TestAppContext) {
+        let first = ask(1, 1, "permission");
+        let second = ask(2, 1, "question");
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![first.clone(), second.clone()],
+        );
+        cx.simulate_keystrokes("enter");
+        assert!(rig.answers.try_recv().is_ok());
+
+        // The CLI answered first: the refusal and the queue without the ask
+        // reach the store in one update, before the rail syncs.
+        let store = cx.read_entity(&rig.shell, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            store.hear(Heard::Answered {
+                ask: first.id,
+                result: Err(Refusal {
+                    why: "the ask is closed".into(),
+                    unfinished: false,
+                }),
+            });
+            store.hear(Heard::Asks(vec![second.clone()]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let rail = rail(&rig, cx);
+        assert_eq!(
+            cx.update(|_, cx| rail.read(cx).notice()).as_deref(),
+            Some("Answered elsewhere")
+        );
+        assert_eq!(shown(&rig, cx), Some(first.id));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
+        assert_eq!(shown(&rig, cx), Some(second.id));
+    }
+
+    #[gpui::test]
     fn a_refusal_stays_with_its_ask_when_the_card_steps_away(cx: &mut TestAppContext) {
         let first = ask(1, 1, "permission");
         let (rig, cx) = open(
