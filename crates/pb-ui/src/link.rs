@@ -344,6 +344,44 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_for_unfinished_work_says_what_would_be_lost() {
+        let error = CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::UNFINISHED_WORK,
+            message: "unfinished work".into(),
+            data: Some(pb_proto::ErrorData::UnfinishedWork {
+                changed: vec!["src/lib.rs".into()],
+                commits: 2,
+                tip: Some("abc123".into()),
+                locked: None,
+            }),
+        });
+
+        let refused = refusal(error);
+
+        assert!(refused.unfinished);
+        assert!(
+            refused.why.contains("uncommitted changes: src/lib.rs")
+                && refused.why.contains("2 commits no other branch has (tip abc123)"),
+            "{}",
+            refused.why
+        );
+    }
+
+    #[test]
+    fn any_other_refusal_keeps_the_daemons_reason() {
+        let error = CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::INVALID_PARAMS,
+            message: "a live run refuses a next answer".into(),
+            data: None,
+        });
+
+        let refused = refusal(error);
+
+        assert!(!refused.unfinished);
+        assert_eq!(refused.why, "a live run refuses a next answer");
+    }
+
+    #[test]
     fn the_wait_doubles_up_to_the_longest() {
         let mut wait = SHORTEST;
         let mut seen = Vec::new();

@@ -340,9 +340,13 @@ pub(crate) mod tests {
     fn a_refused_answer_is_kept_until_taken() {
         let mut store = Store::default();
         let id = ask(1, 1, "next").id;
+        let refusal = Refusal {
+            why: "a live run refuses a next answer".into(),
+            unfinished: false,
+        };
         store.hear(Heard::Answered {
             ask: id,
-            result: Err("a live run refuses a next answer".into()),
+            result: Err(refusal.clone()),
         });
         store.hear(Heard::Answered {
             ask: id,
@@ -351,10 +355,7 @@ pub(crate) mod tests {
 
         let taken = store.take_refusals();
 
-        assert_eq!(
-            taken,
-            [(id, "a live run refuses a next answer".to_string())]
-        );
+        assert_eq!(taken, [(id, refusal)]);
         assert!(store.take_refusals().is_empty());
     }
 

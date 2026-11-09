@@ -713,6 +713,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_home_row_stays_pinned_while_the_list_scrolls(cx: &mut TestAppContext) {
+        let patches = (1..=60).map(|n| patch(n, "running")).collect();
+        let (_shell, cx) = open(cx, instrument(), patches);
+        let before = cx.debug_bounds("home-row").expect("the Home row is drawn");
+        let list = cx
+            .debug_bounds("panel-PatchList")
+            .expect("the list is drawn");
+
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let first = cx.debug_bounds("patch-row-patch-1");
+        assert!(
+            first.is_none_or(|row| row.top() < before.top()),
+            "the list scrolled: {first:?}"
+        );
+        let after = cx.debug_bounds("home-row").expect("the Home row is drawn");
+        assert_eq!(after.top(), before.top());
+    }
+
+    #[gpui::test]
     fn two_resizable_groups_of_one_size_render_side_by_side(cx: &mut TestAppContext) {
         let resizable = |panel| Slot {
             resizable: true,

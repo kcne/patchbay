@@ -538,6 +538,7 @@ mod tests {
                 "home",
                 "empty",
                 "notice",
+                "lost",
             ] {
                 assert!(
                     cx.debug_bounds(selector(format!("gallery-{theme}-AskRail-{state}")))
@@ -546,6 +547,10 @@ mod tests {
                 );
             }
         }
+        assert!(
+            cx.debug_bounds("ask-empty-home").is_some(),
+            "the empty state points at the asks of other patches"
+        );
     }
 
     #[test]

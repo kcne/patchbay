@@ -860,13 +860,15 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use gpui::{AppContext as _, TestAppContext, VisualTestContext};
-    use pb_proto::{AnswerAction, AskView, Cleanup, PatchSummary, Resolution, ReviewAnswer};
+    use pb_proto::{
+        AnswerAction, AskView, Cleanup, PatchSummary, Resolution, ReviewAnswer, StepId,
+    };
     use serde_json::json;
 
     use super::*;
     use crate::layout::instrument;
     use crate::shell::{Shell, bind_keys};
-    use crate::store::Heard;
+    use crate::store::{Heard, Refusal};
     use crate::store::tests::{ask, ask_with, patch};
 
     struct Rig {
@@ -1116,17 +1118,215 @@ mod tests {
             "nothing is sent before the confirm"
         );
         cx.simulate_keystrokes("enter");
+        let close = AskAnswer {
+            action: Some(AnswerAction::Close {
+                resolution: Resolution::Dropped,
+                cleanup: Cleanup::Delete,
+            }),
+            ..base(one.id)
+        };
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(close.clone()),
+            "the first close lets the daemon say what would be lost"
+        );
+
+        let _ = rig.tell.send(Heard::Answered {
+            ask: one.id,
+            result: Err(Refusal {
+                why: "closing and deleting the workdir would lose:\n  uncommitted changes: src/lib.rs"
+                    .into(),
+                unfinished: true,
+            }),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let rail = rail(&rig, cx);
+        let said = cx.update(|_, cx| rail.read(cx).said(cx));
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("uncommitted changes: src/lib.rs")),
+            "the card shows what would be lost: {said:?}"
+        );
+        assert!(cx.debug_bounds("ask-key-Delete anyway").is_some());
+        cx.simulate_keystrokes("enter");
 
         assert_eq!(
             rig.answers.try_recv().ok(),
             Some(AskAnswer {
-                action: Some(AnswerAction::Close {
-                    resolution: Resolution::Dropped,
-                    cleanup: Cleanup::Delete,
-                }),
                 confirm: true,
+                ..close
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn dismissing_a_notice_brings_up_the_ask_after_the_gone_one(cx: &mut TestAppContext) {
+        let asks = vec![
+            ask(1, 1, "permission"),
+            ask(2, 1, "question"),
+            ask(3, 1, "review"),
+        ];
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], asks);
+        cx.simulate_keystrokes("cmd-left down");
+        assert_eq!(shown(&rig, cx), Some(ask(2, 1, "question").id));
+
+        let _ = rig.tell.send(Heard::Asks(vec![
+            ask(1, 1, "permission"),
+            ask(3, 1, "review"),
+        ]));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let rail = rail(&rig, cx);
+        assert!(cx.update(|_, cx| rail.read(cx).notice()).is_some());
+        cx.simulate_keystrokes("enter");
+
+        assert_eq!(shown(&rig, cx), Some(ask(3, 1, "review").id));
+    }
+
+    #[gpui::test]
+    fn a_patch_row_click_gives_the_arrows_back_to_the_patch_list(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "permission"), ask(2, 2, "question")];
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you"), patch(2, "needs-you")], asks);
+        cx.simulate_keystrokes("cmd-left");
+        let row = cx
+            .debug_bounds("patch-row-patch-1")
+            .expect("a row is drawn");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+
+        cx.simulate_keystrokes("down");
+
+        let picked = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+        assert_eq!(picked, Some(patch(2, "needs-you").id));
+    }
+
+    #[gpui::test]
+    fn the_draft_copies_with_cmd_c(cx: &mut TestAppContext) {
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![ask(1, 1, "permission")],
+        );
+        let rail = rail(&rig, cx);
+        rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
+        cx.simulate_input("keep this");
+
+        cx.simulate_keystrokes("cmd-c");
+
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("keep this"));
+    }
+
+    #[gpui::test]
+    fn a_graph_click_goes_to_that_step_while_the_picker_is_open(cx: &mut TestAppContext) {
+        let one = ask_with(1, 1, "next", json!({"steps": ["build", "qa"]}));
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
+        pick(&rig, 1, cx);
+        let qa: StepId = serde_json::from_value(json!("qa")).expect("a step id");
+        rig.shell
+            .update_in(cx, |shell, _, cx| shell.pick_step(qa.clone(), cx));
+        assert!(
+            rig.answers.try_recv().is_err(),
+            "a graph click only outlines the step while the picker is shut"
+        );
+
+        cx.simulate_keystrokes("g");
+        rig.shell
+            .update_in(cx, |shell, _, cx| shell.pick_step(qa.clone(), cx));
+
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(AskAnswer {
+                action: Some(AnswerAction::GoToStep { step: qa }),
                 ..base(one.id)
             })
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_leaves_the_queue_at_once_and_a_refusal_brings_it_back(
+        cx: &mut TestAppContext,
+    ) {
+        let first = ask(1, 1, "permission");
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![first.clone(), ask(2, 1, "question")],
+        );
+
+        cx.simulate_keystrokes("enter");
+
+        assert!(rig.answers.try_recv().is_ok());
+        assert_eq!(shown(&rig, cx), Some(ask(2, 1, "question").id));
+        assert_eq!(position(&rig, cx), Some((1, 1)));
+
+        let _ = rig.tell.send(Heard::Answered {
+            ask: first.id,
+            result: Err(Refusal {
+                why: "the run has ended".into(),
+                unfinished: false,
+            }),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert_eq!(shown(&rig, cx), Some(first.id));
+        let rail = rail(&rig, cx);
+        assert_eq!(
+            cx.update(|_, cx| rail.read(cx).said(cx)).as_deref(),
+            Some("the run has ended")
+        );
+    }
+
+    #[gpui::test]
+    fn a_refusal_stays_with_its_ask_when_the_card_steps_away(cx: &mut TestAppContext) {
+        let first = ask(1, 1, "permission");
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![first.clone(), ask(2, 1, "question")],
+        );
+        cx.simulate_keystrokes("enter");
+        let _ = rig.tell.send(Heard::Answered {
+            ask: first.id,
+            result: Err(Refusal {
+                why: "the run has ended".into(),
+                unfinished: false,
+            }),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let rail = rail(&rig, cx);
+
+        cx.simulate_keystrokes("cmd-left down");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).said(cx)), None);
+        cx.simulate_keystrokes("up");
+
+        assert_eq!(shown(&rig, cx), Some(first.id));
+        assert_eq!(
+            cx.update(|_, cx| rail.read(cx).said(cx)).as_deref(),
+            Some("the run has ended")
+        );
+    }
+
+    #[gpui::test]
+    fn a_long_text_scrolls_in_its_box_and_keeps_the_keys_in_the_rail(cx: &mut TestAppContext) {
+        let long: Vec<String> = (1..=120).map(|n| format!("line {n}")).collect();
+        let one = ask_with(1, 1, "permission", json!({"text": long.join("\n")}));
+        let (_rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one]);
+
+        let panel = cx.debug_bounds("panel-AskRail").expect("the rail is drawn");
+        let text = cx.debug_bounds("ask-text").expect("the code box is drawn");
+        let allow = cx.debug_bounds("ask-key-Allow").expect("the keys are drawn");
+
+        assert!(text.size.height <= px(pb_theme::SIZE_CODE_BOX));
+        assert!(
+            panel.contains(&allow.center()),
+            "the keys stay in the rail: {allow:?} in {panel:?}"
         );
     }
 
@@ -1188,6 +1388,8 @@ mod tests {
             vec![patch(1, "needs-you")],
             vec![ask(1, 1, "permission")],
         );
+        // The page, and with it the terminal, shows only for a picked patch.
+        pick(&rig, 1, cx);
         cx.update(|window, cx| {
             let terminal = rig.shell.read(cx).terminal_focus.clone();
             window.focus(&terminal, cx);
