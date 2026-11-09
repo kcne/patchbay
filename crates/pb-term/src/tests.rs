@@ -1364,7 +1364,11 @@ fn pane_window(
     let (out, written) = output();
     let (pane, cx) =
         cx.add_window_view(|_, cx| TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx));
-    cx.update(|window, cx| pane.focus_handle(cx).focus(window, cx));
+    // A test window starts inactive.
+    cx.update(|window, cx| {
+        window.activate_window();
+        pane.focus_handle(cx).focus(window, cx);
+    });
     cx.run_until_parked();
     (pane, cx, written)
 }
