@@ -128,7 +128,15 @@ fn encode_legacy(key: &Key, mode: TermMode) -> Option<Vec<u8>> {
         KeyCode::Tab => vec![b'\t'],
         KeyCode::Backspace => vec![0x7f],
         KeyCode::Escape => vec![ESC],
-        KeyCode::Char(c) if mods.ctrl => vec![control_byte(c)?],
+        // Ctrl+1, Ctrl+. and the like have no C0 byte: xterm sends the character itself.
+        KeyCode::Char(c) if mods.ctrl => match control_byte(c) {
+            Some(byte) => vec![byte],
+            None => key
+                .text
+                .clone()
+                .unwrap_or_else(|| c.to_string())
+                .into_bytes(),
+        },
         KeyCode::Char(c) if mods.alt => {
             // Option composes another character ("∫" for b); Alt sends the key itself.
             alt_char(c, key.text.as_deref(), mods.shift)
