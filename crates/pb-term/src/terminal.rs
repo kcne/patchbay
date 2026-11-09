@@ -21,7 +21,7 @@ use alacritty_terminal::vte::ansi::{
 use crate::frame::{
     Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle, block_rects,
 };
-use crate::input::{Key, MouseReport};
+use crate::input::{Key, MouseAction, MouseButton, MouseReport, encode_key, encode_mouse};
 
 /// The most bytes one [`Terminal::tick`] parses, so a flood cannot stall a frame.
 pub(crate) const PARSE_CAP: usize = 1024 * 1024;
@@ -256,6 +256,8 @@ pub struct Terminal {
     /// The last frame showed a selection, a link or scrolled-back history, so the next one
     /// rebuilds every row to drop them.
     decorated: bool,
+    /// Text an input method is composing, shown at the cursor.
+    preedit: Option<String>,
 }
 
 impl Terminal {
@@ -263,7 +265,12 @@ impl Terminal {
     pub fn new(size: GridSize, palette: &pb_theme::Terminal, output: Output) -> Self {
         let size = size.clamped();
         let requests = Requests::default();
-        let term = Term::new(Config::default(), &size, requests.clone());
+        // Claude Code asks for the kitty keyboard protocol (`CSI ? u`); off, it is never answered.
+        let config = Config {
+            kitty_keyboard: true,
+            ..Config::default()
+        };
+        let term = Term::new(config, &size, requests.clone());
         let palette = Palette::new(palette);
         let frame = Frame {
             columns: size.columns,
@@ -291,6 +298,7 @@ impl Terminal {
             hovered: None,
             urls: None,
             decorated: false,
+            preedit: None,
         }
     }
 
@@ -393,6 +401,7 @@ impl Terminal {
         self.frame.foreground = self.color_at(FOREGROUND);
         self.frame.background = self.color_at(BACKGROUND);
         self.frame.cursor = self.build_cursor(offset);
+        self.frame.preedit = self.preedit.clone();
         let history = self.term.history_size();
         self.frame.scrollbar = (history > 0).then_some(Scrollbar {
             offset,
@@ -498,34 +507,92 @@ impl Terminal {
     }
 
     /// Sends a key as the program's modes ask, and scrolls to the live screen.
-    pub fn key(&mut self, _key: &Key) {
-        todo!("send the key")
+    pub fn key(&mut self, key: &Key) {
+        let mode = *self.term.mode();
+        if let Some(bytes) = encode_key(key, mode) {
+            self.send_input(bytes);
+        }
+    }
+
+    /// Whether the program asked for mouse events, so clicks and drags go to it.
+    pub(crate) fn wants_mouse(&self) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_MODE)
     }
 
     /// Sends a mouse event if the program asked for the mouse. False: it did not, and the
     /// caller selects or scrolls instead.
-    pub fn mouse(&mut self, _report: MouseReport) -> bool {
-        todo!("send the mouse report")
+    pub fn mouse(&mut self, report: MouseReport) -> bool {
+        let mode = *self.term.mode();
+        let wheel = match report.button {
+            MouseButton::WheelUp => Some(b'A'),
+            MouseButton::WheelDown => Some(b'B'),
+            _ => None,
+        };
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            if let Some(bytes) = encode_mouse(report, mode) {
+                self.send_input(bytes);
+            }
+            return true;
+        }
+        // Alternate scroll: a full-screen program with no mouse mode gets the wheel as arrows.
+        let alternate = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        if let Some(arrow) = wheel
+            && mode.contains(alternate)
+        {
+            if report.action == MouseAction::Press {
+                let intro = if mode.contains(TermMode::APP_CURSOR) {
+                    'O'
+                } else {
+                    '['
+                };
+                self.send_input(format!("\x1b{intro}{}", arrow as char).into_bytes());
+            }
+            return true;
+        }
+        false
     }
 
-    /// Sends pasted text, bracketed when the program asked.
-    pub fn paste(&mut self, _text: &str) {
-        todo!("send the paste")
+    /// Sends pasted text. A program that asked for bracketed paste gets it in brackets, with
+    /// the ESC bytes taken out so the text cannot end the bracket itself; any other gets
+    /// line breaks as the Return key sends them.
+    pub fn paste(&mut self, text: &str) {
+        let bytes = if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+            let text = text.replace("\x1b[201~", "").replace('\x1b', "");
+            format!("\x1b[200~{text}\x1b[201~")
+        } else {
+            text.replace("\r\n", "\r").replace('\n', "\r")
+        };
+        self.send_input(bytes.into_bytes());
     }
 
     /// Tells the program the pane gained or lost focus, if it asked.
-    pub fn focus(&mut self, _focused: bool) {
-        todo!("send the focus report")
+    pub fn focus(&mut self, focused: bool) {
+        if self.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+            let _ = self.output.0.send(report.to_vec());
+        }
     }
 
     /// Sends text an input method committed.
-    pub fn commit_text(&mut self, _text: &str) {
-        todo!("send the committed text")
+    pub fn commit_text(&mut self, text: &str) {
+        self.preedit = None;
+        if !text.is_empty() {
+            self.send_input(text.as_bytes().to_vec());
+        }
     }
 
-    /// Shows (or clears) the text an input method is composing.
-    pub fn set_preedit(&mut self, _text: Option<String>) {
-        todo!("show the preedit")
+    /// Shows (or clears) the text an input method is composing. It is never sent.
+    pub fn set_preedit(&mut self, text: Option<String>) {
+        self.preedit = text.filter(|text| !text.is_empty());
+    }
+
+    /// Writes what the person typed, and brings the live screen back into view.
+    fn send_input(&mut self, bytes: Vec<u8>) {
+        let _ = self.output.0.send(bytes);
+        if self.term.grid().display_offset() != 0 {
+            self.term.scroll_display(Scroll::Bottom);
+            self.all_dirty = true;
+        }
     }
 
     /// The link under `point`, if any.

@@ -4,6 +4,8 @@ use pb_theme::Terminal as Palette;
 
 use gpui::Focusable as _;
 
+use alacritty_terminal::term::TermMode;
+
 use super::*;
 
 const SIZE: GridSize = GridSize {
@@ -1255,7 +1257,7 @@ fn mouse_reports_follow_the_programs_mode() {
     assert_eq!(mouse_sent("", click(WheelUp, Press, 4, 2)), (false, None));
 
     // ?1000: press and release, no drag
-    assert_eq!(mouse_sent("\x1b[?1000h", press), (true, text("\x1b[M +#")));
+    assert_eq!(mouse_sent("\x1b[?1000h", press), (true, text("\x1b[M %#")));
     assert_eq!(
         mouse_sent("\x1b[?1000h", release),
         (true, text("\x1b[M#%#"))
@@ -1309,10 +1311,6 @@ fn mouse_reports_follow_the_programs_mode() {
     );
 
     // X10 encoding: coordinates past 223 are dropped
-    assert_eq!(
-        mouse_sent("\x1b[?1000h", click(Left, Press, 222, 2)),
-        (true, text("\x1b[M \u{fe}#"))
-    );
     assert_eq!(
         mouse_sent("\x1b[?1000h", click(Left, Press, 223, 2)),
         (true, None)
@@ -1424,4 +1422,13 @@ fn typing_in_the_pane_writes_to_the_output(cx: &mut gpui::TestAppContext) {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert_eq!(sent, "a\x1b[13;2u\x1b[99;5u\x1b[D");
+}
+
+#[test]
+fn x10_reports_the_last_cell_it_can() {
+    let report = click(MouseButton::Left, MouseAction::Press, 222, 2);
+
+    let bytes = crate::input::encode_mouse(report, TermMode::MOUSE_REPORT_CLICK);
+
+    assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 255, 35]));
 }
