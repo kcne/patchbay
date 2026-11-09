@@ -452,11 +452,18 @@ impl AskRail {
             cx.notify();
             return;
         }
-        if self.raise_lost() {
+        let queue = self.queue(cx);
+        if !self.lost.is_empty() {
+            // A refused ask still open is where the card goes after the notice.
+            if let Some((ask, _)) = back
+                && let Some(place) = queue.iter().position(|open| open.id == ask)
+            {
+                self.place = place;
+            }
+            self.raise_lost();
             cx.notify();
             return;
         }
-        let queue = self.queue(cx);
         match back {
             // A refused answer: the card goes back to its ask, with the reason.
             Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
