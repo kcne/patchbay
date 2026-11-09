@@ -1,9 +1,21 @@
 //! The right rail: the ask card over the queue, answering through `ask.answer`.
 
-use gpui::{App, Context, Entity, EventEmitter};
-use pb_proto::{AskAnswer, AskId};
+use std::collections::{HashMap, HashSet};
 
-use crate::store::Store;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use pb_proto::{
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
+};
+use pb_theme::Theme;
+
+use crate::components::{Key, Led, Tone, identity_color};
+use crate::skin::{tokens, typeset};
+use crate::store::{Step, Store, identity_mark};
 
 /// What the rail asks the shell to do.
 #[derive(Debug, Clone)]
@@ -11,6 +23,8 @@ use crate::store::Store;
 pub enum RailEvent {
     /// Send this `ask.answer` to the daemon.
     Answer(AskAnswer),
+    /// Show the queue of every patch.
+    Home,
 }
 
 /// The modes of the right side. Only the ask card now; no tab bar until a second mode.
@@ -21,47 +35,816 @@ pub enum RailMode {
     Ask,
 }
 
+/// The sub-form a `next` ask can open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Form {
+    #[default]
+    Main,
+    GoTo,
+    FollowUp,
+    Close,
+    ConfirmClose(Resolution, Cleanup),
+}
+
+/// A key press, or a click on the button that stands for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Press {
+    Enter,
+    Escape,
+    /// ⏎ typed in the draft box.
+    DraftEnter,
+    /// A digit, 1 to 9.
+    Number(usize),
+    Letter(char),
+}
+
+/// What a press does to the card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Did {
+    Send(AskAnswer),
+    Open(Form),
+    /// The card stays and says why.
+    Say(String),
+    Nothing,
+}
+
+/// A button on the card: its label, key hint and the press it stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Button {
+    pub label: String,
+    pub hint: String,
+    pub press: Press,
+}
+
+fn button(label: impl Into<String>, hint: impl Into<String>, press: Press) -> Button {
+    Button {
+        label: label.into(),
+        hint: hint.into(),
+        press,
+    }
+}
+
+fn answer(ask: &AskView) -> AskAnswer {
+    AskAnswer {
+        ask: ask.id,
+        choice: None,
+        text: None,
+        action: None,
+        review: None,
+        confirm: false,
+    }
+}
+
+fn some_text(draft: &str) -> Option<String> {
+    let text = draft.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The answer to a `next` ask that does `action`.
+fn acting(ask: &AskView, action: AnswerAction, text: Option<String>) -> Did {
+    Did::Send(AskAnswer {
+        action: Some(action),
+        text,
+        ..answer(ask)
+    })
+}
+
+/// What `press` does on `ask`'s card with `form` open and `draft` typed.
+pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> Did {
+    let text = some_text(draft);
+    match (ask.kind, form, press) {
+        (AskKind::Permission, Form::Main, Press::Enter) => Did::Send(AskAnswer {
+            choice: Some("allow".into()),
+            ..answer(ask)
+        }),
+        (AskKind::Permission, Form::Main, Press::Escape | Press::DraftEnter) => {
+            Did::Send(AskAnswer {
+                choice: Some("deny".into()),
+                text,
+                ..answer(ask)
+            })
+        }
+        (AskKind::Question, Form::Main, Press::Number(n)) => {
+            ask.choices.get(n - 1).map_or(Did::Nothing, |choice| {
+                Did::Send(AskAnswer {
+                    choice: Some(choice.clone()),
+                    ..answer(ask)
+                })
+            })
+        }
+        (AskKind::Question, Form::Main, Press::Enter | Press::DraftEnter) => {
+            text.map_or(Did::Say("Type an answer first.".into()), |text| {
+                Did::Send(AskAnswer {
+                    text: Some(text),
+                    ..answer(ask)
+                })
+            })
+        }
+        (AskKind::Review, Form::Main, Press::Enter) => Did::Send(AskAnswer {
+            review: Some(ReviewAnswer::Approve),
+            ..answer(ask)
+        }),
+        (AskKind::Review, Form::Main, Press::DraftEnter | Press::Letter('c' | 'f')) => {
+            let fresh = press == Press::Letter('f');
+            text.map_or(Did::Say("Say what to change.".into()), |text| {
+                Did::Send(AskAnswer {
+                    review: Some(ReviewAnswer::Changes { fresh }),
+                    text: Some(text),
+                    ..answer(ask)
+                })
+            })
+        }
+        (AskKind::Next, Form::Main, Press::Enter | Press::DraftEnter) => {
+            acting(ask, AnswerAction::Continue, text)
+        }
+        (AskKind::Next, Form::Main, Press::Letter('r')) => {
+            acting(ask, AnswerAction::Rerun { from_start: false }, text)
+        }
+        (AskKind::Next, Form::Main, Press::Letter('g')) => Did::Open(Form::GoTo),
+        (AskKind::Next, Form::Main, Press::Letter('f')) => Did::Open(Form::FollowUp),
+        (AskKind::Next, Form::Main, Press::Letter('c')) => Did::Open(Form::Close),
+        (AskKind::Next, Form::GoTo, Press::Number(n)) => {
+            ask.steps.get(n - 1).map_or(Did::Nothing, |step| {
+                acting(ask, AnswerAction::GoToStep { step: step.clone() }, text)
+            })
+        }
+        (AskKind::Next, Form::FollowUp, Press::Enter | Press::DraftEnter) => text
+            .map_or(Did::Say("Type the follow-up first.".into()), |text| {
+                acting(ask, AnswerAction::FollowUp { workflow: None }, Some(text))
+            }),
+        (AskKind::Next, Form::Close, Press::Number(n)) => match closing(n) {
+            Some((resolution, Cleanup::Delete)) => {
+                Did::Open(Form::ConfirmClose(resolution, Cleanup::Delete))
+            }
+            Some((resolution, cleanup)) => acting(
+                ask,
+                AnswerAction::Close {
+                    resolution,
+                    cleanup,
+                },
+                text,
+            ),
+            None => Did::Nothing,
+        },
+        (AskKind::Next, Form::ConfirmClose(resolution, cleanup), Press::Enter) => {
+            Did::Send(AskAnswer {
+                action: Some(AnswerAction::Close {
+                    resolution: *resolution,
+                    cleanup: *cleanup,
+                }),
+                text,
+                confirm: true,
+                ..answer(ask)
+            })
+        }
+        (AskKind::Next, Form::ConfirmClose(..), Press::Escape) => Did::Open(Form::Close),
+        (AskKind::Next, Form::GoTo | Form::FollowUp | Form::Close, Press::Escape) => {
+            Did::Open(Form::Main)
+        }
+        _ => Did::Nothing,
+    }
+}
+
+/// The four ways to close, by number.
+fn closing(n: usize) -> Option<(Resolution, Cleanup)> {
+    match n {
+        1 => Some((Resolution::Done, Cleanup::Keep)),
+        2 => Some((Resolution::Dropped, Cleanup::Keep)),
+        3 => Some((Resolution::Dropped, Cleanup::Delete)),
+        4 => Some((Resolution::Done, Cleanup::Delete)),
+        _ => None,
+    }
+}
+
+/// The buttons of `ask`'s card with `form` open; the first is the filled one.
+pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
+    match (ask.kind, form) {
+        (AskKind::Permission, _) => vec![
+            button("Allow", "⏎", Press::Enter),
+            button("Deny", "⎋", Press::Escape),
+        ],
+        (AskKind::Question, _) => ask
+            .choices
+            .iter()
+            .take(9)
+            .enumerate()
+            .map(|(at, choice)| button(choice.clone(), (at + 1).to_string(), Press::Number(at + 1)))
+            .collect(),
+        (AskKind::Review, _) => vec![
+            button("Approve", "⏎", Press::Enter),
+            button("Changes", "c", Press::Letter('c')),
+            button("Changes, fresh session", "f", Press::Letter('f')),
+        ],
+        (AskKind::Next, Form::Main) => vec![
+            button("Continue", "⏎", Press::Enter),
+            button("Rerun", "r", Press::Letter('r')),
+            button("Go to step", "g", Press::Letter('g')),
+            button("Follow up", "f", Press::Letter('f')),
+            button("Close", "c", Press::Letter('c')),
+        ],
+        (AskKind::Next, Form::GoTo) => {
+            let mut keys: Vec<Button> = ask
+                .steps
+                .iter()
+                .take(9)
+                .enumerate()
+                .map(|(at, step)| {
+                    button(
+                        step.to_string(),
+                        (at + 1).to_string(),
+                        Press::Number(at + 1),
+                    )
+                })
+                .collect();
+            keys.push(button("Back", "⎋", Press::Escape));
+            keys
+        }
+        (AskKind::Next, Form::FollowUp) => vec![
+            button("Follow up in a fresh session", "⏎", Press::Enter),
+            button("Back", "⎋", Press::Escape),
+        ],
+        (AskKind::Next, Form::Close) => vec![
+            button("Done, keep workdir", "1", Press::Number(1)),
+            button("Dropped, keep workdir", "2", Press::Number(2)),
+            button("Dropped, delete workdir", "3", Press::Number(3)),
+            button("Done, delete workdir", "4", Press::Number(4)),
+            button("Back", "⎋", Press::Escape),
+        ],
+        (AskKind::Next, Form::ConfirmClose(..)) => vec![
+            button("Delete the workdir", "⏎", Press::Enter),
+            button("Back", "⎋", Press::Escape),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the card has a draft box.
+fn takes_text(ask: &AskView, form: &Form) -> bool {
+    match ask.kind {
+        AskKind::Permission | AskKind::Question | AskKind::Review => true,
+        AskKind::Next => matches!(form, Form::Main | Form::FollowUp),
+        _ => false,
+    }
+}
+
+fn kind_label(kind: AskKind) -> String {
+    let word = kind.to_string();
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// An ask that left the queue while the card showed it: the card keeps it,
+/// with its draft, until the person dismisses the notice.
+struct Gone {
+    ask: AskView,
+    notice: String,
+    /// Where it stood in the queue, for the ask that comes up next.
+    place: usize,
+}
+
 /// View state of the ask card: the ask it is on, drafts, the open sub-form, the notice.
 pub struct AskRail {
-    #[allow(dead_code)]
     store: Entity<Store>,
+    focus: FocusHandle,
+    draft_focus: FocusHandle,
+    /// The ask the card is on; it stays put when an older ask arrives.
+    at: Option<AskId>,
+    /// A copy of that ask, for the notice if it leaves.
+    shown: Option<AskView>,
+    gone: Option<Gone>,
+    drafts: HashMap<AskId, String>,
+    form: Form,
+    /// Answers sent that the daemon has not confirmed or refused.
+    sent: HashSet<AskId>,
+    /// The daemon's refusal or the card's own hint, under the text.
+    error: Option<String>,
 }
 
 impl EventEmitter<RailEvent> for AskRail {}
 
 impl AskRail {
-    pub fn new(store: Entity<Store>, _cx: &mut Context<'_, Self>) -> Self {
-        Self { store }
+    pub fn new(store: Entity<Store>, cx: &mut Context<'_, Self>) -> Self {
+        cx.observe(&store, |rail, _, cx| rail.sync(cx)).detach();
+        let mut rail = Self {
+            store,
+            focus: cx.focus_handle(),
+            draft_focus: cx.focus_handle(),
+            at: None,
+            shown: None,
+            gone: None,
+            drafts: HashMap::new(),
+            form: Form::Main,
+            sent: HashSet::new(),
+            error: None,
+        };
+        rail.sync(cx);
+        rail
+    }
+
+    fn filter(&self, cx: &App) -> Option<PatchId> {
+        self.store.read(cx).pick
+    }
+
+    fn queue(&self, cx: &App) -> Vec<AskView> {
+        let store = self.store.read(cx);
+        store.queue(store.pick).into_iter().cloned().collect()
+    }
+
+    /// Brings the card in line with the store: finds the ask it is on, notices
+    /// one that left, shows refusals.
+    fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        let refusals = self.store.update(cx, |store, _| store.take_refusals());
+        for (ask, why) in refusals {
+            self.sent.remove(&ask);
+            if self.at == Some(ask) {
+                self.error = Some(why);
+            }
+        }
+        if self.gone.is_some() {
+            cx.notify();
+            return;
+        }
+        let all = self.store.read(cx).queue(None);
+        if let Some(at) = self.at {
+            if !all.iter().any(|ask| ask.id == at) {
+                let place = self.queue_index(cx, at).unwrap_or(0);
+                if self.sent.remove(&at) {
+                    // We answered it: the next ask simply comes up.
+                    self.at = None;
+                } else if let Some(ask) = self.shown.take() {
+                    self.gone = Some(Gone {
+                        ask,
+                        notice: "Answered elsewhere".into(),
+                        place,
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let queue = self.queue(cx);
+        if !self
+            .at
+            .is_some_and(|at| queue.iter().any(|ask| ask.id == at))
+        {
+            self.move_to(queue.first().map(|ask| ask.id), cx);
+        }
+        self.shown = self
+            .at
+            .and_then(|at| queue.into_iter().find(|ask| ask.id == at));
+        cx.notify();
+    }
+
+    fn queue_index(&self, cx: &App, id: AskId) -> Option<usize> {
+        self.queue(cx).iter().position(|ask| ask.id == id)
+    }
+
+    fn move_to(&mut self, id: Option<AskId>, cx: &mut Context<'_, Self>) {
+        if self.at != id {
+            self.at = id;
+            self.form = Form::Main;
+            self.error = None;
+        }
+        cx.notify();
     }
 
     /// The ask the card shows.
     pub(crate) fn shown(&self, _cx: &App) -> Option<AskId> {
-        todo!()
+        self.gone.as_ref().map(|gone| gone.ask.id).or(self.at)
     }
 
     /// `(n, m)`: the shown ask's place in the queue the card is filtered to.
-    pub(crate) fn position(&self, _cx: &App) -> Option<(usize, usize)> {
-        todo!()
+    pub(crate) fn position(&self, cx: &App) -> Option<(usize, usize)> {
+        let queue = self.queue(cx);
+        let id = self.shown(cx)?;
+        let at = queue.iter().position(|ask| ask.id == id)?;
+        Some((at + 1, queue.len()))
     }
 
     /// The notice over the card, if any.
+    #[cfg(test)]
     pub(crate) fn notice(&self) -> Option<String> {
-        todo!()
+        self.gone.as_ref().map(|gone| gone.notice.clone())
     }
 
     /// The draft text of the shown ask.
+    #[cfg(test)]
     pub(crate) fn draft(&self) -> String {
-        todo!()
+        self.gone
+            .as_ref()
+            .map(|gone| gone.ask.id)
+            .or(self.at)
+            .and_then(|id| self.drafts.get(&id).cloned())
+            .unwrap_or_default()
     }
 
     /// What the card says when the filtered queue is empty.
-    pub(crate) fn empty_hint(&self, _cx: &App) -> Option<String> {
-        todo!()
+    pub(crate) fn empty_hint(&self, cx: &App) -> Option<String> {
+        if self.filter(cx).is_none() || !self.queue(cx).is_empty() || self.gone.is_some() {
+            return None;
+        }
+        let store = self.store.read(cx);
+        Some(match store.open_total() {
+            0 => "Nothing asking here".to_string(),
+            1 => "Nothing asking here · 1 in another patch →".to_string(),
+            other => format!("Nothing asking here · {other} in other patches →"),
+        })
     }
 
     /// Moves the keyboard focus into the draft box.
-    pub(crate) fn focus_draft(&self, _window: &mut gpui::Window, _cx: &mut Context<'_, Self>) {
-        todo!()
+    pub(crate) fn focus_draft(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        window.focus(&self.draft_focus, cx);
+    }
+
+    /// Moves the keyboard focus to the card, so ↑ and ↓ step through the queue.
+    pub(crate) fn focus_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// ↑ / ↓: another ask of the queue.
+    pub(crate) fn step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            return;
+        }
+        let queue = self.queue(cx);
+        let Some(at) = self
+            .at
+            .and_then(|id| queue.iter().position(|ask| ask.id == id))
+        else {
+            return;
+        };
+        let to = match step {
+            Step::Down => (at + 1).min(queue.len() - 1),
+            Step::Up => at.saturating_sub(1),
+        };
+        self.move_to(Some(queue[to].id), cx);
+        self.shown = queue.get(to).cloned();
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(gone) = self.gone.take() else { return };
+        let queue = self.queue(cx);
+        self.at = None;
+        self.form = Form::Main;
+        self.move_to(queue.get(gone.place).or(queue.last()).map(|ask| ask.id), cx);
+        self.shown = self
+            .at
+            .and_then(|at| queue.into_iter().find(|ask| ask.id == at));
+    }
+
+    /// A key or click on a button: does what the card says it does.
+    pub(crate) fn press(&mut self, press: Press, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            if matches!(press, Press::Enter | Press::Escape) {
+                self.dismiss(cx);
+            }
+            return;
+        }
+        let Some(ask) = self.shown.clone() else {
+            return;
+        };
+        if self.sent.contains(&ask.id) {
+            return;
+        }
+        let draft = self.drafts.get(&ask.id).cloned().unwrap_or_default();
+        match pressed(&ask, &self.form, press, &draft) {
+            Did::Send(answer) => {
+                self.sent.insert(ask.id);
+                self.error = None;
+                cx.emit(RailEvent::Answer(answer));
+            }
+            Did::Open(form) => {
+                self.form = form;
+                self.error = None;
+            }
+            Did::Say(hint) => self.error = Some(hint),
+            Did::Nothing => {}
+        }
+        cx.notify();
+    }
+
+    /// Keys typed while no text box has focus.
+    pub(crate) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+            return;
+        }
+        let press = match keystroke.key.as_str() {
+            "enter" => Press::Enter,
+            "escape" => Press::Escape,
+            "tab" => {
+                self.focus_draft(window, cx);
+                return;
+            }
+            key => match key.chars().next() {
+                Some(digit @ '1'..='9') if key.len() == 1 => {
+                    Press::Number(usize::from(digit as u8 - b'0'))
+                }
+                Some(letter) if key.len() == 1 => Press::Letter(letter),
+                _ => return,
+            },
+        };
+        self.press(press, cx);
+    }
+
+    /// Keys typed in the draft box.
+    fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.stop_propagation();
+        let Some(id) = self.shown(cx) else { return };
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "enter" => self.press(Press::DraftEnter, cx),
+            "escape" => self.focus_card(window, cx),
+            "backspace" => {
+                self.drafts.entry(id).or_default().pop();
+                cx.notify();
+            }
+            "v" if keystroke.modifiers.platform => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.drafts.entry(id).or_default().push_str(&text);
+                    cx.notify();
+                }
+            }
+            _ => {
+                let typed = !keystroke.modifiers.platform && !keystroke.modifiers.control;
+                if let (true, Some(text)) = (typed, &keystroke.key_char) {
+                    self.drafts.entry(id).or_default().push_str(text);
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+impl Focusable for AskRail {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for AskRail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = tokens(cx);
+        let body = if let Some(gone) = &self.gone {
+            self.card(&gone.ask, Some(&gone.notice), &theme, window, cx)
+        } else if let Some(ask) = self.shown.clone() {
+            self.card(&ask, None, &theme, window, cx)
+        } else {
+            self.empty(&theme, cx)
+        };
+        div()
+            .id("ask-rail")
+            .key_context("AskRail")
+            .track_focus(&self.focus)
+            .size_full()
+            .child(body)
+    }
+}
+
+impl AskRail {
+    fn empty(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let base = typeset(div(), pb_theme::SMALL)
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.text_3);
+        match self.empty_hint(cx) {
+            Some(hint) => base
+                .id("ask-empty-home")
+                .debug_selector(|| "ask-empty".to_string())
+                .child(hint)
+                .cursor_pointer()
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(RailEvent::Home)))
+                .into_any_element(),
+            None => base
+                .debug_selector(|| "ask-empty".to_string())
+                .child("Nothing is asking for you.")
+                .into_any_element(),
+        }
+    }
+
+    fn card(
+        &self,
+        ask: &AskView,
+        notice: Option<&String>,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let place = self.position(cx);
+        let patch = self
+            .store
+            .read(cx)
+            .patches
+            .iter()
+            .find(|patch| patch.id == ask.patch)
+            .map(|patch| {
+                (
+                    patch.name.clone(),
+                    identity_color(theme, identity_mark(&patch.id)),
+                )
+            });
+        let draft = self.drafts.get(&ask.id).cloned().unwrap_or_default();
+        let mut card = div()
+            .id("ask-card")
+            .debug_selector(|| "ask-card".to_string())
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(pb_theme::SPACE_3))
+            .p(px(pb_theme::SPACE_3))
+            .child(self.head(place, theme, cx));
+        if let Some((name, mark)) = patch {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(pb_theme::SPACE_2))
+                    .child(
+                        div()
+                            .size(px(pb_theme::SIZE_ID_MARK))
+                            .rounded(px(pb_theme::RADIUS_MARK))
+                            .bg(mark),
+                    )
+                    .child(
+                        typeset(div(), pb_theme::BODY_STRONG)
+                            .text_color(theme.text_1)
+                            .child(name),
+                    ),
+            );
+        }
+        let why = ask.why.clone().unwrap_or_default();
+        card = card.child(
+            typeset(div(), pb_theme::SMALL)
+                .text_color(theme.text_2)
+                .child(format!(
+                    "{}{}",
+                    kind_label(ask.kind),
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {why}")
+                    }
+                )),
+        );
+        if let Some(text) = &ask.text {
+            card = card.child(
+                typeset(div(), pb_theme::MONO)
+                    .id("ask-text")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .p(px(pb_theme::SPACE_2))
+                    .rounded(px(pb_theme::RADIUS_1))
+                    .bg(theme.bg_well)
+                    .text_color(theme.text_1)
+                    .child(text.clone()),
+            );
+        }
+        if let Some(notice) = notice {
+            card = card.child(
+                typeset(div(), pb_theme::SMALL_STRONG)
+                    .debug_selector(|| "ask-notice".to_string())
+                    .text_color(theme.needs_you)
+                    .child(notice.clone()),
+            );
+        }
+        if let Some(error) = &self.error {
+            card = card.child(
+                typeset(div(), pb_theme::SMALL)
+                    .text_color(theme.failed)
+                    .child(error.clone()),
+            );
+        }
+        if takes_text(ask, &self.form) {
+            card = card.child(self.draft_box(&draft, theme, window, cx));
+        }
+        card.child(self.buttons(ask, notice.is_some(), theme, cx))
+            .into_any_element()
+    }
+
+    fn head(
+        &self,
+        place: Option<(usize, usize)>,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_2))
+            .child(Led::new(Tone::NeedsYou).theme(theme.clone()))
+            .child(
+                typeset(div(), pb_theme::LABEL)
+                    .text_color(theme.text_1)
+                    .child("Next ask"),
+            )
+            .child(div().flex_1())
+            .when_some(place, |head, (n, m)| {
+                head.child(
+                    typeset(div(), pb_theme::MONO_XS)
+                        .text_color(theme.text_2)
+                        .child(format!("{n}/{m}")),
+                )
+                .child(
+                    div()
+                        .id("ask-up")
+                        .child(Key::new("↑").theme(theme.clone()))
+                        .on_click(
+                            cx.listener(|rail, _: &ClickEvent, _, cx| rail.step(Step::Up, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("ask-down")
+                        .child(Key::new("↓").theme(theme.clone()))
+                        .on_click(
+                            cx.listener(|rail, _: &ClickEvent, _, cx| rail.step(Step::Down, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn draft_box(
+        &self,
+        draft: &str,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let focused = self.draft_focus.is_focused(window);
+        let shown: SharedString = if draft.is_empty() && !focused {
+            "Type a note (tab)".into()
+        } else if focused {
+            format!("{draft}▏").into()
+        } else {
+            draft.to_string().into()
+        };
+        typeset(div(), pb_theme::SMALL)
+            .id("ask-draft")
+            .debug_selector(|| "ask-draft".to_string())
+            .track_focus(&self.draft_focus)
+            .on_key_down(cx.listener(|rail, event: &KeyDownEvent, window, cx| {
+                rail.draft_key(event, window, cx)
+            }))
+            .min_h(px(pb_theme::SIZE_CONTROL))
+            .px(px(pb_theme::SPACE_2))
+            .py(px(pb_theme::SPACE_1))
+            .rounded(px(pb_theme::RADIUS_1))
+            .border_1()
+            .border_color(if focused {
+                theme.text_2
+            } else {
+                theme.line_strong
+            })
+            .text_color(if draft.is_empty() {
+                theme.text_3
+            } else {
+                theme.text_1
+            })
+            .child(shown)
+            .into_any_element()
+    }
+
+    fn buttons(
+        &self,
+        ask: &AskView,
+        noticed: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let list = if noticed {
+            vec![button("Dismiss", "⏎", Press::Enter)]
+        } else {
+            buttons(ask, &self.form)
+        };
+        let mut row = div().flex().flex_wrap().gap(px(pb_theme::SPACE_2));
+        for (at, spec) in list.into_iter().enumerate() {
+            let press = spec.press;
+            let selector = format!("ask-key-{}", spec.label);
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("ask-button-{at}").into()))
+                    .debug_selector(|| selector)
+                    .on_click(cx.listener(move |rail, _: &ClickEvent, _, cx| rail.press(press, cx)))
+                    .child(
+                        Key::new(spec.label)
+                            .hint(spec.hint)
+                            .filled(at == 0)
+                            .theme(theme.clone()),
+                    ),
+            );
+        }
+        row.into_any_element()
     }
 }
 
