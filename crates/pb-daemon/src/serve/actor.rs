@@ -1,6 +1,7 @@
 //! A patch's actor: one blocking thread that owns the patch's log and
 //! `CarriedPatch`, carries it, and tells the registry what happened.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
-use crate::carry::{Carried, CarriedPatch, EventSink, World};
+use crate::carry::{Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, Refused, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
@@ -67,6 +68,106 @@ pub(super) enum Command {
     Proceed(Proceeding, Reply),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
+}
+
+/// The commands waiting for a patch's actor: those the receiver holds, and
+/// those taken off it but not done yet.
+struct Queue<'a> {
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    asked: Vec<Command>,
+}
+
+impl Queue<'_> {
+    /// Everything asked so far, in order.
+    fn take(&mut self) -> Vec<Command> {
+        while let Ok(command) = self.commands.try_recv() {
+            self.asked.push(command);
+        }
+        mem::take(&mut self.asked)
+    }
+
+    /// Waits until something is asked; false once no client can ask. A
+    /// command the live run took off the channel but did not own is
+    /// answered first: waiting on the channel would leave its client
+    /// hanging. The daemon's stop is a command too.
+    fn wait(&mut self, handle: &Handle) -> bool {
+        if !self.asked.is_empty() {
+            return true;
+        }
+        match handle.block_on(self.commands.recv()) {
+            Some(command) => {
+                self.asked.push(command);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes no more commands; what raced the end, in order.
+    fn close(&mut self) -> Vec<Command> {
+        self.commands.close();
+        self.take()
+    }
+}
+
+/// What the carry sees of the queue while a run is live (#219): only the
+/// answers, one at a time, never a command it does not own.
+struct Live<'a> {
+    queue: &'a RefCell<Queue<'a>>,
+    patch: PatchId,
+    inbox: &'a mpsc::UnboundedSender<Inbox>,
+}
+
+impl LiveCommands for Live<'_> {
+    fn answers(
+        &mut self,
+        record: &mut dyn FnMut(
+            LiveAnswer,
+        ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+    ) -> anyhow::Result<()> {
+        let waiting = self.queue.borrow_mut().take();
+        let mut kept = Vec::new();
+        let mut commands = waiting.into_iter();
+        while let Some(command) = commands.next() {
+            let Command::Answer(answer, reply) = command else {
+                kept.push(command);
+                continue;
+            };
+            let params = answer.params;
+            let recorded = record(LiveAnswer {
+                ask: params.ask,
+                acts: params.action.is_some() || params.review.is_some(),
+                choice: params.choice,
+                text: params.text,
+                via: answer.via,
+            });
+            match recorded {
+                Ok(Ok(open)) => {
+                    // Before the reply: the next answer to the ask finds it closed.
+                    self.asks_changed(open);
+                    let _ = reply.send(Ok(()));
+                }
+                Ok(Err(Refused::Closed(ask))) => {
+                    let _ = reply.send(Err(asks::ask_closed(ask)));
+                }
+                Ok(Err(Refused::Because(why))) => {
+                    let _ = reply.send(Err(asks::refused(why)));
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(failed(&format!("{error:#}"))));
+                    kept.extend(commands);
+                    self.queue.borrow_mut().asked = kept;
+                    return Err(error);
+                }
+            }
+        }
+        self.queue.borrow_mut().asked = kept;
+        Ok(())
+    }
+
+    fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
+        let _ = self.inbox.send(Inbox::Asks(self.patch, asks));
+    }
 }
 
 /// Where an actor answers a client.
@@ -224,6 +325,16 @@ fn carry(
         handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
     };
+    // The commands clients send; the carry takes the live run's answers.
+    let queue = RefCell::new(Queue {
+        commands,
+        asked: Vec::new(),
+    });
+    let mut live = Live {
+        queue: &queue,
+        patch,
+        inbox: &tools.inbox,
+    };
     let mut world = World {
         clock: &clock,
         ids: &mut ids,
@@ -239,24 +350,22 @@ fn carry(
         events: &mut events,
         recordings: &tools.recordings,
         run: None,
+        live: Some(&mut live),
         data: &tools.data,
         home: home.as_deref(),
     };
-    let mut asked = Vec::new();
     let mut handed_over = false;
     let mut landed = false;
     loop {
         // What was asked while the last carry ran, or before this actor began.
-        while let Ok(command) = commands.try_recv() {
-            asked.push(command);
-        }
+        let asked = queue.borrow_mut().take();
         match answer(
             patch,
             &mut carried,
             &mut log,
             &mut world,
             &tools.inbox,
-            mem::take(&mut asked),
+            asked,
         )? {
             Next::Carry => {}
             Next::End => break,
@@ -269,10 +378,8 @@ fn carry(
         report_asks(patch, &carried, &tools.inbox);
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
-                // Until a client asks something; the daemon's stop is a command too.
-                match tools.handle.block_on(commands.recv()) {
-                    Some(command) => asked.push(command),
-                    None => break,
+                if !queue.borrow_mut().wait(&tools.handle) {
+                    break;
                 }
             }
             Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
@@ -286,11 +393,7 @@ fn carry(
         let _ = tools.inbox.send(Inbox::Landed(patch));
     }
     // A command that raced the end of this actor is answered, never dropped.
-    commands.close();
-    let mut late = Vec::new();
-    while let Ok(command) = commands.try_recv() {
-        late.push(command);
-    }
+    let late = queue.borrow_mut().close();
     let carry_on = answer_late(
         patch,
         &mut carried,
@@ -448,6 +551,8 @@ fn answer(
                 return Err(error);
             }
         };
+        // Before the reply: a pause closed the run's permission ask.
+        report_asks(patch, carried, inbox);
         let _ = reply.send(Ok(summary));
     }
     // Still paused, say after a refused answer: no actor holds it, so a
@@ -800,6 +905,23 @@ mod tests {
 
     use super::*;
     use crate::carry::{Clock, Ids, ShellDone, ShellEnd, ShellRun, ShellRuns};
+
+    #[test]
+    fn a_command_the_live_run_took_off_is_answered_before_waiting_on_the_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        // A client still connected, so the channel never ends on its own.
+        let (_client, mut commands) = mpsc::unbounded_channel();
+        let (reply, _answer) = oneshot::channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            asked: vec![Command::Pause(reply)],
+        };
+
+        assert!(queue.wait(runtime.handle()));
+        assert!(matches!(&queue.take()[..], [Command::Pause(_)]));
+    }
     use crate::foreground::TerminalLines;
     use crate::start::branch;
     use crate::workflow_file::load;
@@ -1015,6 +1137,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };

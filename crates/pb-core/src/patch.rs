@@ -424,6 +424,13 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
+    /// Run `key`'s permission hook went away in `terminal` before anyone
+    /// answered: Patchbay records the close as a deny.
+    PermissionReleased {
+        key: RunKey,
+        terminal: TerminalId,
+        now: Timestamp,
+    },
 }
 
 /// What happened to a patch; the log of these is the patch (D8). Never an
@@ -1123,6 +1130,9 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.permission_requested(key, *terminal, text, *ask, *now),
+            PatchCommand::PermissionReleased { key, terminal, now } => {
+                state.permission_released(key, *terminal, *now)
+            }
             PatchCommand::TurnEnded {
                 key,
                 terminal,
@@ -1312,6 +1322,7 @@ impl PatchState {
             | PatchCommand::LimitReached { key, terminal, .. }
             | PatchCommand::TurnEnded { key, terminal, .. }
             | PatchCommand::PermissionRequested { key, terminal, .. }
+            | PatchCommand::PermissionReleased { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
@@ -1828,6 +1839,33 @@ impl PatchState {
         }])
     }
 
+    /// Run `key`'s hook went away: its open `permission` ask closes as a deny
+    /// by Patchbay. A stale terminal or no open ask changes nothing.
+    fn permission_released(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let run = self.run(key)?;
+        if !self.in_current_terminal(key, run, terminal)? {
+            return Ok(vec![]);
+        }
+        let Some(open) = self.permission_ask_of(key) else {
+            return Ok(vec![]);
+        };
+        Ok(vec![PatchEvent::Answered {
+            ask: Some(open.ask),
+            choice: Some("deny".to_string()),
+            text: None,
+            action: None,
+            review: None,
+            by: By::Patchbay,
+            via: Via::Harness,
+            at: now,
+        }])
+    }
+
     /// Run `key`'s open `permission` ask, if it has one.
     fn permission_ask_of(&self, key: &RunKey) -> Option<&OpenAsk> {
         self.asks
@@ -2091,7 +2129,11 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
-            PatchEvent::PatchPaused { .. } => self.paused = true,
+            PatchEvent::PatchPaused { .. } => {
+                // A pause kills the live run: no harness waits any more.
+                self.paused = true;
+                self.asks.retain(|open| open.kind != AskKind::Permission);
+            }
             PatchEvent::PatchResumed { .. } => self.paused = false,
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
             PatchEvent::WorkdirReady { branch, .. } => {

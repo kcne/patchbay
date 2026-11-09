@@ -1052,3 +1052,22 @@ fn run_exited_without_exit_still_loads() {
 
     assert_eq!(loaded, written);
 }
+
+// qa #219: the close of a permission ask whose hook went away.
+#[test]
+fn qa_a_deny_by_patchbay_via_the_harness_round_trips_as_stored_json() {
+    let event = PatchEvent::Answered {
+        ask: Some(ask_id(9)),
+        choice: Some("deny".to_string()),
+        text: None,
+        action: None,
+        review: None,
+        by: By::Patchbay,
+        via: Via::Harness,
+        at: at(20),
+    };
+    let json = event.to_json();
+
+    assert_eq!(json["via"], "harness", "in {json}");
+    assert_eq!(read(json.clone()), event, "in {json}");
+}

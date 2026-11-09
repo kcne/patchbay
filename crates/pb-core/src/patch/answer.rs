@@ -117,6 +117,8 @@ pub enum Via {
     Mcp,
     /// A person typed into the run's terminal.
     Terminal,
+    /// The harness gave up waiting: its hook timed out or was killed.
+    Harness,
 }
 
 /// An answer as the client sent it.

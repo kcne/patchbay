@@ -648,6 +648,7 @@ enum StoredVia {
     Cli,
     Mcp,
     Terminal,
+    Harness,
 }
 
 fn stored_key(key: &RunKey) -> StoredKey {
@@ -728,6 +729,7 @@ fn stored_via(via: Via) -> StoredVia {
         Via::Cli => StoredVia::Cli,
         Via::Mcp => StoredVia::Mcp,
         Via::Terminal => StoredVia::Terminal,
+        Via::Harness => StoredVia::Harness,
     }
 }
 
@@ -737,6 +739,7 @@ fn via(via: StoredVia) -> Via {
         StoredVia::Cli => Via::Cli,
         StoredVia::Mcp => Via::Mcp,
         StoredVia::Terminal => Via::Terminal,
+        StoredVia::Harness => Via::Harness,
     }
 }
 

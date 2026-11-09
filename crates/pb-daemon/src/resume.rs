@@ -103,6 +103,7 @@ fn resume(args: &ResumeArgs, ending: &Ending) -> Result<(), ResumeError> {
         events: &mut TerminalLines,
         recordings: &Recordings::new(&data),
         run: None,
+        live: None,
         data: &data,
         home: home.as_deref(),
     };

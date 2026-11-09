@@ -9,25 +9,34 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use anyhow::Context;
 use jiff::Timestamp;
 use pb_core::{
-    CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand,
-    PatchEvent, RunKey, SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
+    AskId, By, CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand,
+    PatchError, PatchEvent, RunKey, SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
 };
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
-    FirstMessage, HeadlessRun, LaunchSpec, ReportRule, Resume as SessionResume, RunSettings,
-    Signal, StepRef, continue_session, first_message, headless, jobs_for, settings,
+    FirstMessage, HeadlessRun, LaunchSpec, PermissionReply, PermissionRequestInput, ReportRule,
+    Resume as SessionResume, RunSettings, Signal, StepRef, ask_text, continue_session,
+    first_message, headless, jobs_for, settings,
 };
 use pb_harness::report_file;
-use pb_proto::{RunHookParams, RunHookResult};
+use pb_proto::{RpcError, RunHookParams, RunHookResult};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, Ids, RunEnd, RunRecording, ShellEnd,
-    World, exit_code, symlink_under, take_restore_point, within, write_handoff,
+    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, Ids, LiveCommands, Refused, RunEnd,
+    RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
+    write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
+
+/// A permission request whose hook waits for the person's answer (#219).
+struct HeldPermission {
+    ask: AskId,
+    reply: oneshot::Sender<Result<RunHookResult, RpcError>>,
+}
 
 /// How many headless runs are going, across every patch the daemon carries.
 /// Each splits the machine's cores with the others (`jobs_for`).
@@ -114,15 +123,69 @@ impl CarriedPatch {
         let recordings = world.recordings;
         let run_recording = &mut world.run;
         let ids = &mut *world.ids;
+        let live = &mut world.live;
+        let ending = world.ending;
+        let mut held: Option<HeldPermission> = None;
         let done = world.agents.run(AgentRun { spec }, &mut |signal| {
             let now = clock.now();
             match signal {
                 AgentSignal::Hook(call) => {
+                    if call.params.event == "permission-request" {
+                        // A new request can come before a tick saw the old hook go.
+                        match self.release_gone_hook(
+                            log,
+                            (&mut *events, clock),
+                            (key, terminal),
+                            (&mut held, ending.asked()),
+                        ) {
+                            Ok(true) => {
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                            }
+                        }
+                    }
                     let hook_world = HookWorld {
                         clock,
                         ids: &mut *ids,
                         events: &mut *events,
                     };
+                    if call.params.event == "permission-request" && failure.is_some() {
+                        // The run reports a failure once it ends: an ask held now
+                        // would keep claude waiting on its hook until it times out.
+                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        return;
+                    }
+                    if call.params.event == "permission-request" {
+                        match self.permission_requested(
+                            log,
+                            hook_world,
+                            (key, terminal),
+                            &call.params,
+                        ) {
+                            Ok(Some(ask)) => {
+                                held = Some(HeldPermission {
+                                    ask,
+                                    reply: call.reply,
+                                });
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
+                            }
+                            Ok(None) => {
+                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                            }
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                            }
+                        }
+                        return;
+                    }
                     let reply =
                         match self.hook(log, hook_world, (key, terminal), &handoff, &call.params) {
                             Ok(reply) => reply,
@@ -132,6 +195,27 @@ impl CarriedPatch {
                             }
                         };
                     let _ = call.reply.send(Ok(RunHookResult::new(reply)));
+                    return;
+                }
+                AgentSignal::Tick => {
+                    if failure.is_some() {
+                        // Nothing more is recorded; let a held hook go, no decision,
+                        // so claude carries on and the run can end and report.
+                        if let Some(held) = held.take() {
+                            let _ = held.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                        return;
+                    }
+                    let result = self.live_permission(
+                        log,
+                        (&mut *events, &mut *ids, clock),
+                        (key, terminal),
+                        (&mut held, ending.asked()),
+                        live.as_mut().map(|live| &mut **live),
+                    );
+                    if let Err(error) = result {
+                        failure = Some(error);
+                    }
                     return;
                 }
                 AgentSignal::Shown(text) => {
@@ -497,6 +581,143 @@ impl CarriedPatch {
         }
     }
 
+    /// A permission request of run `key`: the `permission` ask it opens, if
+    /// it opens one. None when the request changes nothing or is refused;
+    /// the hook then prints nothing and Claude Code decides for itself.
+    fn permission_requested(
+        &mut self,
+        log: &mut PatchLog,
+        hook_world: HookWorld<'_>,
+        (key, terminal): (&RunKey, TerminalId),
+        hook: &RunHookParams,
+    ) -> anyhow::Result<Option<AskId>> {
+        let input: PermissionRequestInput = match serde_json::from_value(hook.payload.clone()) {
+            Ok(input) => input,
+            Err(error) => {
+                hook_world
+                    .events
+                    .warning(&format!("{key}: permission request not read: {error}"));
+                return Ok(None);
+            }
+        };
+        let ask = hook_world.ids.ask();
+        let cmd = PatchCommand::PermissionRequested {
+            key: key.clone(),
+            terminal,
+            text: ask_text(&input),
+            ask,
+            now: hook_world.clock.now(),
+        };
+        let decided = match self.decide(&cmd) {
+            Ok(decided) => decided,
+            Err(error) => {
+                hook_world
+                    .events
+                    .warning(&format!("{key}: permission request refused: {error}"));
+                return Ok(None);
+            }
+        };
+        if decided.is_empty() {
+            return Ok(None);
+        }
+        self.append_to(log, hook_world.events, &decided)?;
+        Ok(Some(ask))
+    }
+
+    /// A held hook that went away closes its permission ask as a deny by
+    /// Patchbay; true if it did. While the run is `ending` (a pause, stop or
+    /// close), a hook gone with claude's process group is no deny: the run's
+    /// end closes the ask, with no event.
+    fn release_gone_hook(
+        &mut self,
+        log: &mut PatchLog,
+        (events, clock): (&mut dyn EventSink, &dyn Clock),
+        (key, terminal): (&RunKey, TerminalId),
+        (held, ending): (&mut Option<HeldPermission>, bool),
+    ) -> anyhow::Result<bool> {
+        if ending
+            || !held
+                .as_ref()
+                .is_some_and(|waiting| waiting.reply.is_closed())
+        {
+            return Ok(false);
+        }
+        *held = None;
+        let cmd = PatchCommand::PermissionReleased {
+            key: key.clone(),
+            terminal,
+            now: clock.now(),
+        };
+        self.record_if_new(log, events, &cmd)?;
+        Ok(true)
+    }
+
+    /// One moment of a live run: a hook that went away closes the held
+    /// permission ask as a deny by Patchbay; otherwise the clients' waiting
+    /// answers are taken, and the one to that ask goes to the hook.
+    fn live_permission(
+        &mut self,
+        log: &mut PatchLog,
+        (events, ids, clock): (&mut dyn EventSink, &mut dyn Ids, &dyn Clock),
+        (key, terminal): (&RunKey, TerminalId),
+        (held, ending): (&mut Option<HeldPermission>, bool),
+        live: Option<&mut (dyn LiveCommands + '_)>,
+    ) -> anyhow::Result<()> {
+        let Some(live) = live else {
+            return Ok(());
+        };
+        if self.release_gone_hook(log, (&mut *events, clock), (key, terminal), (held, ending))? {
+            live.asks_changed(self.open_asks());
+        }
+        live.answers(&mut |answer| {
+            let waiting = held.as_ref().filter(|waiting| waiting.ask == answer.ask);
+            let Some(waiting) = waiting else {
+                return Ok(Err(if self.asks.contains_key(&answer.ask) {
+                    Refused::Because("a run is live: answer that ask once the run ends".to_string())
+                } else {
+                    Refused::Closed(answer.ask)
+                }));
+            };
+            if answer.acts {
+                return Ok(Err(Refused::Because(
+                    "a run is live: its ask takes allow or deny".to_string(),
+                )));
+            }
+            let cmd = PatchCommand::Answer {
+                ask: waiting.ask,
+                choice: answer.choice,
+                text: answer.text,
+                action: None,
+                review: None,
+                next: ids.ask(),
+                by: By::Person,
+                via: answer.via,
+                now: clock.now(),
+            };
+            let decided = match self.decide(&cmd) {
+                Ok(decided) => decided,
+                Err(PatchError::AskNotOpen(ask)) => return Ok(Err(Refused::Closed(ask))),
+                Err(error) => return Ok(Err(Refused::Because(error.to_string()))),
+            };
+            self.append_to(log, &mut *events, &decided)?;
+            let reply = decided.iter().find_map(|event| match event {
+                PatchEvent::Answered { choice, text, .. } => Some(match choice.as_deref() {
+                    Some("allow") => PermissionReply::Allow,
+                    _ => PermissionReply::Deny {
+                        message: text.clone(),
+                    },
+                }),
+                _ => None,
+            });
+            if let (Some(waiting), Some(reply)) = (held.take(), reply) {
+                let _ = waiting
+                    .reply
+                    .send(Ok(RunHookResult::new(Some(reply.to_json()))));
+            }
+            Ok(Ok(self.open_asks()))
+        })
+    }
+
     /// A hook of run `key`'s `claude`, answered while the process waits.
     /// `Stop` is the handoff gate: the stop is refused, with the reason, while
     /// the handoff is invalid or a route step has not reported, at most twice
@@ -667,7 +888,126 @@ mod tests {
     use std::fs;
     use std::sync::atomic::AtomicBool;
 
-    use super::patchbay_beside;
+    use pb_core::{
+        AskId, AskKind, PatchEvent, PatchId, PhaseNumber, RunKey, RunNumber, StepId, TerminalId,
+        Via,
+    };
+    use tokio::sync::oneshot;
+
+    use super::{HeldPermission, patchbay_beside};
+    use crate::carry::{CarriedPatch, LiveAnswer, LiveCommands, Refused};
+    use crate::foreground::{RandomIds, SystemClock, TerminalLines};
+    use crate::log::PatchLog;
+
+    /// Clients' answers while a run is live, and what each was told.
+    struct Answers {
+        waiting: Vec<LiveAnswer>,
+        told: Vec<Refused>,
+    }
+
+    impl LiveCommands for Answers {
+        fn answers(
+            &mut self,
+            record: &mut dyn FnMut(
+                LiveAnswer,
+            )
+                -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+        ) -> anyhow::Result<()> {
+            for answer in self.waiting.drain(..) {
+                if let Err(refused) = record(answer)? {
+                    self.told.push(refused);
+                }
+            }
+            Ok(())
+        }
+
+        fn asks_changed(&mut self, _asks: Vec<pb_proto::AskView>) {}
+    }
+
+    fn ask_id(n: u128) -> AskId {
+        AskId::from_uuid(uuid::Uuid::from_u128(n))
+    }
+
+    fn answer(ask: AskId, acts: bool) -> LiveAnswer {
+        LiveAnswer {
+            ask,
+            choice: Some("allow".to_string()),
+            text: None,
+            acts,
+            via: Via::Cli,
+        }
+    }
+
+    /// Feeds `waiting` to a live run holding `held`'s permission ask, with
+    /// a `next` ask (id 1) open beside it; gives what the clients were told.
+    fn told(held: Option<AskId>, waiting: Vec<LiveAnswer>) -> (Vec<Refused>, bool) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut log = PatchLog::create(dir.path(), PatchId::from_uuid(uuid::Uuid::from_u128(9)))
+            .expect("log");
+        let mut carried = CarriedPatch::default();
+        carried.apply(&PatchEvent::AskOpened {
+            ask: ask_id(1),
+            kind: AskKind::Next,
+            run: None,
+            why: None,
+            text: "what next?".to_string(),
+            choices: Vec::new(),
+            at: jiff::Timestamp::from_second(1_800_000_000).expect("time"),
+        });
+        let key = RunKey::graph(
+            PhaseNumber::FIRST,
+            StepId::new("impl").expect("step"),
+            RunNumber::new(1).expect("run"),
+        );
+        let (reply, _hook) = oneshot::channel();
+        let mut held = held.map(|ask| HeldPermission { ask, reply });
+        let mut live = Answers {
+            waiting,
+            told: Vec::new(),
+        };
+        carried
+            .live_permission(
+                &mut log,
+                (&mut TerminalLines, &mut RandomIds, &SystemClock),
+                (&key, TerminalId::from_uuid(uuid::Uuid::from_u128(3))),
+                (&mut held, false),
+                Some(&mut live),
+            )
+            .expect("live permission");
+        (live.told, held.is_some())
+    }
+
+    #[test]
+    fn an_answer_to_another_open_ask_while_the_run_is_live_is_refused_with_a_reason() {
+        let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(1), false)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Because(why)] if why.contains("once the run ends")),
+            "{told:?}"
+        );
+        assert!(still_held);
+    }
+
+    #[test]
+    fn an_answer_with_an_action_to_a_closed_ask_is_refused_as_closed() {
+        let (told, _) = told(Some(ask_id(2)), vec![answer(ask_id(7), true)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Closed(ask)] if *ask == ask_id(7)),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn an_answer_with_an_action_to_the_held_permission_ask_is_refused_and_it_stays_held() {
+        let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(2), true)]);
+
+        assert!(
+            matches!(&told[..], [Refused::Because(why)] if why.contains("allow or deny")),
+            "{told:?}"
+        );
+        assert!(still_held);
+    }
 
     #[test]
     fn a_missing_patchbay_is_warned_about_once() {

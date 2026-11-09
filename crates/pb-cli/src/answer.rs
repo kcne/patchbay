@@ -181,6 +181,17 @@ pub(crate) fn request(
     repo: &Path,
     confirm: bool,
 ) -> Result<AskAnswer, Failure> {
+    if kind == AskKind::Permission {
+        let (choice, text) = permission_choice(line)?;
+        return Ok(AskAnswer {
+            ask,
+            choice: Some(choice),
+            text,
+            action: None,
+            review: None,
+            confirm,
+        });
+    }
     let read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(action),
@@ -205,6 +216,23 @@ pub(crate) fn request(
         review: read.review,
         confirm,
     })
+}
+
+/// A `permission` ask's line: `allow`, or `deny` and the reason the agent reads.
+fn permission_choice(line: &str) -> Result<(String, Option<String>), Failure> {
+    let line = line.trim();
+    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    match word {
+        "allow" if rest.is_empty() => Ok(("allow".to_string(), None)),
+        "deny" => Ok((
+            "deny".to_string(),
+            (!rest.is_empty()).then(|| rest.to_string()),
+        )),
+        _ => Err(Failure::Usage(
+            "a permission ask takes `allow` or `deny [reason]`".to_string(),
+        )),
+    }
 }
 
 fn closed(ask: AskId) -> Failure {
@@ -279,6 +307,71 @@ fn confirmed(lost: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn permission(line: &str) -> Result<AskAnswer, Failure> {
+        request(
+            whole_id("00000000-0000-0000-0000-000000000001").expect("an id"),
+            AskKind::Permission,
+            line,
+            Path::new("."),
+            false,
+        )
+    }
+
+    #[test]
+    fn cli_answer_sends_allow_and_deny_as_a_choice() {
+        let (Ok(allow), Ok(deny), Ok(bare)) = (
+            permission("allow"),
+            permission("deny don't publish"),
+            permission("deny"),
+        ) else {
+            panic!("allow and deny are answers");
+        };
+
+        assert_eq!(allow.choice.as_deref(), Some("allow"));
+        assert_eq!(allow.text, None);
+        assert_eq!(deny.choice.as_deref(), Some("deny"));
+        assert_eq!(deny.text.as_deref(), Some("don't publish"));
+        assert_eq!(bare.text, None);
+    }
+
+    #[test]
+    fn a_permission_ask_answered_with_free_text_is_a_usage_error_naming_allow_and_deny() {
+        for line in ["sure", "allow it", "yes please"] {
+            let Err(Failure::Usage(message)) = permission(line) else {
+                panic!("{line}: not a usage error");
+            };
+
+            assert!(
+                message.contains("allow") && message.contains("deny"),
+                "{message}"
+            );
+        }
+    }
+
+    // qa #219: the words around allow and deny.
+    #[test]
+    fn qa_permission_words_take_surrounding_and_inner_whitespace() {
+        let (Ok(allow), Ok(deny)) = (permission("  allow \n"), permission("deny\t open  a PR "))
+        else {
+            panic!("allow and deny are answers");
+        };
+
+        assert_eq!(allow.choice.as_deref(), Some("allow"));
+        assert_eq!(allow.text, None);
+        assert_eq!(deny.choice.as_deref(), Some("deny"));
+        assert_eq!(deny.text.as_deref(), Some("open  a PR"));
+    }
+
+    #[test]
+    fn qa_an_empty_line_or_a_word_starting_with_deny_is_a_usage_error() {
+        for line in ["", "   ", "denying", "allowed"] {
+            assert!(
+                matches!(permission(line), Err(Failure::Usage(_))),
+                "{line:?}: not a usage error"
+            );
+        }
+    }
 
     #[test]
     fn answer_followup_with_a_workflow_strips_the_separator() {

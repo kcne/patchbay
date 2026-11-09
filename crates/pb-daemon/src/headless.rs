@@ -165,6 +165,7 @@ impl ForegroundClaude<'_> {
                 while let Ok(call) = hook_calls.try_recv() {
                     on(AgentSignal::Hook(call));
                 }
+                on(AgentSignal::Tick);
                 match received.recv_timeout(HOOK_POLL) {
                     Ok((Stream::Err, line)) => {
                         show(Stream::Err, &line);
@@ -182,6 +183,7 @@ impl ForegroundClaude<'_> {
             while let Ok(call) = hook_calls.try_recv() {
                 on(AgentSignal::Hook(call));
             }
+            on(AgentSignal::Tick);
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) => match hook_calls.recv_timeout(HOOK_POLL) {

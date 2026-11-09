@@ -275,6 +275,7 @@ fn open_and_carry(
         events: &mut TerminalLines,
         recordings: &Recordings::new(data),
         run: None,
+        live: None,
         data,
         home,
     };
@@ -528,6 +529,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -607,6 +609,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -635,6 +638,7 @@ mod tests {
             events: &mut TerminalLines,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
@@ -743,6 +747,29 @@ mod tests {
         shells: &mut dyn ShellRuns,
         agents: &mut dyn crate::carry::AgentRuns,
     ) -> (Vec<bool>, PathBuf) {
+        let (done_at_ask, recordings, _) = carry_one_step_logged(dir, step, shells, agents);
+        (done_at_ask, recordings)
+    }
+
+    /// As `carry_one_step`, with the patch's log as it was left.
+    fn carry_one_step_logged(
+        dir: &Path,
+        step: &str,
+        shells: &mut dyn ShellRuns,
+        agents: &mut dyn crate::carry::AgentRuns,
+    ) -> (Vec<bool>, PathBuf, Vec<pb_core::PatchEvent>) {
+        let (carried, done_at_ask, events) = carry_one_step_result(dir, step, shells, agents);
+        assert!(matches!(carried, Ok(Carried::Waits(_))));
+        (done_at_ask, dir.join("data").join("recordings"), events)
+    }
+
+    /// The one step's carry, however it ended, with the frames' order and the log.
+    fn carry_one_step_result(
+        dir: &Path,
+        step: &str,
+        shells: &mut dyn ShellRuns,
+        agents: &mut dyn crate::carry::AgentRuns,
+    ) -> (anyhow::Result<Carried>, Vec<bool>, Vec<pb_core::PatchEvent>) {
         let repo = dir.join("repo");
         fs::create_dir(&repo).expect("repo");
         git(&repo, &["init", "-q", "-b", "main"]);
@@ -791,14 +818,177 @@ mod tests {
             events: &mut sink,
             recordings: &Recordings::new(&data),
             run: None,
+            live: None,
             data: &data,
             home: None,
         };
         let mut carried = CarriedPatch::fold(&log).expect("fold");
         carried.record(&mut log, &mut world, open).expect("open");
-        let carried = carried.carry(&mut log, &mut world).expect("carry");
-        assert!(matches!(carried, Carried::Waits(_)));
-        (sink.done_at_ask, data.join("recordings"))
+        let carried = carried.carry(&mut log, &mut world);
+        let events = log.read().expect("the log");
+        (carried, sink.done_at_ask, events)
+    }
+
+    /// An agent run that asks for a permission, has that hook go away, and
+    /// asks again before any moment passes: Claude Code timing out its hook
+    /// and asking anew. Holds the second hook's end until the run ends.
+    #[derive(Default)]
+    struct AsksAgainAtOnce {
+        second: Option<
+            tokio::sync::oneshot::Receiver<Result<pb_proto::RunHookResult, pb_proto::RpcError>>,
+        >,
+    }
+
+    impl crate::carry::AgentRuns for AsksAgainAtOnce {
+        fn run(
+            &mut self,
+            _run: crate::carry::AgentRun,
+            on: &mut dyn FnMut(crate::carry::AgentSignal),
+        ) -> crate::carry::AgentDone {
+            let request = || {
+                pb_proto::RunHookParams::new(
+                    pb_core::HarnessId::ClaudeCode,
+                    "permission-request",
+                    serde_json::json!({
+                        "session_id": "s",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "cargo publish"},
+                        "cwd": "/tmp",
+                        "permission_mode": "default",
+                    }),
+                )
+            };
+            on(crate::carry::AgentSignal::Spawned);
+            let (reply, first) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            drop(first);
+            let (reply, second) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            self.second = Some(second);
+            crate::carry::AgentDone {
+                end: ShellEnd::Exit(0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_permission_request_after_its_hook_went_away_opens_a_new_ask_at_once() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = AsksAgainAtOnce::default();
+
+        let (_, _, events) = carry_one_step_logged(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        let permission_asks: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                pb_core::PatchEvent::AskOpened {
+                    ask,
+                    kind: pb_core::AskKind::Permission,
+                    ..
+                } => Some(*ask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(permission_asks.len(), 2, "{events:#?}");
+        let denied: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                pb_core::PatchEvent::Answered { ask, .. } => Some(*ask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(denied, [Some(permission_asks[0])], "{events:#?}");
+    }
+
+    /// An agent run that holds a permission ask, then has the patch's log go
+    /// read-only, so its session's start can't be recorded, and asks again.
+    /// Notes whether each hook heard back: the second at once, the first by
+    /// the next tick.
+    struct AsksOnceTheLogFails {
+        data: PathBuf,
+        heard: Vec<(&'static str, bool)>,
+    }
+
+    impl crate::carry::AgentRuns for AsksOnceTheLogFails {
+        fn run(
+            &mut self,
+            _run: crate::carry::AgentRun,
+            on: &mut dyn FnMut(crate::carry::AgentSignal),
+        ) -> crate::carry::AgentDone {
+            use std::os::unix::fs::PermissionsExt;
+            let request = || {
+                pb_proto::RunHookParams::new(
+                    pb_core::HarnessId::ClaudeCode,
+                    "permission-request",
+                    serde_json::json!({
+                        "session_id": "s",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "cargo publish"},
+                        "cwd": "/tmp",
+                        "permission_mode": "default",
+                    }),
+                )
+            };
+            on(crate::carry::AgentSignal::Spawned);
+            let (reply, mut first) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            for entry in fs::read_dir(self.data.join("patches")).expect("patches") {
+                let log = entry.expect("entry").path().join("log.jsonl");
+                fs::set_permissions(&log, fs::Permissions::from_mode(0o444)).expect("read-only");
+            }
+            on(crate::carry::AgentSignal::Stream(
+                pb_harness::claude_code::Signal::SessionStarted {
+                    session: pb_core::SessionId::new("s".to_owned()).expect("session"),
+                    version: "2.0.0".to_owned(),
+                },
+            ));
+            let (reply, mut second) = tokio::sync::oneshot::channel();
+            on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+                params: request(),
+                reply,
+            }));
+            self.heard.push(("second", second.try_recv().is_ok()));
+            on(crate::carry::AgentSignal::Tick);
+            self.heard.push(("first", first.try_recv().is_ok()));
+            crate::carry::AgentDone {
+                end: ShellEnd::Exit(0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_log_that_fails_mid_run_lets_every_permission_hook_go() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut agents = AsksOnceTheLogFails {
+            data: dir.join("data"),
+            heard: Vec::new(),
+        };
+
+        let (carried, _, _) = carry_one_step_result(
+            &dir,
+            "kind = \"agent\"\nharness = \"claude-code\"",
+            &mut Passes,
+            &mut agents,
+        );
+
+        assert!(carried.is_err(), "the log failed");
+        assert_eq!(agents.heard, [("second", true), ("first", true)]);
     }
 
     /// The text of the one recording in `recordings`' last frame.
