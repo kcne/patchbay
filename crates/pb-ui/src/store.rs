@@ -111,12 +111,10 @@ impl Store {
                 self.views.insert(view.summary.id, *view);
             }
             Heard::Asks(asks) => self.asks = asks,
-            Heard::Answered { ask, result } => {
-                match result {
-                    Ok(()) => self.confirmed.push(ask),
-                    Err(why) => self.refusals.push((ask, why)),
-                }
-            }
+            Heard::Answered { ask, result } => match result {
+                Ok(()) => self.confirmed.push(ask),
+                Err(why) => self.refusals.push((ask, why)),
+            },
             Heard::Lost(why) => {
                 // Until the first connect works there is nothing to reconnect to.
                 self.link = match self.link {
