@@ -1443,6 +1443,45 @@ fn focus_out_is_reported_when_the_window_deactivates(cx: &mut gpui::TestAppConte
     assert_eq!(replies(&written), ["\x1b[I"]);
 }
 
+/// A window that shows a pane only once it is opened, as a new tab would.
+struct Tab {
+    pane: Option<gpui::Entity<TerminalPane>>,
+}
+
+impl gpui::Render for Tab {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::ParentElement::children(gpui::div(), self.pane.clone())
+    }
+}
+
+#[gpui::test]
+fn focus_out_is_reported_for_a_pane_focused_before_its_first_draw(cx: &mut gpui::TestAppContext) {
+    let (tab, cx) = cx.add_window_view(|_, _| Tab { pane: None });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let (out, written) = output();
+    let pane = tab.update_in(cx, |tab, window, cx| {
+        let pane = gpui::AppContext::new(cx, |cx| {
+            TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx)
+        });
+        pane.focus_handle(cx).focus(window, cx);
+        tab.pane = Some(pane.clone());
+        cx.notify();
+        pane
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[?1004h"));
+    let _ = replies(&written);
+
+    cx.deactivate_window();
+    assert_eq!(replies(&written), ["\x1b[O"]);
+}
+
 /// A pane with history above the live screen, the program holding the mouse.
 fn scrollable_pane(
     cx: &mut gpui::TestAppContext,
