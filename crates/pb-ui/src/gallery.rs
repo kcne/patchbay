@@ -225,6 +225,14 @@ fn ask_rail_specimens(
             None,
             "lost",
         ),
+        (
+            "rerun",
+            vec![
+                serde_json::json!({"kind": "next", "why": "failed(workdir)", "text": "The workdir is gone.", "steps": ["build", "qa"]}),
+            ],
+            None,
+            "rerun",
+        ),
     ];
     let mut stack = div().flex().flex_col().gap(px(SPACE_4));
     for (at, (name, extras, filter, state)) in cards.into_iter().enumerate() {
@@ -250,6 +258,7 @@ fn ask_rail_specimens(
             let mut rail = AskRail::new(store.clone(), cx);
             rail.theme = Some(theme.clone());
             match state {
+                "rerun" => rail.form = Form::ConfirmRerun,
                 "close" => {
                     rail.form =
                         Form::ConfirmClose(pb_proto::Resolution::Dropped, pb_proto::Cleanup::Delete)
@@ -567,6 +576,7 @@ mod tests {
                 "question",
                 "review",
                 "next",
+                "rerun",
                 "close",
                 "home",
                 "empty",

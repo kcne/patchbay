@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
     StepId,
@@ -41,6 +42,8 @@ pub enum RailMode {
 pub(crate) enum Form {
     #[default]
     Main,
+    /// `r` pressed: the Rerun button asks `Rerun? ⏎`; any other key goes back.
+    ConfirmRerun,
     GoTo,
     FollowUp,
     Close,
@@ -54,11 +57,13 @@ pub(crate) enum Form {
 pub(crate) enum Press {
     Enter,
     Escape,
-    /// ⏎ typed in the draft box.
+    /// ⏎ typed in the draft input.
     DraftEnter,
     /// A digit, 1 to 9.
     Number(usize),
     Letter(char),
+    /// Any other key on the card.
+    Other,
 }
 
 /// What a press does to the card.
@@ -77,6 +82,8 @@ pub(crate) struct Button {
     pub label: String,
     pub hint: String,
     pub press: Press,
+    /// The one filled button: what ⏎ does.
+    pub filled: bool,
 }
 
 fn button(label: impl Into<String>, hint: impl Into<String>, press: Press) -> Button {
@@ -84,6 +91,7 @@ fn button(label: impl Into<String>, hint: impl Into<String>, press: Press) -> Bu
         label: label.into(),
         hint: hint.into(),
         press,
+        filled: false,
     }
 }
 
@@ -160,9 +168,12 @@ pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> 
         (AskKind::Next, Form::Main, Press::Enter | Press::DraftEnter) => {
             acting(ask, AnswerAction::Continue, text)
         }
-        (AskKind::Next, Form::Main, Press::Letter('r')) => {
+        // A rerun throws away the step's work so far: it asks once more.
+        (AskKind::Next, Form::Main, Press::Letter('r')) => Did::Open(Form::ConfirmRerun),
+        (AskKind::Next, Form::ConfirmRerun, Press::Enter) => {
             acting(ask, AnswerAction::Rerun { from_start: false }, text)
         }
+        (AskKind::Next, Form::ConfirmRerun, _) => Did::Open(Form::Main),
         (AskKind::Next, Form::Main, Press::Letter('g')) => Did::Open(Form::GoTo),
         (AskKind::Next, Form::Main, Press::Letter('f')) => Did::Open(Form::FollowUp),
         (AskKind::Next, Form::Main, Press::Letter('c')) => Did::Open(Form::Close),
@@ -230,8 +241,19 @@ fn closing(n: usize) -> Option<(Resolution, Cleanup)> {
     }
 }
 
-/// The buttons of `ask`'s card with `form` open; the first is the filled one.
+/// The buttons of `ask`'s card with `form` open; the first is the filled one
+/// unless the form fills another.
 pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
+    let mut list = unfilled(ask, form);
+    if !list.iter().any(|button| button.filled)
+        && let Some(first) = list.first_mut()
+    {
+        first.filled = true;
+    }
+    list
+}
+
+fn unfilled(ask: &AskView, form: &Form) -> Vec<Button> {
     match (ask.kind, form) {
         (AskKind::Permission, _) => vec![
             button("Allow", "⏎", Press::Enter),
@@ -256,6 +278,24 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
             button("Follow up", "f", Press::Letter('f')),
             button("Close", "c", Press::Letter('c')),
         ],
+        // Only the Rerun button changes; the others, Continue too, go back.
+        (AskKind::Next, Form::ConfirmRerun) => unfilled(ask, &Form::Main)
+            .into_iter()
+            .map(|button| match button.press {
+                Press::Enter => Button {
+                    hint: String::new(),
+                    press: Press::Escape,
+                    ..button
+                },
+                Press::Letter('r') => Button {
+                    label: "Rerun?".into(),
+                    hint: "⏎".into(),
+                    press: Press::Enter,
+                    filled: true,
+                },
+                _ => button,
+            })
+            .collect(),
         (AskKind::Next, Form::GoTo) => {
             let mut keys: Vec<Button> = ask
                 .steps
@@ -296,11 +336,11 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
     }
 }
 
-/// Whether the card has a draft box.
+/// Whether the card has a draft input.
 fn takes_text(ask: &AskView, form: &Form) -> bool {
     match ask.kind {
         AskKind::Permission | AskKind::Question | AskKind::Review => true,
-        AskKind::Next => matches!(form, Form::Main | Form::FollowUp),
+        AskKind::Next => matches!(form, Form::Main | Form::ConfirmRerun | Form::FollowUp),
         _ => false,
     }
 }
@@ -327,7 +367,11 @@ struct Gone {
 pub struct AskRail {
     store: Entity<Store>,
     focus: FocusHandle,
-    draft_focus: FocusHandle,
+    /// The draft input, made on first draw (it needs the window). One input
+    /// for every ask: it holds the draft of `input_for`.
+    input: Option<Entity<InputState>>,
+    /// The ask whose draft the input holds.
+    input_for: Option<AskId>,
     /// The ask the card is on; it stays put when an older ask arrives.
     at: Option<AskId>,
     /// A copy of that ask, for the notice if it leaves.
@@ -360,7 +404,8 @@ impl AskRail {
         let mut rail = Self {
             store,
             focus: cx.focus_handle(),
-            draft_focus: cx.focus_handle(),
+            input: None,
+            input_for: None,
             at: None,
             shown: None,
             gone: None,
@@ -590,9 +635,53 @@ impl AskRail {
         })
     }
 
-    /// Moves the keyboard focus into the draft box.
-    pub(crate) fn focus_draft(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        window.focus(&self.draft_focus, cx);
+    /// Moves the keyboard focus into the draft input.
+    pub(crate) fn focus_draft(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let input = self.input(window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// The draft input, holding the shown ask's draft; made on first use.
+    fn input(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Entity<InputState> {
+        let input =
+            match &self.input {
+                Some(input) => input.clone(),
+                None => {
+                    let input =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Type a note (tab)"));
+                    cx.subscribe_in(&input, window, |rail, input, event: &InputEvent, _, cx| {
+                        match event {
+                            InputEvent::Change => {
+                                if let Some(id) = rail.input_for {
+                                    let text = input.read(cx).value().to_string();
+                                    rail.drafts.insert(id, text);
+                                }
+                            }
+                            InputEvent::PressEnter { .. } => rail.press(Press::DraftEnter, cx),
+                            _ => {}
+                        }
+                    })
+                    .detach();
+                    self.input = Some(input.clone());
+                    input
+                }
+            };
+        let shown = self.shown(cx);
+        if self.input_for != shown {
+            let draft = shown
+                .and_then(|id| self.drafts.get(&id).cloned())
+                .unwrap_or_default();
+            input.update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.input_for = shown;
+        }
+        input
+    }
+
+    /// Whether the draft input has the keyboard.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Moves the keyboard focus to the card, so ↑ and ↓ step through the queue.
@@ -682,7 +771,8 @@ impl AskRail {
         cx.notify();
     }
 
-    /// Keys typed while no text box has focus.
+    /// Keys on the card. Typed in the draft input they are text: only ⏎
+    /// (through the input) answers, and ⎋ gives the keys back to the card.
     pub(crate) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -690,17 +780,26 @@ impl AskRail {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
+        let modified =
+            keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt;
+        if self.typing(window, cx) {
+            if keystroke.key == "escape" && !modified {
+                self.focus_card(window, cx);
+            }
+            return;
+        }
         if keystroke.modifiers.platform && keystroke.key == "c" {
             self.copy_draft(cx);
             return;
         }
-        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+        if modified {
             return;
         }
         let press = match keystroke.key.as_str() {
             "enter" => Press::Enter,
             "escape" => Press::Escape,
             "tab" => {
+                self.press(Press::Other, cx);
                 self.focus_draft(window, cx);
                 return;
             }
@@ -709,39 +808,10 @@ impl AskRail {
                     Press::Number(usize::from(digit as u8 - b'0'))
                 }
                 Some(letter) if key.len() == 1 => Press::Letter(letter),
-                _ => return,
+                _ => Press::Other,
             },
         };
         self.press(press, cx);
-    }
-
-    /// Keys typed in the draft box.
-    fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        cx.stop_propagation();
-        let Some(id) = self.shown(cx) else { return };
-        let keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
-            "enter" => self.press(Press::DraftEnter, cx),
-            "escape" => self.focus_card(window, cx),
-            "backspace" => {
-                self.drafts.entry(id).or_default().pop();
-                cx.notify();
-            }
-            "c" if keystroke.modifiers.platform => self.copy_draft(cx),
-            "v" if keystroke.modifiers.platform => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.drafts.entry(id).or_default().push_str(&text);
-                    cx.notify();
-                }
-            }
-            _ => {
-                let typed = !keystroke.modifiers.platform && !keystroke.modifiers.control;
-                if let (true, Some(text)) = (typed, &keystroke.key_char) {
-                    self.drafts.entry(id).or_default().push_str(text);
-                    cx.notify();
-                }
-            }
-        }
     }
 }
 
@@ -754,10 +824,22 @@ impl Focusable for AskRail {
 impl Render for AskRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
+        let input = self.input(window, cx);
+        // A form without the input (Close, Go to step) takes the keys back.
+        let texting = self
+            .gone
+            .as_ref()
+            .map(|gone| &gone.ask)
+            .or(self.shown.as_ref())
+            .is_some_and(|ask| takes_text(ask, &self.form));
+        if !texting && self.typing(window, cx) {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let body = if let Some(gone) = &self.gone {
-            self.card(&gone.ask, Some(&gone.notice), &theme, window, cx)
+            self.card(&gone.ask, Some(&gone.notice), &input, &theme, cx)
         } else if let Some(ask) = self.shown.clone() {
-            self.card(&ask, None, &theme, window, cx)
+            self.card(&ask, None, &input, &theme, cx)
         } else {
             self.empty(&theme, cx)
         };
@@ -797,8 +879,8 @@ impl AskRail {
         &self,
         ask: &AskView,
         notice: Option<&String>,
+        input: &Entity<InputState>,
         theme: &Theme,
-        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let place = self.position(cx);
@@ -814,7 +896,6 @@ impl AskRail {
                     identity_color(theme, identity_mark(&patch.id)),
                 )
             });
-        let draft = self.drafts.get(&ask.id).cloned().unwrap_or_default();
         let mut card = div()
             .id("ask-card")
             .debug_selector(|| "ask-card".to_string())
@@ -888,7 +969,7 @@ impl AskRail {
             );
         }
         if takes_text(ask, &self.form) {
-            card = card.child(self.draft_box(&draft, theme, window, cx));
+            card = card.child(draft_input(input, theme));
         }
         card.child(self.buttons(ask, notice.is_some(), theme, cx))
             .into_any_element()
@@ -937,47 +1018,6 @@ impl AskRail {
             .into_any_element()
     }
 
-    fn draft_box(
-        &self,
-        draft: &str,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let focused = self.draft_focus.is_focused(window);
-        let shown: SharedString = if draft.is_empty() && !focused {
-            "Type a note (tab)".into()
-        } else if focused {
-            format!("{draft}▏").into()
-        } else {
-            draft.to_string().into()
-        };
-        typeset(div(), pb_theme::SMALL)
-            .id("ask-draft")
-            .debug_selector(|| "ask-draft".to_string())
-            .track_focus(&self.draft_focus)
-            .on_key_down(cx.listener(|rail, event: &KeyDownEvent, window, cx| {
-                rail.draft_key(event, window, cx)
-            }))
-            .min_h(px(pb_theme::SIZE_CONTROL))
-            .px(px(pb_theme::SPACE_2))
-            .py(px(pb_theme::SPACE_1))
-            .rounded(px(pb_theme::RADIUS_1))
-            .border_1()
-            .border_color(if focused {
-                theme.text_2
-            } else {
-                theme.line_strong
-            })
-            .text_color(if draft.is_empty() {
-                theme.text_3
-            } else {
-                theme.text_1
-            })
-            .child(shown)
-            .into_any_element()
-    }
-
     fn buttons(
         &self,
         ask: &AskView,
@@ -986,7 +1026,10 @@ impl AskRail {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let list = if noticed {
-            vec![button("Dismiss", "⏎", Press::Enter)]
+            vec![Button {
+                filled: true,
+                ..button("Dismiss", "⏎", Press::Enter)
+            }]
         } else {
             buttons(ask, &self.form)
         };
@@ -999,23 +1042,45 @@ impl AskRail {
                     .id(ElementId::Name(format!("ask-button-{at}").into()))
                     .debug_selector(|| selector)
                     .on_click(cx.listener(move |rail, _: &ClickEvent, _, cx| rail.press(press, cx)))
-                    .child(
-                        Key::new(spec.label)
-                            .hint(spec.hint)
-                            .filled(at == 0)
-                            .theme(theme.clone()),
-                    ),
+                    .child({
+                        let key = Key::new(spec.label)
+                            .filled(spec.filled)
+                            .theme(theme.clone());
+                        if spec.hint.is_empty() {
+                            key
+                        } else {
+                            key.hint(spec.hint)
+                        }
+                    }),
             );
         }
         row.into_any_element()
     }
 }
 
+/// The draft input: gpui-component's, in a well drawn from the tokens.
+fn draft_input(input: &Entity<InputState>, theme: &Theme) -> AnyElement {
+    typeset(div(), pb_theme::SMALL)
+        .id("ask-draft")
+        .debug_selector(|| "ask-draft".to_string())
+        .min_h(px(pb_theme::SIZE_CONTROL))
+        .px(px(pb_theme::SPACE_2))
+        .flex()
+        .items_center()
+        .rounded(px(pb_theme::RADIUS_1))
+        .border_1()
+        .border_color(theme.line_strong)
+        .bg(theme.bg_well)
+        .text_color(theme.text_1)
+        .child(Input::new(input).appearance(false))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use pb_proto::{
         AnswerAction, AskView, Cleanup, PatchSummary, Resolution, ReviewAnswer, StepId,
     };
@@ -1245,7 +1310,7 @@ mod tests {
             })
         );
         assert_eq!(
-            sent_after(cx, one.clone(), &["r"]),
+            sent_after(cx, one.clone(), &["r", "enter"]),
             Some(with(AnswerAction::Rerun { from_start: false }))
         );
         assert_eq!(
@@ -1369,7 +1434,8 @@ mod tests {
         rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
         cx.simulate_input("keep this");
 
-        cx.simulate_keystrokes("cmd-c");
+        // In the input ⌘C copies the selection; on the card, the whole draft.
+        cx.simulate_keystrokes("escape cmd-c");
 
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("keep this"));
@@ -1700,6 +1766,146 @@ mod tests {
         assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
         assert_eq!(shown(&rig, cx), Some(ask(2, 1, "question").id));
         assert!(rig.answers.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn rerun_key_asks_to_confirm_first(cx: &mut TestAppContext) {
+        let one = ask_with(1, 1, "next", json!({"steps": ["build", "qa"]}));
+        let with = |action| AskAnswer {
+            action: Some(action),
+            ..base(one.id)
+        };
+        let confirming = buttons(&one, &Form::ConfirmRerun);
+        assert!(
+            confirming
+                .iter()
+                .any(|b| b.label == "Rerun?" && b.hint == "⏎" && b.filled),
+            "{confirming:?}"
+        );
+        assert!(
+            confirming
+                .iter()
+                .filter(|b| b.label != "Rerun?")
+                .all(|b| b.press != Press::Enter && !b.filled),
+            "only Rerun? answers ⏎: {confirming:?}"
+        );
+
+        assert_eq!(sent_after(cx, one.clone(), &["r"]), None);
+        assert_eq!(
+            sent_after(cx, one.clone(), &["r", "enter"]),
+            Some(with(AnswerAction::Rerun { from_start: false }))
+        );
+        assert_eq!(
+            sent_after(cx, one.clone(), &["r", "escape", "enter"]),
+            Some(with(AnswerAction::Continue)),
+            "⎋ cancels the rerun"
+        );
+        assert_eq!(
+            sent_after(cx, one.clone(), &["r", "x", "enter"]),
+            Some(with(AnswerAction::Continue)),
+            "any other key cancels the rerun"
+        );
+
+        // A click on Rerun asks too; ⏎ sends it.
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
+        let rerun = cx.debug_bounds("ask-key-Rerun").expect("the Rerun button");
+        cx.simulate_click(rerun.center(), gpui::Modifiers::none());
+        assert!(
+            rig.answers.try_recv().is_err(),
+            "a click alone sends nothing"
+        );
+        assert!(
+            cx.debug_bounds("ask-key-Rerun?").is_some(),
+            "it asks Rerun?"
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(with(AnswerAction::Rerun { from_start: false }))
+        );
+    }
+
+    #[gpui::test]
+    fn typing_in_the_draft_answers_only_with_enter(cx: &mut TestAppContext) {
+        let one = ask_with(
+            1,
+            1,
+            "question",
+            json!({"choices": ["yes", "no"], "text": "Rename it?"}),
+        );
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
+        let rail = rail(&rig, cx);
+        rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
+
+        cx.simulate_keystrokes("1 r c");
+        cx.simulate_keystrokes("escape");
+        assert!(
+            rig.answers.try_recv().is_err(),
+            "keys in the input are text"
+        );
+        assert_eq!(cx.update(|_, cx| rail.read(cx).draft()), "1rc");
+
+        // ⎋ gave the keys back to the card: tab goes into the input again.
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(AskAnswer {
+                text: Some("1rc".into()),
+                ..base(one.id)
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn escape_in_the_draft_does_not_deny(cx: &mut TestAppContext) {
+        let one = ask(1, 1, "permission");
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
+        let rail = rail(&rig, cx);
+        rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
+        cx.simulate_input("not there");
+
+        cx.simulate_keystrokes("escape");
+        assert!(rig.answers.try_recv().is_err());
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(AskAnswer {
+                choice: Some("deny".into()),
+                text: Some("not there".into()),
+                ..base(one.id)
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn each_ask_keeps_its_own_draft(cx: &mut TestAppContext) {
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![ask(1, 1, "permission"), ask(2, 1, "review")],
+        );
+        let rail = rail(&rig, cx);
+        rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("escape down tab");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).draft()), "");
+        cx.simulate_input("second");
+
+        cx.simulate_keystrokes("escape up");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).draft()), "first");
+        cx.simulate_keystrokes("down");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).draft()), "second");
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(AskAnswer {
+                review: Some(ReviewAnswer::Changes { fresh: false }),
+                text: Some("second".into()),
+                ..base(ask(2, 1, "review").id)
+            }),
+            "the input holds the shown ask's draft"
+        );
     }
 
     #[gpui::test]
