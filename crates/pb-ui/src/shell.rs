@@ -9,13 +9,14 @@ use gpui::{
     actions, div, point, px,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
-use pb_proto::{PatchId, StepId};
+use pb_proto::{AskAnswer, PatchId, StepId};
 use pb_theme::Theme;
 
 use crate::components::{GroupHead, PatchRow, TitleBar};
 use crate::graph::page_graph;
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
+use crate::rail::AskRail;
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
 
@@ -31,9 +32,14 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct Shell {
-    store: Entity<Store>,
+    pub(crate) store: Entity<Store>,
     tree: Node,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    pub(crate) rail: Entity<AskRail>,
+    /// Where the terminal pane's focus lives; the rail's keys stand down while it has focus.
+    pub(crate) terminal_focus: FocusHandle,
+    /// Carries the rail's answers to the daemon link.
+    pub(crate) answers: Option<Sender<AskAnswer>>,
     /// Tells the daemon link which patch the page follows.
     watch: Option<Sender<PatchId>>,
     /// The step the graph outlines: view state, cleared when the pick moves.
@@ -57,6 +63,7 @@ impl Shell {
         tree: Node,
     ) -> Self {
         let store = cx.new(|_| Store::default());
+        let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
         cx.spawn(async move |this, cx| {
@@ -88,6 +95,9 @@ impl Shell {
             store,
             tree,
             focus: cx.focus_handle(),
+            rail,
+            terminal_focus: cx.focus_handle(),
+            answers: None,
             watch,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
@@ -103,7 +113,7 @@ impl Shell {
         self.pick_moved(cx);
     }
 
-    fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
         self.store.update(cx, |store, cx| {
             store.pick = Some(id);
             cx.notify();

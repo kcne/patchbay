@@ -15,7 +15,7 @@ use crate::skin::typeset;
 use crate::store::{Counts, GroupKind, Link};
 
 /// The components the gallery shows, by name; one entry each, in each theme.
-pub const ENTRIES: [&str; 8] = [
+pub const ENTRIES: [&str; 9] = [
     "Led",
     "Key",
     "GroupHead",
@@ -24,6 +24,7 @@ pub const ENTRIES: [&str; 8] = [
     "PatchHeader",
     "WorkflowGraph",
     "Terminal",
+    "AskRail",
 ];
 
 /// The gallery view: one column per theme.
@@ -143,6 +144,7 @@ fn specimen(entry: &str, theme: &Theme, appearance: Appearance, window: &Window)
                     .map(|tone| Led::new(tone).theme(theme.clone())),
             )
             .into_any_element(),
+        "AskRail" => todo!(),
         "Key" => row()
             .child(
                 Key::new("↵")
