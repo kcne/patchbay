@@ -271,6 +271,10 @@ Code: `Ask`, `AskId`, `AskOpened`. _Avoid:_ attention item, notification, alert,
 Every open ask from every patch, in one list: the ⌘K layer over every view, and `patchbay asks` in the terminal.
 Code: `ask.list`. _Avoid:_ attention queue, inbox.
 
+**Home**
+The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. With no patch picked, the right rail's ask card steps through every patch's asks, oldest first; a picked patch shows only its own.
+Code: `GoHome`, `Store::queue(None)`. _Avoid:_ inbox, all patches, dashboard.
+
 **Ask kind**
 Why an ask was raised.
 Code: `AskKind`. _Avoid:_ attention kind.

@@ -187,6 +187,11 @@ mod tests {
     }
 
     #[test]
+    fn the_ask_card_code_box_is_shorter_than_the_card() {
+        const { assert!(SIZE_CODE_BOX > 0.0 && SIZE_CODE_BOX < SIZE_ASK_CARD) };
+    }
+
+    #[test]
     fn jetbrains_mono_is_bundled() {
         let mut weights = Vec::new();
 

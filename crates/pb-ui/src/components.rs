@@ -40,7 +40,7 @@ fn tone_color(theme: &Theme, tone: Tone) -> gpui::Hsla {
     }
 }
 
-fn identity_color(theme: &Theme, mark: u8) -> gpui::Hsla {
+pub(crate) fn identity_color(theme: &Theme, mark: u8) -> gpui::Hsla {
     match mark {
         1 => theme.id_1,
         2 => theme.id_2,

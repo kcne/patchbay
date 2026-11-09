@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use pb_client::{Client, ConnectError};
-use pb_proto::{Event, EventBody, Method, PatchId, PatchList, Topic};
+use pb_client::{CallError, Client, ConnectError};
+use pb_proto::{
+    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, Topic, code,
+};
 
-use crate::store::Heard;
+use crate::store::{Heard, Refusal};
 
 /// How long one wait for an event lasts before the thread looks again.
 const WAIT: Duration = Duration::from_millis(250);
@@ -17,10 +19,12 @@ const LONGEST: Duration = Duration::from_secs(1);
 
 /// Starts the link thread. It ends when `tell` has no listener left. `watch`
 /// carries the patches the page wants to follow; each is subscribed once.
-pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>) {
+/// `answers` carries the ask card's answers; each is sent as `ask.answer`
+/// and its result comes back as `Heard::Answered`.
+pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>, answers: Receiver<AskAnswer>) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell, &watch, || Client::connect("patchbay-app")))
+        .spawn(move || run(&tell, &watch, &answers, || Client::connect("patchbay-app")))
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
@@ -29,6 +33,7 @@ pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>) {
 fn run(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
+    answers: &Receiver<AskAnswer>,
     mut connect: impl FnMut() -> Result<Client, ConnectError>,
 ) {
     let mut wait = SHORTEST;
@@ -48,7 +53,14 @@ fn run(
     let mut subscribed = false;
     let mut follow = Follow::default();
     loop {
-        if !listen(&mut client, tell, watch, &mut subscribed, &mut follow) {
+        if !listen(
+            &mut client,
+            tell,
+            watch,
+            answers,
+            &mut subscribed,
+            &mut follow,
+        ) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -76,6 +88,7 @@ fn listen(
     client: &mut Client,
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
+    answers: &Receiver<AskAnswer>,
     subscribed: &mut bool,
     follow: &mut Follow,
 ) -> bool {
@@ -86,7 +99,7 @@ fn listen(
             if *subscribed {
                 return Ok(patches);
             }
-            client.subscribe(vec![Topic::Patches])?;
+            client.subscribe(vec![Topic::Patches, Topic::Asks])?;
             *subscribed = true;
             Ok(patches)
         });
@@ -112,12 +125,33 @@ fn listen(
             follow.pending.remove(0);
             follow.followed.insert(patch);
         }
+        while let Ok(answer) = answers.try_recv() {
+            let ask = answer.ask;
+            let result = client.call::<Empty>(Method::AskAnswer(answer));
+            let broke = matches!(result, Err(CallError::Broken(_)));
+            let result = result.map(drop).map_err(refusal);
+            let why = result.as_ref().err().map(|refused| refused.why.clone());
+            if tell.send(Heard::Answered { ask, result }).is_err() {
+                return false;
+            }
+            if broke {
+                return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
+            }
+        }
         match client.next_event(WAIT) {
             Ok(Some(Event {
                 body: EventBody::Patches(patches),
                 ..
             })) => {
                 if tell.send(Heard::Patches(patches)).is_err() {
+                    return false;
+                }
+            }
+            Ok(Some(Event {
+                body: EventBody::Asks(asks),
+                ..
+            })) => {
+                if tell.send(Heard::Asks(asks)).is_err() {
                     return false;
                 }
             }
@@ -137,6 +171,47 @@ fn listen(
 
 fn longer(wait: Duration) -> Duration {
     (wait * 2).min(LONGEST)
+}
+
+/// Why the daemon refused an answer; for unfinished work, what closing would lose.
+fn refusal(error: CallError) -> Refusal {
+    let CallError::Rpc(error) = error else {
+        return Refusal {
+            why: error.to_string(),
+            unfinished: false,
+        };
+    };
+    match error.data {
+        Some(ErrorData::UnfinishedWork {
+            changed,
+            commits,
+            tip,
+            locked,
+        }) if error.code == code::UNFINISHED_WORK => Refusal {
+            why: lost(&changed, commits, tip.as_deref(), locked.as_deref()),
+            unfinished: true,
+        },
+        _ => Refusal {
+            why: error.message,
+            unfinished: false,
+        },
+    }
+}
+
+/// What closing and deleting the workdir would lose, one line each.
+fn lost(changed: &[String], commits: u32, tip: Option<&str>, locked: Option<&str>) -> String {
+    let mut lines = vec!["Deleting the workdir would lose:".to_string()];
+    if !changed.is_empty() {
+        lines.push(format!("uncommitted changes: {}", changed.join(", ")));
+    }
+    if commits > 0 {
+        let tip = tip.map_or_else(String::new, |tip| format!(" (tip {tip})"));
+        lines.push(format!("{commits} commits no other branch has{tip}"));
+    }
+    if let Some(why) = locked {
+        lines.push(format!("the workdir is locked: {why}"));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -191,7 +266,12 @@ mod tests {
         });
         let (tell, heard) = mpsc::channel();
         let (_follow, watch) = mpsc::channel();
-        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
+        let (_answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
 
         let mut snapshots = 0;
         while snapshots < 2 {
@@ -225,6 +305,7 @@ mod tests {
         });
         let (tell, _heard) = mpsc::channel();
         let (follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
         let id = |n: u32| -> PatchId {
             serde_json::from_value(json!(format!("00000000-0000-0000-0000-00000000000{n}")))
                 .expect("a patch id")
@@ -234,7 +315,11 @@ mod tests {
         // The link takes watched ids in order: once it subscribes patch 2, it
         // has dealt with both asks for patch 1.
         follow.send(id(2)).expect("watch another");
-        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
 
         let last = format!("patch:{}", id(2));
         let mut lines = Vec::new();
@@ -248,6 +333,95 @@ mod tests {
         let first = format!("patch:{}", id(1));
         let subscribes = lines.iter().filter(|line| line.contains(&first)).count();
         assert_eq!(subscribes, 1, "patch 1 is subscribed once: {lines:#?}");
+    }
+
+    #[test]
+    fn an_answer_is_sent_as_ask_answer_and_its_result_comes_back() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_lines(stream, &seen_tx, false);
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        let ask: pb_proto::AskId =
+            serde_json::from_value(json!("00000000-0000-0000-0000-000000000101")).expect("an id");
+        answer
+            .send(AskAnswer {
+                ask,
+                choice: Some("allow".into()),
+                text: None,
+                action: None,
+                review: None,
+                confirm: false,
+            })
+            .expect("send");
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let result = loop {
+            if let Heard::Answered { ask: id, result } = heard.recv_timeout(LONG).expect("a result")
+            {
+                assert_eq!(id, ask);
+                break result;
+            }
+        };
+
+        assert_eq!(result, Ok(()));
+        let lines: Vec<String> = seen.try_iter().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("ask.answer") && l.contains("allow")),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_for_unfinished_work_says_what_would_be_lost() {
+        let error = CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::UNFINISHED_WORK,
+            message: "unfinished work".into(),
+            data: Some(pb_proto::ErrorData::UnfinishedWork {
+                changed: vec!["src/lib.rs".into()],
+                commits: 2,
+                tip: Some("abc123".into()),
+                locked: None,
+            }),
+        });
+
+        let refused = refusal(error);
+
+        assert!(refused.unfinished);
+        assert!(
+            refused.why.contains("uncommitted changes: src/lib.rs")
+                && refused
+                    .why
+                    .contains("2 commits no other branch has (tip abc123)"),
+            "{}",
+            refused.why
+        );
+    }
+
+    #[test]
+    fn any_other_refusal_keeps_the_daemons_reason() {
+        let error = CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::INVALID_PARAMS,
+            message: "a live run refuses a next answer".into(),
+            data: None,
+        });
+
+        let refused = refusal(error);
+
+        assert!(!refused.unfinished);
+        assert_eq!(refused.why, "a live run refuses a next answer");
     }
 
     #[test]
@@ -303,10 +477,15 @@ mod tests {
         });
         let (tell, heard) = mpsc::channel();
         let (follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
         let patch: PatchId = serde_json::from_value(json!("00000000-0000-0000-0000-000000000001"))
             .expect("a patch id");
         follow.send(patch).expect("watch");
-        std::thread::spawn(move || run(&tell, &watch, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
 
         // The second connection must subscribe the patch; a link that lost
         // it never does, and the wait runs out.

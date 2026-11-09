@@ -3,23 +3,35 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window,
-    actions, div, point, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
+    Styled, Window, actions, div, point, px,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
-use pb_proto::{PatchId, StepId};
+use pb_proto::{AskAnswer, PatchId, StepId};
 use pb_theme::Theme;
 
 use crate::components::{GroupHead, PatchRow, TitleBar};
 use crate::graph::page_graph;
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
+use crate::rail::{AskRail, RailEvent};
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
 
-actions!(patchbay, [SelectNext, SelectPrevious, FitGraph]);
+actions!(
+    patchbay,
+    [
+        SelectNext,
+        SelectPrevious,
+        FitGraph,
+        GoHome,
+        NextAsk,
+        PreviousAsk
+    ]
+);
 
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
@@ -27,13 +39,22 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("down", SelectNext, Some("Shell")),
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell")),
         gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
+        gpui::KeyBinding::new("cmd-left", GoHome, Some("Shell")),
+        // The card's own context is deeper than the shell's, so ↑ ↓ step asks there.
+        gpui::KeyBinding::new("down", NextAsk, Some("AskRail")),
+        gpui::KeyBinding::new("up", PreviousAsk, Some("AskRail")),
     ]);
 }
 
 pub struct Shell {
-    store: Entity<Store>,
+    pub(crate) store: Entity<Store>,
     tree: Node,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    pub(crate) rail: Entity<AskRail>,
+    /// Where the terminal pane's focus lives; the rail's keys stand down while it has focus.
+    pub(crate) terminal_focus: FocusHandle,
+    /// Carries the rail's answers to the daemon link.
+    pub(crate) answers: Option<Sender<AskAnswer>>,
     /// Tells the daemon link which patch the page follows.
     watch: Option<Sender<PatchId>>,
     /// The step the graph outlines: view state, cleared when the pick moves.
@@ -45,8 +66,15 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(cx: &mut Context<'_, Self>, heard: Receiver<Heard>, watch: Sender<PatchId>) -> Self {
-        Self::with_tree(cx, heard, Some(watch), instrument())
+    pub fn new(
+        cx: &mut Context<'_, Self>,
+        heard: Receiver<Heard>,
+        watch: Sender<PatchId>,
+        answers: Sender<AskAnswer>,
+    ) -> Self {
+        let mut shell = Self::with_tree(cx, heard, Some(watch), instrument());
+        shell.answers = Some(answers);
+        shell
     }
 
     /// The shell over any layout tree; `new` uses the Instrument layout.
@@ -57,7 +85,17 @@ impl Shell {
         tree: Node,
     ) -> Self {
         let store = cx.new(|_| Store::default());
+        let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&rail, |shell, _, event: &RailEvent, cx| match event {
+            RailEvent::Answer(answer) => {
+                if let Some(answers) = &shell.answers {
+                    let _ = answers.send(answer.clone());
+                }
+            }
+            RailEvent::Home => shell.go_home(cx),
+        })
+        .detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
         cx.spawn(async move |this, cx| {
             loop {
@@ -88,6 +126,9 @@ impl Shell {
             store,
             tree,
             focus: cx.focus_handle(),
+            rail,
+            terminal_focus: cx.focus_handle(),
+            answers: None,
             watch,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
@@ -103,12 +144,32 @@ impl Shell {
         self.pick_moved(cx);
     }
 
-    fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
         self.store.update(cx, |store, cx| {
             store.pick = Some(id);
             cx.notify();
         });
         self.pick_moved(cx);
+    }
+
+    /// Home: no patch picked, the rail shows the queue of every patch.
+    pub(crate) fn go_home(&mut self, cx: &mut Context<'_, Self>) {
+        self.store.update(cx, |store, cx| {
+            store.pick = None;
+            cx.notify();
+        });
+        self.picked_step = None;
+    }
+
+    /// A click on a step of the graph: outlines it, and answers the Go to step
+    /// picker when the card has it open on this patch's ask.
+    pub(crate) fn pick_step(&mut self, step: StepId, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.store.read(cx).pick {
+            self.rail
+                .update(cx, |rail, cx| rail.step_picked(patch, &step, cx));
+        }
+        self.picked_step = Some(step);
+        cx.notify();
     }
 
     /// The page follows the picked patch: the link subscribes to it, the
@@ -236,6 +297,9 @@ impl Shell {
     }
 
     fn panel(&self, panel: Panel, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        if panel == Panel::PatchList {
+            return self.patch_list(theme, cx);
+        }
         let store = self.store.read(cx);
         match panel {
             Panel::TitleBar => {
@@ -243,35 +307,85 @@ impl Shell {
                     .theme(theme.clone())
                     .into_any_element()
             }
-            Panel::PatchList => {
-                let mut list = div()
-                    .id("patch-list")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .py(px(pb_theme::SPACE_2));
-                for group in store.groups() {
-                    list = list.child(
-                        GroupHead::new(group.kind, group.patches.len()).theme(theme.clone()),
-                    );
-                    for patch in &group.patches {
-                        let id = patch.id;
-                        list = list.child(
-                            PatchRow::new(patch, group.kind)
-                                .picked(self.store.read(cx).pick == Some(id))
-                                .on_click(cx.listener(move |shell, _, _, cx| shell.pick(id, cx)))
-                                .theme(theme.clone()),
-                        );
-                    }
-                }
-                list.into_any_element()
-            }
+            Panel::PatchList => unreachable!("handled above"),
             Panel::PatchPage => self.page(theme, cx),
-            Panel::AskRail => empty(theme, "Nothing is asking for you."),
+            Panel::AskRail => self.rail.clone().into_any_element(),
         }
     }
 }
 
 impl Shell {
+    fn patch_list(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let groups = self.store.read(cx).groups();
+        let pick = self.store.read(cx).pick;
+        let mut list = div()
+            .id("patch-list")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .pb(px(pb_theme::SPACE_2));
+        for group in groups {
+            list = list.child(GroupHead::new(group.kind, group.patches.len()).theme(theme.clone()));
+            for patch in &group.patches {
+                let id = patch.id;
+                list = list.child(
+                    PatchRow::new(patch, group.kind)
+                        .picked(pick == Some(id))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            // The arrows move the pick again, even after ⌘← gave them to the card.
+                            window.focus(&shell.focus, cx);
+                            shell.pick(id, cx);
+                        }))
+                        .theme(theme.clone()),
+                );
+            }
+        }
+        // The Home row stays put above the list as it scrolls.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(pb_theme::SPACE_2))
+            .child(self.home_row(theme, cx))
+            .child(list)
+            .into_any_element()
+    }
+
+    /// The pinned Home row: the queue of every patch, with the open-ask count.
+    fn home_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let total = store.open_total();
+        let at_home = store.pick.is_none();
+        let (hover, wash) = (theme.bg_hover, theme.bg_selected);
+        typeset(div(), pb_theme::BODY)
+            .id("home-row")
+            .debug_selector(|| "home-row".to_string())
+            .h(px(pb_theme::SIZE_ROW))
+            .px(px(pb_theme::SPACE_3))
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_2))
+            .rounded(px(pb_theme::RADIUS_1))
+            .when(at_home, |row| row.bg(wash))
+            .hover(|row| row.bg(hover))
+            .text_color(if at_home { theme.text_1 } else { theme.text_2 })
+            .on_click(cx.listener(|shell, _, window, cx| {
+                shell.go_home(cx);
+                shell
+                    .rail
+                    .update(cx, |rail, cx| rail.focus_card(window, cx));
+            }))
+            .child(div().flex_1().child("Home"))
+            .when(total > 0, |row| {
+                row.child(
+                    typeset(div(), pb_theme::MONO_XS)
+                        .text_color(theme.needs_you)
+                        .child(total.to_string()),
+                )
+            })
+            .into_any_element()
+    }
+
     /// The picked patch's page: header, workflow graph, and an empty state
     /// where the terminal goes.
     fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -299,8 +413,7 @@ impl Shell {
                     .scroll(&self.graph_scroll)
                     .fitted(self.graph_fitted)
                     .on_pick(cx.listener(|shell, step: &StepId, _, cx| {
-                        shell.picked_step = Some(step.clone());
-                        cx.notify();
+                        shell.pick_step(step.clone(), cx);
                     }))
                     .theme(theme.clone()),
             );
@@ -308,6 +421,7 @@ impl Shell {
         page.child(
             div()
                 .flex_1()
+                .track_focus(&self.terminal_focus)
                 .child(empty(theme, "The terminal opens here.")),
         )
         .into_any_element()
@@ -347,6 +461,23 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(Step::Down, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(Step::Up, cx)))
             .on_action(cx.listener(|this, _: &FitGraph, _, cx| this.fit_graph(cx)))
+            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
+                this.go_home(cx);
+                this.rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextAsk, _, cx| {
+                this.rail.update(cx, |rail, cx| rail.step(Step::Down, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousAsk, _, cx| {
+                this.rail.update(cx, |rail, cx| rail.step(Step::Up, cx));
+            }))
+            // The ask card's keys; a terminal that has focus keeps them for itself.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.terminal_focus.contains_focused(window, cx) {
+                    this.rail
+                        .update(cx, |rail, cx| rail.key_down(event, window, cx));
+                }
+            }))
             .size_full()
             .bg(theme.bg_ground)
             .child(self.node(&tree, &[], &theme, cx))
@@ -601,6 +732,31 @@ mod tests {
         cx.simulate_click(row.center(), Modifiers::none());
 
         assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+    }
+
+    #[gpui::test]
+    fn the_home_row_stays_pinned_while_the_list_scrolls(cx: &mut TestAppContext) {
+        let patches = (1..=60).map(|n| patch(n, "running")).collect();
+        let (_shell, cx) = open(cx, instrument(), patches);
+        let before = cx.debug_bounds("home-row").expect("the Home row is drawn");
+        let list = cx
+            .debug_bounds("panel-PatchList")
+            .expect("the list is drawn");
+
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let first = cx.debug_bounds("patch-row-patch-1");
+        assert!(
+            first.is_none_or(|row| row.top() < before.top()),
+            "the list scrolled: {first:?}"
+        );
+        let after = cx.debug_bounds("home-row").expect("the Home row is drawn");
+        assert_eq!(after.top(), before.top());
     }
 
     #[gpui::test]

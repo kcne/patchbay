@@ -2,7 +2,17 @@
 
 use std::collections::HashMap;
 
-use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView};
+use pb_proto::{AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView};
+
+/// Why the daemon refused an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// What the card says.
+    pub why: String,
+    /// Closing with delete would lose work, which `why` lists; resending
+    /// with `confirm: true` deletes it anyway.
+    pub unfinished: bool,
+}
 
 /// What the daemon link tells the store.
 #[derive(Debug, Clone)]
@@ -11,6 +21,13 @@ pub enum Heard {
     Patches(Vec<PatchSummary>),
     /// One patch's view: the page's snapshot, then each change.
     Patch(Box<PatchView>),
+    /// The whole ask queue, oldest first: the topic's snapshot, then each change.
+    Asks(Vec<AskView>),
+    /// The daemon's answer to an `ask.answer` this app sent.
+    Answered {
+        ask: AskId,
+        result: Result<(), Refusal>,
+    },
     Lost(String),
     Back,
 }
@@ -74,6 +91,12 @@ pub struct Store {
     pub pick: Option<PatchId>,
     /// The latest view of every patch the page asked for.
     views: HashMap<PatchId, PatchView>,
+    /// The open asks of every patch, oldest first.
+    asks: Vec<AskView>,
+    /// Refused answers the ask rail has not shown yet.
+    refusals: Vec<(AskId, Refusal)>,
+    /// Answers the daemon took that the ask rail has not heard yet.
+    confirmed: Vec<AskId>,
 }
 
 impl Store {
@@ -87,6 +110,11 @@ impl Store {
             Heard::Patch(view) => {
                 self.views.insert(view.summary.id, *view);
             }
+            Heard::Asks(asks) => self.asks = asks,
+            Heard::Answered { ask, result } => match result {
+                Ok(()) => self.confirmed.push(ask),
+                Err(why) => self.refusals.push((ask, why)),
+            },
             Heard::Lost(why) => {
                 // Until the first connect works there is nothing to reconnect to.
                 self.link = match self.link {
@@ -96,6 +124,29 @@ impl Store {
             }
             Heard::Back => self.link = Link::Connected,
         }
+    }
+
+    /// The open asks, oldest first: all of them for `None` (Home), one patch's otherwise.
+    pub fn queue(&self, filter: Option<PatchId>) -> Vec<&AskView> {
+        self.asks
+            .iter()
+            .filter(|ask| filter.is_none_or(|patch| ask.patch == patch))
+            .collect()
+    }
+
+    /// Every open ask: the number on the Home row.
+    pub fn open_total(&self) -> usize {
+        self.asks.len()
+    }
+
+    /// The answers the daemon refused since the last call.
+    pub fn take_refusals(&mut self) -> Vec<(AskId, Refusal)> {
+        std::mem::take(&mut self.refusals)
+    }
+
+    /// The answers the daemon took since the last call.
+    pub fn take_confirmed(&mut self) -> Vec<AskId> {
+        std::mem::take(&mut self.confirmed)
     }
 
     /// The picked patch's view, once the daemon has sent it.
@@ -250,6 +301,78 @@ pub(crate) mod tests {
             "status_since": "2026-11-02T10:00:00Z",
         }))
         .expect("a patch summary")
+    }
+
+    /// An open ask `n` of patch `patch_n`; `extra` overrides or adds fields.
+    pub(crate) fn ask_with(n: u8, patch_n: u8, kind: &str, extra: serde_json::Value) -> AskView {
+        let mut ask = serde_json::json!({
+            "id": format!("00000000-0000-0000-0000-0000000001{n:02x}"),
+            "patch": format!("00000000-0000-0000-0000-0000000000{patch_n:02x}"),
+            "kind": kind,
+            "why": null,
+            "run": null,
+            "text": format!("ask {n}"),
+            "steps": [],
+        });
+        if let (Some(base), Some(extra)) = (ask.as_object_mut(), extra.as_object()) {
+            base.extend(extra.clone());
+        }
+        serde_json::from_value(ask).expect("an ask view")
+    }
+
+    pub(crate) fn ask(n: u8, patch_n: u8, kind: &str) -> AskView {
+        ask_with(n, patch_n, kind, serde_json::json!({}))
+    }
+
+    #[test]
+    fn the_queue_is_every_patchs_asks_oldest_first_or_one_patchs() {
+        let mut store = Store::default();
+        store.hear(Heard::Asks(vec![
+            ask(1, 2, "permission"),
+            ask(2, 1, "question"),
+            ask(3, 2, "next"),
+        ]));
+
+        let all: Vec<_> = store.queue(None).iter().map(|a| a.id).collect();
+        let two: Vec<_> = store
+            .queue(Some(patch(2, "running").id))
+            .iter()
+            .map(|a| a.id)
+            .collect();
+
+        assert_eq!(
+            all,
+            [
+                ask(1, 2, "next").id,
+                ask(2, 1, "next").id,
+                ask(3, 2, "next").id
+            ]
+        );
+        assert_eq!(two, [ask(1, 2, "next").id, ask(3, 2, "next").id]);
+        assert_eq!(store.open_total(), 3);
+    }
+
+    #[test]
+    fn a_refused_answer_is_kept_until_taken() {
+        let mut store = Store::default();
+        let id = ask(1, 1, "next").id;
+        let refusal = Refusal {
+            why: "a live run refuses a next answer".into(),
+            unfinished: false,
+        };
+        store.hear(Heard::Answered {
+            ask: id,
+            result: Err(refusal.clone()),
+        });
+        store.hear(Heard::Answered {
+            ask: id,
+            result: Ok(()),
+        });
+
+        let taken = store.take_refusals();
+
+        assert_eq!(taken, [(id, refusal)]);
+        assert!(store.take_refusals().is_empty());
     }
 
     fn stuck(n: u8, status: &str) -> PatchSummary {
