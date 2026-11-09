@@ -330,6 +330,17 @@ fn shifted_key(key: &Key, code: u32) -> Option<u32> {
     (typed as u32 != code).then_some(typed as u32)
 }
 
+/// Whether the key is plain typed text, which the input method should deliver (it composes
+/// dead keys and CJK) rather than the key encoder. Under "report all keys as escape codes"
+/// every key is an escape code, so none is.
+pub(crate) fn is_typed_text(key: &Key, mode: TermMode) -> bool {
+    let mods = key.modifiers;
+    matches!(key.code, KeyCode::Char(_))
+        && key.text.is_some()
+        && !(mods.ctrl || mods.alt || mods.logo)
+        && !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
+}
+
 /// The bytes a mouse event sends under the terminal's modes; None when it sends nothing.
 pub(crate) fn encode_mouse(event: MouseReport, mode: TermMode) -> Option<Vec<u8>> {
     if !mode.intersects(TermMode::MOUSE_MODE) {

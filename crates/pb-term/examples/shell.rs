@@ -1,6 +1,7 @@
-//! Runs `$SHELL` in a PTY and draws its output with `pb-term`. Output only: no
-//! keys yet (#358), but you can select, ⌘C, scroll back and ⌘-click links. The grid follows
-//! the window's size. Try `ls --color`, `htop`, `cat`.
+//! Runs `$SHELL` in a PTY and draws its output with `pb-term`. Type into it: keys (Shift+Enter
+//! under kitty keyboard), mouse reports, ⌘V paste and IME all reach the shell; select, ⌘C,
+//! scroll back and ⌘-click links work too. The grid follows the window's size. Try
+//! `ls --color`, `htop`, `claude`.
 //!
 //! `cargo run -p pb-term --example shell`
 
@@ -11,8 +12,8 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use gpui::{
-        AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
-        Window, WindowOptions, div, px, size,
+        AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement,
+        Render, Styled, Window, WindowOptions, div, px, size,
     };
     use pb_term::{GridSize, OutputReceiver, Terminal, TerminalPane};
     use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -46,7 +47,7 @@ fn main() {
                 }
                 terminal.tick(Instant::now());
                 for reply in replies.try_iter() {
-                    // The shell may have exited; then nobody reads the reply.
+                    // Replies and keys alike. The shell may have exited; then nobody reads them.
                     let _ = to_shell.write_all(&reply);
                 }
                 cx.notify();
@@ -118,6 +119,7 @@ fn main() {
             let (output, replies) = pb_term::output();
             let terminal = Terminal::new(grid, &pb_theme::Terminal::dark(), output);
             let pane = cx.new(|cx| TerminalPane::new(terminal, cx));
+            pane.focus_handle(cx).focus(window, cx);
             let screen = cx.new(|_| Screen {
                 pane,
                 replies,

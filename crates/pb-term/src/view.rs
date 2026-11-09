@@ -4,15 +4,20 @@
 use std::cell::Cell as Slot;
 use std::rc::Rc;
 
+use std::ops::Range;
+
 use gpui::{
-    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    RenderOnce, ScrollWheelEvent, SharedString, Size, Styled, TextAlign, TextRun,
-    UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline, point, px, size,
+    RenderOnce, ScrollWheelEvent, SharedString, Size, Styled, Subscription, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline,
+    point, px, size,
 };
 
 use crate::frame::{Cell, Cursor, CursorShape, Frame, Rgb, Scrollbar, Underline, UnderlineStyle};
+use crate::input::{self, Key, KeyCode, KeyKind, Mods, MouseAction, MouseReport};
 use crate::{GridSize, Point, SelectionKind, Terminal};
 
 use pb_theme::{
@@ -131,7 +136,51 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
         if cursor.shape == CursorShape::Block {
             paint_under_block_cursor(frame, cursor, grid, window, cx);
         }
+        if let Some(preedit) = &frame.preedit {
+            paint_preedit(preedit, cursor, frame, grid, window, cx);
+        }
     }
+}
+
+/// The text an input method is composing, drawn over the screen at the cursor with an
+/// underline, so the person sees what they type before it is committed.
+fn paint_preedit(
+    text: &str,
+    cursor: Cursor,
+    frame: &Frame,
+    grid: Grid,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let origin = grid.at(cursor.column, usize::from(cursor.row));
+    // Wide scripts take two cells; the text system draws them at their natural width.
+    let cells: f32 = text
+        .chars()
+        .map(|c| if c.len_utf8() >= 3 { 2.0 } else { 1.0 })
+        .sum();
+    let span = cells * grid.width;
+    window.paint_quad(fill(
+        Bounds::new(origin, size(px(span), px(grid.height))),
+        frame.background.to_hsla(),
+    ));
+    let color = frame.foreground.to_hsla();
+    let run = TextRun {
+        len: text.len(),
+        font: mono(false, false),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        px(pb_theme::TERMINAL.size),
+        &[run],
+        None,
+    );
+    let _ = shaped.paint(origin, px(grid.height), TextAlign::Left, None, window, cx);
+    let at = origin + point(px(0.0), px(grid.height - LINE));
+    window.paint_quad(fill(Bounds::new(at, size(px(span), px(LINE))), color));
 }
 
 /// Neighbouring cells with the same background are one quad.
@@ -385,6 +434,14 @@ pub struct TerminalPane {
     over_link: bool,
     /// Part of a line the trackpad has scrolled, so slow scrolls still add up.
     scroll_fraction: f32,
+    /// The button the program has seen go down, so its release is reported too.
+    reporting: Option<MouseButton>,
+    /// The length in UTF-16 units of the text being composed, for the input method.
+    preedit_len: Option<usize>,
+    /// The last cell a drag or motion was reported at; the same cell is not reported twice.
+    reported_cell: Option<(u16, u16)>,
+    /// Focus in and out are reported to the program; set on the first render, which has the window.
+    focus_reports: Option<[Subscription; 2]>,
 }
 
 impl TerminalPane {
@@ -399,6 +456,10 @@ impl TerminalPane {
             hovering: false,
             over_link: false,
             scroll_fraction: 0.0,
+            reporting: None,
+            preedit_len: None,
+            reported_cell: None,
+            focus_reports: None,
         }
     }
 
@@ -407,20 +468,54 @@ impl TerminalPane {
         &mut self.terminal
     }
 
-    /// Whether this click or drag selects text. Always, for now; with mouse reporting (#358)
-    /// a program that asked for the mouse gets it instead, and Shift keeps selecting.
-    pub(crate) fn selects(&self, _modifiers: Modifiers) -> bool {
-        true
+    fn set_preedit(&mut self, text: Option<String>) {
+        self.preedit_len = text
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .map(|text| text.encode_utf16().count());
+        self.terminal.set_preedit(text);
+    }
+
+    /// Whether this click or drag selects text: when the program has not asked for the mouse,
+    /// or Shift is held, which takes the mouse back from it.
+    pub(crate) fn selects(&self, modifiers: Modifiers) -> bool {
+        !self.terminal.wants_mouse() || modifiers.shift
     }
 
     /// The cell under `position`, clamped to the grid.
     fn point_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Point {
+        let (column, row) = self.cell_at(position, window);
+        self.terminal.view_point(usize::from(row), column)
+    }
+
+    /// The column and view row under `position`, clamped to the grid.
+    fn cell_at(&self, position: gpui::Point<Pixels>, window: &Window) -> (u16, u16) {
         let (width, height) = cell_metrics(window);
         let origin = self.bounds.get().origin;
+        let size = self.terminal.size();
         let cell = |distance: Pixels, size: f32| (f32::from(distance) / size).floor().max(0.0);
-        let column = cell(position.x - origin.x, width).min(f32::from(u16::MAX)) as u16;
-        let row = cell(position.y - origin.y, height).min(f32::from(u16::MAX)) as usize;
-        self.terminal.view_point(row, column)
+        let column = cell(position.x - origin.x, width).min(f32::from(size.columns - 1)) as u16;
+        let row = cell(position.y - origin.y, height).min(f32::from(size.rows - 1)) as u16;
+        (column, row)
+    }
+
+    /// Sends a mouse event to the program that asked for the mouse.
+    fn report_mouse(
+        &mut self,
+        button: input::MouseButton,
+        action: MouseAction,
+        position: gpui::Point<Pixels>,
+        modifiers: Modifiers,
+        window: &Window,
+    ) -> bool {
+        let (column, row) = self.cell_at(position, window);
+        self.terminal.mouse(MouseReport {
+            button,
+            action,
+            column,
+            row,
+            modifiers: mods(modifiers),
+        })
     }
 
     fn mouse_down(
@@ -438,6 +533,21 @@ impl TerminalPane {
             return;
         }
         if !self.selects(event.modifiers) {
+            if let Some(button) = report_button(event.button) {
+                self.reporting = Some(event.button);
+                self.reported_cell = Some(self.cell_at(event.position, window));
+                self.report_mouse(
+                    button,
+                    MouseAction::Press,
+                    event.position,
+                    event.modifiers,
+                    window,
+                );
+                cx.notify();
+            }
+            return;
+        }
+        if event.button != MouseButton::Left {
             return;
         }
         if event.modifiers.shift && self.anchored {
@@ -463,6 +573,18 @@ impl TerminalPane {
     ) {
         let point = self.point_at(event.position, window);
         self.pointer = Some(point);
+        if self.terminal.wants_mouse() && !event.modifiers.shift {
+            let cell = self.cell_at(event.position, window);
+            if self.reported_cell != Some(cell) {
+                self.reported_cell = Some(cell);
+                let (button, action) = match event.pressed_button.and_then(report_button) {
+                    Some(button) => (button, MouseAction::Drag),
+                    None => (input::MouseButton::Motionless, MouseAction::Move),
+                };
+                self.report_mouse(button, action, event.position, event.modifiers, window);
+            }
+            return;
+        }
         if self.dragging && event.pressed_button == Some(MouseButton::Left) {
             self.terminal.select_to(point);
             cx.notify();
@@ -471,13 +593,21 @@ impl TerminalPane {
         }
     }
 
-    fn mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<'_, Self>,
-    ) {
-        self.dragging = false;
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, _cx: &mut Context<'_, Self>) {
+        if self.reporting == Some(event.button) {
+            self.reporting = None;
+            if let Some(button) = report_button(event.button) {
+                self.report_mouse(
+                    button,
+                    MouseAction::Release,
+                    event.position,
+                    event.modifiers,
+                    window,
+                );
+            }
+        } else if event.button == MouseButton::Left {
+            self.dragging = false;
+        }
     }
 
     /// ⌘ over a link underlines it; without ⌘ nothing is hovered.
@@ -505,20 +635,258 @@ impl TerminalPane {
         self.scroll_fraction += moved / height;
         let lines = self.scroll_fraction.trunc();
         self.scroll_fraction -= lines;
-        if lines != 0.0 {
-            self.terminal.scroll(lines as i32);
-            cx.notify();
+        if lines == 0.0 {
+            return;
         }
+        let lines = lines as i32;
+        // A program that asked for the mouse, or a full-screen one that takes the wheel as
+        // arrows, gets one report per line; Shift keeps the scrollback.
+        let button = if lines > 0 {
+            input::MouseButton::WheelUp
+        } else {
+            input::MouseButton::WheelDown
+        };
+        let taken = !event.modifiers.shift
+            && self.report_mouse(
+                button,
+                MouseAction::Press,
+                event.position,
+                event.modifiers,
+                window,
+            );
+        if taken {
+            for _ in 1..lines.abs() {
+                self.report_mouse(
+                    button,
+                    MouseAction::Press,
+                    event.position,
+                    event.modifiers,
+                    window,
+                );
+            }
+        } else {
+            self.terminal.scroll(lines);
+        }
+        cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.platform && keystroke.key == "c" {
-            if let Some(text) = self.terminal.selection_text() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if keystroke.modifiers.platform {
+            // ⌘C and ⌘V are the pane's; every other ⌘ shortcut is the app's.
+            match keystroke.key.as_str() {
+                "c" => {
+                    if let Some(text) = self.terminal.selection_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    cx.stop_propagation();
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.terminal.paste(&text);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                _ => {}
             }
+            return;
+        }
+        let kind = if event.is_held {
+            KeyKind::Repeat
+        } else {
+            KeyKind::Press
+        };
+        let Some(key) = key_from(keystroke, kind) else {
+            return;
+        };
+        // Typed text goes through the input method, which composes dead keys and CJK; it
+        // arrives in `replace_text_in_range`.
+        if input::is_typed_text(&key, self.terminal.mode()) {
+            return;
+        }
+        self.terminal.key(&key);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        if event.keystroke.modifiers.platform {
+            return;
+        }
+        if let Some(key) = key_from(&event.keystroke, KeyKind::Release) {
+            self.terminal.key(&key);
             cx.stop_propagation();
         }
+    }
+
+    /// Reports focus in and out to the program once the window is known.
+    fn report_focus(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.focus_reports.is_some() {
+            return;
+        }
+        let focus = self.focus.clone();
+        self.focus_reports = Some([
+            cx.on_focus(&focus, window, |this, _, _| this.terminal.focus(true)),
+            cx.on_blur(&focus, window, |this, _, _| this.terminal.focus(false)),
+        ]);
+    }
+}
+
+/// The pointer button a program is told about; the others (back, forward) are the app's.
+fn report_button(button: MouseButton) -> Option<input::MouseButton> {
+    match button {
+        MouseButton::Left => Some(input::MouseButton::Left),
+        MouseButton::Middle => Some(input::MouseButton::Middle),
+        MouseButton::Right => Some(input::MouseButton::Right),
+        _ => None,
+    }
+}
+
+fn mods(modifiers: Modifiers) -> Mods {
+    Mods {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        ctrl: modifiers.control,
+        logo: modifiers.platform,
+    }
+}
+
+/// The key a GPUI keystroke is: its name is the key on the cap, not what it types.
+fn key_from(keystroke: &Keystroke, kind: KeyKind) -> Option<Key> {
+    let code = match keystroke.key.as_str() {
+        "enter" => KeyCode::Enter,
+        "tab" => KeyCode::Tab,
+        "backspace" => KeyCode::Backspace,
+        "escape" => KeyCode::Escape,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        "insert" => KeyCode::Insert,
+        "delete" => KeyCode::Delete,
+        "space" => KeyCode::Char(' '),
+        name => {
+            let function = name
+                .strip_prefix('f')
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|n| (1..=12).contains(n));
+            match function {
+                Some(n) => KeyCode::F(n),
+                None => {
+                    let mut chars = name.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => KeyCode::Char(c),
+                        _ => return None,
+                    }
+                }
+            }
+        }
+    };
+    let text = keystroke
+        .key_char
+        .clone()
+        .filter(|text| !text.is_empty())
+        .or_else(|| (code == KeyCode::Char(' ')).then(|| " ".to_string()));
+    Some(Key {
+        code,
+        text,
+        modifiers: mods(keystroke.modifiers),
+        kind,
+    })
+}
+
+/// The input method's side of the pane. The terminal has no editable text, so only the
+/// composition and the committed text matter.
+impl EntityInputHandler for TerminalPane {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _adjusted: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<Range<usize>> {
+        self.preedit_len.map(|len| 0..len)
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.set_preedit(None);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.preedit_len = None;
+        self.terminal.commit_text(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_preedit(Some(new_text.to_string()));
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // The candidate window opens under the cursor.
+        let cursor = self.terminal.frame().cursor?;
+        let (width, height) = cell_metrics(window);
+        let origin = self.bounds.get().origin
+            + point(
+                px(f32::from(cursor.column) * width),
+                px(f32::from(cursor.row) * height),
+            );
+        Some(Bounds::new(origin, size(px(width), px(height))))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 
@@ -529,28 +897,47 @@ impl Focusable for TerminalPane {
 }
 
 impl Render for TerminalPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.report_focus(window, cx);
         let frame = self.terminal.frame().clone();
         let bounds = self.bounds.clone();
+        let focus = self.focus.clone();
+        let pane_entity: Entity<Self> = cx.entity();
         let pane = div()
             .size_full()
             .relative()
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_scroll_wheel(cx.listener(Self::scroll_wheel))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 this.update_hover(event.modifiers, cx);
             }))
             .child(TerminalView::new(&frame))
             // Records where the terminal sits, for the next mouse event.
             .child(
-                canvas(move |area, _, _| bounds.set(area), |_, (), _, _| ())
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |area, _, _| bounds.set(area),
+                    move |area, (), window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(area, pane_entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
             );
         if self.over_link {
             pane.cursor_pointer()

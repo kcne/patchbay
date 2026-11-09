@@ -514,6 +514,11 @@ impl Terminal {
         }
     }
 
+    /// The emulator's modes: what the program asked for.
+    pub(crate) fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
     /// Whether the program asked for mouse events, so clicks and drags go to it.
     pub(crate) fn wants_mouse(&self) -> bool {
         self.term.mode().intersects(TermMode::MOUSE_MODE)
