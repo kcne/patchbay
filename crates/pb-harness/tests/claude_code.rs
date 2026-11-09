@@ -1040,19 +1040,31 @@ fn a_deny_without_a_message_carries_none() {
 
 #[test]
 fn ask_text_is_short_for_known_tools() {
-    assert_eq!(claude_code::ask_text(&ask(ASK_BASH)), "Bash: touch one.txt");
-    assert_eq!(claude_code::ask_text(&ask(ASK_WRITE)), "Write: color.txt");
+    assert_eq!(
+        claude_code::ask_text(&ask(ASK_BASH)),
+        "Bash: touch one.txt  ·  always: Bash(touch:*)"
+    );
+    assert_eq!(
+        claude_code::ask_text(&ask(ASK_WRITE)),
+        "Write: color.txt  ·  always: Write(/work/repo/color.txt)"
+    );
     let web = ask_with("WebFetch", json!({"url": "https://example.com"}));
-    assert_eq!(claude_code::ask_text(&web), "WebFetch: https://example.com");
+    assert_eq!(
+        claude_code::ask_text(&web),
+        "WebFetch: https://example.com  ·  always: WebFetch(domain:example.com)"
+    );
     let grep = ask_with("Grep", json!({"pattern": "todo"}));
-    assert_eq!(claude_code::ask_text(&grep), "Grep: todo");
+    assert_eq!(claude_code::ask_text(&grep), "Grep: todo  ·  always: Grep");
 }
 
 #[test]
 fn ask_text_keeps_a_path_outside_the_cwd_whole() {
     let write = ask_with("Edit", json!({"file_path": "/etc/hosts"}));
 
-    assert_eq!(claude_code::ask_text(&write), "Edit: /etc/hosts");
+    assert_eq!(
+        claude_code::ask_text(&write),
+        "Edit: /etc/hosts  ·  always: Edit(/etc/hosts)"
+    );
 }
 
 #[test]
@@ -1067,7 +1079,7 @@ fn ask_text_falls_back_to_compact_json() {
     let missing = ask_with("Bash", json!({"description": "x"}));
     assert_eq!(
         claude_code::ask_text(&missing),
-        "Bash: {\"description\":\"x\"}"
+        "Bash: {\"description\":\"x\"}  ·  always: Bash"
     );
 }
 
@@ -1076,7 +1088,10 @@ fn ask_text_keeps_a_multiline_command_whole() {
     let command = "cargo fmt\ncargo test\n";
     let bash = ask_with("Bash", json!({"command": command}));
 
-    assert_eq!(claude_code::ask_text(&bash), format!("Bash: {command}"));
+    assert_eq!(
+        claude_code::ask_text(&bash),
+        format!("Bash: {command}  ·  always: Bash({command})")
+    );
 }
 
 #[test]
@@ -1085,7 +1100,10 @@ fn ask_text_keeps_the_path_when_it_is_the_workdir() {
     let cwd = request.cwd.to_string_lossy().into_owned();
     let write = ask_with("Write", json!({"file_path": cwd}));
 
-    assert_eq!(claude_code::ask_text(&write), format!("Write: {cwd}"));
+    assert_eq!(
+        claude_code::ask_text(&write),
+        format!("Write: {cwd}  ·  always: Write({cwd})")
+    );
 }
 
 #[test]
@@ -1098,4 +1116,112 @@ fn a_step_allowing_the_report_tool_gets_it_once() {
     });
 
     assert_eq!(value["permissions"]["allow"], json!([REPORT_TOOL, "Read"]));
+}
+
+fn rule_of(tool: &str, input: Value) -> claude_code::SessionRule {
+    claude_code::session_rule(&ask_with(tool, input))
+}
+
+fn bash_rule(command: &str) -> Option<String> {
+    rule_of("Bash", json!({"command": command})).content
+}
+
+#[test]
+fn always_allows_the_tool_and_adds_a_session_rule() {
+    let reply = PermissionReply::AllowForSession {
+        rule: claude_code::SessionRule {
+            tool: "Bash".to_string(),
+            content: Some("cargo test:*".to_string()),
+        },
+    };
+
+    assert_eq!(
+        reply.to_json()["hookSpecificOutput"]["decision"],
+        json!({"behavior": "allow", "updatedPermissions": [{
+            "type": "addRules",
+            "rules": [{"toolName": "Bash", "ruleContent": "cargo test:*"}],
+            "behavior": "allow",
+            "destination": "session",
+        }]})
+    );
+}
+
+#[test]
+fn a_bash_rule_is_the_commands_prefix() {
+    assert_eq!(
+        bash_rule("cargo test -p pb-core").as_deref(),
+        Some("cargo test:*")
+    );
+    assert_eq!(bash_rule("ls -la").as_deref(), Some("ls:*"));
+    assert_eq!(bash_rule("./x.sh a").as_deref(), Some("./x.sh:*"));
+    assert_eq!(rule_of("Bash", json!({"command": "ls"})).tool, "Bash");
+}
+
+#[test]
+fn claude_codes_own_suggestions_are_never_echoed() {
+    let request = ask(ASK_BASH);
+    assert_eq!(request.permission_suggestions.len(), 2);
+
+    let reply = PermissionReply::AllowForSession {
+        rule: claude_code::session_rule(&request),
+    }
+    .to_json();
+
+    let updates = &reply["hookSpecificOutput"]["decision"]["updatedPermissions"];
+    assert_eq!(updates.as_array().map(Vec::len), Some(1));
+    assert_eq!(updates[0]["type"], "addRules");
+}
+
+#[test]
+fn a_compound_bash_command_gets_an_exact_rule() {
+    for command in ["a && b", "a | b", "a; b", "echo $(date)", "echo `date`"] {
+        assert_eq!(bash_rule(command).as_deref(), Some(command), "{command}");
+    }
+}
+
+#[test]
+fn a_file_rule_is_the_files_directory() {
+    let edit = |path: &str| rule_of("Edit", json!({"file_path": path}));
+
+    assert_eq!(
+        edit("/work/repo/crates/pb-core/src/x.rs")
+            .content
+            .as_deref(),
+        Some("crates/pb-core/src/**")
+    );
+    assert_eq!(
+        edit("/work/repo/x.rs").content.as_deref(),
+        Some("/work/repo/x.rs")
+    );
+    assert_eq!(edit("/etc/hosts").content.as_deref(), Some("/etc/hosts"));
+    assert_eq!(edit("/work/repo/a/b.rs").tool, "Edit");
+}
+
+#[test]
+fn a_web_fetch_rule_is_its_domain() {
+    let rule = rule_of("WebFetch", json!({"url": "https://example.com/a/b?q=1"}));
+
+    assert_eq!(rule.tool, "WebFetch");
+    assert_eq!(rule.content.as_deref(), Some("domain:example.com"));
+}
+
+#[test]
+fn another_tool_gets_its_name_alone() {
+    let rule = rule_of("Grep", json!({"pattern": "todo"}));
+
+    assert_eq!(rule.tool, "Grep");
+    assert_eq!(rule.content, None);
+    let json = PermissionReply::AllowForSession { rule }.to_json();
+    let added = &json["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["rules"][0];
+    assert!(added.get("ruleContent").is_none(), "{added}");
+}
+
+#[test]
+fn the_ask_text_names_the_rule() {
+    let bash = ask_with("Bash", json!({"command": "cargo test -p pb-core"}));
+
+    assert_eq!(
+        claude_code::ask_text(&bash),
+        "Bash: cargo test -p pb-core  ·  always: Bash(cargo test:*)"
+    );
 }

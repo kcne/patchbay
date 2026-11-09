@@ -132,12 +132,33 @@ pub struct PermissionRequestInput {
     pub permission_mode: String,
 }
 
+/// A rule "allow for this session" adds, in Claude Code's terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRule {
+    /// The tool the rule is about.
+    pub tool: String,
+    /// What it narrows to, such as `cargo test:*`; none: the whole tool.
+    pub content: Option<String>,
+}
+
+/// The rule "allow for this session" adds for this request: never Claude
+/// Code's own suggestions.
+pub fn session_rule(input: &PermissionRequestInput) -> SessionRule {
+    let _ = input;
+    todo!()
+}
+
 /// The `PermissionRequest` reply.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionReply {
     /// Run the tool.
     Allow,
+    /// Run the tool and add a session rule, so later matching calls skip the hook.
+    AllowForSession {
+        /// The rule to add.
+        rule: SessionRule,
+    },
     /// Refuse it, telling the agent why.
     Deny {
         /// The reason the agent reads.
@@ -150,6 +171,7 @@ impl PermissionReply {
     pub fn to_json(&self) -> Value {
         let decision = match self {
             Self::Allow => json!({"behavior": "allow"}),
+            Self::AllowForSession { .. } => todo!(),
             Self::Deny { message: None } => json!({"behavior": "deny"}),
             Self::Deny {
                 message: Some(message),

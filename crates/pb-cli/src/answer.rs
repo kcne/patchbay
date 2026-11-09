@@ -336,6 +336,17 @@ mod tests {
     }
 
     #[test]
+    fn answer_always_sends_the_choice() {
+        let Ok(always) = permission("always") else {
+            panic!("always is an answer");
+        };
+
+        assert_eq!(always.choice.as_deref(), Some("always"));
+        assert_eq!(always.text, None);
+        assert!(matches!(permission("always x"), Err(Failure::Usage(_))));
+    }
+
+    #[test]
     fn a_permission_ask_answered_with_free_text_is_a_usage_error_naming_allow_and_deny() {
         for line in ["sure", "allow it", "yes please"] {
             let Err(Failure::Usage(message)) = permission(line) else {

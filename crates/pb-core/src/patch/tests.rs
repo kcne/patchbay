@@ -7959,7 +7959,11 @@ fn permission_asked() -> PatchEvent {
         run: Some(key("impl", 1)),
         why: None,
         text: "Bash: cargo publish".to_string(),
-        choices: vec!["allow".to_string(), "deny".to_string()],
+        choices: vec![
+            "allow".to_string(),
+            "always".to_string(),
+            "deny".to_string(),
+        ],
         at: at(3),
     }
 }
@@ -8012,6 +8016,28 @@ fn permission_request_opens_a_permission_ask() {
     let mut log = start_live(AGENT, "impl");
     log.push(permission_asked());
     assert_eq!(fold(&log).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn a_permission_ask_offers_allow_always_deny() {
+    let when = given::<Patch>(start_live(AGENT, "impl")).when(permission_request_in(terminal_id()));
+
+    when.then([permission_asked()]);
+
+    let PatchEvent::AskOpened { choices, .. } = permission_asked() else {
+        panic!("an ask");
+    };
+    assert_eq!(choices, ["allow", "always", "deny"]);
+}
+
+#[test]
+fn always_takes_no_text() {
+    given::<Patch>(permission_open())
+        .when(permission_answer(Some("always"), Some("sure")))
+        .then_err(PatchError::AnswerDoesntFit(ask_id()));
+    given::<Patch>(permission_open())
+        .when(permission_answer(Some("always"), None))
+        .then([permission_answered("always", None)]);
 }
 
 #[test]
@@ -8100,7 +8126,11 @@ fn permission_ask_uses_no_cap_and_opens_no_next_ask() {
         run: Some(key("tc", 2)),
         why: None,
         text: "Bash: cargo publish".to_string(),
-        choices: vec!["allow".to_string(), "deny".to_string()],
+        choices: vec![
+            "allow".to_string(),
+            "always".to_string(),
+            "deny".to_string(),
+        ],
         at: at(3),
     };
     given::<Patch>(log.clone())
@@ -8309,7 +8339,11 @@ fn the_next_request_after_a_closed_ask_opens_a_new_one() {
             run: Some(key("impl", 1)),
             why: None,
             text: "Bash: cargo publish".to_string(),
-            choices: vec!["allow".to_string(), "deny".to_string()],
+            choices: vec![
+                "allow".to_string(),
+                "always".to_string(),
+                "deny".to_string(),
+            ],
             at: at(7),
         }]);
 }
