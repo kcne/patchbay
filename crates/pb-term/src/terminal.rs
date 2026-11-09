@@ -21,6 +21,7 @@ use alacritty_terminal::vte::ansi::{
 use crate::frame::{
     Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle, block_rects,
 };
+use crate::input::{Key, MouseReport};
 
 /// The most bytes one [`Terminal::tick`] parses, so a flood cannot stall a frame.
 pub(crate) const PARSE_CAP: usize = 1024 * 1024;
@@ -271,6 +272,7 @@ impl Terminal {
             foreground: palette.foreground,
             cursor: None,
             scrollbar: None,
+            preedit: None,
         };
         Self {
             term,
@@ -493,6 +495,37 @@ impl Terminal {
         }
         self.term.scroll_display(Scroll::Delta(lines));
         self.all_dirty = true;
+    }
+
+    /// Sends a key as the program's modes ask, and scrolls to the live screen.
+    pub fn key(&mut self, _key: &Key) {
+        todo!("send the key")
+    }
+
+    /// Sends a mouse event if the program asked for the mouse. False: it did not, and the
+    /// caller selects or scrolls instead.
+    pub fn mouse(&mut self, _report: MouseReport) -> bool {
+        todo!("send the mouse report")
+    }
+
+    /// Sends pasted text, bracketed when the program asked.
+    pub fn paste(&mut self, _text: &str) {
+        todo!("send the paste")
+    }
+
+    /// Tells the program the pane gained or lost focus, if it asked.
+    pub fn focus(&mut self, _focused: bool) {
+        todo!("send the focus report")
+    }
+
+    /// Sends text an input method committed.
+    pub fn commit_text(&mut self, _text: &str) {
+        todo!("send the committed text")
+    }
+
+    /// Shows (or clears) the text an input method is composing.
+    pub fn set_preedit(&mut self, _text: Option<String>) {
+        todo!("show the preedit")
     }
 
     /// The link under `point`, if any.

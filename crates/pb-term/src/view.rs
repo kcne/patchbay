@@ -409,7 +409,7 @@ impl TerminalPane {
 
     /// Whether this click or drag selects text. Always, for now; with mouse reporting (#358)
     /// a program that asked for the mouse gets it instead, and Shift keeps selecting.
-    fn selects(&self, _modifiers: Modifiers) -> bool {
+    pub(crate) fn selects(&self, _modifiers: Modifiers) -> bool {
         true
     }
 

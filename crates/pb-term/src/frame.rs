@@ -135,6 +135,8 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
     /// None when there is no history to scroll through.
     pub scrollbar: Option<Scrollbar>,
+    /// Text an input method is composing, drawn at the cursor; never sent to the program.
+    pub preedit: Option<String>,
 }
 
 /// Where the view sits in the history, for the scrollbar.
