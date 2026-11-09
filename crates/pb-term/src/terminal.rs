@@ -507,6 +507,19 @@ impl Terminal {
         self.all_dirty = true;
     }
 
+    /// Whether the view shows history rather than the live screen.
+    pub(crate) fn scrolled_back(&self) -> bool {
+        self.term.grid().display_offset() != 0
+    }
+
+    /// Brings the live screen back into view.
+    pub(crate) fn scroll_to_bottom(&mut self) {
+        if self.scrolled_back() {
+            self.term.scroll_display(Scroll::Bottom);
+            self.all_dirty = true;
+        }
+    }
+
     /// Sends a key as the program's modes ask, and scrolls to the live screen.
     pub fn key(&mut self, key: &Key) {
         let mode = *self.term.mode();
@@ -595,10 +608,7 @@ impl Terminal {
     /// Writes what the person typed, and brings the live screen back into view.
     fn send_input(&mut self, bytes: Vec<u8>) {
         let _ = self.output.0.send(bytes);
-        if self.term.grid().display_offset() != 0 {
-            self.term.scroll_display(Scroll::Bottom);
-            self.all_dirty = true;
-        }
+        self.scroll_to_bottom();
     }
 
     /// The link under `point`, if any.

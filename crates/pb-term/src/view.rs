@@ -437,7 +437,9 @@ pub struct TerminalPane {
     /// The last cell a drag or motion was reported at; the same cell is not reported twice.
     reported_cell: Option<(u16, u16)>,
     /// Focus in and out are reported to the program; set on the first render, which has the window.
-    focus_reports: Option<[Subscription; 2]>,
+    focus_reports: Option<[Subscription; 3]>,
+    /// The focus last reported, so the pane's blur and the window's deactivation report once.
+    focused: bool,
 }
 
 impl TerminalPane {
@@ -456,6 +458,7 @@ impl TerminalPane {
             preedit_len: None,
             reported_cell: None,
             focus_reports: None,
+            focused: false,
         }
     }
 
@@ -529,6 +532,13 @@ impl TerminalPane {
             return;
         }
         if !self.selects(event.modifiers) {
+            // The program's screen is not the one on view: the click brings it back, and
+            // is not reported at a cell the person did not see.
+            if self.terminal.scrolled_back() {
+                self.terminal.scroll_to_bottom();
+                cx.notify();
+                return;
+            }
             if let Some(button) = report_button(event.button) {
                 self.reporting = Some(event.button);
                 self.reported_cell = Some(self.cell_at(event.position, window));
@@ -570,6 +580,10 @@ impl TerminalPane {
         let point = self.point_at(event.position, window);
         self.pointer = Some(point);
         if self.terminal.wants_mouse() && !event.modifiers.shift {
+            // Reporting would pull the view off the history being read.
+            if self.terminal.scrolled_back() {
+                return;
+            }
             let cell = self.cell_at(event.position, window);
             if self.reported_cell != Some(cell) {
                 self.reported_cell = Some(cell);
@@ -627,7 +641,14 @@ impl TerminalPane {
         cx: &mut Context<'_, Self>,
     ) {
         let (_, height) = cell_metrics(window);
-        let moved = f32::from(event.delta.pixel_delta(px(height)).y);
+        let delta = event.delta.pixel_delta(px(height));
+        // macOS turns Shift+wheel on a mouse into a horizontal scroll; Shift is how the
+        // scrollback is kept from a program that has the mouse, so it still scrolls.
+        let moved = if event.modifiers.shift && delta.y == px(0.0) {
+            f32::from(delta.x)
+        } else {
+            f32::from(delta.y)
+        };
         self.scroll_fraction += moved / height;
         let lines = self.scroll_fraction.trunc();
         self.scroll_fraction -= lines;
@@ -716,16 +737,26 @@ impl TerminalPane {
         }
     }
 
-    /// Reports focus in and out to the program once the window is known.
+    /// Reports focus in and out to the program once the window is known: the pane holds
+    /// focus only while it has the focus handle and its window is the active one.
     fn report_focus(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.focus_reports.is_some() {
             return;
         }
         let focus = self.focus.clone();
         self.focus_reports = Some([
-            cx.on_focus(&focus, window, |this, _, _| this.terminal.focus(true)),
-            cx.on_blur(&focus, window, |this, _, _| this.terminal.focus(false)),
+            cx.on_focus(&focus, window, |this, window, _| this.set_focused(window)),
+            cx.on_blur(&focus, window, |this, window, _| this.set_focused(window)),
+            cx.observe_window_activation(window, |this, window, _| this.set_focused(window)),
         ]);
+    }
+
+    fn set_focused(&mut self, window: &Window) {
+        let focused = window.is_window_active() && self.focus.is_focused(window);
+        if focused != self.focused {
+            self.focused = focused;
+            self.terminal.focus(focused);
+        }
     }
 }
 
@@ -923,7 +954,8 @@ impl Render for TerminalPane {
                 this.update_hover(event.modifiers, cx);
             }))
             .child(TerminalView::new(&frame))
-            // Records where the terminal sits, for the next mouse event.
+            // Records where the terminal sits, for the next mouse event. Pinned to the
+            // corner: an absolute element with no offsets sits after the terminal view.
             .child(
                 canvas(
                     move |area, _, _| bounds.set(area),
@@ -936,6 +968,8 @@ impl Render for TerminalPane {
                     },
                 )
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             );
         if self.over_link {
