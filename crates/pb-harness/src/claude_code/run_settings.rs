@@ -144,8 +144,66 @@ pub struct SessionRule {
 /// The rule "allow for this session" adds for this request: never Claude
 /// Code's own suggestions.
 pub fn session_rule(input: &PermissionRequestInput) -> SessionRule {
-    let _ = input;
-    todo!()
+    let field = |name: &str| input.tool_input.get(name)?.as_str();
+    let content = match input.tool_name.as_str() {
+        "Bash" => field("command").map(bash_rule),
+        "Write" | "Edit" | "MultiEdit" | "Read" => {
+            field("file_path").map(|p| file_rule(p, &input.cwd))
+        }
+        "NotebookEdit" => field("notebook_path").map(|p| file_rule(p, &input.cwd)),
+        "WebFetch" => field("url").and_then(domain_rule),
+        _ => None,
+    };
+    SessionRule {
+        tool: input.tool_name.clone(),
+        content,
+    }
+}
+
+/// `cargo test:*` for `cargo test -p x`: the command and its subcommand, so
+/// allowing `cargo test` never allows `cargo publish`. A compound command
+/// gets itself: Claude Code checks each part on its own, so a prefix rule
+/// would promise more than it does.
+fn bash_rule(command: &str) -> String {
+    let compound = command.contains(['&', '|', ';', '`', '\n']) || command.contains("$(");
+    if compound {
+        return command.to_string();
+    }
+    let plain = |word: &str| {
+        !word.is_empty()
+            && !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    match words.next() {
+        Some(second) if plain(first) && plain(second) => format!("{first} {second}:*"),
+        _ => format!("{first}:*"),
+    }
+}
+
+/// The file's directory, recursive, relative to the working directory; a
+/// file at the root or outside it gets its exact path.
+fn file_rule(path: &str, cwd: &Path) -> String {
+    let dir = Path::new(path)
+        .strip_prefix(cwd)
+        .ok()
+        .and_then(Path::parent)
+        .filter(|dir| !dir.as_os_str().is_empty());
+    match dir {
+        Some(dir) => format!("{}/**", dir.to_string_lossy()),
+        None => path.to_string(),
+    }
+}
+
+/// `domain:example.com` for `https://example.com/a`.
+fn domain_rule(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty()).then(|| format!("domain:{host}"))
 }
 
 /// The `PermissionRequest` reply.
@@ -171,7 +229,18 @@ impl PermissionReply {
     pub fn to_json(&self) -> Value {
         let decision = match self {
             Self::Allow => json!({"behavior": "allow"}),
-            Self::AllowForSession { .. } => todo!(),
+            Self::AllowForSession { rule } => {
+                let mut added = json!({"toolName": rule.tool});
+                if let Some(content) = &rule.content {
+                    added["ruleContent"] = json!(content);
+                }
+                json!({"behavior": "allow", "updatedPermissions": [{
+                    "type": "addRules",
+                    "rules": [added],
+                    "behavior": "allow",
+                    "destination": "session",
+                }]})
+            }
             Self::Deny { message: None } => json!({"behavior": "deny"}),
             Self::Deny {
                 message: Some(message),
@@ -184,16 +253,23 @@ impl PermissionReply {
     }
 }
 
-/// The ask's text, `Bash: cargo publish`: the tool and the one field that
+/// The ask's text, `Bash: cargo publish  ·  always: Bash(cargo publish:*)`:
+/// the tool and the one field that
 /// says what it does. Any other tool, or a known one missing its field, shows
 /// its input as one line of JSON. Never cut short: a long or multi-line
 /// command stays whole and the display clips it.
 pub fn ask_text(input: &PermissionRequestInput) -> String {
     let tool = &input.tool_name;
-    match short_form(input) {
-        Some(short) => format!("{tool}: {short}"),
-        None => format!("{tool}: {}", input.tool_input),
-    }
+    let what = match short_form(input) {
+        Some(short) => short,
+        None => input.tool_input.to_string(),
+    };
+    let rule = session_rule(input);
+    let shown = match rule.content {
+        Some(content) => format!("{}({content})", rule.tool),
+        None => rule.tool,
+    };
+    format!("{tool}: {what}  ·  always: {shown}")
 }
 
 fn short_form(input: &PermissionRequestInput) -> Option<String> {
