@@ -98,7 +98,12 @@ impl Store {
             Heard::Patch(view) => {
                 self.views.insert(view.summary.id, *view);
             }
-            Heard::Asks(_) | Heard::Answered { .. } => todo!(),
+            Heard::Asks(asks) => self.asks = asks,
+            Heard::Answered { ask, result } => {
+                if let Err(why) = result {
+                    self.refusals.push((ask, why));
+                }
+            }
             Heard::Lost(why) => {
                 // Until the first connect works there is nothing to reconnect to.
                 self.link = match self.link {
@@ -112,19 +117,20 @@ impl Store {
 
     /// The open asks, oldest first: all of them for `None` (Home), one patch's otherwise.
     pub fn queue(&self, filter: Option<PatchId>) -> Vec<&AskView> {
-        let _ = (&self.asks, filter);
-        todo!()
+        self.asks
+            .iter()
+            .filter(|ask| filter.is_none_or(|patch| ask.patch == patch))
+            .collect()
     }
 
     /// Every open ask: the number on the Home row.
     pub fn open_total(&self) -> usize {
-        todo!()
+        self.asks.len()
     }
 
     /// The answers the daemon refused since the last call.
     pub fn take_refusals(&mut self) -> Vec<(AskId, String)> {
-        let _ = &self.refusals;
-        todo!()
+        std::mem::take(&mut self.refusals)
     }
 
     /// The picked patch's view, once the daemon has sent it.
