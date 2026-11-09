@@ -2,8 +2,8 @@
 //! for comparison with the design previews (D30).
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
 use pb_theme::{Appearance, SPACE_2, SPACE_4, SPACE_6, Theme};
@@ -11,8 +11,9 @@ use pb_theme::{Appearance, SPACE_2, SPACE_4, SPACE_6, Theme};
 use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
 use crate::graph::page_graph;
 use crate::page::{PatchHeader, WorkflowGraph};
+use crate::rail::{AskRail, Form};
 use crate::skin::typeset;
-use crate::store::{Counts, GroupKind, Link};
+use crate::store::{Counts, GroupKind, Heard, Link, Store};
 
 /// The components the gallery shows, by name; one entry each, in each theme.
 pub const ENTRIES: [&str; 9] = [
@@ -32,7 +33,7 @@ pub const ENTRIES: [&str; 9] = [
 pub struct Gallery;
 
 impl Render for Gallery {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         div()
             .id("gallery")
             .size_full()
@@ -40,13 +41,13 @@ impl Render for Gallery {
             .flex()
             .flex_row()
             .items_start()
-            .child(column(Appearance::Dark, window))
-            .child(column(Appearance::Light, window))
+            .child(column(Appearance::Dark, window, cx))
+            .child(column(Appearance::Light, window, cx))
     }
 }
 
 /// One theme's column: every entry, painted with that theme's tokens.
-fn column(appearance: Appearance, window: &Window) -> impl IntoElement {
+fn column(appearance: Appearance, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = Theme::for_appearance(appearance);
     let name = theme_name(appearance);
     let mut column = div()
@@ -74,7 +75,11 @@ fn column(appearance: Appearance, window: &Window) -> impl IntoElement {
                         .text_color(theme.text_3)
                         .child(entry),
                 )
-                .child(specimen(entry, &theme, appearance, window)),
+                .child(if entry == "AskRail" {
+                    ask_rail_specimens(&theme, appearance, window, cx)
+                } else {
+                    specimen(entry, &theme, appearance, window)
+                }),
         );
     }
     column
@@ -127,6 +132,133 @@ fn terminal_specimen_frame(
     terminal.frame().clone()
 }
 
+/// The right rail's states: each ask kind, a `next` ask's close confirm, Home
+/// over a queue, an empty patch, and the answered-elsewhere notice.
+fn ask_rail_specimens(
+    theme: &Theme,
+    appearance: Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let ask = |n: u8, kind: &str, extra: serde_json::Value| {
+        let mut ask = serde_json::json!({
+            "id": format!("00000000-0000-0000-0000-0000000001{n:02x}"),
+            "patch": format!("00000000-0000-0000-0000-0000000000{:02x}", n % 3 + 1),
+            "kind": kind, "why": null, "run": null, "text": null, "steps": [],
+        });
+        if let (Some(base), Some(extra)) = (ask.as_object_mut(), extra.as_object()) {
+            base.extend(extra.clone());
+        }
+        serde_json::from_value::<pb_proto::AskView>(ask)
+    };
+    let cards: Vec<(&str, Vec<serde_json::Value>, Option<u128>, &str)> = vec![
+        (
+            "permission",
+            vec![
+                serde_json::json!({"kind": "permission", "text": "Bash: cargo test -p pb-core --no-fail-fast"}),
+            ],
+            None,
+            "",
+        ),
+        (
+            "question",
+            vec![
+                serde_json::json!({"kind": "question", "text": "Which database should the store use?", "choices": ["SQLite", "Postgres"]}),
+            ],
+            None,
+            "",
+        ),
+        (
+            "review",
+            vec![
+                serde_json::json!({"kind": "review", "text": "The inspect step is done; review its diff."}),
+            ],
+            None,
+            "",
+        ),
+        (
+            "next",
+            vec![
+                serde_json::json!({"kind": "next", "why": "failed(workdir)", "text": "The workdir is gone.", "steps": ["build", "qa"]}),
+            ],
+            None,
+            "",
+        ),
+        (
+            "close",
+            vec![
+                serde_json::json!({"kind": "next", "why": "reopened", "text": "Close this patch?"}),
+            ],
+            None,
+            "close",
+        ),
+        (
+            "home",
+            vec![
+                serde_json::json!({"kind": "permission", "text": "Write: src/lib.rs"}),
+                serde_json::json!({"kind": "question", "text": "Rename the crate?", "choices": ["yes", "no"]}),
+                serde_json::json!({"kind": "review", "text": "Review the diff."}),
+            ],
+            None,
+            "",
+        ),
+        ("empty", vec![], Some(1), ""),
+        (
+            "notice",
+            vec![serde_json::json!({"kind": "permission", "text": "Bash: rm -rf target"})],
+            None,
+            "gone",
+        ),
+    ];
+    let mut stack = div().flex().flex_col().gap(px(SPACE_4));
+    for (at, (name, extras, filter, state)) in cards.into_iter().enumerate() {
+        let asks: Vec<pb_proto::AskView> = extras
+            .into_iter()
+            .enumerate()
+            .filter_map(|(n, extra)| {
+                let kind = extra["kind"].as_str().unwrap_or("next").to_string();
+                ask(u8::try_from(at * 4 + n + 1).unwrap_or(1), &kind, extra).ok()
+            })
+            .collect();
+        let key = format!("ask-rail-{}-{name}", theme_name(appearance));
+        let rail = window.use_keyed_state(key, cx, |_, cx| {
+            let patches = (1..=3)
+                .map(|n| sample(n, &format!("patch-{n}"), PatchStatus::NeedsYou))
+                .collect();
+            let store = cx.new(|_| Store::default());
+            store.update(cx, |store, _| {
+                store.hear(Heard::Patches(patches));
+                store.hear(Heard::Asks(asks.clone()));
+                store.pick = filter.map(|n| sample(n, "", PatchStatus::NeedsYou).id);
+            });
+            let mut rail = AskRail::new(store.clone(), cx);
+            rail.theme = Some(theme.clone());
+            match state {
+                "close" => {
+                    rail.form =
+                        Form::ConfirmClose(pb_proto::Resolution::Dropped, pb_proto::Cleanup::Delete)
+                }
+                "gone" => {
+                    store.update(cx, |store, _| store.hear(Heard::Asks(Vec::new())));
+                    rail.sync_now(cx);
+                }
+                _ => {}
+            }
+            rail
+        });
+        let selector = format!("gallery-{}-AskRail-{name}", theme_name(appearance));
+        stack = stack.child(
+            div()
+                .debug_selector(move || selector)
+                .w(px(pb_theme::SIZE_ASK_RAIL))
+                .h(px(280.0))
+                .bg(theme.bg_panel)
+                .child(rail),
+        );
+    }
+    stack.into_any_element()
+}
+
 fn theme_name(appearance: Appearance) -> &'static str {
     match appearance {
         Appearance::Light => "Light",
@@ -144,7 +276,6 @@ fn specimen(entry: &str, theme: &Theme, appearance: Appearance, window: &Window)
                     .map(|tone| Led::new(tone).theme(theme.clone())),
             )
             .into_any_element(),
-        "AskRail" => todo!(),
         "Key" => row()
             .child(
                 Key::new("↵")
@@ -387,6 +518,31 @@ mod tests {
                     cx.debug_bounds(selector(format!("gallery-{theme}-{entry}")))
                         .is_some(),
                     "no {entry} in the {theme} column"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_ask_rail_shows_each_kind_home_empty_and_the_notice_in_both_themes(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = open(cx);
+        for theme in ["Dark", "Light"] {
+            for state in [
+                "permission",
+                "question",
+                "review",
+                "next",
+                "close",
+                "home",
+                "empty",
+                "notice",
+            ] {
+                assert!(
+                    cx.debug_bounds(selector(format!("gallery-{theme}-AskRail-{state}")))
+                        .is_some(),
+                    "no {state} card in the {theme} column"
                 );
             }
         }

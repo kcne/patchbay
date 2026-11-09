@@ -315,12 +315,16 @@ pub struct AskRail {
     /// A copy of that ask, for the notice if it leaves.
     shown: Option<AskView>,
     gone: Option<Gone>,
+    /// Where the shown ask stands in the queue, kept for the notice.
+    place: usize,
     drafts: HashMap<AskId, String>,
-    form: Form,
+    pub(crate) form: Form,
     /// Answers sent that the daemon has not confirmed or refused.
     sent: HashSet<AskId>,
     /// The daemon's refusal or the card's own hint, under the text.
     error: Option<String>,
+    /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
+    pub(crate) theme: Option<Theme>,
 }
 
 impl EventEmitter<RailEvent> for AskRail {}
@@ -335,10 +339,12 @@ impl AskRail {
             at: None,
             shown: None,
             gone: None,
+            place: 0,
             drafts: HashMap::new(),
             form: Form::Main,
             sent: HashSet::new(),
             error: None,
+            theme: None,
         };
         rail.sync(cx);
         rail
@@ -368,21 +374,21 @@ impl AskRail {
             return;
         }
         let all = self.store.read(cx).queue(None);
-        if let Some(at) = self.at {
-            if !all.iter().any(|ask| ask.id == at) {
-                let place = self.queue_index(cx, at).unwrap_or(0);
-                if self.sent.remove(&at) {
-                    // We answered it: the next ask simply comes up.
-                    self.at = None;
-                } else if let Some(ask) = self.shown.take() {
-                    self.gone = Some(Gone {
-                        ask,
-                        notice: "Answered elsewhere".into(),
-                        place,
-                    });
-                    cx.notify();
-                    return;
-                }
+        if let Some(at) = self.at
+            && !all.iter().any(|ask| ask.id == at)
+        {
+            let place = self.place;
+            if self.sent.remove(&at) {
+                // We answered it: the next ask simply comes up.
+                self.at = None;
+            } else if let Some(ask) = self.shown.take() {
+                self.gone = Some(Gone {
+                    ask,
+                    notice: "Answered elsewhere".into(),
+                    place,
+                });
+                cx.notify();
+                return;
             }
         }
         let queue = self.queue(cx);
@@ -398,8 +404,9 @@ impl AskRail {
         cx.notify();
     }
 
-    fn queue_index(&self, cx: &App, id: AskId) -> Option<usize> {
-        self.queue(cx).iter().position(|ask| ask.id == id)
+    /// `sync` for a rail not yet in an entity (the gallery builds its states).
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync(cx);
     }
 
     fn move_to(&mut self, id: Option<AskId>, cx: &mut Context<'_, Self>) {
@@ -592,7 +599,7 @@ impl Focusable for AskRail {
 
 impl Render for AskRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = tokens(cx);
+        let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let body = if let Some(gone) = &self.gone {
             self.card(&gone.ask, Some(&gone.notice), &theme, window, cx)
         } else if let Some(ask) = self.shown.clone() {
