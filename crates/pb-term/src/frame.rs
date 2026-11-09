@@ -66,6 +66,10 @@ pub struct Cell {
     pub faint: bool,
     pub strikeout: bool,
     pub underline: Option<Underline>,
+    /// Inside the selection (colours already swapped for `term-selection`).
+    pub selected: bool,
+    /// Part of the link under the pointer while ⌘ is held (underlined).
+    pub link: bool,
     /// Geometry replacing the glyph; empty for ordinary text.
     pub blocks: Vec<BlockRect>,
 }
@@ -129,6 +133,19 @@ pub struct Frame {
     pub foreground: Rgb,
     /// None when the program hid it.
     pub cursor: Option<Cursor>,
+    /// None when there is no history to scroll through.
+    pub scrollbar: Option<Scrollbar>,
+}
+
+/// Where the view sits in the history, for the scrollbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scrollbar {
+    /// Lines scrolled back from the bottom; 0 is the live screen.
+    pub offset: usize,
+    /// Lines of history above the live screen.
+    pub history: usize,
+    /// Lines on screen.
+    pub rows: usize,
 }
 
 /// The parts of a cell that U+2580–259F fill, or None for any other character.

@@ -227,6 +227,7 @@ impl Terminal {
             cursor_text: hsla(0.6667, 0.2273, 0.0863, 1.0),
             selection: hsla(0.65, 0.1587, 0.2471, 1.0),
             selection_fg: hsla(0.6282, 0.6393, 0.8804, 1.0),
+            link: hsla(0.6032, 0.9187, 0.7588, 1.0),
         }
     }
 }
@@ -258,6 +259,7 @@ impl Terminal {
             cursor_text: hsla(0.6111, 0.2308, 0.949, 1.0),
             selection: hsla(0.6296, 0.1304, 0.8647, 1.0),
             selection_fg: hsla(0.6494, 0.1602, 0.3549, 1.0),
+            link: hsla(0.6109, 0.9127, 0.5059, 1.0),
         }
     }
 }

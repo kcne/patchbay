@@ -227,6 +227,7 @@ pub fn generate(tokens: &Tokens) -> Result<String> {
             ("cursor_text", "term-cursor-text"),
             ("selection", "term-selection"),
             ("selection_fg", "term-selection-fg"),
+            ("link", "term-link"),
         ] {
             writeln!(out, "            {field}: {},", pick(token)?)?;
         }
@@ -336,6 +337,7 @@ mod tests {
                     "cursor-text",
                     "selection",
                     "selection-fg",
+                    "link",
                 ]
                 .map(|n| format!("term-{n}")),
             )
@@ -393,6 +395,13 @@ mod tests {
 
             assert!(error.contains(&format!("`{name}`")), "{name}: {error}");
         }
+    }
+
+    #[test]
+    fn the_terminal_palette_gets_its_link_colour() {
+        let code = generate(&tokens_with(HOVER, "", "")).unwrap();
+
+        assert!(code.contains("            link: hsla("), "{code}");
     }
 
     #[test]

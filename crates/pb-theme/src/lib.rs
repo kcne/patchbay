@@ -51,6 +51,8 @@ pub struct Terminal {
     pub cursor_text: Hsla,
     pub selection: Hsla,
     pub selection_fg: Hsla,
+    /// The underline of a hovered link.
+    pub link: Hsla,
 }
 
 /// The two font families of the design: system UI text and bundled mono.
@@ -161,6 +163,12 @@ mod tests {
             assert!(terminal.cursor.a > 0.0 && terminal.selection.a > 0.0);
         }
         assert_ne!(Terminal::dark().background, Terminal::light().background);
+    }
+
+    #[test]
+    fn the_terminal_link_is_the_accent() {
+        assert_eq!(Terminal::dark().link, Theme::dark().accent);
+        assert_eq!(Terminal::light().link, Theme::light().accent);
     }
 
     #[test]

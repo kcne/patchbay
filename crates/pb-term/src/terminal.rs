@@ -8,15 +8,18 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
-use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermDamage};
+use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{
     Color, CursorShape as GridCursorShape, NamedColor, Processor, Rgb as GridRgb, Timeout,
 };
 
 use crate::frame::{
-    Cell, Cursor, CursorShape, Frame, Rgb, Row, Underline, UnderlineStyle, block_rects,
+    Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle, block_rects,
 };
 
 /// The most bytes one [`Terminal::tick`] parses, so a flood cannot stall a frame.
@@ -155,6 +158,9 @@ struct Palette {
     background: Rgb,
     cursor: Rgb,
     cursor_text: Rgb,
+    selection: Rgb,
+    selection_text: Rgb,
+    link: Rgb,
 }
 
 impl Palette {
@@ -165,6 +171,9 @@ impl Palette {
             background: Rgb::from_hsla(theme.background),
             cursor: Rgb::from_hsla(theme.cursor),
             cursor_text: Rgb::from_hsla(theme.cursor_text),
+            selection: Rgb::from_hsla(theme.selection),
+            selection_text: Rgb::from_hsla(theme.selection_fg),
+            link: Rgb::from_hsla(theme.link),
         }
     }
 
@@ -191,6 +200,35 @@ impl Palette {
     }
 }
 
+/// A place in the terminal's grid, scroll-independent: row 0 is the top of the
+/// live screen and history rows are negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    pub row: i32,
+    pub column: u16,
+}
+
+/// How a selection grows: by cell, by word, by line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SelectionKind {
+    Simple,
+    Word,
+    Line,
+}
+
+/// A link in the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) uri: String,
+    /// Only web and mail links open; the agent's output is untrusted.
+    pub(crate) openable: bool,
+}
+
+/// Alacritty's default URL hint regex: a known scheme, then anything up to a
+/// space, a control character or a delimiter.
+const URL_REGEX: &str = "(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file:|git://|ssh:|ftp://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s{-}\\^⟨⟩`\\\\]+";
+
 /// One terminal's screen.
 pub struct Terminal {
     term: Term<Requests>,
@@ -204,6 +242,19 @@ pub struct Terminal {
     /// Every row must be rebuilt: the first frame, a resize, a new palette.
     all_dirty: bool,
     rebuilt: Vec<usize>,
+    /// Where the selection began and how it grows; the selection is rebuilt from it on every move.
+    anchor: Option<(Point, SelectionKind)>,
+    /// The selected text when the selection was made: output that changes it drops the selection.
+    selected_text: Option<String>,
+    /// Where the pointer is while ⌘ is held, as a view row (0 is the top of the view) and column.
+    hover: Option<(i32, u16)>,
+    /// The link under the pointer while ⌘ is held: its first and last cell.
+    hovered: Option<LinkSpan>,
+    /// The URL regex, built on the first lookup.
+    urls: Option<RegexSearch>,
+    /// The last frame showed a selection, a link or scrolled-back history, so the next one
+    /// rebuilds every row to drop them.
+    decorated: bool,
 }
 
 impl Terminal {
@@ -219,6 +270,7 @@ impl Terminal {
             background: palette.background,
             foreground: palette.foreground,
             cursor: None,
+            scrollbar: None,
         };
         Self {
             term,
@@ -231,6 +283,12 @@ impl Terminal {
             frame,
             all_dirty: true,
             rebuilt: Vec::new(),
+            anchor: None,
+            selected_text: None,
+            hover: None,
+            hovered: None,
+            urls: None,
+            decorated: false,
         }
     }
 
@@ -244,7 +302,11 @@ impl Terminal {
     pub fn tick(&mut self, now: Instant) {
         let take = self.pending.len().min(PARSE_CAP);
         let chunk: Vec<u8> = self.pending.drain(..take).collect();
+        let anchor_line = self.anchor_line();
         self.parser.advance(&mut self.term, &chunk);
+        if !chunk.is_empty() {
+            self.follow_output(anchor_line);
+        }
 
         let clock = self.parser.sync_timeout();
         if let Some(window) = clock.requested.take() {
@@ -276,8 +338,12 @@ impl Terminal {
     pub fn resize(&mut self, size: GridSize) {
         let size = size.clamped();
         self.size = size;
+        let anchor_line = self.anchor_line();
         self.term.resize(size);
         self.all_dirty = true;
+        // The emulator moves the selection when the rows change and drops it
+        // when the columns change; the anchor and hovered link follow.
+        self.follow_output(anchor_line);
     }
 
     /// Colours the screen with another theme's palette.
@@ -295,25 +361,284 @@ impl Terminal {
             TermDamage::Full => (0..rows).collect(),
             TermDamage::Partial(lines) => lines.map(|bounds| bounds.line).collect(),
         };
-        let damaged = if self.all_dirty || self.frame.rows.len() != rows {
-            (0..rows).collect()
-        } else {
-            reported
-        };
+        let offset = self.term.grid().display_offset();
+        let selection = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term));
+        // A click without a drag leaves an empty selection: nothing to paint.
+        let decorated = offset != 0 || selection.is_some() || self.hovered.is_some();
+        // A selection, a hovered link or scrolled-back history are not in the emulator's
+        // damage, so while they show (and once more when they go) every row is rebuilt.
+        let damaged =
+            if self.all_dirty || self.frame.rows.len() != rows || decorated || self.decorated {
+                (0..rows).collect()
+            } else {
+                reported
+            };
         self.term.reset_damage();
         self.all_dirty = false;
+        self.decorated = decorated;
 
         self.frame.rows.resize_with(rows, Row::default);
         for &line in &damaged {
-            self.frame.rows[line] = self.build_row(line);
+            self.frame.rows[line] = self.build_row(line, offset, selection);
         }
         self.rebuilt = damaged;
 
         self.frame.columns = self.size.columns;
         self.frame.foreground = self.color_at(FOREGROUND);
         self.frame.background = self.color_at(BACKGROUND);
-        self.frame.cursor = self.build_cursor();
+        self.frame.cursor = self.build_cursor(offset);
+        let history = self.term.history_size();
+        self.frame.scrollbar = (history > 0).then_some(Scrollbar {
+            offset,
+            history,
+            rows,
+        });
         &self.frame
+    }
+
+    /// The grid point under screen row `row` (0 is the top of the view) and `column`,
+    /// whatever the view is scrolled to.
+    pub(crate) fn view_point(&self, row: usize, column: u16) -> Point {
+        let offset = self.term.grid().display_offset();
+        let last_column = self.size.columns.saturating_sub(1);
+        Point {
+            row: i32::try_from(row).unwrap_or(i32::MAX) - i32::try_from(offset).unwrap_or(0),
+            column: column.min(last_column),
+        }
+    }
+
+    /// Starts a selection at `point`. A plain click selects nothing until
+    /// [`select_to`](Self::select_to) moves the end; a word or a line is selected at once.
+    pub fn select_start(&mut self, point: Point, kind: SelectionKind) {
+        self.anchor = Some((point, kind));
+        self.select_between(point, point);
+    }
+
+    /// Moves the selection's end (a drag, or shift-click).
+    pub fn select_to(&mut self, point: Point) {
+        if let Some((anchor, _)) = self.anchor {
+            self.select_between(anchor, point);
+        }
+    }
+
+    /// Drops the selection.
+    pub fn clear_selection(&mut self) {
+        self.term.selection = None;
+        self.forget_selection();
+        self.all_dirty = true;
+    }
+
+    /// Forgets where the selection began, once the selection is gone.
+    fn forget_selection(&mut self) {
+        self.anchor = None;
+        self.selected_text = None;
+    }
+
+    /// The grid line the selection began on, wherever output has moved it since.
+    /// The emulator moves its selection with the grid but keeps the start private,
+    /// so a copy is stretched to the last cell and its range read back.
+    fn anchor_line(&self) -> Option<i32> {
+        let mut probe = self.term.selection.clone()?;
+        probe.ty = SelectionType::Simple;
+        let last = GridPoint::new(self.term.bottommost_line(), self.term.last_column());
+        probe.update(last, Side::Right);
+        probe.to_range(&self.term).map(|range| range.start.line.0)
+    }
+
+    /// After output: the selection's anchor moves with the grid, a selection the
+    /// emulator dropped or whose text changed is forgotten, and the hovered link is
+    /// looked up again under the pointer.
+    fn follow_output(&mut self, anchor_line: Option<i32>) {
+        if self.anchor.is_some() {
+            match (anchor_line, self.anchor_line()) {
+                (Some(before), Some(after)) => {
+                    if let Some((point, _)) = self.anchor.as_mut() {
+                        point.row += after - before;
+                    }
+                }
+                (Some(_), None) => self.clear_selection(),
+                _ => {}
+            }
+            if self.term.selection.is_none() {
+                self.forget_selection();
+            } else if self.selection_text() != self.selected_text {
+                self.clear_selection();
+            }
+        }
+        if let Some((row, column)) = self.hover {
+            let offset = i32::try_from(self.term.grid().display_offset()).unwrap_or(0);
+            let point = Point {
+                row: row - offset,
+                column,
+            };
+            self.hovered = self.link_span(point);
+        }
+    }
+
+    /// The selected text, None when nothing is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Scrolls the view back (positive) or forward; clamped; none on the alternate screen.
+    pub fn scroll(&mut self, lines: i32) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        self.term.scroll_display(Scroll::Delta(lines));
+        self.all_dirty = true;
+    }
+
+    /// The link under `point`, if any.
+    pub(crate) fn link_at(&mut self, point: Point) -> Option<Link> {
+        self.link_span(point).map(|span| span.link)
+    }
+
+    /// Marks the link under `point` (or none) as hovered, so the frame underlines it.
+    pub fn set_link_hover(&mut self, point: Option<Point>) {
+        let offset = i32::try_from(self.term.grid().display_offset()).unwrap_or(0);
+        self.hover = point.map(|point| (point.row + offset, point.column));
+        self.hovered = point.and_then(|point| self.link_span(point));
+        self.all_dirty = true;
+    }
+
+    /// The selection from `anchor` to `end`. The side of each cell decides whether
+    /// it is inside: dragging forward keeps the anchor cell and the end cell, and
+    /// dragging back does the same.
+    fn select_between(&mut self, anchor: Point, end: Point) {
+        let Some((_, kind)) = self.anchor else {
+            return;
+        };
+        let kind = match kind {
+            SelectionKind::Simple => SelectionType::Simple,
+            SelectionKind::Word => SelectionType::Semantic,
+            SelectionKind::Line => SelectionType::Lines,
+        };
+        let (anchor_side, end_side) = if (end.row, end.column) > (anchor.row, anchor.column) {
+            (Side::Left, Side::Right)
+        } else if (end.row, end.column) < (anchor.row, anchor.column) {
+            (Side::Right, Side::Left)
+        } else {
+            (Side::Left, Side::Left)
+        };
+        let mut selection = Selection::new(kind, self.grid_point(anchor), anchor_side);
+        selection.update(self.grid_point(end), end_side);
+        self.term.selection = Some(selection);
+        self.selected_text = self.selection_text();
+        self.all_dirty = true;
+    }
+
+    /// `point` inside the grid.
+    fn grid_point(&self, point: Point) -> GridPoint {
+        let row = point
+            .row
+            .clamp(self.term.topmost_line().0, self.term.bottommost_line().0);
+        let column = usize::from(point.column).min(self.term.last_column().0);
+        GridPoint::new(Line(row), Column(column))
+    }
+
+    /// The link under `point` and the cells it covers.
+    fn link_span(&mut self, point: Point) -> Option<LinkSpan> {
+        let mut at = self.grid_point(point);
+        if self.term.grid()[at].flags.contains(Flags::WIDE_CHAR_SPACER) && at.column.0 > 0 {
+            at.column -= 1;
+        }
+        self.hyperlink_span(at).or_else(|| self.url_span(at))
+    }
+
+    /// An OSC 8 link: the run of cells that carry the same hyperlink.
+    fn hyperlink_span(&self, at: GridPoint) -> Option<LinkSpan> {
+        let link = self.term.grid()[at].hyperlink()?;
+        let same = |point: GridPoint| self.term.grid()[point].hyperlink().as_ref() == Some(&link);
+        let (mut first, mut last) = (at, at);
+        while let Some(before) = self.previous_cell(first).filter(|p| same(*p)) {
+            first = before;
+        }
+        while let Some(after) = self.next_cell(last).filter(|p| same(*p)) {
+            last = after;
+        }
+        Some(LinkSpan::new(link.uri(), first, last))
+    }
+
+    /// An address in the text, found with Alacritty's URL regex in the logical line
+    /// (wrapped rows joined) under `at`.
+    fn url_span(&mut self, at: GridPoint) -> Option<LinkSpan> {
+        let begin = self.term.line_search_left(at);
+        let finish = self.term.line_search_right(at);
+        let mut regex = self
+            .urls
+            .take()
+            .or_else(|| RegexSearch::new(URL_REGEX).ok())?;
+        let mut found = None;
+        let mut origin = begin;
+        while let Some(url) = self.term.regex_search_right(&mut regex, origin, finish) {
+            let (start, end) = (*url.start(), *url.end());
+            if start > at {
+                break;
+            }
+            if at <= end {
+                found = Some((start, end));
+                break;
+            }
+            let Some(next) = self.next_cell(end).filter(|next| *next <= finish) else {
+                break;
+            };
+            origin = next;
+        }
+        self.urls = Some(regex);
+
+        let (start, end) = found?;
+        let mut cells: Vec<(GridPoint, char)> = Vec::new();
+        let mut point = start;
+        loop {
+            let cell = &self.term.grid()[point];
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                cells.push((point, cell.c));
+            }
+            if point == end {
+                break;
+            }
+            let Some(next) = self.next_cell(point) else {
+                break;
+            };
+            point = next;
+        }
+        let text: Vec<char> = cells.iter().map(|(_, c)| *c).collect();
+        let length = url_length(&text)?;
+        let last = cells[length - 1].0;
+        if at > last {
+            return None;
+        }
+        let uri: String = text[..length].iter().collect();
+        Some(LinkSpan::new(&uri, start, last))
+    }
+
+    /// The cell before `point` in reading order, across rows.
+    fn previous_cell(&self, point: GridPoint) -> Option<GridPoint> {
+        if point.column.0 > 0 {
+            Some(GridPoint::new(point.line, point.column - 1))
+        } else if point.line > self.term.topmost_line() {
+            Some(GridPoint::new(point.line - 1, self.term.last_column()))
+        } else {
+            None
+        }
+    }
+
+    /// The cell after `point` in reading order, across rows.
+    fn next_cell(&self, point: GridPoint) -> Option<GridPoint> {
+        if point.column < self.term.last_column() {
+            Some(GridPoint::new(point.line, point.column + 1))
+        } else if point.line < self.term.bottommost_line() {
+            Some(GridPoint::new(point.line + 1, Column(0)))
+        } else {
+            None
+        }
     }
 
     /// The rows the last [`frame`](Self::frame) call rebuilt.
@@ -361,16 +686,29 @@ impl Terminal {
         }
     }
 
-    fn build_row(&self, line: usize) -> Row {
-        let grid_row = &self.term.grid()[Line(line as i32)];
+    /// Screen row `line` while the view is `offset` lines back in the history.
+    fn build_row(&self, line: usize, offset: usize, selection: Option<SelectionRange>) -> Row {
+        let grid_line = Line(line as i32 - offset as i32);
+        let grid_row = &self.term.grid()[grid_line];
         let cells = (0..usize::from(self.size.columns))
-            .filter_map(|column| self.build_cell(column, &grid_row[Column(column)]))
+            .filter_map(|column| {
+                let point = GridPoint::new(grid_line, Column(column));
+                let selected = selection.is_some_and(|range| range.contains(point));
+                let link = self.hovered.as_ref().is_some_and(|span| span.covers(point));
+                self.build_cell(column, &grid_row[Column(column)], selected, link)
+            })
             .collect();
         Row { cells }
     }
 
     /// None for a spacer and for a blank cell with nothing to paint.
-    fn build_cell(&self, column: usize, cell: &GridCell) -> Option<Cell> {
+    fn build_cell(
+        &self,
+        column: usize,
+        cell: &GridCell,
+        selected: bool,
+        link: bool,
+    ) -> Option<Cell> {
         let flags = cell.flags;
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             return None;
@@ -385,12 +723,23 @@ impl Terminal {
             foreground = background.unwrap_or_else(|| self.color_at(BACKGROUND));
             background = Some(text_color);
         }
-        let underline = underline_style(flags).map(|style| Underline {
-            style,
-            color: cell
-                .underline_color()
-                .map_or(foreground, |c| self.resolve(c)),
-        });
+        if selected {
+            foreground = self.palette.selection_text;
+            background = Some(self.palette.selection);
+        }
+        let underline = if link {
+            Some(Underline {
+                style: UnderlineStyle::Single,
+                color: self.palette.link,
+            })
+        } else {
+            underline_style(flags).map(|style| Underline {
+                style,
+                color: cell
+                    .underline_color()
+                    .map_or(foreground, |c| self.resolve(c)),
+            })
+        };
         let strikeout = flags.contains(Flags::STRIKEOUT);
 
         let mut text = String::new();
@@ -420,11 +769,13 @@ impl Terminal {
             faint: flags.contains(Flags::DIM),
             strikeout,
             underline,
+            selected,
+            link,
             blocks,
         })
     }
 
-    fn build_cursor(&self) -> Option<Cursor> {
+    fn build_cursor(&self, offset: usize) -> Option<Cursor> {
         let cursor = self.term.renderable_content().cursor;
         let shape = match cursor.shape {
             GridCursorShape::Block => CursorShape::Block,
@@ -433,7 +784,10 @@ impl Terminal {
             GridCursorShape::HollowBlock => CursorShape::HollowBlock,
             GridCursorShape::Hidden => return None,
         };
-        let row = u16::try_from(cursor.point.line.0).ok()?;
+        let row = u16::try_from(cursor.point.line.0 + offset as i32).ok()?;
+        if usize::from(row) >= self.term.screen_lines() {
+            return None;
+        }
         // On a wide glyph, or on its spacer, the cursor covers the whole glyph.
         let mut column = cursor.point.column.0;
         let flags = self.term.grid()[cursor.point].flags;
@@ -466,4 +820,60 @@ fn underline_style(flags: Flags) -> Option<UnderlineStyle> {
     } else {
         None
     }
+}
+
+/// A link and the first and last cell it covers.
+struct LinkSpan {
+    link: Link,
+    first: GridPoint,
+    last: GridPoint,
+}
+
+impl LinkSpan {
+    fn new(uri: &str, first: GridPoint, last: GridPoint) -> Self {
+        Self {
+            link: Link {
+                uri: uri.to_owned(),
+                openable: is_openable(uri),
+            },
+            first,
+            last,
+        }
+    }
+
+    /// Whether `point` is between the first and last cell, in reading order.
+    fn covers(&self, point: GridPoint) -> bool {
+        self.first <= point && point <= self.last
+    }
+}
+
+/// Only web and mail links open; `file:` or a custom scheme can launch an app.
+fn is_openable(uri: &str) -> bool {
+    let scheme = uri
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https" | "mailto")
+}
+
+/// How much of a regex match is the address: sentence punctuation after it is not
+/// part of it, nor is a closing bracket with no opening one inside (Alacritty's own
+/// post-processing). None when only the scheme is left.
+fn url_length(text: &[char]) -> Option<usize> {
+    let scheme = text.iter().position(|c| *c == ':')? + 1;
+    let scheme = scheme + text[scheme..].iter().take_while(|c| **c == '/').count();
+    let mut end = text.len();
+    while end > scheme {
+        let last = text[end - 1];
+        let opened = |open: char| text[..end].iter().filter(|c| **c == open).count();
+        let trailing = matches!(last, '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '(')
+            || (last == ')' && opened('(') < opened(')'))
+            || (last == ']' && opened('[') < opened(']'));
+        if !trailing {
+            break;
+        }
+        end -= 1;
+    }
+    (end > scheme).then_some(end)
 }

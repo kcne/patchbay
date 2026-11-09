@@ -13,6 +13,7 @@ alacritty_terminal.workspace = true
 gpui.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 portable-pty.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

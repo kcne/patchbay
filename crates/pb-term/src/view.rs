@@ -1,14 +1,19 @@
 //! Draws a [`Frame`] as a GPUI element: backgrounds, block geometry, text,
 //! underlines, cursor. Sizes and the font come from `pb-theme`.
 
+use std::cell::Cell as Slot;
+use std::rc::Rc;
+
 use gpui::{
-    App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Size, Styled, TextAlign, TextRun, UnderlineStyle as TextUnderline, Window, canvas, fill, font,
-    outline, point, px, size,
+    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    RenderOnce, ScrollWheelEvent, SharedString, Size, Styled, TextAlign, TextRun,
+    UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline, point, px, size,
 };
 
-use crate::GridSize;
-use crate::frame::{Cell, Cursor, CursorShape, Frame, Underline, UnderlineStyle};
+use crate::frame::{Cell, Cursor, CursorShape, Frame, Rgb, Scrollbar, Underline, UnderlineStyle};
+use crate::{GridSize, Point, SelectionKind, Terminal};
 
 use pb_theme::{
     OPACITY_TERM_FAINT, SIZE_TERM_ADVANCE, SIZE_TERM_BAR as BAR, SIZE_TERM_DASH,
@@ -117,6 +122,9 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
         for cell in &line.cells {
             paint_lines(cell, row, grid, window);
         }
+    }
+    if let Some(scrollbar) = frame.scrollbar {
+        paint_scrollbar(scrollbar, frame.foreground, bounds, window);
     }
     if let Some(cursor) = frame.cursor {
         paint_cursor(cursor, grid, window);
@@ -296,6 +304,22 @@ fn paint_underline(
     }
 }
 
+/// A thin thumb along the right edge while the view is scrolled back: bottom is the live screen.
+fn paint_scrollbar(bar: Scrollbar, color: Rgb, bounds: Bounds<Pixels>, window: &mut Window) {
+    if bar.offset == 0 || bar.history == 0 {
+        return;
+    }
+    let track = f32::from(bounds.size.height);
+    let total = (bar.history + bar.rows) as f32;
+    let thumb = (track * bar.rows as f32 / total).max(BAR * 4.0).min(track);
+    let behind = (bar.history - bar.offset.min(bar.history)) as f32 / bar.history as f32;
+    let top = (track - thumb) * behind;
+    let width = BAR * 2.0;
+    let at = bounds.origin + point(bounds.size.width - px(width), px(top));
+    let color = color.to_hsla().opacity(OPACITY_TERM_FAINT);
+    window.paint_quad(fill(Bounds::new(at, size(px(width), px(thumb))), color));
+}
+
 fn paint_cursor(cursor: Cursor, grid: Grid, window: &mut Window) {
     let origin = grid.at(cursor.column, usize::from(cursor.row));
     let color = cursor.color.to_hsla();
@@ -339,5 +363,199 @@ fn paint_under_block_cursor(
         paint_blocks(&under, row, grid, window);
     } else if !under.text.is_empty() {
         shape_and_paint(&[&under], grid.at(under.column, row), grid, window, cx);
+    }
+}
+
+/// An interactive terminal: owns a [`Terminal`], turns mouse, scroll and ⌘C into its
+/// calls, and paints it with [`TerminalView`].
+pub struct TerminalPane {
+    terminal: Terminal,
+    focus: FocusHandle,
+    /// Where the terminal was last painted, to turn the pointer into a cell.
+    bounds: Rc<Slot<Bounds<Pixels>>>,
+    /// A selection has begun, so shift-click can extend it.
+    anchored: bool,
+    /// The left button is down after a click that began a selection.
+    dragging: bool,
+    /// The cell under the pointer, for ⌘-hover when only ⌘ changes.
+    pointer: Option<Point>,
+    /// The terminal is showing a hovered link.
+    hovering: bool,
+    /// The hovered link opens, so the pointer is a hand.
+    over_link: bool,
+    /// Part of a line the trackpad has scrolled, so slow scrolls still add up.
+    scroll_fraction: f32,
+}
+
+impl TerminalPane {
+    pub fn new(terminal: Terminal, cx: &mut Context<'_, Self>) -> Self {
+        Self {
+            terminal,
+            focus: cx.focus_handle(),
+            bounds: Rc::default(),
+            anchored: false,
+            dragging: false,
+            pointer: None,
+            hovering: false,
+            over_link: false,
+            scroll_fraction: 0.0,
+        }
+    }
+
+    /// The screen, for the owner that feeds it the program's output.
+    pub fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.terminal
+    }
+
+    /// Whether this click or drag selects text. Always, for now; with mouse reporting (#358)
+    /// a program that asked for the mouse gets it instead, and Shift keeps selecting.
+    fn selects(&self, _modifiers: Modifiers) -> bool {
+        true
+    }
+
+    /// The cell under `position`, clamped to the grid.
+    fn point_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Point {
+        let (width, height) = cell_metrics(window);
+        let origin = self.bounds.get().origin;
+        let cell = |distance: Pixels, size: f32| (f32::from(distance) / size).floor().max(0.0);
+        let column = cell(position.x - origin.x, width).min(f32::from(u16::MAX)) as u16;
+        let row = cell(position.y - origin.y, height).min(f32::from(u16::MAX)) as usize;
+        self.terminal.view_point(row, column)
+    }
+
+    fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.focus.focus(window, cx);
+        let point = self.point_at(event.position, window);
+        if event.modifiers.platform {
+            if let Some(link) = self.terminal.link_at(point).filter(|link| link.openable) {
+                cx.open_url(&link.uri);
+            }
+            return;
+        }
+        if !self.selects(event.modifiers) {
+            return;
+        }
+        if event.modifiers.shift && self.anchored {
+            self.terminal.select_to(point);
+        } else {
+            let kind = match (event.click_count.max(1) - 1) % 3 {
+                0 => SelectionKind::Simple,
+                1 => SelectionKind::Word,
+                _ => SelectionKind::Line,
+            };
+            self.terminal.select_start(point, kind);
+            self.anchored = true;
+        }
+        self.dragging = true;
+        cx.notify();
+    }
+
+    fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let point = self.point_at(event.position, window);
+        self.pointer = Some(point);
+        if self.dragging && event.pressed_button == Some(MouseButton::Left) {
+            self.terminal.select_to(point);
+            cx.notify();
+        } else {
+            self.update_hover(event.modifiers, cx);
+        }
+    }
+
+    fn mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) {
+        self.dragging = false;
+    }
+
+    /// ⌘ over a link underlines it; without ⌘ nothing is hovered.
+    fn update_hover(&mut self, modifiers: Modifiers, cx: &mut Context<'_, Self>) {
+        let target = self.pointer.filter(|_| modifiers.platform);
+        if target.is_none() && !self.hovering {
+            return;
+        }
+        self.terminal.set_link_hover(target);
+        self.hovering = target.is_some();
+        self.over_link = target
+            .and_then(|point| self.terminal.link_at(point))
+            .is_some_and(|link| link.openable);
+        cx.notify();
+    }
+
+    fn scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (_, height) = cell_metrics(window);
+        let moved = f32::from(event.delta.pixel_delta(px(height)).y);
+        self.scroll_fraction += moved / height;
+        let lines = self.scroll_fraction.trunc();
+        self.scroll_fraction -= lines;
+        if lines != 0.0 {
+            self.terminal.scroll(lines as i32);
+            cx.notify();
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform && keystroke.key == "c" {
+            if let Some(text) = self.terminal.selection_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Focusable for TerminalPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TerminalPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let frame = self.terminal.frame().clone();
+        let bounds = self.bounds.clone();
+        let pane = div()
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.update_hover(event.modifiers, cx);
+            }))
+            .child(TerminalView::new(&frame))
+            // Records where the terminal sits, for the next mouse event.
+            .child(
+                canvas(move |area, _, _| bounds.set(area), |_, (), _, _| ())
+                    .absolute()
+                    .size_full(),
+            );
+        if self.over_link {
+            pane.cursor_pointer()
+        } else {
+            pane
+        }
     }
 }
