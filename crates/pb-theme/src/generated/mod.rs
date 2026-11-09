@@ -331,6 +331,10 @@ pub const SIZE_GRAPH: f32 = 300.0;
 pub const SIZE_PATCH_LIST: f32 = 288.0;
 /// Right rail width.
 pub const SIZE_ASK_RAIL: f32 = 304.0;
+/// An ask card's height where it stands alone (gallery, previews).
+pub const SIZE_ASK_CARD: f32 = 280.0;
+/// Tallest an ask card's code box grows; longer text scrolls inside it.
+pub const SIZE_CODE_BOX: f32 = 160.0;
 /// Focus ring width.
 pub const SIZE_FOCUS_RING: f32 = 2.0;
 /// Knob diameter inside a device (M2).
