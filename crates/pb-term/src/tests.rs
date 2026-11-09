@@ -1091,6 +1091,11 @@ fn legacy_keys_match_xterm() {
         ("", ch('[').ctrl(), "\x1b"),
         ("", ch(' ').ctrl(), "\0"),
         ("", ch('c').ctrl().shift(), "\x03"),
+        // No C0 byte: xterm sends the character itself.
+        ("", ch('1').ctrl(), "1"),
+        ("", ch('.').ctrl(), "."),
+        ("", ch(',').ctrl(), ","),
+        ("", ch('1').ctrl().alt(), "\x1b1"),
     ];
 
     for (setup, key, expected) in rows {
@@ -1348,21 +1353,157 @@ fn mouse_reports_follow_the_programs_mode() {
     );
 }
 
+/// A pane in a test window, drawn once so its bounds are known, and what it writes.
+fn pane_window(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<TerminalPane>,
+    &mut gpui::VisualTestContext,
+    OutputReceiver,
+) {
+    let (out, written) = output();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx));
+    cx.update(|window, cx| pane.focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    (pane, cx, written)
+}
+
+/// The middle of cell (`column`, `row`) in window pixels.
+fn cell_center(
+    cx: &mut gpui::VisualTestContext,
+    column: u16,
+    row: u16,
+) -> gpui::Point<gpui::Pixels> {
+    let (width, height) = cx.update(|window, _| cell_size(window));
+    gpui::point(
+        gpui::px((f32::from(column) + 0.5) * f32::from(width)),
+        gpui::px((f32::from(row) + 0.5) * f32::from(height)),
+    )
+}
+
+/// Drags the left button from cell (1, 0) to cell (4, 0) with `modifiers` held.
+fn drag(cx: &mut gpui::VisualTestContext, modifiers: gpui::Modifiers) {
+    let left = gpui::MouseButton::Left;
+    let (from, to) = (cell_center(cx, 1, 0), cell_center(cx, 4, 0));
+    cx.simulate_mouse_down(from, left, modifiers);
+    cx.simulate_mouse_move(to, left, modifiers);
+    cx.simulate_mouse_up(to, left, modifiers);
+}
+
 #[gpui::test]
 fn shift_drag_selects_even_when_the_program_has_the_mouse(cx: &mut gpui::TestAppContext) {
-    let (pane, cx) = cx.add_window_view(|_, cx| {
-        let (out, _) = output();
-        TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx)
-    });
+    let (pane, cx, written) = pane_window(cx);
     pane.update(cx, |pane, _| {
-        show(pane.terminal_mut(), "\x1b[?1000h");
+        show(pane.terminal_mut(), "\x1b[?1000h\x1b[?1006hhello world");
         let plain = gpui::Modifiers::default();
         let shift = gpui::Modifiers::shift();
         assert!(!pane.selects(plain));
         assert!(pane.selects(shift));
-        show(pane.terminal_mut(), "\x1b[?1000l");
-        assert!(pane.selects(plain));
     });
+    let _ = replies(&written);
+
+    drag(cx, gpui::Modifiers::shift());
+
+    let selected = pane.update(cx, |pane, _| pane.terminal_mut().selection_text());
+    assert_eq!(selected.as_deref(), Some("ello"));
+    assert!(
+        replies(&written).is_empty(),
+        "a Shift-drag reached the program"
+    );
+
+    pane.update(cx, |pane, _| pane.terminal_mut().clear_selection());
+    drag(cx, gpui::Modifiers::default());
+
+    let selected = pane.update(cx, |pane, _| pane.terminal_mut().selection_text());
+    assert_eq!(selected, None);
+    assert_eq!(replies(&written).concat(), "\x1b[<0;2;1M\x1b[<0;5;1m");
+
+    pane.update(cx, |pane, _| {
+        show(pane.terminal_mut(), "\x1b[?1000l");
+        assert!(pane.selects(gpui::Modifiers::default()));
+    });
+}
+
+#[gpui::test]
+fn focus_out_is_reported_when_the_window_deactivates(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[?1004h"));
+    let _ = replies(&written);
+
+    cx.deactivate_window();
+    assert_eq!(replies(&written), ["\x1b[O"]);
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(replies(&written), ["\x1b[I"]);
+}
+
+/// A pane with history above the live screen, the program holding the mouse.
+fn scrollable_pane(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<TerminalPane>,
+    &mut gpui::VisualTestContext,
+    OutputReceiver,
+) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| {
+        let lines: String = (0..30).map(|n| format!("line {n}\r\n")).collect();
+        show(pane.terminal_mut(), &lines);
+        // 1003: every move is reported, so a move could pull the view back too.
+        show(pane.terminal_mut(), "\x1b[?1003h\x1b[?1006h");
+    });
+    let _ = replies(&written);
+    (pane, cx, written)
+}
+
+fn view_offset(
+    pane: &gpui::Entity<TerminalPane>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<usize> {
+    pane.update(cx, |pane, _| {
+        pane.terminal_mut().frame().scrollbar.map(|bar| bar.offset)
+    })
+}
+
+#[gpui::test]
+fn shift_wheel_scrolls_back_with_a_horizontal_delta(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = scrollable_pane(cx);
+    let position = cell_center(cx, 2, 2);
+
+    // macOS turns Shift+wheel on a mouse into a horizontal scroll.
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(3.0, 0.0)),
+        modifiers: gpui::Modifiers::shift(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+
+    assert_eq!(view_offset(&pane, cx), Some(3));
+    assert!(replies(&written).is_empty());
+}
+
+#[gpui::test]
+fn a_click_while_scrolled_back_returns_to_the_live_screen_unreported(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (pane, cx, written) = scrollable_pane(cx);
+    pane.update(cx, |pane, _| pane.terminal_mut().scroll(5));
+    let position = cell_center(cx, 2, 2);
+
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+    assert_eq!(view_offset(&pane, cx), Some(5), "a move left the history");
+    cx.simulate_click(position, gpui::Modifiers::default());
+
+    assert_eq!(view_offset(&pane, cx), Some(0));
+    assert!(
+        replies(&written).is_empty(),
+        "the program saw a click on history"
+    );
+
+    cx.simulate_click(position, gpui::Modifiers::default());
+    assert_eq!(replies(&written).concat(), "\x1b[<0;3;3M\x1b[<0;3;3m");
 }
 
 #[test]
@@ -1398,13 +1539,36 @@ fn ime_commits_text_and_shows_the_preedit() {
     let (mut terminal, out) = screen(&dark());
 
     terminal.set_preedit(Some("に".into()));
-    assert_eq!(terminal.frame().preedit.as_deref(), Some("に"));
+    assert_eq!(
+        terminal.frame().preedit.as_ref().map(|p| p.text.as_str()),
+        Some("に")
+    );
     assert!(replies(&out).is_empty());
 
     terminal.commit_text("日本");
     terminal.set_preedit(None);
     assert_eq!(replies(&out).concat(), "日本");
     assert_eq!(terminal.frame().preedit, None);
+}
+
+#[test]
+fn ime_preedit_shows_where_the_hidden_cursor_is() {
+    // Claude Code and every full-screen program hide the cursor and draw their own.
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "\x1b[?25l\x1b[3;5H");
+
+    terminal.set_preedit(Some("に".into()));
+
+    let frame = terminal.frame();
+    assert_eq!(frame.cursor, None);
+    assert_eq!(
+        frame.preedit,
+        Some(Preedit {
+            text: "に".into(),
+            column: 4,
+            row: 2,
+        })
+    );
 }
 
 #[gpui::test]
