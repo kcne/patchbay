@@ -224,13 +224,13 @@ fn permission_choice(line: &str) -> Result<(String, Option<String>), Failure> {
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     match word {
-        "allow" if rest.is_empty() => Ok(("allow".to_string(), None)),
+        "allow" | "always" if rest.is_empty() => Ok((word.to_string(), None)),
         "deny" => Ok((
             "deny".to_string(),
             (!rest.is_empty()).then(|| rest.to_string()),
         )),
         _ => Err(Failure::Usage(
-            "a permission ask takes `allow` or `deny [reason]`".to_string(),
+            "a permission ask takes `allow`, `always` or `deny [reason]`".to_string(),
         )),
     }
 }

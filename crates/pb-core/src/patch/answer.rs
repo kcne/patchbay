@@ -148,7 +148,7 @@ pub(super) struct Answering {
 }
 
 /// A `permission` ask's choices, which the answer must pick one of.
-pub(super) const PERMISSION_CHOICES: [&str; 2] = ["allow", "deny"];
+pub(super) const PERMISSION_CHOICES: [&str; 3] = ["allow", "always", "deny"];
 
 impl PatchState {
     /// `reply` answers the open `permission` ask: `allow`, or `deny` with an
@@ -160,7 +160,7 @@ impl PatchState {
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let fits = match reply.choice.as_deref() {
-            Some("allow") => reply.text.is_none(),
+            Some("allow" | "always") => reply.text.is_none(),
             Some("deny") => true,
             _ => false,
         };
