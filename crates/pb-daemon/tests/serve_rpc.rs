@@ -6882,7 +6882,10 @@ fn an_always_answer_without_a_rule_replies_a_plain_allow() {
     request["tool_input"] = serde_json::json!({"description": "no command"});
     let hook = request_permission_with(worker(&fixture, 1), request);
     let ask = client.ask_of(&patch);
-    assert_eq!(ask.text.as_deref(), Some("Bash: {\"description\":\"no command\"}"));
+    assert_eq!(
+        ask.text.as_deref(),
+        Some("Bash: {\"description\":\"no command\"}")
+    );
 
     or_panic(
         answer_permission(&mut client, ask.id, "always", None),

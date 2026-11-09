@@ -1119,7 +1119,10 @@ fn a_step_allowing_the_report_tool_gets_it_once() {
 }
 
 fn rule_of(tool: &str, input: Value) -> claude_code::SessionRule {
-    claude_code::session_rule(&ask_with(tool, input)).expect("a rule")
+    match claude_code::session_rule(&ask_with(tool, input)) {
+        Some(rule) => rule,
+        None => panic!("no rule for {tool}"),
+    }
 }
 
 fn bash_rule(command: &str) -> Option<String> {
@@ -1197,9 +1200,18 @@ fn a_file_rule_is_the_files_directory() {
 
 #[test]
 fn a_known_tool_missing_its_field_gets_no_rule() {
-    let request = |tool: &str| claude_code::session_rule(&ask_with(tool, json!({"description": "x"})));
+    let request =
+        |tool: &str| claude_code::session_rule(&ask_with(tool, json!({"description": "x"})));
 
-    for tool in ["Bash", "Edit", "Write", "MultiEdit", "Read", "NotebookEdit", "WebFetch"] {
+    for tool in [
+        "Bash",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "Read",
+        "NotebookEdit",
+        "WebFetch",
+    ] {
         assert_eq!(request(tool), None, "{tool}");
     }
     assert_eq!(

@@ -864,7 +864,7 @@ impl View {
 
     /// A question or permission ask: `1`-`9` pick that choice; on a question,
     /// `n` answers with a note alone. Choices past the ninth are answered by
-    /// note. A permission answer is always `allow` or `deny`, so `n` is not
+    /// note. A permission answer is `allow`, `always` or `deny`, so `n` is not
     /// bound there.
     fn harness_key(&mut self, c: char, ask: &AskView) -> Option<Flow> {
         let answer = match c {
@@ -877,8 +877,9 @@ impl View {
                     self.fail("this ask has no such choice");
                     return Some(Flow::Go);
                 };
-                // A permission's `allow` takes no reason, so it goes at once.
-                if ask.kind == AskKind::Permission && choice == "allow" {
+                // A permission's `allow` and `always` take no reason, so they go at once.
+                if ask.kind == AskKind::Permission && matches!(choice.as_str(), "allow" | "always")
+                {
                     if self.offline() {
                         return Some(Flow::Go);
                     }

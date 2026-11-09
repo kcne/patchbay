@@ -683,7 +683,7 @@ impl CarriedPatch {
             };
             if answer.acts {
                 return Ok(Err(Refused::Because(
-                    "a run is live: its ask takes allow or deny".to_string(),
+                    "a run is live: its ask takes allow, always or deny".to_string(),
                 )));
             }
             let cmd = PatchCommand::Answer {
@@ -706,10 +706,8 @@ impl CarriedPatch {
             let reply = decided.iter().find_map(|event| match event {
                 PatchEvent::Answered { choice, text, .. } => Some(match choice.as_deref() {
                     Some("allow") => PermissionReply::Allow,
-                    Some("always") => match held.as_ref() {
-                        Some(waiting) => PermissionReply::AllowForSession {
-                            rule: session_rule(&waiting.input),
-                        },
+                    Some("always") => match held.as_ref().and_then(|w| session_rule(&w.input)) {
+                        Some(rule) => PermissionReply::AllowForSession { rule },
                         None => PermissionReply::Allow,
                     },
                     _ => PermissionReply::Deny {

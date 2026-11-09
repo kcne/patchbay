@@ -218,7 +218,7 @@ pub(crate) fn request(
     })
 }
 
-/// A `permission` ask's line: `allow`, or `deny` and the reason the agent reads.
+/// A `permission` ask's line: `allow`, `always`, or `deny` and the reason the agent reads.
 fn permission_choice(line: &str) -> Result<(String, Option<String>), Failure> {
     let line = line.trim();
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));

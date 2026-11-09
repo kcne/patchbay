@@ -142,22 +142,23 @@ pub struct SessionRule {
 }
 
 /// The rule "allow for this session" adds for this request: never Claude
-/// Code's own suggestions.
-pub fn session_rule(input: &PermissionRequestInput) -> SessionRule {
+/// Code's own suggestions. None when a tool Patchbay narrows lacks the field
+/// to narrow by: the whole tool would allow far more than was asked.
+pub fn session_rule(input: &PermissionRequestInput) -> Option<SessionRule> {
     let field = |name: &str| input.tool_input.get(name)?.as_str();
     let content = match input.tool_name.as_str() {
-        "Bash" => field("command").map(bash_rule),
+        "Bash" => Some(field("command").map(bash_rule)?),
         "Write" | "Edit" | "MultiEdit" | "Read" => {
-            field("file_path").map(|p| file_rule(p, &input.cwd))
+            Some(field("file_path").map(|p| file_rule(p, &input.cwd))?)
         }
-        "NotebookEdit" => field("notebook_path").map(|p| file_rule(p, &input.cwd)),
-        "WebFetch" => field("url").and_then(domain_rule),
+        "NotebookEdit" => Some(field("notebook_path").map(|p| file_rule(p, &input.cwd))?),
+        "WebFetch" => Some(field("url").and_then(domain_rule)?),
         _ => None,
     };
-    SessionRule {
+    Some(SessionRule {
         tool: input.tool_name.clone(),
         content,
-    }
+    })
 }
 
 /// `cargo test:*` for `cargo test -p x`: the command and its subcommand, so
@@ -185,16 +186,20 @@ fn bash_rule(command: &str) -> String {
 }
 
 /// The file's directory, recursive, relative to the working directory; a
-/// file at the root or outside it gets its exact path.
+/// file at the root gets `./name`, anything else its exact path. Claude
+/// Code reads these paths gitignore-style: a bare `/x` is relative to the
+/// settings, so an absolute path needs `//`.
 fn file_rule(path: &str, cwd: &Path) -> String {
-    let dir = Path::new(path)
+    let inside = Path::new(path)
         .strip_prefix(cwd)
         .ok()
-        .and_then(Path::parent)
-        .filter(|dir| !dir.as_os_str().is_empty());
-    match dir {
+        .filter(|inside| !inside.as_os_str().is_empty());
+    let Some(inside) = inside else {
+        return format!("/{path}");
+    };
+    match inside.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         Some(dir) => format!("{}/**", dir.to_string_lossy()),
-        None => path.to_string(),
+        None => format!("./{}", inside.to_string_lossy()),
     }
 }
 
@@ -254,8 +259,8 @@ impl PermissionReply {
 }
 
 /// The ask's text, `Bash: cargo publish  ·  always: Bash(cargo publish:*)`:
-/// the tool and the one field that
-/// says what it does. Any other tool, or a known one missing its field, shows
+/// the tool and the one field that says what it does, then the rule
+/// `always` adds, if any. Any other tool, or a known one missing its field, shows
 /// its input as one line of JSON. Never cut short: a long or multi-line
 /// command stays whole and the display clips it.
 pub fn ask_text(input: &PermissionRequestInput) -> String {
@@ -264,12 +269,14 @@ pub fn ask_text(input: &PermissionRequestInput) -> String {
         Some(short) => short,
         None => input.tool_input.to_string(),
     };
-    let rule = session_rule(input);
-    let shown = match rule.content {
-        Some(content) => format!("{}({content})", rule.tool),
-        None => rule.tool,
-    };
-    format!("{tool}: {what}  ·  always: {shown}")
+    match session_rule(input) {
+        Some(SessionRule {
+            tool: ruled,
+            content: Some(content),
+        }) => format!("{tool}: {what}  ·  always: {ruled}({content})"),
+        Some(SessionRule { tool: ruled, .. }) => format!("{tool}: {what}  ·  always: {ruled}"),
+        None => format!("{tool}: {what}"),
+    }
 }
 
 fn short_form(input: &PermissionRequestInput) -> Option<String> {

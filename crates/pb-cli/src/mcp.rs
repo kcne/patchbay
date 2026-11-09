@@ -84,7 +84,7 @@ struct AnswerInput {
     /// `close done keep -- reason`, `approve`, `changes …`, or the text of a reply.
     /// A permission ask is allowed or denied only through `choice`.
     line: Option<String>,
-    /// A choice, for an ask that offers them (a permission: `allow`, `deny`).
+    /// A choice, for an ask that offers them (a permission: `allow`, `always`, `deny`).
     choice: Option<String>,
     /// Sent again after a refusal that said closing would lose unfinished work.
     #[serde(default)]
