@@ -1472,19 +1472,30 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let first = ask(1, 1, "permission");
-        let second = ask(2, 1, "question");
-        let third = ask(3, 1, "question");
+        let second = ask(2, 1, "permission");
+        let third = ask(3, 1, "permission");
         let (rig, cx) = open(
             cx,
             vec![patch(1, "needs-you")],
             vec![first.clone(), second.clone(), third.clone()],
         );
+        // Answer the third, then the first: the card ends on the second,
+        // before the third in the queue.
+        let rail = rail(&rig, cx);
+        let step = |to: Step, cx: &mut VisualTestContext| {
+            rail.update(cx, |rail, cx| rail.step(to, cx));
+            cx.run_until_parked();
+        };
+        step(Step::Down, cx);
+        step(Step::Down, cx);
+        assert_eq!(shown(&rig, cx), Some(third.id));
+        cx.simulate_keystrokes("enter");
+        assert!(rig.answers.try_recv().is_ok());
+        step(Step::Up, cx);
+        assert_eq!(shown(&rig, cx), Some(first.id));
         cx.simulate_keystrokes("enter");
         assert!(rig.answers.try_recv().is_ok());
         assert_eq!(shown(&rig, cx), Some(second.id));
-        cx.simulate_keystrokes("enter");
-        assert!(rig.answers.try_recv().is_ok());
-        assert_eq!(shown(&rig, cx), Some(third.id));
 
         // One update: the first ask closed elsewhere and both answers came back refused.
         let store = cx.read_entity(&rig.shell, |shell, _| shell.store.clone());
@@ -1497,7 +1508,7 @@ mod tests {
                 }),
             });
             store.hear(Heard::Answered {
-                ask: second.id,
+                ask: third.id,
                 result: Err(Refusal {
                     why: "the run has ended".into(),
                     unfinished: false,
@@ -1508,14 +1519,13 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let rail = rail(&rig, cx);
         assert_eq!(
             cx.update(|_, cx| rail.read(cx).notice()).as_deref(),
             Some("Answered elsewhere")
         );
         cx.simulate_keystrokes("enter");
         assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
-        assert_eq!(shown(&rig, cx), Some(second.id));
+        assert_eq!(shown(&rig, cx), Some(third.id));
         assert_eq!(
             cx.update(|_, cx| rail.read(cx).said(cx)).as_deref(),
             Some("the run has ended")
