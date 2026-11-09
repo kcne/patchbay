@@ -743,6 +743,10 @@ impl TerminalPane {
         if self.focus_reports.is_some() {
             return;
         }
+        // GPUI turns these listeners on only after this draw, so a pane focused before
+        // its first draw would miss its own focus event: start from what holds now.
+        // Unreported: a report goes out only when focus changes, as in xterm.
+        self.focused = window.is_window_active() && self.focus.is_focused(window);
         let focus = self.focus.clone();
         self.focus_reports = Some([
             cx.on_focus(&focus, window, |this, window, _| this.set_focused(window)),
