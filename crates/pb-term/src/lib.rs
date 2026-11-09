@@ -6,7 +6,8 @@ mod terminal;
 mod view;
 
 pub use frame::{
-    BlockRect, Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle,
+    BlockRect, Cell, Cursor, CursorShape, Frame, Preedit, Rgb, Row, Scrollbar, Underline,
+    UnderlineStyle,
 };
 pub use input::{Key, KeyCode, KeyKind, Mods, MouseAction, MouseButton, MouseReport};
 pub use terminal::{GridSize, Output, OutputReceiver, Point, SelectionKind, Terminal, output};

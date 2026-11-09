@@ -135,8 +135,18 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
     /// None when there is no history to scroll through.
     pub scrollbar: Option<Scrollbar>,
-    /// Text an input method is composing, drawn at the cursor; never sent to the program.
-    pub preedit: Option<String>,
+    /// Text an input method is composing; never sent to the program.
+    pub preedit: Option<Preedit>,
+}
+
+/// Text an input method is composing, and the cell it is drawn at: where the program's
+/// cursor is, even when the program hid it (Claude Code and every full-screen program do).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preedit {
+    pub text: String,
+    pub column: u16,
+    /// A view row: 0 is the top of what is on screen.
+    pub row: u16,
 }
 
 /// Where the view sits in the history, for the scrollbar.

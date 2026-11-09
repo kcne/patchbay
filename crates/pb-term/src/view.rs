@@ -16,7 +16,9 @@ use gpui::{
     point, px, size,
 };
 
-use crate::frame::{Cell, Cursor, CursorShape, Frame, Rgb, Scrollbar, Underline, UnderlineStyle};
+use crate::frame::{
+    Cell, Cursor, CursorShape, Frame, Preedit, Rgb, Scrollbar, Underline, UnderlineStyle,
+};
 use crate::input::{self, Key, KeyCode, KeyKind, Mods, MouseAction, MouseReport};
 use crate::{GridSize, Point, SelectionKind, Terminal};
 
@@ -136,23 +138,17 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
         if cursor.shape == CursorShape::Block {
             paint_under_block_cursor(frame, cursor, grid, window, cx);
         }
-        if let Some(preedit) = &frame.preedit {
-            paint_preedit(preedit, cursor, frame, grid, window, cx);
-        }
+    }
+    if let Some(preedit) = &frame.preedit {
+        paint_preedit(preedit, frame, grid, window, cx);
     }
 }
 
 /// The text an input method is composing, drawn over the screen at the cursor with an
 /// underline, so the person sees what they type before it is committed.
-fn paint_preedit(
-    text: &str,
-    cursor: Cursor,
-    frame: &Frame,
-    grid: Grid,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let origin = grid.at(cursor.column, usize::from(cursor.row));
+fn paint_preedit(preedit: &Preedit, frame: &Frame, grid: Grid, window: &mut Window, cx: &mut App) {
+    let text = preedit.text.as_str();
+    let origin = grid.at(preedit.column, usize::from(preedit.row));
     // Wide scripts take two cells; the text system draws them at their natural width.
     let cells: f32 = text
         .chars()
@@ -869,14 +865,17 @@ impl EntityInputHandler for TerminalPane {
         window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<Bounds<Pixels>> {
-        // The candidate window opens under the cursor.
-        let cursor = self.terminal.frame().cursor?;
+        // The candidate window opens under the composed text, at the cursor even when the
+        // program hid it.
+        let frame = self.terminal.frame();
+        let (column, row) = match (&frame.preedit, frame.cursor) {
+            (Some(preedit), _) => (preedit.column, preedit.row),
+            (None, Some(cursor)) => (cursor.column, cursor.row),
+            (None, None) => return None,
+        };
         let (width, height) = cell_metrics(window);
         let origin = self.bounds.get().origin
-            + point(
-                px(f32::from(cursor.column) * width),
-                px(f32::from(cursor.row) * height),
-            );
+            + point(px(f32::from(column) * width), px(f32::from(row) * height));
         Some(Bounds::new(origin, size(px(width), px(height))))
     }
 

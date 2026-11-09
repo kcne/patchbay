@@ -19,7 +19,8 @@ use alacritty_terminal::vte::ansi::{
 };
 
 use crate::frame::{
-    Cell, Cursor, CursorShape, Frame, Rgb, Row, Scrollbar, Underline, UnderlineStyle, block_rects,
+    Cell, Cursor, CursorShape, Frame, Preedit, Rgb, Row, Scrollbar, Underline, UnderlineStyle,
+    block_rects,
 };
 use crate::input::{Key, MouseAction, MouseButton, MouseReport, encode_key, encode_mouse};
 
@@ -401,7 +402,7 @@ impl Terminal {
         self.frame.foreground = self.color_at(FOREGROUND);
         self.frame.background = self.color_at(BACKGROUND);
         self.frame.cursor = self.build_cursor(offset);
-        self.frame.preedit = self.preedit.clone();
+        self.frame.preedit = self.build_preedit(offset);
         let history = self.term.history_size();
         self.frame.scrollbar = (history > 0).then_some(Scrollbar {
             offset,
@@ -877,6 +878,22 @@ impl Terminal {
             selected,
             link,
             blocks,
+        })
+    }
+
+    /// The composed text at the cursor's cell, hidden or not. A cursor scrolled out of view
+    /// puts it on the last row, nearest the live screen it will be typed into.
+    fn build_preedit(&self, offset: usize) -> Option<Preedit> {
+        let text = self.preedit.clone()?;
+        let point = self.term.grid().cursor.point;
+        let last = self.term.screen_lines().saturating_sub(1);
+        let row = usize::try_from(point.line.0 + offset as i32)
+            .unwrap_or(0)
+            .min(last);
+        Some(Preedit {
+            text,
+            column: u16::try_from(point.column.0).unwrap_or(u16::MAX),
+            row: u16::try_from(row).unwrap_or(u16::MAX),
         })
     }
 
