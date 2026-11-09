@@ -5,9 +5,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use pb_client::{CallError, Client, ConnectError};
-use pb_proto::{AskAnswer, Empty, Event, EventBody, Method, PatchId, PatchList, Topic};
+use pb_proto::{
+    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, Topic, code,
+};
 
-use crate::store::Heard;
+use crate::store::{Heard, Refusal};
 
 /// How long one wait for an event lasts before the thread looks again.
 const WAIT: Duration = Duration::from_millis(250);
@@ -127,15 +129,13 @@ fn listen(
             let ask = answer.ask;
             let result = client.call::<Empty>(Method::AskAnswer(answer));
             let broke = matches!(result, Err(CallError::Broken(_)));
-            let result = result.map(drop).map_err(|error| error.to_string());
-            let told = result.clone();
+            let result = result.map(drop).map_err(refusal);
+            let why = result.as_ref().err().map(|refused| refused.why.clone());
             if tell.send(Heard::Answered { ask, result }).is_err() {
                 return false;
             }
             if broke {
-                return tell
-                    .send(Heard::Lost(told.err().unwrap_or_default()))
-                    .is_ok();
+                return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
             }
         }
         match client.next_event(WAIT) {
@@ -171,6 +171,47 @@ fn listen(
 
 fn longer(wait: Duration) -> Duration {
     (wait * 2).min(LONGEST)
+}
+
+/// Why the daemon refused an answer; for unfinished work, what closing would lose.
+fn refusal(error: CallError) -> Refusal {
+    let CallError::Rpc(error) = error else {
+        return Refusal {
+            why: error.to_string(),
+            unfinished: false,
+        };
+    };
+    match error.data {
+        Some(ErrorData::UnfinishedWork {
+            changed,
+            commits,
+            tip,
+            locked,
+        }) if error.code == code::UNFINISHED_WORK => Refusal {
+            why: lost(&changed, commits, tip.as_deref(), locked.as_deref()),
+            unfinished: true,
+        },
+        _ => Refusal {
+            why: error.message,
+            unfinished: false,
+        },
+    }
+}
+
+/// What closing and deleting the workdir would lose, one line each.
+fn lost(changed: &[String], commits: u32, tip: Option<&str>, locked: Option<&str>) -> String {
+    let mut lines = vec!["Deleting the workdir would lose:".to_string()];
+    if !changed.is_empty() {
+        lines.push(format!("uncommitted changes: {}", changed.join(", ")));
+    }
+    if commits > 0 {
+        let tip = tip.map_or_else(String::new, |tip| format!(" (tip {tip})"));
+        lines.push(format!("{commits} commits no other branch has{tip}"));
+    }
+    if let Some(why) = locked {
+        lines.push(format!("the workdir is locked: {why}"));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -361,7 +402,9 @@ mod tests {
         assert!(refused.unfinished);
         assert!(
             refused.why.contains("uncommitted changes: src/lib.rs")
-                && refused.why.contains("2 commits no other branch has (tip abc123)"),
+                && refused
+                    .why
+                    .contains("2 commits no other branch has (tip abc123)"),
             "{}",
             refused.why
         );

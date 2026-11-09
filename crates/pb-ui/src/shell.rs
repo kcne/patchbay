@@ -161,6 +161,17 @@ impl Shell {
         self.picked_step = None;
     }
 
+    /// A click on a step of the graph: outlines it, and answers the Go to step
+    /// picker when the card has it open on this patch's ask.
+    pub(crate) fn pick_step(&mut self, step: StepId, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.store.read(cx).pick {
+            self.rail
+                .update(cx, |rail, cx| rail.step_picked(patch, &step, cx));
+        }
+        self.picked_step = Some(step);
+        cx.notify();
+    }
+
     /// The page follows the picked patch: the link subscribes to it, the
     /// step outline starts over, and its graph opens fitted from its start.
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
@@ -309,10 +320,10 @@ impl Shell {
         let pick = self.store.read(cx).pick;
         let mut list = div()
             .id("patch-list")
-            .size_full()
+            .flex_1()
+            .min_h(px(0.0))
             .overflow_y_scroll()
-            .py(px(pb_theme::SPACE_2))
-            .child(self.home_row(theme, cx));
+            .pb(px(pb_theme::SPACE_2));
         for group in groups {
             list = list.child(GroupHead::new(group.kind, group.patches.len()).theme(theme.clone()));
             for patch in &group.patches {
@@ -320,12 +331,24 @@ impl Shell {
                 list = list.child(
                     PatchRow::new(patch, group.kind)
                         .picked(pick == Some(id))
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.pick(id, cx)))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            // The arrows move the pick again, even after ⌘← gave them to the card.
+                            window.focus(&shell.focus, cx);
+                            shell.pick(id, cx);
+                        }))
                         .theme(theme.clone()),
                 );
             }
         }
-        list.into_any_element()
+        // The Home row stays put above the list as it scrolls.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(pb_theme::SPACE_2))
+            .child(self.home_row(theme, cx))
+            .child(list)
+            .into_any_element()
     }
 
     /// The pinned Home row: the queue of every patch, with the open-ask count.
@@ -390,8 +413,7 @@ impl Shell {
                     .scroll(&self.graph_scroll)
                     .fitted(self.graph_fitted)
                     .on_pick(cx.listener(|shell, step: &StepId, _, cx| {
-                        shell.picked_step = Some(step.clone());
-                        cx.notify();
+                        shell.pick_step(step.clone(), cx);
                     }))
                     .theme(theme.clone()),
             );

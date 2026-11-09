@@ -13,7 +13,7 @@ use crate::graph::page_graph;
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, Form};
 use crate::skin::typeset;
-use crate::store::{Counts, GroupKind, Heard, Link, Store};
+use crate::store::{Counts, GroupKind, Heard, Link, Refusal, Store};
 
 /// The components the gallery shows, by name; one entry each, in each theme.
 pub const ENTRIES: [&str; 9] = [
@@ -202,12 +202,28 @@ fn ask_rail_specimens(
             None,
             "",
         ),
-        ("empty", vec![], Some(1), ""),
+        (
+            "empty",
+            vec![
+                serde_json::json!({"kind": "permission", "text": "Bash: cargo build"}),
+                serde_json::json!({"kind": "review", "text": "Review the diff."}),
+            ],
+            Some(1),
+            "",
+        ),
         (
             "notice",
             vec![serde_json::json!({"kind": "permission", "text": "Bash: rm -rf target"})],
             None,
             "gone",
+        ),
+        (
+            "lost",
+            vec![
+                serde_json::json!({"kind": "next", "why": "reopened", "text": "Close this patch?"}),
+            ],
+            None,
+            "lost",
         ),
     ];
     let mut stack = div().flex().flex_col().gap(px(SPACE_4));
@@ -242,6 +258,23 @@ fn ask_rail_specimens(
                     store.update(cx, |store, _| store.hear(Heard::Asks(Vec::new())));
                     rail.sync_now(cx);
                 }
+                "lost" => {
+                    if let Some(first) = asks.first() {
+                        let refused = Heard::Answered {
+                            ask: first.id,
+                            result: Err(Refusal {
+                                why: "Deleting the workdir would lose:\nuncommitted changes: \
+                                      src/lib.rs\n2 commits no other branch has (tip 4f2c9e1)"
+                                    .into(),
+                                unfinished: true,
+                            }),
+                        };
+                        store.update(cx, |store, _| store.hear(refused));
+                    }
+                    rail.sync_now(cx);
+                    rail.form =
+                        Form::DeleteAnyway(pb_proto::Resolution::Dropped, pb_proto::Cleanup::Delete)
+                }
                 _ => {}
             }
             rail
@@ -251,7 +284,7 @@ fn ask_rail_specimens(
             div()
                 .debug_selector(move || selector)
                 .w(px(pb_theme::SIZE_ASK_RAIL))
-                .h(px(280.0))
+                .h(px(pb_theme::SIZE_ASK_CARD))
                 .bg(theme.bg_panel)
                 .child(rail),
         );

@@ -4,6 +4,16 @@ use std::collections::HashMap;
 
 use pb_proto::{AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView};
 
+/// Why the daemon refused an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// What the card says.
+    pub why: String,
+    /// Closing with delete would lose work, which `why` lists; resending
+    /// with `confirm: true` deletes it anyway.
+    pub unfinished: bool,
+}
+
 /// What the daemon link tells the store.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -13,10 +23,10 @@ pub enum Heard {
     Patch(Box<PatchView>),
     /// The whole ask queue, oldest first: the topic's snapshot, then each change.
     Asks(Vec<AskView>),
-    /// The daemon's answer to an `ask.answer` this app sent; `Err` holds the refusal's text.
+    /// The daemon's answer to an `ask.answer` this app sent.
     Answered {
         ask: AskId,
-        result: Result<(), String>,
+        result: Result<(), Refusal>,
     },
     Lost(String),
     Back,
@@ -84,7 +94,7 @@ pub struct Store {
     /// The open asks of every patch, oldest first.
     asks: Vec<AskView>,
     /// Refused answers the ask rail has not shown yet.
-    refusals: Vec<(AskId, String)>,
+    refusals: Vec<(AskId, Refusal)>,
 }
 
 impl Store {
@@ -129,7 +139,7 @@ impl Store {
     }
 
     /// The answers the daemon refused since the last call.
-    pub fn take_refusals(&mut self) -> Vec<(AskId, String)> {
+    pub fn take_refusals(&mut self) -> Vec<(AskId, Refusal)> {
         std::mem::take(&mut self.refusals)
     }
 
