@@ -338,9 +338,12 @@ pub struct AskRail {
     place: usize,
     drafts: HashMap<AskId, String>,
     pub(crate) form: Form,
-    /// Answers sent that the daemon has not confirmed or refused; their asks
-    /// are out of the card's queue until then.
-    sent: HashMap<AskId, AskAnswer>,
+    /// Answers sent that the daemon has not confirmed or refused, with their
+    /// ask; the asks are out of the card's queue until then.
+    sent: HashMap<AskId, (AskView, AskAnswer)>,
+    /// Refused asks that had closed by the time the refusal came, waiting
+    /// for the notice while another one is up.
+    lost: Vec<AskView>,
     /// The daemon's refusals, kept with their ask while it is open.
     refused: HashMap<AskId, Refusal>,
     /// The card's own hint, under the text.
@@ -365,6 +368,7 @@ impl AskRail {
             drafts: HashMap::new(),
             form: Form::Main,
             sent: HashMap::new(),
+            lost: Vec::new(),
             refused: HashMap::new(),
             error: None,
             theme: None,
@@ -391,9 +395,22 @@ impl AskRail {
     /// Brings the card in line with the store: finds the ask it is on, notices
     /// one that left, brings back a refused one.
     fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        let open: Vec<AskId> = self
+            .store
+            .read(cx)
+            .queue(None)
+            .iter()
+            .map(|ask| ask.id)
+            .collect();
         let mut back = None;
         for (ask, refusal) in self.store.update(cx, |store, _| store.take_refusals()) {
-            if let Some(sent) = self.sent.remove(&ask) {
+            if let Some((view, sent)) = self.sent.remove(&ask) {
+                // Closed before the refusal came (answered elsewhere): the
+                // person still hears their answer did not take.
+                if !open.contains(&ask) {
+                    self.lost.push(view);
+                    continue;
+                }
                 let close = match (refusal.unfinished, sent.action) {
                     (
                         true,
@@ -408,13 +425,6 @@ impl AskRail {
             }
             self.refused.insert(ask, refusal);
         }
-        let open: Vec<AskId> = self
-            .store
-            .read(cx)
-            .queue(None)
-            .iter()
-            .map(|ask| ask.id)
-            .collect();
         // The card's own ask keeps its draft: it may be leaving for the notice.
         let kept = self.gone.as_ref().map(|gone| gone.ask.id).or(self.at);
         self.sent.retain(|id, _| open.contains(id));
@@ -435,6 +445,10 @@ impl AskRail {
                 notice: "Answered elsewhere".into(),
                 place: self.place,
             });
+            cx.notify();
+            return;
+        }
+        if self.raise_lost() {
             cx.notify();
             return;
         }
@@ -607,7 +621,24 @@ impl AskRail {
         let Some(gone) = self.gone.take() else { return };
         self.at = None;
         self.form = Form::Main;
+        self.place = gone.place;
+        if self.raise_lost() {
+            return;
+        }
         self.take_place(gone.place, cx);
+    }
+
+    /// Puts up the notice for the next refused ask that closed meanwhile.
+    fn raise_lost(&mut self) -> bool {
+        let Some(ask) = self.lost.pop() else {
+            return false;
+        };
+        self.gone = Some(Gone {
+            ask,
+            notice: "Answered elsewhere".into(),
+            place: self.place,
+        });
+        true
     }
 
     /// A key or click on a button: does what the card says it does.
@@ -625,7 +656,7 @@ impl AskRail {
         match pressed(&ask, &self.form, press, &draft) {
             Did::Send(answer) => {
                 // The answer leaves the queue at once; a refusal brings it back.
-                self.sent.insert(ask.id, answer.clone());
+                self.sent.insert(ask.id, (ask.clone(), answer.clone()));
                 self.refused.remove(&ask.id);
                 cx.emit(RailEvent::Answer(answer));
                 self.take_place(self.place, cx);
@@ -1428,6 +1459,67 @@ mod tests {
         );
         assert_eq!(shown(&rig, cx), Some(first.id));
         cx.simulate_keystrokes("enter");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
+        assert_eq!(shown(&rig, cx), Some(second.id));
+    }
+
+    #[gpui::test]
+    fn a_refusal_after_its_ask_closed_raises_the_notice(cx: &mut TestAppContext) {
+        let first = ask(1, 1, "permission");
+        let second = ask(2, 1, "question");
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![first.clone(), second.clone()],
+        );
+        cx.simulate_keystrokes("enter");
+        assert!(rig.answers.try_recv().is_ok());
+
+        // The CLI answered first: the ask closes, then the daemon refuses ours.
+        let _ = rig.tell.send(Heard::Asks(vec![second.clone()]));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let _ = rig.tell.send(Heard::Answered {
+            ask: first.id,
+            result: Err(Refusal {
+                why: "the ask is closed".into(),
+                unfinished: false,
+            }),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        let rail = rail(&rig, cx);
+        assert_eq!(
+            cx.update(|_, cx| rail.read(cx).notice()).as_deref(),
+            Some("Answered elsewhere")
+        );
+        assert_eq!(shown(&rig, cx), Some(first.id));
+    }
+
+    #[gpui::test]
+    fn a_confirmed_answer_raises_no_notice(cx: &mut TestAppContext) {
+        let first = ask(1, 1, "permission");
+        let second = ask(2, 1, "question");
+        let (rig, cx) = open(
+            cx,
+            vec![patch(1, "needs-you")],
+            vec![first.clone(), second.clone()],
+        );
+        cx.simulate_keystrokes("enter");
+
+        let _ = rig.tell.send(Heard::Asks(vec![second.clone()]));
+        let _ = rig.tell.send(Heard::Answered {
+            ask: first.id,
+            result: Ok(()),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        let rail = rail(&rig, cx);
         assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
         assert_eq!(shown(&rig, cx), Some(second.id));
     }
