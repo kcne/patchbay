@@ -4,6 +4,8 @@ use pb_theme::Terminal as Palette;
 
 use gpui::Focusable as _;
 
+use alacritty_terminal::term::TermMode;
+
 use super::*;
 
 const SIZE: GridSize = GridSize {
@@ -957,4 +959,683 @@ fn cmd_c_copies_the_selection_to_the_clipboard(cx: &mut gpui::TestAppContext) {
 
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("beta"));
+}
+
+// ---- keys, mouse, paste, focus and IME (#358) ----
+
+fn key(code: KeyCode) -> Key {
+    Key {
+        code,
+        text: None,
+        modifiers: Mods::default(),
+        kind: KeyKind::Press,
+    }
+}
+
+fn ch(c: char) -> Key {
+    Key {
+        text: Some(c.to_string()),
+        ..key(KeyCode::Char(c))
+    }
+}
+
+impl Key {
+    fn shift(mut self) -> Self {
+        self.modifiers.shift = true;
+        self
+    }
+    fn alt(mut self) -> Self {
+        self.modifiers.alt = true;
+        self
+    }
+    fn ctrl(mut self) -> Self {
+        self.modifiers.ctrl = true;
+        self.text = None;
+        self
+    }
+    fn logo(mut self) -> Self {
+        self.modifiers.logo = true;
+        self
+    }
+    fn kind(mut self, kind: KeyKind) -> Self {
+        self.kind = kind;
+        self
+    }
+}
+
+/// What the key sends, as text, on a fresh terminal after `setup` bytes.
+fn sent(setup: &str, key: &Key) -> Option<String> {
+    let (mut terminal, out) = screen(&dark());
+    show(&mut terminal, setup);
+    let _ = replies(&out);
+    terminal.key(key);
+    let all: String = replies(&out).concat();
+    (!all.is_empty()).then_some(all)
+}
+
+fn text(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+
+#[test]
+fn kitty_keyboard_is_answered() {
+    let (mut terminal, out) = screen(&dark());
+
+    show(&mut terminal, "\x1b[?u");
+    assert_eq!(replies(&out), ["\x1b[?0u"]);
+
+    show(&mut terminal, "\x1b[>5u\x1b[?u");
+    assert_eq!(replies(&out), ["\x1b[?5u"]);
+}
+
+#[test]
+fn shift_enter_under_kitty_is_csi_13_2_u() {
+    assert_eq!(
+        sent("\x1b[>5u", &key(KeyCode::Enter).shift()),
+        text("\x1b[13;2u")
+    );
+    assert_eq!(sent("\x1b[>5u", &key(KeyCode::Enter)), text("\r"));
+}
+
+#[test]
+fn legacy_keys_match_xterm() {
+    let rows: Vec<(&str, Key, &str)> = vec![
+        ("", key(KeyCode::Up), "\x1b[A"),
+        ("", key(KeyCode::Down), "\x1b[B"),
+        ("", key(KeyCode::Right), "\x1b[C"),
+        ("", key(KeyCode::Left), "\x1b[D"),
+        ("\x1b[?1h", key(KeyCode::Up), "\x1bOA"),
+        ("\x1b[?1h", key(KeyCode::Left), "\x1bOD"),
+        ("", key(KeyCode::Up).shift(), "\x1b[1;2A"),
+        ("", key(KeyCode::Right).ctrl(), "\x1b[1;5C"),
+        ("", key(KeyCode::Home), "\x1b[H"),
+        ("", key(KeyCode::End), "\x1b[F"),
+        ("\x1b[?1h", key(KeyCode::Home), "\x1bOH"),
+        ("", key(KeyCode::PageUp), "\x1b[5~"),
+        ("", key(KeyCode::PageDown), "\x1b[6~"),
+        ("", key(KeyCode::Insert), "\x1b[2~"),
+        ("", key(KeyCode::Delete), "\x1b[3~"),
+        ("", key(KeyCode::F(1)), "\x1bOP"),
+        ("", key(KeyCode::F(2)), "\x1bOQ"),
+        ("", key(KeyCode::F(3)), "\x1bOR"),
+        ("", key(KeyCode::F(4)), "\x1bOS"),
+        ("", key(KeyCode::F(5)), "\x1b[15~"),
+        ("", key(KeyCode::F(6)), "\x1b[17~"),
+        ("", key(KeyCode::F(7)), "\x1b[18~"),
+        ("", key(KeyCode::F(8)), "\x1b[19~"),
+        ("", key(KeyCode::F(9)), "\x1b[20~"),
+        ("", key(KeyCode::F(10)), "\x1b[21~"),
+        ("", key(KeyCode::F(11)), "\x1b[23~"),
+        ("", key(KeyCode::F(12)), "\x1b[24~"),
+        ("", key(KeyCode::F(5)).shift(), "\x1b[15;2~"),
+        ("", key(KeyCode::Backspace), "\x7f"),
+        ("", key(KeyCode::Enter), "\r"),
+        ("", key(KeyCode::Enter).shift(), "\r"),
+        ("", key(KeyCode::Enter).alt(), "\x1b\r"),
+        ("", key(KeyCode::Tab), "\t"),
+        ("", key(KeyCode::Tab).shift(), "\x1b[Z"),
+        ("", key(KeyCode::Escape), "\x1b"),
+        ("", ch('a'), "a"),
+        ("", ch('A').shift(), "A"),
+        (
+            "",
+            Key {
+                text: Some("é".into()),
+                ..key(KeyCode::Char('e'))
+            },
+            "é",
+        ),
+        ("", ch('c').ctrl(), "\x03"),
+        ("", ch('a').ctrl(), "\x01"),
+        ("", ch('z').ctrl(), "\x1a"),
+        ("", ch('[').ctrl(), "\x1b"),
+        ("", ch(' ').ctrl(), "\0"),
+        ("", ch('c').ctrl().shift(), "\x03"),
+        // No C0 byte: xterm sends the character itself.
+        ("", ch('1').ctrl(), "1"),
+        ("", ch('.').ctrl(), "."),
+        ("", ch(',').ctrl(), ","),
+        ("", ch('1').ctrl().alt(), "\x1b1"),
+    ];
+
+    for (setup, key, expected) in rows {
+        assert_eq!(sent(setup, &key), text(expected), "{key:?} after {setup:?}");
+    }
+}
+
+#[test]
+fn kitty_table() {
+    // Flags: 1 disambiguate, 2 event types, 4 alternate keys, 8 all keys as escapes.
+    // Each row is checked against the kitty keyboard protocol's text.
+    // The three bugs of the #349 spike (`.work/logs/keys.md`): Escape came out as `CSI 27;1u`
+    // (modifier 1 is omitted); Ctrl+letter, Ctrl+Backspace and Alt+letter stayed legacy
+    // bytes under disambiguate; Shift+Tab stayed `CSI Z` (the spec says `CSI 9;2u`).
+    let press = KeyKind::Press;
+    let rows: Vec<(u8, Key, Option<&str>)> = vec![
+        // flag 1
+        (1, key(KeyCode::Escape), Some("\x1b[27u")),
+        (1, key(KeyCode::Enter), Some("\r")),
+        (1, key(KeyCode::Enter).shift(), Some("\x1b[13;2u")),
+        (1, key(KeyCode::Enter).alt(), Some("\x1b[13;3u")),
+        (1, key(KeyCode::Tab), Some("\t")),
+        (1, key(KeyCode::Tab).shift(), Some("\x1b[9;2u")),
+        (1, key(KeyCode::Backspace), Some("\x7f")),
+        (1, key(KeyCode::Backspace).ctrl(), Some("\x1b[127;5u")),
+        (1, ch('c').ctrl(), Some("\x1b[99;5u")),
+        (1, ch('c').ctrl().shift(), Some("\x1b[99;6u")),
+        (1, ch('j').ctrl(), Some("\x1b[106;5u")),
+        (1, ch(' ').ctrl(), Some("\x1b[32;5u")),
+        (1, ch('b').alt(), Some("\x1b[98;3u")),
+        (1, ch('b').alt().shift(), Some("\x1b[98;4u")),
+        (1, ch('a').logo(), Some("\x1b[97;9u")),
+        (1, ch('a'), Some("a")),
+        (1, ch('A').shift(), Some("A")),
+        (1, key(KeyCode::Up), Some("\x1b[A")),
+        (1, key(KeyCode::Up).shift(), Some("\x1b[1;2A")),
+        (1, key(KeyCode::Up).ctrl(), Some("\x1b[1;5A")),
+        (1, key(KeyCode::Home), Some("\x1b[H")),
+        (1, key(KeyCode::Delete), Some("\x1b[3~")),
+        (1, key(KeyCode::F(1)), Some("\x1bOP")),
+        (1, key(KeyCode::F(1)).shift(), Some("\x1b[1;2P")),
+        (1, key(KeyCode::F(5)), Some("\x1b[15~")),
+        (1, key(KeyCode::F(5)).shift(), Some("\x1b[15;2~")),
+        // a release is not reported without flag 2
+        (1, ch('c').ctrl().kind(KeyKind::Release), None),
+        // flags 4 and 8: every key is an escape, with the shifted key as alternate
+        (12, key(KeyCode::Escape), Some("\x1b[27u")),
+        (12, key(KeyCode::Enter), Some("\x1b[13u")),
+        (12, key(KeyCode::Tab), Some("\x1b[9u")),
+        (12, key(KeyCode::Backspace), Some("\x1b[127u")),
+        (12, ch('a'), Some("\x1b[97u")),
+        (12, ch('A').shift(), Some("\x1b[97:65;2u")),
+        (12, ch('a').ctrl(), Some("\x1b[97;5u")),
+        (12, key(KeyCode::Up), Some("\x1b[A")),
+        (12, key(KeyCode::F(5)), Some("\x1b[15~")),
+        // flags 1 and 2: press, repeat and release
+        (3, key(KeyCode::Escape), Some("\x1b[27u")),
+        (
+            3,
+            key(KeyCode::Escape).kind(KeyKind::Release),
+            Some("\x1b[27;1:3u"),
+        ),
+        (
+            3,
+            key(KeyCode::Up).kind(KeyKind::Repeat),
+            Some("\x1b[1;1:2A"),
+        ),
+        (
+            3,
+            key(KeyCode::Up).kind(KeyKind::Release),
+            Some("\x1b[1;1:3A"),
+        ),
+        (
+            3,
+            ch('c').ctrl().kind(KeyKind::Repeat),
+            Some("\x1b[99;5:2u"),
+        ),
+        (
+            3,
+            ch('c').ctrl().kind(KeyKind::Release),
+            Some("\x1b[99;5:3u"),
+        ),
+        (3, key(KeyCode::Enter).kind(KeyKind::Release), None),
+        (3, key(KeyCode::Tab).kind(KeyKind::Release), None),
+        (3, key(KeyCode::Backspace).kind(KeyKind::Release), None),
+        (3, ch('a').kind(KeyKind::Release), None),
+        // flags 2 and 8: those releases are reported too
+        (
+            10,
+            key(KeyCode::Enter).kind(KeyKind::Release),
+            Some("\x1b[13;1:3u"),
+        ),
+        (10, ch('a').kind(KeyKind::Release), Some("\x1b[97;1:3u")),
+        (10, ch('a').kind(KeyKind::Repeat), Some("\x1b[97;1:2u")),
+        (10, ch('a').kind(press), Some("\x1b[97u")),
+    ];
+
+    for (flags, key, expected) in rows {
+        let setup = format!("\x1b[>{flags}u");
+        assert_eq!(
+            sent(&setup, &key),
+            expected.map(str::to_string),
+            "{key:?} under flags {flags}"
+        );
+    }
+}
+
+#[test]
+fn option_is_alt() {
+    // Option+b types "∫" on a Mac; the key itself is `b`.
+    let option_b = Key {
+        text: Some("∫".into()),
+        ..ch('b').alt()
+    };
+
+    assert_eq!(sent("", &option_b), text("\x1bb"));
+    assert_eq!(sent("\x1b[>1u", &option_b), text("\x1b[98;3u"));
+}
+
+#[test]
+fn typing_scrolls_to_the_bottom() {
+    let (mut terminal, _out) = screen(&dark());
+    show(&mut terminal, &numbered(30));
+    terminal.select_start(at(5, 0), SelectionKind::Simple);
+    terminal.select_to(at(5, 3));
+    terminal.scroll(10);
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(10));
+
+    terminal.key(&ch('x'));
+
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(0));
+    assert!(terminal.selection_text().is_some());
+}
+
+fn click(button: MouseButton, action: MouseAction, column: u16, row: u16) -> MouseReport {
+    MouseReport {
+        button,
+        action,
+        column,
+        row,
+        modifiers: Mods::default(),
+    }
+}
+
+/// What the terminal sent for `report` after `setup` bytes, and whether it took the event.
+fn mouse_sent(setup: &str, report: MouseReport) -> (bool, Option<String>) {
+    let (mut terminal, out) = screen(&dark());
+    show(&mut terminal, setup);
+    let _ = replies(&out);
+    let taken = terminal.mouse(report);
+    let all: String = replies(&out).concat();
+    (taken, (!all.is_empty()).then_some(all))
+}
+
+#[test]
+fn mouse_reports_follow_the_programs_mode() {
+    use MouseAction::*;
+    use MouseButton::*;
+    let press = click(Left, Press, 4, 2);
+    let release = click(Left, Release, 4, 2);
+
+    // no mode: nothing sent, the caller selects
+    assert_eq!(mouse_sent("", press), (false, None));
+    assert_eq!(mouse_sent("", click(WheelUp, Press, 4, 2)), (false, None));
+
+    // ?1000: press and release, no drag
+    assert_eq!(mouse_sent("\x1b[?1000h", press), (true, text("\x1b[M %#")));
+    assert_eq!(
+        mouse_sent("\x1b[?1000h", release),
+        (true, text("\x1b[M#%#"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1000h", click(Left, Drag, 5, 2)),
+        (true, None)
+    );
+
+    // SGR
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", press),
+        (true, text("\x1b[<0;5;3M"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", release),
+        (true, text("\x1b[<0;5;3m"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", click(Right, Press, 4, 2)),
+        (true, text("\x1b[<2;5;3M"))
+    );
+
+    // ?1002: drag; ?1003: motion
+    assert_eq!(
+        mouse_sent("\x1b[?1002h\x1b[?1006h", click(Left, Drag, 5, 2)),
+        (true, text("\x1b[<32;6;3M"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1002h\x1b[?1006h", click(Motionless, Move, 5, 2)),
+        (true, None)
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1003h\x1b[?1006h", click(Motionless, Move, 5, 2)),
+        (true, text("\x1b[<35;6;3M"))
+    );
+
+    // modifiers
+    let shift_alt_ctrl = MouseReport {
+        modifiers: Mods {
+            shift: true,
+            alt: true,
+            ctrl: true,
+            logo: false,
+        },
+        ..press
+    };
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", shift_alt_ctrl),
+        (true, text("\x1b[<28;5;3M"))
+    );
+
+    // X10 encoding: coordinates past 223 are dropped
+    assert_eq!(
+        mouse_sent("\x1b[?1000h", click(Left, Press, 223, 2)),
+        (true, None)
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1000h", click(Left, Press, 4, 223)),
+        (true, None)
+    );
+
+    // wheel: buttons 64 and 65 under a mouse mode
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", click(WheelUp, Press, 4, 2)),
+        (true, text("\x1b[<64;5;3M"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1000h\x1b[?1006h", click(WheelDown, Press, 4, 2)),
+        (true, text("\x1b[<65;5;3M"))
+    );
+
+    // alternate scroll: arrows on the alternate screen
+    assert_eq!(
+        mouse_sent("\x1b[?1049h\x1b[?1007h", click(WheelUp, Press, 4, 2)),
+        (true, text("\x1b[A"))
+    );
+    assert_eq!(
+        mouse_sent(
+            "\x1b[?1049h\x1b[?1007h\x1b[?1h",
+            click(WheelDown, Press, 4, 2)
+        ),
+        (true, text("\x1bOB"))
+    );
+    assert_eq!(
+        mouse_sent("\x1b[?1007h", click(WheelUp, Press, 4, 2)),
+        (false, None)
+    );
+}
+
+/// A pane in a test window, drawn once so its bounds are known, and what it writes.
+fn pane_window(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<TerminalPane>,
+    &mut gpui::VisualTestContext,
+    OutputReceiver,
+) {
+    let (out, written) = output();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx));
+    // A test window starts inactive.
+    cx.update(|window, cx| {
+        window.activate_window();
+        pane.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    (pane, cx, written)
+}
+
+/// The middle of cell (`column`, `row`) in window pixels.
+fn cell_center(
+    cx: &mut gpui::VisualTestContext,
+    column: u16,
+    row: u16,
+) -> gpui::Point<gpui::Pixels> {
+    let (width, height) = cx.update(|window, _| cell_size(window));
+    gpui::point(
+        gpui::px((f32::from(column) + 0.5) * f32::from(width)),
+        gpui::px((f32::from(row) + 0.5) * f32::from(height)),
+    )
+}
+
+/// Drags the left button from cell (1, 0) to cell (4, 0) with `modifiers` held.
+fn drag(cx: &mut gpui::VisualTestContext, modifiers: gpui::Modifiers) {
+    let left = gpui::MouseButton::Left;
+    let (from, to) = (cell_center(cx, 1, 0), cell_center(cx, 4, 0));
+    cx.simulate_mouse_down(from, left, modifiers);
+    cx.simulate_mouse_move(to, left, modifiers);
+    cx.simulate_mouse_up(to, left, modifiers);
+}
+
+#[gpui::test]
+fn shift_drag_selects_even_when_the_program_has_the_mouse(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| {
+        show(pane.terminal_mut(), "\x1b[?1000h\x1b[?1006hhello world");
+        let plain = gpui::Modifiers::default();
+        let shift = gpui::Modifiers::shift();
+        assert!(!pane.selects(plain));
+        assert!(pane.selects(shift));
+    });
+    let _ = replies(&written);
+
+    drag(cx, gpui::Modifiers::shift());
+
+    let selected = pane.update(cx, |pane, _| pane.terminal_mut().selection_text());
+    assert_eq!(selected.as_deref(), Some("ello"));
+    assert!(
+        replies(&written).is_empty(),
+        "a Shift-drag reached the program"
+    );
+
+    pane.update(cx, |pane, _| pane.terminal_mut().clear_selection());
+    drag(cx, gpui::Modifiers::default());
+
+    let selected = pane.update(cx, |pane, _| pane.terminal_mut().selection_text());
+    assert_eq!(selected, None);
+    assert_eq!(replies(&written).concat(), "\x1b[<0;2;1M\x1b[<0;5;1m");
+
+    pane.update(cx, |pane, _| {
+        show(pane.terminal_mut(), "\x1b[?1000l");
+        assert!(pane.selects(gpui::Modifiers::default()));
+    });
+}
+
+#[gpui::test]
+fn focus_out_is_reported_when_the_window_deactivates(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[?1004h"));
+    let _ = replies(&written);
+
+    cx.deactivate_window();
+    assert_eq!(replies(&written), ["\x1b[O"]);
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(replies(&written), ["\x1b[I"]);
+}
+
+/// A window that shows a pane only once it is opened, as a new tab would.
+struct Tab {
+    pane: Option<gpui::Entity<TerminalPane>>,
+}
+
+impl gpui::Render for Tab {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::ParentElement::children(gpui::div(), self.pane.clone())
+    }
+}
+
+#[gpui::test]
+fn focus_out_is_reported_for_a_pane_focused_before_its_first_draw(cx: &mut gpui::TestAppContext) {
+    let (tab, cx) = cx.add_window_view(|_, _| Tab { pane: None });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let (out, written) = output();
+    let pane = tab.update_in(cx, |tab, window, cx| {
+        let pane = gpui::AppContext::new(cx, |cx| {
+            TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx)
+        });
+        pane.focus_handle(cx).focus(window, cx);
+        tab.pane = Some(pane.clone());
+        cx.notify();
+        pane
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[?1004h"));
+    let _ = replies(&written);
+
+    cx.deactivate_window();
+    assert_eq!(replies(&written), ["\x1b[O"]);
+}
+
+/// A pane with history above the live screen, the program holding the mouse.
+fn scrollable_pane(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<TerminalPane>,
+    &mut gpui::VisualTestContext,
+    OutputReceiver,
+) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| {
+        let lines: String = (0..30).map(|n| format!("line {n}\r\n")).collect();
+        show(pane.terminal_mut(), &lines);
+        // 1003: every move is reported, so a move could pull the view back too.
+        show(pane.terminal_mut(), "\x1b[?1003h\x1b[?1006h");
+    });
+    let _ = replies(&written);
+    (pane, cx, written)
+}
+
+fn view_offset(
+    pane: &gpui::Entity<TerminalPane>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<usize> {
+    pane.update(cx, |pane, _| {
+        pane.terminal_mut().frame().scrollbar.map(|bar| bar.offset)
+    })
+}
+
+#[gpui::test]
+fn shift_wheel_scrolls_back_with_a_horizontal_delta(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = scrollable_pane(cx);
+    let position = cell_center(cx, 2, 2);
+
+    // macOS turns Shift+wheel on a mouse into a horizontal scroll.
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(3.0, 0.0)),
+        modifiers: gpui::Modifiers::shift(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+
+    assert_eq!(view_offset(&pane, cx), Some(3));
+    assert!(replies(&written).is_empty());
+}
+
+#[gpui::test]
+fn a_click_while_scrolled_back_returns_to_the_live_screen_unreported(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (pane, cx, written) = scrollable_pane(cx);
+    pane.update(cx, |pane, _| pane.terminal_mut().scroll(5));
+    let position = cell_center(cx, 2, 2);
+
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+    assert_eq!(view_offset(&pane, cx), Some(5), "a move left the history");
+    cx.simulate_click(position, gpui::Modifiers::default());
+
+    assert_eq!(view_offset(&pane, cx), Some(0));
+    assert!(
+        replies(&written).is_empty(),
+        "the program saw a click on history"
+    );
+
+    cx.simulate_click(position, gpui::Modifiers::default());
+    assert_eq!(replies(&written).concat(), "\x1b[<0;3;3M\x1b[<0;3;3m");
+}
+
+#[test]
+fn paste_is_bracketed_when_asked() {
+    let (mut terminal, out) = screen(&dark());
+
+    terminal.paste("a\nb");
+    assert_eq!(replies(&out).concat(), "a\rb");
+
+    show(&mut terminal, "\x1b[?2004h");
+    terminal.paste("a\nb");
+    assert_eq!(replies(&out).concat(), "\x1b[200~a\nb\x1b[201~");
+
+    terminal.paste("x\x1b[201~y\x1bz");
+    assert_eq!(replies(&out).concat(), "\x1b[200~xyz\x1b[201~");
+}
+
+#[test]
+fn focus_reports_when_asked() {
+    let (mut terminal, out) = screen(&dark());
+
+    terminal.focus(true);
+    assert!(replies(&out).is_empty());
+
+    show(&mut terminal, "\x1b[?1004h");
+    terminal.focus(true);
+    terminal.focus(false);
+    assert_eq!(replies(&out), ["\x1b[I", "\x1b[O"]);
+}
+
+#[test]
+fn ime_commits_text_and_shows_the_preedit() {
+    let (mut terminal, out) = screen(&dark());
+
+    terminal.set_preedit(Some("に".into()));
+    assert_eq!(
+        terminal.frame().preedit.as_ref().map(|p| p.text.as_str()),
+        Some("に")
+    );
+    assert!(replies(&out).is_empty());
+
+    terminal.commit_text("日本");
+    terminal.set_preedit(None);
+    assert_eq!(replies(&out).concat(), "日本");
+    assert_eq!(terminal.frame().preedit, None);
+}
+
+#[test]
+fn ime_preedit_shows_where_the_hidden_cursor_is() {
+    // Claude Code and every full-screen program hide the cursor and draw their own.
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "\x1b[?25l\x1b[3;5H");
+
+    terminal.set_preedit(Some("に".into()));
+
+    let frame = terminal.frame();
+    assert_eq!(frame.cursor, None);
+    assert_eq!(
+        frame.preedit,
+        Some(Preedit {
+            text: "に".into(),
+            column: 4,
+            row: 2,
+        })
+    );
+}
+
+#[gpui::test]
+fn typing_in_the_pane_writes_to_the_output(cx: &mut gpui::TestAppContext) {
+    let (out, written) = output();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx));
+    cx.update(|window, cx| pane.focus_handle(cx).focus(window, cx));
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[>5u"));
+
+    cx.simulate_keystrokes("a shift-enter ctrl-c left");
+
+    let sent: String = written
+        .try_iter()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect();
+    assert_eq!(sent, "a\x1b[13;2u\x1b[99;5u\x1b[D");
+}
+
+#[test]
+fn x10_reports_the_last_cell_it_can() {
+    let report = click(MouseButton::Left, MouseAction::Press, 222, 2);
+
+    let bytes = crate::input::encode_mouse(report, TermMode::MOUSE_REPORT_CLICK);
+
+    assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 255, 35]));
 }
