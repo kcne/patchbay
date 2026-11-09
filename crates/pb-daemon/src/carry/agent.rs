@@ -1017,7 +1017,7 @@ mod tests {
         let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(2), true)]);
 
         assert!(
-            matches!(&told[..], [Refused::Because(why)] if why.contains("allow or deny")),
+            matches!(&told[..], [Refused::Because(why)] if why.contains("allow, always or deny")),
             "{told:?}"
         );
         assert!(still_held);

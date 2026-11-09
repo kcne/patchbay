@@ -1046,7 +1046,7 @@ fn ask_text_is_short_for_known_tools() {
     );
     assert_eq!(
         claude_code::ask_text(&ask(ASK_WRITE)),
-        "Write: color.txt  ·  always: Write(/work/repo/color.txt)"
+        "Write: color.txt  ·  always: Write(./color.txt)"
     );
     let web = ask_with("WebFetch", json!({"url": "https://example.com"}));
     assert_eq!(
@@ -1063,7 +1063,7 @@ fn ask_text_keeps_a_path_outside_the_cwd_whole() {
 
     assert_eq!(
         claude_code::ask_text(&write),
-        "Edit: /etc/hosts  ·  always: Edit(/etc/hosts)"
+        "Edit: /etc/hosts  ·  always: Edit(//etc/hosts)"
     );
 }
 
@@ -1079,7 +1079,7 @@ fn ask_text_falls_back_to_compact_json() {
     let missing = ask_with("Bash", json!({"description": "x"}));
     assert_eq!(
         claude_code::ask_text(&missing),
-        "Bash: {\"description\":\"x\"}  ·  always: Bash"
+        "Bash: {\"description\":\"x\"}"
     );
 }
 
@@ -1102,7 +1102,7 @@ fn ask_text_keeps_the_path_when_it_is_the_workdir() {
 
     assert_eq!(
         claude_code::ask_text(&write),
-        format!("Write: {cwd}  ·  always: Write({cwd})")
+        format!("Write: {cwd}  ·  always: Write(/{cwd})")
     );
 }
 
@@ -1119,7 +1119,7 @@ fn a_step_allowing_the_report_tool_gets_it_once() {
 }
 
 fn rule_of(tool: &str, input: Value) -> claude_code::SessionRule {
-    claude_code::session_rule(&ask_with(tool, input))
+    claude_code::session_rule(&ask_with(tool, input)).expect("a rule")
 }
 
 fn bash_rule(command: &str) -> Option<String> {
@@ -1163,7 +1163,7 @@ fn claude_codes_own_suggestions_are_never_echoed() {
     assert_eq!(request.permission_suggestions.len(), 2);
 
     let reply = PermissionReply::AllowForSession {
-        rule: claude_code::session_rule(&request),
+        rule: claude_code::session_rule(&request).expect("a rule"),
     }
     .to_json();
 
@@ -1189,12 +1189,23 @@ fn a_file_rule_is_the_files_directory() {
             .as_deref(),
         Some("crates/pb-core/src/**")
     );
-    assert_eq!(
-        edit("/work/repo/x.rs").content.as_deref(),
-        Some("/work/repo/x.rs")
-    );
-    assert_eq!(edit("/etc/hosts").content.as_deref(), Some("/etc/hosts"));
+    assert_eq!(edit("/work/repo/x.rs").content.as_deref(), Some("./x.rs"));
+    assert_eq!(edit("/etc/hosts").content.as_deref(), Some("//etc/hosts"));
+    assert_eq!(edit("/work/repo").content.as_deref(), Some("//work/repo"));
     assert_eq!(edit("/work/repo/a/b.rs").tool, "Edit");
+}
+
+#[test]
+fn a_known_tool_missing_its_field_gets_no_rule() {
+    let request = |tool: &str| claude_code::session_rule(&ask_with(tool, json!({"description": "x"})));
+
+    for tool in ["Bash", "Edit", "Write", "MultiEdit", "Read", "NotebookEdit", "WebFetch"] {
+        assert_eq!(request(tool), None, "{tool}");
+    }
+    assert_eq!(
+        claude_code::session_rule(&ask_with("WebFetch", json!({"url": "https://"}))),
+        None
+    );
 }
 
 #[test]

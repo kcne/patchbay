@@ -2212,6 +2212,19 @@ mod tests {
     }
 
     #[test]
+    fn permission_always_goes_at_once_like_allow() {
+        let (mut view, a) = choice_detail("permission", &["allow", "always", "deny"]);
+
+        let always = view.key(Key::Char('2'));
+
+        assert_eq!(
+            always,
+            Flow::Call(Method::AskAnswer(choice_answer(a.id, Some("always"), None)))
+        );
+        assert!(view.prompt.is_none(), "always takes no note");
+    }
+
+    #[test]
     fn permission_answer_sends_allow_or_deny() {
         let (mut view, a) = choice_detail("permission", &["allow", "deny"]);
 

@@ -6762,8 +6762,12 @@ fn publish_request() -> Value {
 type HookReply = Result<Option<Value>, RpcError>;
 
 /// `permission-request` on `hook`'s connection, waiting on a thread.
-fn request_permission(mut hook: Client) -> thread::JoinHandle<HookReply> {
-    thread::spawn(move || hook.hook_with("permission-request", publish_request()))
+fn request_permission(hook: Client) -> thread::JoinHandle<HookReply> {
+    request_permission_with(hook, publish_request())
+}
+
+fn request_permission_with(mut hook: Client, request: Value) -> thread::JoinHandle<HookReply> {
+    thread::spawn(move || hook.hook_with("permission-request", request))
 }
 
 /// The reply of a hook that was answered.
@@ -6860,6 +6864,35 @@ fn an_always_answer_replies_with_the_session_rule() {
         serde_json::json!({"toolName": "Bash", "ruleContent": "cargo publish:*"})
     );
     assert_eq!(decision["updatedPermissions"][0]["destination"], "session");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn an_always_answer_without_a_rule_replies_a_plain_allow() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let mut request = publish_request();
+    request["tool_input"] = serde_json::json!({"description": "no command"});
+    let hook = request_permission_with(worker(&fixture, 1), request);
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.text.as_deref(), Some("Bash: {\"description\":\"no command\"}"));
+
+    or_panic(
+        answer_permission(&mut client, ask.id, "always", None),
+        "ask.answer",
+    );
+
+    let reply = hook_reply(hook).expect("a decision");
+    let decision = &reply["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "allow");
+    assert!(decision.get("updatedPermissions").is_none(), "{decision}");
     or_panic(fs::write(&release, ""), "release");
 }
 
