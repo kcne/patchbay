@@ -138,7 +138,7 @@ fn run_view(run: &RunSummary) -> RunView {
         terminal: run.terminal,
         handoff: run.handed_off,
         started: run.started,
-        ended: todo!(),
+        ended: run.ended,
     }
 }
 
