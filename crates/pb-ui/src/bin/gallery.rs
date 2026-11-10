@@ -10,7 +10,7 @@ fn main() {
         skin::set(cx, skin::appearance_of(cx.window_appearance()));
         let bounds = Bounds::centered(None, window::OPEN_SIZE, cx);
         let opened = cx.open_window(window::options(bounds, "Patchbay gallery"), |_, cx| {
-            cx.new(|_| Gallery)
+            cx.new(|cx| Gallery::new(None, std::path::PathBuf::new(), cx))
         });
         if let Err(error) = opened {
             eprintln!("the gallery window did not open: {error}");
