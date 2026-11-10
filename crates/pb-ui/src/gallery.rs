@@ -243,8 +243,10 @@ impl Gallery {
             remembered,
             focus: cx.focus_handle(),
         };
-        let name = named.or_else(|| gallery.recall());
-        if let Some(name) = name {
+        if let Some(name) = named {
+            gallery.go_to(name.slug, name.state);
+            gallery.remember();
+        } else if let Some(name) = gallery.recall() {
             gallery.go_to(name.slug, name.state);
         }
         gallery
@@ -340,6 +342,10 @@ impl Gallery {
 
     /// ←/→: the next or previous state of the entry; stops at either end.
     fn step_state(&mut self, forward: bool, cx: &mut Context<'_, Self>) {
+        // Nothing shows, so a state change would land on one never seen.
+        if !self.shown().contains(&self.at) {
+            return;
+        }
         let last = self.selected().states.len() - 1;
         self.state = if forward {
             (self.state + 1).min(last)
