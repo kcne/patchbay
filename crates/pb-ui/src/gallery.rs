@@ -1,145 +1,629 @@
-//! The component gallery: every ported component, side by side in both themes,
-//! for comparison with the design previews (D30).
+//! The component gallery: a browser that shows one component at a time, its
+//! states as tabs, in dark, light or both themes (D30).
+
+use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
-use pb_theme::{Appearance, SPACE_2, SPACE_4, SPACE_6, Theme};
+use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 
 use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
 use crate::graph::page_graph;
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, Form};
-use crate::skin::typeset;
+use crate::skin::{tokens, typeset};
 use crate::store::{Counts, GroupKind, Heard, Link, Refusal, Store};
 
-/// The components the gallery shows, by name; one entry each, in each theme.
-pub const ENTRIES: [&str; 9] = [
-    "Led",
-    "Key",
-    "GroupHead",
-    "PatchRow",
-    "TitleBar",
-    "PatchHeader",
-    "WorkflowGraph",
-    "Terminal",
-    "AskRail",
-];
+/// The groups of the sidebar, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Shell,
+    PatchList,
+    PatchPage,
+    Graph,
+    Rail,
+    Terminal,
+}
 
-/// The gallery view: one column per theme.
-#[derive(Debug, Default)]
-pub struct Gallery;
+impl Group {
+    const ALL: [Group; 6] = [
+        Group::Shell,
+        Group::PatchList,
+        Group::PatchPage,
+        Group::Graph,
+        Group::Rail,
+        Group::Terminal,
+    ];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Group::Shell => "shell",
+            Group::PatchList => "patch-list",
+            Group::PatchPage => "patch-page",
+            Group::Graph => "graph",
+            Group::Rail => "rail",
+            Group::Terminal => "terminal",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::Shell => "Shell",
+            Group::PatchList => "Patch list",
+            Group::PatchPage => "Patch page",
+            Group::Graph => "Graph",
+            Group::Rail => "Rail",
+            Group::Terminal => "Terminal",
+        }
+    }
+}
+
+/// Dark, Light or Both, side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemeMode {
+    Dark,
+    Light,
+    Both,
+}
+
+impl ThemeMode {
+    const ALL: [ThemeMode; 3] = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Both];
+
+    fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+            ThemeMode::Both => "Both",
+        }
+    }
+
+    /// The panes shown, left to right.
+    fn appearances(self) -> &'static [Appearance] {
+        match self {
+            ThemeMode::Dark => &[Appearance::Dark],
+            ThemeMode::Light => &[Appearance::Light],
+            ThemeMode::Both => &[Appearance::Dark, Appearance::Light],
+        }
+    }
+
+    /// What ⌘T switches to.
+    fn next(self) -> Self {
+        match self {
+            ThemeMode::Both => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Both,
+        }
+    }
+}
+
+/// What a render function paints into: the state, the theme and its appearance.
+struct Specimen<'a> {
+    state: &'static str,
+    theme: &'a Theme,
+    appearance: Appearance,
+}
+
+/// One gallery entry: where it sits, what it's called, its states and how it paints.
+struct Entry {
+    group: Group,
+    slug: &'static str,
+    name: &'static str,
+    states: &'static [&'static str],
+    render: fn(&Specimen<'_>, &mut Window, &mut App) -> AnyElement,
+}
+
+/// The one list a new component adds its entry to.
+fn entries() -> Vec<Entry> {
+    const DEFAULT: &[&str] = &["default"];
+    let entry = |group, slug, name, render| Entry {
+        group,
+        slug,
+        name,
+        states: DEFAULT,
+        render,
+    };
+    vec![
+        entry(Group::Shell, "title-bar", "Title bar", title_bar_specimen),
+        entry(Group::Shell, "led", "Led", led_specimen),
+        entry(Group::Shell, "key", "Key", key_specimen),
+        entry(
+            Group::PatchList,
+            "group-head",
+            "Group head",
+            group_head_specimen,
+        ),
+        entry(
+            Group::PatchList,
+            "patch-row",
+            "Patch row",
+            patch_row_specimen,
+        ),
+        entry(
+            Group::PatchPage,
+            "patch-header",
+            "Patch header",
+            patch_header_specimen,
+        ),
+        entry(Group::Graph, "graph", "Workflow graph", graph_specimen),
+        Entry {
+            group: Group::Rail,
+            slug: "rail",
+            name: "Ask rail",
+            states: &[
+                "permission",
+                "question",
+                "next",
+                "review",
+                "home",
+                "empty",
+                "notice",
+            ],
+            render: rail_specimen,
+        },
+        entry(Group::Terminal, "terminal", "Terminal", terminal_specimen),
+    ]
+}
+
+/// `entry` or `entry/state`, checked against the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryName {
+    slug: &'static str,
+    state: &'static str,
+}
+
+/// The name is not in the registry; says which names are.
+#[derive(Debug, thiserror::Error)]
+#[error("no gallery entry or state `{0}`; known: {1}")]
+pub struct UnknownEntry(String, String);
+
+impl std::str::FromStr for EntryName {
+    type Err = UnknownEntry;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (slug, state) = match text.split_once('/') {
+            Some((slug, state)) => (slug, Some(state)),
+            None => (text, None),
+        };
+        let entries = entries();
+        let Some(entry) = entries.iter().find(|entry| entry.slug == slug) else {
+            let known: Vec<_> = entries.iter().map(|entry| entry.slug).collect();
+            return Err(UnknownEntry(text.into(), known.join(", ")));
+        };
+        let state = match state {
+            None => entry.states.first().copied(),
+            Some(state) => entry.states.iter().find(|known| **known == state).copied(),
+        };
+        match state {
+            Some(state) => Ok(EntryName {
+                slug: entry.slug,
+                state,
+            }),
+            None => Err(UnknownEntry(text.into(), entry.states.join(", "))),
+        }
+    }
+}
+
+/// Where the gallery remembers the last entry it showed: next to, not inside,
+/// the daemon's data dir, since it is a dev tool's convenience.
+pub fn last_entry_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join("Library/Application Support/Patchbay Gallery")
+            .join("last-entry"),
+    )
+}
+
+/// The gallery view: a sidebar of entries and one entry's states.
+pub struct Gallery {
+    entries: Vec<Entry>,
+    /// Index into `entries` of the entry shown.
+    at: usize,
+    /// Index into that entry's states.
+    state: usize,
+    filter: String,
+    mode: ThemeMode,
+    remembered: PathBuf,
+    focus: FocusHandle,
+}
+
+impl Gallery {
+    /// Opens on `named`, else on the entry remembered in `remembered`, else the first.
+    pub fn new(named: Option<EntryName>, remembered: PathBuf, cx: &mut Context<'_, Self>) -> Self {
+        let mut gallery = Gallery {
+            entries: entries(),
+            at: 0,
+            state: 0,
+            filter: String::new(),
+            mode: ThemeMode::Both,
+            remembered,
+            focus: cx.focus_handle(),
+        };
+        if let Some(name) = named {
+            gallery.go_to(name.slug, name.state);
+            gallery.remember();
+        } else if let Some(name) = gallery.recall() {
+            gallery.go_to(name.slug, name.state);
+        }
+        gallery
+    }
+
+    /// The remembered name, if the file reads and still names an entry.
+    fn recall(&self) -> Option<EntryName> {
+        let text = std::fs::read_to_string(&self.remembered).ok()?;
+        text.trim().parse().ok()
+    }
+
+    /// Writes the selection down; a failure is a warning, the gallery carries on.
+    fn remember(&self) {
+        if self.remembered.as_os_str().is_empty() {
+            return;
+        }
+        let written = self
+            .remembered
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&self.remembered, self.selected_name()));
+        if let Err(error) = written {
+            tracing::warn!(path = %self.remembered.display(), %error, "the gallery could not remember its entry");
+        }
+    }
+
+    fn selected(&self) -> &Entry {
+        &self.entries[self.at]
+    }
+
+    fn selected_name(&self) -> String {
+        let entry = self.selected();
+        format!("{}/{}", entry.slug, entry.states[self.state])
+    }
+
+    /// Selects `slug`/`state` without remembering; unknown names change nothing.
+    fn go_to(&mut self, slug: &str, state: &str) {
+        let Some(at) = self.entries.iter().position(|entry| entry.slug == slug) else {
+            return;
+        };
+        self.at = at;
+        self.state = self.entries[at]
+            .states
+            .iter()
+            .position(|known| *known == state)
+            .unwrap_or(0);
+    }
+
+    fn select(&mut self, slug: &str, state: &str, cx: &mut Context<'_, Self>) {
+        self.go_to(slug, state);
+        self.remember();
+        cx.notify();
+    }
+
+    fn matches(&self, entry: &Entry) -> bool {
+        let filter = self.filter.to_lowercase();
+        entry.slug.contains(&filter) || entry.name.to_lowercase().contains(&filter)
+    }
+
+    /// Indices of the entries the filter leaves.
+    fn shown(&self) -> Vec<usize> {
+        (0..self.entries.len())
+            .filter(|at| self.matches(&self.entries[*at]))
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn shown_slugs(&self) -> Vec<&'static str> {
+        self.shown()
+            .into_iter()
+            .map(|at| self.entries[at].slug)
+            .collect()
+    }
+
+    /// ↑/↓: the next or previous shown entry; stops at either end.
+    fn step_entry(&mut self, down: bool, cx: &mut Context<'_, Self>) {
+        let shown = self.shown();
+        let Some(here) = shown.iter().position(|at| *at == self.at) else {
+            return;
+        };
+        let there = if down {
+            (here + 1).min(shown.len() - 1)
+        } else {
+            here.saturating_sub(1)
+        };
+        if there != here {
+            self.at = shown[there];
+            self.state = 0;
+            self.remember();
+        }
+        cx.notify();
+    }
+
+    /// ←/→: the next or previous state of the entry; stops at either end.
+    fn step_state(&mut self, forward: bool, cx: &mut Context<'_, Self>) {
+        // Nothing shows, so a state change would land on one never seen.
+        if !self.shown().contains(&self.at) {
+            return;
+        }
+        let last = self.selected().states.len() - 1;
+        self.state = if forward {
+            (self.state + 1).min(last)
+        } else {
+            self.state.saturating_sub(1)
+        };
+        self.remember();
+        cx.notify();
+    }
+
+    /// After the filter changed: keep the selection if it still shows, else the first match.
+    fn refilter(&mut self, cx: &mut Context<'_, Self>) {
+        let shown = self.shown();
+        if let Some(first) = shown.first()
+            && !shown.contains(&self.at)
+        {
+            self.at = *first;
+            self.state = 0;
+            self.remember();
+        }
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: ThemeMode, cx: &mut Context<'_, Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = &keystroke.modifiers;
+        if modifiers.platform && keystroke.key == "t" {
+            self.set_mode(self.mode.next(), cx);
+            return;
+        }
+        match keystroke.key.as_str() {
+            "down" => self.step_entry(true, cx),
+            "up" => self.step_entry(false, cx),
+            "right" => self.step_state(true, cx),
+            "left" => self.step_state(false, cx),
+            "escape" => {
+                self.filter.clear();
+                self.refilter(cx);
+            }
+            "backspace" => {
+                self.filter.pop();
+                self.refilter(cx);
+            }
+            _ => {
+                // Plain letters always go to the filter.
+                let typed = keystroke.key_char.as_deref().filter(|text| {
+                    !modifiers.control
+                        && !modifiers.platform
+                        && !modifiers.alt
+                        && text.chars().all(|ch| !ch.is_control())
+                });
+                if let Some(text) = typed {
+                    self.filter.push_str(text);
+                    self.refilter(cx);
+                }
+            }
+        }
+    }
+}
+
+impl Focusable for Gallery {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = tokens(cx);
+        let main = self.main(&theme, window, cx);
         div()
             .id("gallery")
+            .key_context("Gallery")
+            .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(|gallery, event: &KeyDownEvent, _, cx| gallery.key_down(event, cx)),
+            )
             .size_full()
-            .overflow_y_scroll()
             .flex()
             .flex_row()
-            .items_start()
-            .child(column(Appearance::Dark, window, cx))
-            .child(column(Appearance::Light, window, cx))
+            .bg(theme.bg_ground)
+            .child(self.sidebar(&theme, cx))
+            .child(main)
     }
 }
 
-/// One theme's column: every entry, painted with that theme's tokens.
-fn column(appearance: Appearance, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let theme = Theme::for_appearance(appearance);
-    let name = theme_name(appearance);
-    let mut column = div()
-        .debug_selector(move || format!("gallery-{name}"))
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap(px(SPACE_6))
-        .p(px(SPACE_6))
-        .bg(theme.bg_ground)
-        .child(
-            typeset(div(), pb_theme::HEADING)
+/// A flat button of the gallery's own chrome.
+fn segment(label: &'static str, active: bool, theme: &Theme) -> gpui::Div {
+    let mut segment = typeset(div(), pb_theme::SMALL)
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
+        .rounded(px(pb_theme::RADIUS_1))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.bg_raised))
+        .text_color(if active { theme.text_1 } else { theme.text_2 })
+        .child(label);
+    if active {
+        segment = segment.bg(theme.bg_raised);
+    }
+    segment
+}
+
+impl Gallery {
+    fn sidebar(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let filter = if self.filter.is_empty() {
+            typeset(div(), pb_theme::SMALL)
+                .text_color(theme.text_3)
+                .child("type to filter")
+        } else {
+            typeset(div(), pb_theme::SMALL)
                 .text_color(theme.text_1)
-                .child(name),
-        );
-    for entry in ENTRIES {
-        column = column.child(
-            div()
-                .debug_selector(move || format!("gallery-{name}-{entry}"))
-                .flex()
-                .flex_col()
-                .gap(px(SPACE_2))
-                .child(
-                    typeset(div(), pb_theme::EYEBROW)
-                        .text_color(theme.text_3)
-                        .child(entry),
-                )
-                .child(if entry == "AskRail" {
-                    ask_rail_specimens(&theme, appearance, window, cx)
-                } else {
-                    specimen(entry, &theme, appearance, window)
-                }),
-        );
+                .child(self.filter.clone())
+        };
+        let mut sidebar = div()
+            .id("gallery-sidebar")
+            .w(px(pb_theme::SIZE_PATCH_LIST))
+            .h_full()
+            .flex_none()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .bg(theme.bg_panel)
+            .border_r_1()
+            .border_color(theme.line)
+            .child(div().px(px(SPACE_4)).py(px(SPACE_2)).child(filter));
+        let shown = self.shown();
+        for group in Group::ALL {
+            let members: Vec<usize> = shown
+                .iter()
+                .copied()
+                .filter(|at| self.entries[*at].group == group)
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let slug = group.slug();
+            sidebar = sidebar.child(
+                typeset(div(), pb_theme::EYEBROW)
+                    .debug_selector(move || format!("gallery-group-{slug}"))
+                    .px(px(SPACE_4))
+                    .pt(px(SPACE_4))
+                    .pb(px(SPACE_1))
+                    .text_color(theme.text_3)
+                    .child(group.title()),
+            );
+            for at in members {
+                let entry = &self.entries[at];
+                let slug = entry.slug;
+                sidebar = sidebar.child(
+                    segment(entry.name, at == self.at, theme)
+                        .id(("gallery-entry", at))
+                        .debug_selector(move || format!("gallery-entry-{slug}"))
+                        .mx(px(SPACE_2))
+                        .on_click(cx.listener(move |gallery, _: &ClickEvent, _, cx| {
+                            gallery.select(slug, "", cx)
+                        })),
+                );
+            }
+        }
+        sidebar
     }
-    column
+
+    fn main(&self, theme: &Theme, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let column = div().flex_1().h_full().flex().flex_col().min_w(px(0.0));
+        if !self.shown().contains(&self.at) {
+            return column
+                .p(px(SPACE_6))
+                .text_color(theme.text_2)
+                .child(format!("No entry matches `{}`.", self.filter))
+                .into_any_element();
+        }
+        let entry = self.selected();
+        let state = entry.states[self.state];
+
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(SPACE_4))
+            .px(px(SPACE_6))
+            .h(px(pb_theme::SIZE_PANEL_HEAD))
+            .flex_none()
+            .border_b_1()
+            .border_color(theme.line)
+            .child(
+                typeset(div(), pb_theme::HEADING)
+                    .text_color(theme.text_1)
+                    .child(entry.name),
+            );
+        if entry.states.len() > 1 {
+            let mut tabs = div()
+                .debug_selector(|| "gallery-tabs".to_string())
+                .flex()
+                .flex_row()
+                .gap(px(SPACE_1));
+            for (at, name) in entry.states.iter().enumerate() {
+                tabs = tabs.child(
+                    segment(name, at == self.state, theme)
+                        .id(("gallery-tab", at))
+                        .debug_selector(move || format!("gallery-tab-{name}"))
+                        .on_click(cx.listener(move |gallery, _: &ClickEvent, _, cx| {
+                            gallery.state = at;
+                            gallery.remember();
+                            cx.notify();
+                        })),
+                );
+            }
+            header = header.child(tabs);
+        }
+        let mut modes = div().ml_auto().flex().flex_row().gap(px(SPACE_1));
+        for mode in ThemeMode::ALL {
+            modes = modes.child(
+                segment(mode.label(), mode == self.mode, theme)
+                    .id(("gallery-mode", mode as usize))
+                    .on_click(cx.listener(move |gallery, _: &ClickEvent, _, cx| {
+                        gallery.set_mode(mode, cx)
+                    })),
+            );
+        }
+        header = header.child(modes);
+
+        let mut panes = div()
+            .id("gallery-panes")
+            .flex_1()
+            .flex()
+            .flex_row()
+            .overflow_y_scroll();
+        let render = entry.render;
+        for appearance in self.mode.appearances() {
+            let appearance = *appearance;
+            let pane_theme = Theme::for_appearance(appearance);
+            let name = theme_name(appearance);
+            let specimen = Specimen {
+                state,
+                theme: &pane_theme,
+                appearance,
+            };
+            let painted = render(&specimen, window, cx);
+            panes = panes.child(
+                div()
+                    .debug_selector(move || format!("gallery-{name}"))
+                    .flex_1()
+                    .min_h_full()
+                    .p(px(SPACE_6))
+                    .bg(pane_theme.bg_ground)
+                    .child(
+                        div()
+                            .debug_selector(move || format!("gallery-specimen-{name}-{state}"))
+                            .child(painted),
+                    ),
+            );
+        }
+        column.child(header).child(panes).into_any_element()
+    }
 }
 
-/// A hard-case program output (colours, wide glyphs, blocks, underlines)
-/// replayed through the terminal, in the theme's palette, with a selection and a
-/// hovered link.
-fn terminal_specimen(appearance: Appearance, window: &Window) -> AnyElement {
-    let (cell_width, cell_height) = pb_term::cell_size(window);
-    let frame = terminal_specimen_frame(appearance, cell_width, cell_height);
-    div()
-        .w_full()
-        .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
-        .bg(frame.background.to_hsla())
-        .child(pb_term::TerminalView::new(&frame))
-        .into_any_element()
+/// The cards of the right rail by name; a state shows some of them.
+fn rail_cards(state: &str) -> &'static [&'static str] {
+    match state {
+        "next" => &["next", "close", "lost"],
+        "permission" => &["permission"],
+        "question" => &["question"],
+        "review" => &["review"],
+        "home" => &["home"],
+        "empty" => &["empty"],
+        _ => &["notice"],
+    }
 }
 
-/// The rows of the terminal specimen.
-const TERMINAL_ROWS: u16 = 18;
-
-/// What the terminal specimen paints, with cells of `cell_width` × `cell_height`.
-fn terminal_specimen_frame(
-    appearance: Appearance,
-    cell_width: u16,
-    cell_height: u16,
-) -> pb_term::Frame {
-    let palette = match appearance {
-        Appearance::Dark => pb_theme::Terminal::dark(),
-        _ => pb_theme::Terminal::light(),
-    };
-    let (output, _replies) = pb_term::output();
-    let size = pb_term::GridSize {
-        columns: 72,
-        rows: TERMINAL_ROWS,
-        cell_width,
-        cell_height,
-    };
-    let mut terminal = pb_term::Terminal::new(size, &palette, output);
-    terminal.feed(include_bytes!("../../pb-term/tests/fixtures/fidelity.vt"));
-    // The last row holds a link; the person has selected part of the second row and is
-    // holding ⌘ over the link.
-    terminal.feed(b"\x1b[18;1H\x1b[2Kpull request https://github.com/kcne/patchbay/pull/356");
-    terminal.tick(std::time::Instant::now());
-    let point = |row, column| pb_term::Point { row, column };
-    terminal.select_start(point(1, 2), pb_term::SelectionKind::Simple);
-    terminal.select_to(point(1, 20));
-    terminal.set_link_hover(Some(point(17, 25)));
-    terminal.frame().clone()
-}
-
-/// The right rail's states: each ask kind, a `next` ask's close confirm, Home
-/// over a queue, an empty patch, and the answered-elsewhere notice.
-fn ask_rail_specimens(
-    theme: &Theme,
-    appearance: Appearance,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+/// The right rail's states: each ask kind, a `next` ask with its close confirm and
+/// lost-work refusal, Home over a queue, an empty patch, and the answered-elsewhere notice.
+fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (theme, appearance) = (specimen.theme, specimen.appearance);
     let ask = |n: u8, kind: &str, extra: serde_json::Value| {
         let mut ask = serde_json::json!({
             "id": format!("00000000-0000-0000-0000-0000000001{n:02x}"),
@@ -226,8 +710,12 @@ fn ask_rail_specimens(
             "lost",
         ),
     ];
+    let shown = rail_cards(specimen.state);
     let mut stack = div().flex().flex_col().gap(px(SPACE_4));
     for (at, (name, extras, filter, state)) in cards.into_iter().enumerate() {
+        if !shown.contains(&name) {
+            continue;
+        }
         let asks: Vec<pb_proto::AskView> = extras
             .into_iter()
             .enumerate()
@@ -299,119 +787,188 @@ fn theme_name(appearance: Appearance) -> &'static str {
     }
 }
 
-/// The states of one component worth comparing with its design preview.
-fn specimen(entry: &str, theme: &Theme, appearance: Appearance, window: &Window) -> AnyElement {
-    let row = || div().flex().flex_row().items_center().gap(px(SPACE_4));
-    match entry {
-        "Led" => row()
-            .children(
-                [Tone::NeedsYou, Tone::Running, Tone::Quiet, Tone::Failed]
-                    .map(|tone| Led::new(tone).theme(theme.clone())),
-            )
-            .into_any_element(),
-        "Key" => row()
-            .child(
-                Key::new("↵")
-                    .hint("answer")
-                    .filled(true)
-                    .theme(theme.clone()),
-            )
-            .child(Key::new("↑↓").hint("pick").theme(theme.clone()))
-            .child(Key::new("esc").theme(theme.clone()))
-            .into_any_element(),
-        "GroupHead" => div()
-            .flex()
-            .flex_col()
-            .bg(theme.bg_panel)
-            .children(
-                [
-                    (GroupKind::NeedsYou, 2),
-                    (GroupKind::Stuck, 1),
-                    (GroupKind::Running, 3),
-                    (GroupKind::Finished, 1),
-                ]
-                .map(|(kind, count)| GroupHead::new(kind, count).theme(theme.clone())),
-            )
-            .into_any_element(),
-        "PatchRow" => div()
-            .flex()
-            .flex_col()
-            .bg(theme.bg_panel)
-            .child(
-                PatchRow::new(
-                    &sample(1, "ask-queue", PatchStatus::NeedsYou),
-                    GroupKind::NeedsYou,
-                )
+fn row() -> gpui::Div {
+    div().flex().flex_row().items_center().gap(px(SPACE_4))
+}
+
+fn led_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    row()
+        .children(
+            [Tone::NeedsYou, Tone::Running, Tone::Quiet, Tone::Failed]
+                .map(|tone| Led::new(tone).theme(s.theme.clone())),
+        )
+        .into_any_element()
+}
+
+fn key_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let theme = s.theme;
+    row()
+        .child(
+            Key::new("↵")
+                .hint("answer")
+                .filled(true)
                 .theme(theme.clone()),
+        )
+        .child(Key::new("↑↓").hint("pick").theme(theme.clone()))
+        .child(Key::new("esc").theme(theme.clone()))
+        .into_any_element()
+}
+
+fn group_head_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .bg(s.theme.bg_panel)
+        .children(
+            [
+                (GroupKind::NeedsYou, 2),
+                (GroupKind::Stuck, 1),
+                (GroupKind::Running, 3),
+                (GroupKind::Finished, 1),
+            ]
+            .map(|(kind, count)| GroupHead::new(kind, count).theme(s.theme.clone())),
+        )
+        .into_any_element()
+}
+
+fn patch_row_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let theme = s.theme;
+    div()
+        .flex()
+        .flex_col()
+        .bg(theme.bg_panel)
+        .child(
+            PatchRow::new(
+                &sample(1, "ask-queue", PatchStatus::NeedsYou),
+                GroupKind::NeedsYou,
             )
-            .child(stuck_row(theme))
-            .child(
-                PatchRow::new(
-                    &sample(3, "title-bar", PatchStatus::Running),
-                    GroupKind::Running,
-                )
-                .picked(true)
+            .theme(theme.clone()),
+        )
+        .child(stuck_row(theme))
+        .child(
+            PatchRow::new(
+                &sample(3, "title-bar", PatchStatus::Running),
+                GroupKind::Running,
+            )
+            .picked(true)
+            .theme(theme.clone()),
+        )
+        .child(
+            PatchRow::new(
+                &sample(4, "reconnect", PatchStatus::Finished),
+                GroupKind::Finished,
+            )
+            .theme(theme.clone()),
+        )
+        .into_any_element()
+}
+
+fn patch_header_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            PatchHeader::new(&sample(3, "the-patch-page", PatchStatus::Running), 0)
+                .theme(s.theme.clone()),
+        )
+        .child(
+            PatchHeader::new(&sample(1, "ask-queue", PatchStatus::NeedsYou), 0)
+                .theme(s.theme.clone()),
+        )
+        .into_any_element()
+}
+
+fn graph_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let theme = s.theme;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_2))
+        .child(match sample_view() {
+            Ok(view) => WorkflowGraph::new(page_graph(&view))
+                .picked(StepId::new("resolve").ok())
+                .theme(theme.clone())
+                .into_any_element(),
+            // A broken sample shows plainly, never as another graph.
+            Err(error) => div()
+                .text_color(theme.failed)
+                .child(format!("the sample workflow does not parse: {error}"))
+                .into_any_element(),
+        })
+        .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
+        .into_any_element()
+}
+
+fn title_bar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let theme = s.theme;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_2))
+        .child(TitleBar::new(counts(0, 0), None, Link::default()).theme(theme.clone()))
+        .child(
+            TitleBar::new(counts(2, 3), Some("patchbay".into()), Link::Connected)
                 .theme(theme.clone()),
+        )
+        .child(
+            TitleBar::new(
+                counts(2, 3),
+                Some("patchbay".into()),
+                Link::Reconnecting {
+                    why: "the daemon closed the connection".into(),
+                },
             )
-            .child(
-                PatchRow::new(
-                    &sample(4, "reconnect", PatchStatus::Finished),
-                    GroupKind::Finished,
-                )
-                .theme(theme.clone()),
-            )
-            .into_any_element(),
-        "PatchHeader" => div()
-            .flex()
-            .flex_col()
-            .child(
-                PatchHeader::new(&sample(3, "the-patch-page", PatchStatus::Running), 0)
-                    .theme(theme.clone()),
-            )
-            .child(
-                PatchHeader::new(&sample(1, "ask-queue", PatchStatus::NeedsYou), 0)
-                    .theme(theme.clone()),
-            )
-            .into_any_element(),
-        "WorkflowGraph" => div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_2))
-            .child(match sample_view() {
-                Ok(view) => WorkflowGraph::new(page_graph(&view))
-                    .picked(StepId::new("resolve").ok())
-                    .theme(theme.clone())
-                    .into_any_element(),
-                // A broken sample shows plainly, never as another graph.
-                Err(error) => div()
-                    .text_color(theme.failed)
-                    .child(format!("the sample workflow does not parse: {error}"))
-                    .into_any_element(),
-            })
-            .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
-            .into_any_element(),
-        "Terminal" => terminal_specimen(appearance, window),
-        _ => div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_2))
-            .child(TitleBar::new(counts(0, 0), None, Link::default()).theme(theme.clone()))
-            .child(
-                TitleBar::new(counts(2, 3), Some("patchbay".into()), Link::Connected)
-                    .theme(theme.clone()),
-            )
-            .child(
-                TitleBar::new(
-                    counts(2, 3),
-                    Some("patchbay".into()),
-                    Link::Reconnecting {
-                        why: "the daemon closed the connection".into(),
-                    },
-                )
-                .theme(theme.clone()),
-            )
-            .into_any_element(),
-    }
+            .theme(theme.clone()),
+        )
+        .into_any_element()
+}
+
+/// A hard-case program output (colours, wide glyphs, blocks, underlines)
+/// replayed through the terminal, in the theme's palette, with a selection and a
+/// hovered link.
+fn terminal_specimen(s: &Specimen<'_>, window: &mut Window, _: &mut App) -> AnyElement {
+    let appearance = s.appearance;
+    let (cell_width, cell_height) = pb_term::cell_size(window);
+    let frame = terminal_specimen_frame(appearance, cell_width, cell_height);
+    div()
+        .w_full()
+        .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
+        .bg(frame.background.to_hsla())
+        .child(pb_term::TerminalView::new(&frame))
+        .into_any_element()
+}
+
+/// The rows of the terminal specimen.
+const TERMINAL_ROWS: u16 = 18;
+
+/// What the terminal specimen paints, with cells of `cell_width` × `cell_height`.
+fn terminal_specimen_frame(
+    appearance: Appearance,
+    cell_width: u16,
+    cell_height: u16,
+) -> pb_term::Frame {
+    let palette = match appearance {
+        Appearance::Dark => pb_theme::Terminal::dark(),
+        _ => pb_theme::Terminal::light(),
+    };
+    let (output, _replies) = pb_term::output();
+    let size = pb_term::GridSize {
+        columns: 72,
+        rows: TERMINAL_ROWS,
+        cell_width,
+        cell_height,
+    };
+    let mut terminal = pb_term::Terminal::new(size, &palette, output);
+    terminal.feed(include_bytes!("../../pb-term/tests/fixtures/fidelity.vt"));
+    // The last row holds a link; the person has selected part of the second row and is
+    // holding ⌘ over the link.
+    terminal.feed(b"\x1b[18;1H\x1b[2Kpull request https://github.com/kcne/patchbay/pull/356");
+    terminal.tick(std::time::Instant::now());
+    let point = |row, column| pb_term::Point { row, column };
+    terminal.select_start(point(1, 2), pb_term::SelectionKind::Simple);
+    terminal.select_to(point(1, 20));
+    terminal.set_link_hover(Some(point(17, 25)));
+    terminal.frame().clone()
 }
 
 /// `ship.toml` held at a cap: the loop through inspect taken three times,
@@ -511,7 +1068,7 @@ fn sample(n: u128, name: &str, status: PatchStatus) -> PatchSummary {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -520,14 +1077,39 @@ mod tests {
         Box::leak(name.into_boxed_str())
     }
 
-    fn open(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    /// A gallery on a temp "last entry" file, focused like the bin does.
+    fn open_on<'a>(
+        cx: &'a mut TestAppContext,
+        named: Option<&str>,
+        file: &std::path::Path,
+    ) -> (Entity<Gallery>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::skin::set(cx, pb_theme::Appearance::Dark);
         });
-        let (_gallery, cx) = cx.add_window_view(|_, _| Gallery);
+        let named = named.map(|name| name.parse::<EntryName>().expect("a known name"));
+        let file = file.to_path_buf();
+        let (gallery, cx) = cx.add_window_view(|_, cx| Gallery::new(named, file, cx));
+        cx.update(|window, cx| gallery.focus_handle(cx).focus(window, cx));
         cx.run_until_parked();
-        cx
+        (gallery, cx)
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Gallery>, &mut VisualTestContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (gallery, cx) = open_on(cx, None, &file);
+        (gallery, cx, dir)
+    }
+
+    fn name_of(gallery: &Entity<Gallery>, cx: &VisualTestContext) -> String {
+        gallery.read_with(cx, |gallery, _| gallery.selected_name())
+    }
+
+    fn shown(gallery: &Entity<Gallery>, cx: &VisualTestContext) -> Vec<&'static str> {
+        gallery.read_with(cx, |gallery, _| gallery.shown_slugs())
     }
 
     #[test]
@@ -538,66 +1120,296 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_gallery_shows_every_component_in_both_themes(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        for theme in ["Dark", "Light"] {
-            assert!(
-                cx.debug_bounds(selector(format!("gallery-{theme}")))
-                    .is_some(),
-                "no {theme} column"
-            );
-            for entry in ENTRIES {
+    fn every_entry_is_listed_in_its_group(cx: &mut TestAppContext) {
+        let (_gallery, cx, _dir) = open(cx);
+
+        for (at, group) in Group::ALL.iter().copied().enumerate() {
+            let Some(heading) =
+                cx.debug_bounds(selector(format!("gallery-group-{}", group.slug())))
+            else {
+                panic!("no heading for {}", group.slug());
+            };
+            let next_heading = Group::ALL[at + 1..].iter().find_map(|later| {
+                cx.debug_bounds(selector(format!("gallery-group-{}", later.slug())))
+            });
+            for entry in entries().iter().filter(|entry| entry.group == group) {
+                let Some(row) = cx.debug_bounds(selector(format!("gallery-entry-{}", entry.slug)))
+                else {
+                    panic!("no sidebar row for {}", entry.slug);
+                };
                 assert!(
-                    cx.debug_bounds(selector(format!("gallery-{theme}-{entry}")))
-                        .is_some(),
-                    "no {entry} in the {theme} column"
+                    heading.top() < row.top(),
+                    "{} sits above its heading",
+                    entry.slug
                 );
+                if let Some(next) = next_heading {
+                    assert!(
+                        row.top() < next.top(),
+                        "{} sits under a later group's heading",
+                        entry.slug
+                    );
+                }
             }
         }
     }
 
     #[gpui::test]
-    fn the_ask_rail_shows_each_kind_home_empty_and_the_notice_in_both_themes(
-        cx: &mut TestAppContext,
-    ) {
-        let cx = open(cx);
-        for theme in ["Dark", "Light"] {
-            for state in [
-                "permission",
-                "question",
-                "review",
-                "next",
-                "close",
-                "home",
-                "empty",
-                "notice",
-                "lost",
-            ] {
-                assert!(
-                    cx.debug_bounds(selector(format!("gallery-{theme}-AskRail-{state}")))
-                        .is_some(),
-                    "no {state} card in the {theme} column"
-                );
+    fn arrow_keys_step_through_entries_and_typing_filters(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+        let all = shown(&gallery, cx);
+        assert_eq!(
+            name_of(&gallery, cx).split('/').next(),
+            all.first().copied()
+        );
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(name_of(&gallery, cx).split('/').next(), all.get(1).copied());
+        cx.simulate_keystrokes("up up");
+        assert_eq!(
+            name_of(&gallery, cx).split('/').next(),
+            all.first().copied()
+        );
+        for _ in 0..all.len() + 2 {
+            cx.simulate_keystrokes("down");
+        }
+        assert_eq!(name_of(&gallery, cx).split('/').next(), all.last().copied());
+
+        cx.simulate_input("gra");
+        assert_eq!(shown(&gallery, cx), vec!["graph"]);
+        assert_eq!(name_of(&gallery, cx), "graph/default");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&gallery, cx), all);
+        assert_eq!(name_of(&gallery, cx), "graph/default");
+    }
+
+    #[gpui::test]
+    fn an_entry_shows_one_state_at_a_time_as_tabs(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+        gallery.update(cx, |gallery, cx| gallery.select("rail", "permission", cx));
+        cx.run_until_parked();
+
+        for state in [
+            "permission",
+            "question",
+            "next",
+            "review",
+            "home",
+            "empty",
+            "notice",
+        ] {
+            assert!(
+                cx.debug_bounds(selector(format!("gallery-tab-{state}")))
+                    .is_some(),
+                "no {state} tab"
+            );
+        }
+        assert!(
+            cx.debug_bounds("gallery-specimen-Dark-permission")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("gallery-specimen-Dark-question").is_none());
+
+        let Some(tab) = cx.debug_bounds("gallery-tab-question") else {
+            panic!("no question tab");
+        };
+        cx.simulate_click(tab.center(), Modifiers::none());
+        assert_eq!(name_of(&gallery, cx), "rail/question");
+        assert!(
+            cx.debug_bounds("gallery-specimen-Dark-permission")
+                .is_none()
+        );
+        assert!(cx.debug_bounds("gallery-specimen-Dark-question").is_some());
+
+        cx.simulate_keystrokes("right");
+        assert_eq!(name_of(&gallery, cx), "rail/next");
+
+        gallery.update(cx, |gallery, cx| gallery.select("led", "default", cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("gallery-tabs").is_none(),
+            "one state, no tab bar"
+        );
+    }
+
+    #[gpui::test]
+    fn the_theme_switch_shows_dark_light_or_both(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+
+        gallery.update(cx, |gallery, cx| gallery.set_mode(ThemeMode::Dark, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("gallery-Dark").is_some());
+        assert!(cx.debug_bounds("gallery-Light").is_none());
+
+        gallery.update(cx, |gallery, cx| gallery.set_mode(ThemeMode::Light, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("gallery-Dark").is_none());
+        assert!(cx.debug_bounds("gallery-Light").is_some());
+
+        gallery.update(cx, |gallery, cx| gallery.set_mode(ThemeMode::Both, cx));
+        cx.run_until_parked();
+        let (Some(dark), Some(light)) = (
+            cx.debug_bounds("gallery-Dark"),
+            cx.debug_bounds("gallery-Light"),
+        ) else {
+            panic!("a theme pane is missing");
+        };
+        assert!(dark.right() <= light.left());
+        assert_eq!(dark.top(), light.top());
+
+        // ⌘T cycles Both → Dark → Light → Both.
+        cx.simulate_keystrokes("cmd-t");
+        assert!(cx.debug_bounds("gallery-Light").is_none());
+        cx.simulate_keystrokes("cmd-t");
+        assert!(cx.debug_bounds("gallery-Dark").is_none());
+        cx.simulate_keystrokes("cmd-t");
+        assert!(cx.debug_bounds("gallery-Dark").is_some());
+        assert!(cx.debug_bounds("gallery-Light").is_some());
+    }
+
+    #[gpui::test]
+    fn a_named_entry_opens_directly(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+
+        let (gallery, cx) = open_on(cx, Some("rail/next"), &file);
+        assert_eq!(name_of(&gallery, cx), "rail/next");
+    }
+
+    #[gpui::test]
+    fn a_name_without_a_state_opens_the_first_state(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+
+        let (gallery, cx) = open_on(cx, Some("rail"), &file);
+        assert_eq!(name_of(&gallery, cx), "rail/permission");
+    }
+
+    #[test]
+    fn an_unknown_name_or_state_is_an_error_naming_the_known_ones() {
+        let entry = "nope".parse::<EntryName>().expect_err("not an entry");
+        assert!(entry.to_string().contains("rail"), "{entry}");
+
+        let state = "rail/nope".parse::<EntryName>().expect_err("not a state");
+        assert!(state.to_string().contains("permission"), "{state}");
+    }
+
+    #[gpui::test]
+    fn the_last_entry_is_remembered(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (gallery, cx) = open_on(cx, None, &file);
+        gallery.update(cx, |gallery, cx| gallery.select("graph", "default", cx));
+
+        let (again, cx) = open_on(cx, None, &file);
+
+        assert_eq!(name_of(&again, cx), "graph/default");
+    }
+
+    #[gpui::test]
+    fn a_named_entry_is_remembered(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (_named, cx) = open_on(cx, Some("rail/next"), &file);
+
+        let (again, cx) = open_on(cx, None, &file);
+
+        assert_eq!(name_of(&again, cx), "rail/next");
+    }
+
+    #[gpui::test]
+    fn left_and_right_do_nothing_while_the_filter_matches_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (gallery, cx) = open_on(cx, Some("rail/permission"), &file);
+
+        cx.simulate_input("zzz");
+        assert!(shown(&gallery, cx).is_empty());
+        cx.simulate_keystrokes("right");
+
+        assert_eq!(name_of(&gallery, cx), "rail/permission");
+        let (again, cx) = open_on(cx, None, &file);
+        assert_eq!(name_of(&again, cx), "rail/permission");
+    }
+
+    #[gpui::test]
+    fn a_missing_unreadable_or_stale_file_opens_the_first_entry(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let first = entries()[0].slug;
+        let missing = dir.path().join("missing");
+        let stale = dir.path().join("stale");
+        std::fs::write(&stale, "gone/default\n").expect("a stale file");
+        let unreadable = dir.path().join("a-directory");
+        std::fs::create_dir(&unreadable).expect("a directory");
+
+        for file in [missing, stale, unreadable] {
+            let (gallery, cx) = open_on(cx, None, &file);
+            assert!(
+                name_of(&gallery, cx).starts_with(&format!("{first}/")),
+                "{}",
+                file.display()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn every_entry_renders_in_both_themes(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+        gallery.update(cx, |gallery, cx| gallery.set_mode(ThemeMode::Both, cx));
+
+        for entry in entries() {
+            for state in entry.states {
+                gallery.update(cx, |gallery, cx| gallery.select(entry.slug, state, cx));
+                cx.run_until_parked();
+                for theme in ["Dark", "Light"] {
+                    let name = format!("gallery-specimen-{theme}-{state}");
+                    let Some(bounds) = cx.debug_bounds(selector(name)) else {
+                        panic!("{}/{state} did not paint in {theme}", entry.slug);
+                    };
+                    assert!(
+                        bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0),
+                        "{}/{state} is empty in {theme}",
+                        entry.slug
+                    );
+                }
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_rail_shows_its_home_close_confirm_and_lost_work(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+
+        gallery.update(cx, |gallery, cx| gallery.select("rail", "empty", cx));
+        cx.run_until_parked();
         assert!(
             cx.debug_bounds("ask-empty-home").is_some(),
             "the empty state points at the asks of other patches"
         );
-    }
 
-    #[test]
-    fn the_terminal_is_a_gallery_entry() {
-        assert!(ENTRIES.contains(&"Terminal"));
+        gallery.update(cx, |gallery, cx| gallery.select("rail", "next", cx));
+        cx.run_until_parked();
+        for theme in ["Dark", "Light"] {
+            for card in ["next", "close", "lost"] {
+                assert!(
+                    cx.debug_bounds(selector(format!("gallery-{theme}-AskRail-{card}")))
+                        .is_some(),
+                    "no {card} card in {theme}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
     fn the_terminal_specimen_shows_its_rows_in_both_themes(cx: &mut TestAppContext) {
-        let cx = open(cx);
+        let (gallery, cx, _dir) = open(cx);
+        gallery.update(cx, |gallery, cx| gallery.select("terminal", "default", cx));
+        cx.run_until_parked();
+
         for theme in ["Dark", "Light"] {
-            let Some(bounds) = cx.debug_bounds(selector(format!("gallery-{theme}-Terminal")))
+            let Some(bounds) =
+                cx.debug_bounds(selector(format!("gallery-specimen-{theme}-default")))
             else {
-                panic!("no Terminal in the {theme} column");
+                panic!("no Terminal in {theme}");
             };
             // 18 rows of terminal text, each one terminal line high.
             let rows = f32::from(bounds.size.height) / pb_theme::TERMINAL.line_height;
@@ -619,17 +1431,5 @@ mod tests {
                 "{appearance:?}: no hovered link on row 17"
             );
         }
-    }
-
-    #[gpui::test]
-    fn the_dark_column_sits_left_of_the_light_one(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let dark = cx.debug_bounds("gallery-Dark");
-        let light = cx.debug_bounds("gallery-Light");
-        let (Some(dark), Some(light)) = (dark, light) else {
-            panic!("a theme column is missing");
-        };
-        assert!(dark.right() <= light.left());
-        assert_eq!(dark.top(), light.top());
     }
 }
