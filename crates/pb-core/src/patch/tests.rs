@@ -7261,6 +7261,148 @@ fn qa_a_patch_before_its_phase_has_no_runs_or_edges() {
     assert_eq!(state.edges_taken(), &[] as &[EdgeId]);
 }
 
+// When a run started and ended (#371).
+
+fn live_at(second: i64) -> PatchEvent {
+    let PatchEvent::TerminalStarted {
+        key,
+        terminal,
+        restore_point,
+        ..
+    } = live("impl", 1)
+    else {
+        unreachable!()
+    };
+    PatchEvent::TerminalStarted {
+        key,
+        terminal,
+        restore_point,
+        at: at(second),
+    }
+}
+
+fn exited_at(second: i64) -> PatchEvent {
+    let PatchEvent::RunExited {
+        key,
+        exit,
+        restore_point,
+        ..
+    } = run_exited("impl", 1)
+    else {
+        unreachable!()
+    };
+    PatchEvent::RunExited {
+        key,
+        exit,
+        restore_point,
+        at: at(second),
+    }
+}
+
+fn done_at(second: i64) -> PatchEvent {
+    let PatchEvent::RunDone {
+        key,
+        outcome,
+        handoff,
+        restore_point,
+        ..
+    } = done("impl", 1, Outcome::Success)
+    else {
+        unreachable!()
+    };
+    PatchEvent::RunDone {
+        key,
+        outcome,
+        handoff,
+        restore_point,
+        at: at(second),
+    }
+}
+
+fn impl_run(events: Vec<PatchEvent>) -> RunSummary {
+    let mut history = impl_pending();
+    history.extend(events);
+    fold(&history).runs().remove(0)
+}
+
+#[test]
+fn a_run_view_carries_its_start_and_end() {
+    let run = impl_run(vec![live_at(10), done_at(20)]);
+
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, Some(at(20)));
+}
+
+#[test]
+fn a_live_run_has_no_end() {
+    let run = impl_run(vec![live_at(10)]);
+
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, None);
+}
+
+#[test]
+fn an_exited_run_ends_when_its_terminal_did() {
+    let run = impl_run(vec![live_at(10), exited_at(15)]);
+
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, Some(at(15)));
+}
+
+#[test]
+fn a_continued_run_keeps_its_start() {
+    let run = impl_run(vec![
+        live_at(10),
+        exited_at(15),
+        continued("impl", 1, Some("go on")),
+    ]);
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, None);
+
+    let run = impl_run(vec![
+        live_at(10),
+        exited_at(15),
+        continued("impl", 1, Some("go on")),
+        live_at(30),
+    ]);
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, None);
+
+    let run = impl_run(vec![
+        live_at(10),
+        exited_at(15),
+        continued("impl", 1, Some("go on")),
+        live_at(30),
+        done_at(40),
+    ]);
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, Some(at(40)));
+}
+
+/// Closing a phase ends its unfinished runs with no outcome, even one
+/// whose terminal never started.
+#[test]
+fn a_run_closed_before_it_started_has_an_end_and_no_start() {
+    let run = impl_run(vec![PatchEvent::RunDone {
+        key: key("impl", 1),
+        outcome: None,
+        handoff: None,
+        restore_point: None,
+        at: at(20),
+    }]);
+
+    assert_eq!(run.started, None);
+    assert_eq!(run.ended, Some(at(20)));
+}
+
+#[test]
+fn a_pending_run_has_neither() {
+    let run = impl_run(vec![]);
+
+    assert_eq!(run.started, None);
+    assert_eq!(run.ended, None);
+}
+
 // Close without an ask (#235).
 
 /// A person closes the open patch with no ask, at second 6.

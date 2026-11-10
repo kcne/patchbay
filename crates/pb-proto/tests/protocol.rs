@@ -80,6 +80,8 @@ fn view() -> PatchView {
                 runs_used: 1,
                 terminal: Some(TerminalId::from_uuid(uuid(4))),
                 handoff: true,
+                started: Some("2026-11-02T10:00:00Z".parse().unwrap()),
+                ended: Some("2026-11-02T10:06:00Z".parse().unwrap()),
             }],
         }],
         edges_taken: vec![TakenEdge {
@@ -190,7 +192,7 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.6.0"));
+    assert_eq!(PROTOCOL_VERSION, version("0.6.1"));
     assert!(check_version(&version("0.6.7")).is_ok());
 }
 
@@ -571,7 +573,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.6.0");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.6.1");
 }
 
 #[test]
@@ -672,4 +674,41 @@ fn unknown_run_is_an_error_name_with_its_own_code() {
     };
     assert!(error_codes().contains(&("unknown_run", -32005)));
     assert_eq!(format!("{:?}", error.error.data), "Some(UnknownRun)");
+}
+
+#[test]
+fn a_run_carries_its_start_and_end_in_protocol_0_6_1() {
+    let run: RunView = serde_json::from_value(serde_json::json!({
+        "key": "p1/impl#1",
+        "state": "done",
+        "outcome": "success",
+        "runs_used": 1,
+        "terminal": null,
+        "handoff": false,
+        "started": "2026-11-02T10:00:00Z",
+        "ended": "2026-11-02T10:06:00Z",
+    }))
+    .unwrap();
+
+    let wire = serde_json::to_value(&run).unwrap();
+
+    assert_eq!(wire["started"], "2026-11-02T10:00:00Z");
+    assert_eq!(wire["ended"], "2026-11-02T10:06:00Z");
+}
+
+#[test]
+fn a_run_without_times_leaves_them_off_the_wire() {
+    let run: RunView = serde_json::from_value(serde_json::json!({
+        "key": "p1/impl#1",
+        "state": "pending",
+        "outcome": null,
+        "runs_used": 1,
+        "terminal": null,
+        "handoff": false,
+    }))
+    .unwrap();
+
+    let wire = serde_json::to_value(&run).unwrap();
+
+    assert!(wire.get("started").is_none() && wire.get("ended").is_none());
 }

@@ -1365,6 +1365,22 @@ expression: protocol_schema()
         "handoff": {
           "description": "Whether the run wrote a handoff.",
           "type": "boolean"
+        },
+        "started": {
+          "description": "When its first terminal started; absent until then. A run waiting\nafter a Continue is pending yet keeps this start.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "ended": {
+          "description": "When it was done or its terminal exited; absent while it is live or\nwaiting after a Continue. A run a phase close ended before it started\nhas an end and no start.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
         }
       },
       "required": [
