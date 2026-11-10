@@ -1,6 +1,7 @@
 //! The right rail: the ask card over the queue, answering through `ask.answer`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -355,10 +356,13 @@ pub struct AskRail {
     error: Option<String>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
     pub(crate) theme: Option<Theme>,
-    /// The clock the Runs section reads, in epoch seconds; a timer moves it
-    /// while a shown run is live.
-    pub(crate) now: i64,
-    /// The timer that moves `now`; present only while a shown run is live.
+    /// The time the Runs section reads, in epoch seconds: `clock` read at the
+    /// last tick.
+    now: i64,
+    /// Where `now` comes from: the wall clock, a fixed time in the gallery,
+    /// the test executor's clock in tests.
+    clock: Rc<dyn Fn() -> i64>,
+    /// The timer that rereads `clock` each second; present only while a shown run is live.
     ticker: Option<Task<()>>,
 }
 
@@ -391,6 +395,7 @@ impl AskRail {
             error: None,
             theme: None,
             now: epoch_second(),
+            clock: Rc::new(epoch_second),
             ticker: None,
         };
         rail.sync(cx);
@@ -505,7 +510,6 @@ impl AskRail {
         cx.notify();
     }
 
-    /// `sync` for a rail not yet in an entity (the gallery builds its states).
     /// The rows of the Runs section of the picked patch, at the rail's clock.
     pub(crate) fn run_lines(&self, cx: &App) -> Vec<runs::RunLine> {
         self.store
@@ -527,19 +531,20 @@ impl AskRail {
         Some(runs::patch_facts(summary))
     }
 
-    /// Runs the clock one second at a time while a shown run is live, and
-    /// stops it when none is.
+    /// Rereads the clock each second while a shown run is live, and stops
+    /// when none is. Each tick reads the clock rather than counting, so ticks
+    /// a throttled or sleeping app missed don't leave the time behind.
     fn keep_clock(&mut self, cx: &mut Context<'_, Self>) {
         let live = self.store.read(cx).page().is_some_and(runs::has_live_clock);
         if !live {
             self.ticker = None;
         } else if self.ticker.is_none() {
-            self.now = epoch_second();
+            self.now = (self.clock)();
             self.ticker = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let ticked = this.update(cx, |rail, cx| {
-                        rail.now += 1;
+                        rail.now = (rail.clock)();
                         cx.notify();
                     });
                     if ticked.is_err() {
@@ -550,6 +555,14 @@ impl AskRail {
         }
     }
 
+    /// Swaps where the Runs section reads the time, and reads it at once.
+    pub(crate) fn set_clock(&mut self, clock: Rc<dyn Fn() -> i64>, cx: &mut Context<'_, Self>) {
+        self.now = clock();
+        self.clock = clock;
+        cx.notify();
+    }
+
+    /// `sync` for a rail not yet in an entity (the gallery builds its states).
     pub(crate) fn sync_now(&mut self, cx: &mut Context<'_, Self>) {
         self.sync(cx);
     }
@@ -1870,11 +1883,17 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Sets the rail's clock to `second`, moving on with the test executor's clock.
     fn set_now(rig: &Rig, second: i64, cx: &mut VisualTestContext) {
         let rail = rail(rig, cx);
         rail.update(cx, |rail, cx| {
-            rail.now = second;
-            cx.notify();
+            let executor = cx.background_executor().clone();
+            let start = executor.now();
+            let clock = move || {
+                let gone = executor.now().duration_since(start).as_secs();
+                second + i64::try_from(gone).expect("a test's seconds fit")
+            };
+            rail.set_clock(Rc::new(clock), cx);
         });
         cx.run_until_parked();
     }
@@ -2017,6 +2036,33 @@ mod tests {
 
         assert!(cx.debug_bounds("rail-patch").is_none());
         assert!(cx.debug_bounds("rail-runs").is_none());
+    }
+
+    #[gpui::test]
+    fn a_running_runs_time_keeps_up_after_missed_ticks(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let wall = Rc::new(std::cell::Cell::new(1000));
+        let rail = rail(&rig, cx);
+        let read = wall.clone();
+        rail.update(cx, |rail, cx| {
+            rail.set_clock(Rc::new(move || read.get()), cx)
+        });
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("5s"));
+
+        // A throttled or sleeping app: ten seconds pass, the timer fires once.
+        wall.set(1010);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("15s"));
     }
 
     #[gpui::test]

@@ -760,8 +760,8 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
                     if let Ok(view) = rail_patch_view() {
                         store.update(cx, |store, _| store.hear(Heard::Patch(Box::new(view))));
                     }
+                    rail.set_clock(std::rc::Rc::new(|| RAIL_NOW), cx);
                     rail.sync_now(cx);
-                    rail.now = RAIL_NOW;
                 }
                 "lost" => {
                     if let Some(first) = asks.first() {
@@ -799,7 +799,7 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
     stack.into_any_element()
 }
 
-/// The second the `patch` state's clock starts at: 2026-11-10T10:02:05Z.
+/// The second the `patch` state's clock stands at: 2026-11-10T10:02:05Z.
 const RAIL_NOW: i64 = 1_794_304_800 + 125;
 
 /// Patch 1 with a live run, an ended one, a pending one and one closed before it started.
