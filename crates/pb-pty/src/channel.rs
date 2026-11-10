@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::{ExitReport, Subscription};
 
@@ -22,29 +22,47 @@ impl Item {
     }
 }
 
+/// Where a [`Subscription`] gets its items.
+#[derive(Debug)]
+pub(crate) enum Source {
+    /// Bounded: a slow subscriber lags and is told what it missed.
+    Broadcast(broadcast::Receiver<Item>),
+    /// The spawning subscription's own queue: never drops, grows if nobody reads.
+    Lossless(mpsc::UnboundedReceiver<Item>),
+}
+
 /// While the program runs, the sender and the bytes sent so far; once it ended, only the
 /// report, so the output buffer goes with the last subscriber.
 #[derive(Debug)]
 enum State {
     Running {
         sender: broadcast::Sender<Item>,
+        lossless: mpsc::UnboundedSender<Item>,
         total: u64,
     },
     Ended(ExitReport),
 }
 
-/// Broadcasts to all subscribers; a slow one lags, the sender never waits.
+/// Broadcasts to all subscribers; a slow one lags, the sender never waits. The first
+/// subscription, returned with the channel, has a queue of its own and never lags.
 #[derive(Debug)]
 pub(crate) struct Channel {
     state: Mutex<State>,
 }
 
 impl Channel {
-    pub(crate) fn new(capacity: usize) -> Self {
+    /// The channel and the lossless subscription from byte 0.
+    pub(crate) fn new(capacity: usize) -> (Self, Subscription) {
         let (sender, _) = broadcast::channel(capacity.max(1));
-        Self {
-            state: Mutex::new(State::Running { sender, total: 0 }),
-        }
+        let (lossless, queue) = mpsc::unbounded_channel();
+        let channel = Self {
+            state: Mutex::new(State::Running {
+                sender,
+                lossless,
+                total: 0,
+            }),
+        };
+        (channel, Subscription::lossless(queue))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -54,24 +72,40 @@ impl Channel {
     /// Sends `data` to the subscribers; after the end it is dropped.
     pub(crate) fn push(&self, data: Vec<u8>) {
         let mut state = self.state();
-        let State::Running { sender, total } = &mut *state else {
+        let State::Running {
+            sender,
+            lossless,
+            total,
+        } = &mut *state
+        else {
             return;
         };
         let offset = *total;
         *total += data.len() as u64;
-        // No subscriber is fine: the daemon's recording is a subscriber of its own.
+        // No subscriber is fine for either: a dropped queue just stops receiving.
+        let _ = lossless.send(Item::Bytes {
+            offset,
+            data: data.clone(),
+        });
         let _ = sender.send(Item::Bytes { offset, data });
     }
 
     /// Ends the stream; later calls change nothing.
     pub(crate) fn finish(&self, report: ExitReport) {
         let mut state = self.state();
-        if let State::Running { sender, total } = &*state {
-            let _ = sender.send(Item::Exited {
+        if let State::Running {
+            sender,
+            lossless,
+            total,
+        } = &*state
+        {
+            let exited = Item::Exited {
                 offset: *total,
                 report: report.clone(),
-            });
-            // Dropping the sender here frees the buffer once subscribers have read it.
+            };
+            let _ = lossless.send(exited.clone());
+            let _ = sender.send(exited);
+            // Dropping the senders here frees the buffers once subscribers have read them.
             *state = State::Ended(report);
         }
     }
@@ -86,7 +120,7 @@ impl Channel {
     pub(crate) fn subscribe(&self) -> Subscription {
         // Under the lock, so no item slips between reading the offset and subscribing.
         match &*self.state() {
-            State::Running { sender, total } => Subscription::live(sender.subscribe(), *total),
+            State::Running { sender, total, .. } => Subscription::live(sender.subscribe(), *total),
             State::Ended(report) => Subscription::ended(report.clone()),
         }
     }
@@ -104,7 +138,7 @@ mod tests {
 
     #[test]
     fn finishing_drops_the_sender_so_the_buffer_can_go() {
-        let channel = Channel::new(8);
+        let (channel, _spawning) = Channel::new(8);
         let mut receiver = match &*channel.state() {
             State::Running { sender, .. } => sender.subscribe(),
             State::Ended(_) => panic!("a new channel runs"),
@@ -121,7 +155,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_subscriber_that_lags_again_and_again_still_counts_every_byte_and_sees_the_exit() {
         const CHUNKS: u64 = 200_000;
-        let channel = Arc::new(Channel::new(1));
+        let (channel, _spawning) = Channel::new(1);
+        let channel = Arc::new(channel);
         let mut sub = channel.subscribe();
         let writer = channel.clone();
         let pushing = std::thread::spawn(move || {

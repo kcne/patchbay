@@ -216,9 +216,10 @@ impl TerminalHost for PtyHost {
             }
         };
 
-        let channel = Arc::new(Channel::new(self.settings.channel_capacity));
-        // Before the reader starts, so the caller sees the first byte.
-        let subscription = channel.subscribe();
+        // The subscription comes with the channel, before the reader starts, so the caller
+        // sees the first byte and never misses one.
+        let (channel, subscription) = Channel::new(self.settings.channel_capacity);
+        let channel = Arc::new(channel);
         let terminal = Arc::new(Terminal {
             channel: channel.clone(),
             io: Mutex::new(Some(Io {
@@ -340,7 +341,7 @@ mod tests {
             .spawn_command(CommandBuilder::new("true"))
             .unwrap();
         let terminal = Terminal {
-            channel: Arc::new(Channel::new(8)),
+            channel: Arc::new(Channel::new(8).0),
             io: Mutex::new(None),
             group: None,
         };

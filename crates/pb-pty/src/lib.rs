@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use tokio::sync::broadcast;
 
-use channel::Item;
+use channel::{Item, Source};
 
 pub use host::{HostSettings, PtyHost};
 pub use pb_core::TerminalId;
@@ -88,7 +88,7 @@ pub enum ExitReport {
 /// Receives a terminal's output from the moment of subscribing.
 #[derive(Debug)]
 pub struct Subscription {
-    receiver: Option<broadcast::Receiver<Item>>,
+    receiver: Option<Source>,
     /// Offset of the next byte this subscriber expects.
     position: u64,
     pending: VecDeque<Output>,
@@ -97,8 +97,17 @@ pub struct Subscription {
 impl Subscription {
     pub(crate) fn live(receiver: broadcast::Receiver<Item>, position: u64) -> Self {
         Self {
-            receiver: Some(receiver),
+            receiver: Some(Source::Broadcast(receiver)),
             position,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// The spawning subscription: its queue never drops, so it needs no position.
+    pub(crate) fn lossless(queue: tokio::sync::mpsc::UnboundedReceiver<Item>) -> Self {
+        Self {
+            receiver: Some(Source::Lossless(queue)),
+            position: 0,
             pending: VecDeque::new(),
         }
     }
@@ -117,9 +126,21 @@ impl Subscription {
         if let Some(output) = self.pending.pop_front() {
             return Some(output);
         }
+        if let Some(Source::Lossless(queue)) = self.receiver.as_mut() {
+            return match queue.recv().await {
+                Some(item) => Some(self.output_of(item)),
+                None => {
+                    self.receiver = None;
+                    None
+                }
+            };
+        }
         let mut lagged = false;
         loop {
-            match self.receiver.as_mut()?.recv().await {
+            let Some(Source::Broadcast(receiver)) = self.receiver.as_mut() else {
+                return None;
+            };
+            match receiver.recv().await {
                 Ok(item) if lagged => {
                     // The first item after a lag says where the stream is now; the gap is
                     // what we missed.

@@ -100,9 +100,8 @@ impl TerminalHost for FakeHost {
         if inner.terminals.get(&id).is_some_and(|c| c.exit().is_none()) {
             return Err(Error::Taken(id));
         }
-        let channel = Arc::new(Channel::new(1024));
-        let subscription = channel.subscribe();
-        inner.terminals.insert(id, channel);
+        let (channel, subscription) = Channel::new(1024);
+        inner.terminals.insert(id, Arc::new(channel));
         Ok(subscription)
     }
 
