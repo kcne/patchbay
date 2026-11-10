@@ -12,7 +12,7 @@ use nix::unistd::Pid;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 use crate::channel::Channel;
-use crate::tree::descendants;
+use crate::tree::{descendants, outside_group};
 use crate::{
     Error, ExitReport, Subscription, TerminalHost, TerminalId, TerminalSize, TerminalSpec,
 };
@@ -297,26 +297,29 @@ impl TerminalHost for PtyHost {
         if terminal.channel.exit().is_some() {
             return Ok(());
         }
-        // Before the signal: once the leader dies, its children go to init and are lost.
-        let outside = descendants(group);
-        // What closing a terminal window sends: lets the program say goodbye.
-        let _ = killpg(group, Signal::SIGHUP);
-        for pid in &outside {
-            let _ = kill(*pid, Signal::SIGHUP);
-        }
         let grace = self.settings.grace;
+        // Reading the process table takes tens of milliseconds, too long for an async caller.
         thread::Builder::new()
             .name(format!("pty-kill-{id}"))
             .spawn(move || {
+                // Before the signal: once the leader dies, its children go to init and are lost.
+                let tree = descendants(group);
+                // What closing a terminal window sends: lets the program say goodbye.
+                let _ = killpg(group, Signal::SIGHUP);
+                // Group members already got it; a second would run their HUP handler twice.
+                for pid in outside_group(&tree, group) {
+                    let _ = kill(pid, Signal::SIGHUP);
+                }
+                let tree: Vec<Pid> = tree.iter().map(|child| child.pid).collect();
                 let deadline = Instant::now() + grace;
-                while !(terminal.channel.exit().is_some() && none_alive(&outside)) {
+                while !(terminal.channel.exit().is_some() && none_alive(&tree)) {
                     if Instant::now() >= deadline {
                         if terminal.channel.exit().is_none() {
                             let _ = killpg(group, Signal::SIGKILL);
                         }
                         // Even after the leader ended. A pid could in theory have been
                         // reused within the grace period; we accept that tiny risk.
-                        for pid in &outside {
+                        for pid in &tree {
                             let _ = kill(*pid, Signal::SIGKILL);
                         }
                         return;

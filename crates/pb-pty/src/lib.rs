@@ -22,7 +22,8 @@ pub trait TerminalHost: Send + Sync {
     /// Starts `spec` in a new terminal called `id`, and returns a subscription that sees its
     /// output from the first byte and never drops any: its queue is unbounded, so the
     /// caller must keep reading (the daemon's recording does), or memory grows. Later
-    /// [`subscribe`](Self::subscribe)rs can lag and are told what they missed.
+    /// subscriptions from [`subscribe`](Self::subscribe) can lag and are told what they
+    /// missed.
     fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error>;
     /// Receives the terminal's output from now on.
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error>;
@@ -38,7 +39,7 @@ pub trait TerminalHost: Send + Sync {
     /// SIGHUP, then SIGKILL after the grace period, to the program's process group and to
     /// every descendant found before the signal, including those that left the group
     /// (`setsid`). A descendant that double-forked to init earlier has no parent link left
-    /// and is not found.
+    /// and is not found. Returns at once: the signals go out from a thread of their own.
     fn kill(&self, id: &TerminalId) -> Result<(), Error>;
 }
 
