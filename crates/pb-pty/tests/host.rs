@@ -68,28 +68,20 @@ async fn read_until(sub: &mut Subscription, needle: &str) -> String {
 #[tokio::test]
 async fn a_spawned_terminal_streams_its_output_to_a_subscriber() {
     let host = host();
-    host.spawn(id(1), sh("sleep 0.2; printf hello")).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
+    let mut sub = host.spawn(id(1), sh("printf hello")).unwrap();
 
     let (bytes, report) = collect(&mut sub).await;
 
-    assert!(String::from_utf8_lossy(&bytes).contains("hello"));
-    assert_eq!(
-        report,
-        ExitReport {
-            code: Some(0),
-            signal: None
-        }
-    );
+    assert!(String::from_utf8_lossy(&bytes).starts_with("hello"));
+    assert_eq!(report, ExitReport::Code(0));
 }
 
 #[tokio::test]
 async fn two_subscribers_see_the_same_bytes() {
     let host = host();
-    host.spawn(id(1), sh("sleep 0.2; printf a; sleep 0.2; printf b"))
-        .unwrap();
-    let mut first = host.subscribe(&id(1)).unwrap();
+    let mut first = host.spawn(id(1), sh("read line; printf ab")).unwrap();
     let mut second = host.subscribe(&id(1)).unwrap();
+    host.write(&id(1), b"go\n").unwrap();
 
     let (a, _) = collect(&mut first).await;
     let (b, _) = collect(&mut second).await;
@@ -104,8 +96,7 @@ async fn written_bytes_reach_the_program_as_input() {
     let mut spec = sh("");
     spec.program = "cat".into();
     spec.args = vec![];
-    host.spawn(id(1), spec).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
+    let mut sub = host.spawn(id(1), spec).unwrap();
 
     host.write(&id(1), b"ping\n").unwrap();
 
@@ -116,8 +107,7 @@ async fn written_bytes_reach_the_program_as_input() {
 #[tokio::test]
 async fn resize_changes_the_size_the_program_sees() {
     let host = host();
-    host.spawn(id(1), sh("read line; stty size")).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
+    let mut sub = host.spawn(id(1), sh("read line; stty size")).unwrap();
 
     host.resize(
         &id(1),
@@ -135,26 +125,19 @@ async fn resize_changes_the_size_the_program_sees() {
 #[tokio::test]
 async fn a_program_that_exits_reports_its_exit_code() {
     let host = host();
-    host.spawn(id(1), sh("exit 3")).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
+    let mut sub = host.spawn(id(1), sh("exit 3")).unwrap();
 
     let (_, report) = collect(&mut sub).await;
 
-    assert_eq!(
-        report,
-        ExitReport {
-            code: Some(3),
-            signal: None
-        }
-    );
+    assert_eq!(report, ExitReport::Code(3));
 }
 
 #[tokio::test]
 async fn kill_ends_the_terminal_and_its_children() {
     let host = host();
-    host.spawn(id(1), sh("sleep 60 & echo child=$!; wait"))
+    let mut sub = host
+        .spawn(id(1), sh("sleep 60 & echo child=$!; wait"))
         .unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
     let text = read_until(&mut sub, "child=").await;
     let tail = text.split("child=").nth(1).unwrap_or("");
     let pid_text: String = tail.chars().take_while(char::is_ascii_digit).collect();
@@ -180,9 +163,9 @@ async fn kill_ends_the_terminal_and_its_children() {
 #[tokio::test]
 async fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
     let host = host();
-    host.spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#))
+    let mut sub = host
+        .spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#))
         .unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
     read_until(&mut sub, "ready").await;
 
     let started = Instant::now();
@@ -190,18 +173,13 @@ async fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
     let (_, report) = collect(&mut sub).await;
 
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(report.code, None);
-    assert!(
-        report.signal.as_deref().is_some_and(|s| s.contains("KILL")),
-        "{report:?}"
-    );
+    assert_eq!(report, ExitReport::Signal("KILL".into()));
 }
 
 #[tokio::test]
 async fn an_ended_terminal_refuses_write_and_resize() {
     let host = host();
-    host.spawn(id(1), sh("exit 0")).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
+    let mut sub = host.spawn(id(1), sh("exit 0")).unwrap();
     collect(&mut sub).await;
 
     let write = host.write(&id(1), b"x");
@@ -236,20 +214,58 @@ async fn a_lagging_subscriber_is_told_what_it_missed() {
         channel_capacity: 2,
         ..HostSettings::default()
     });
-    host.spawn(id(1), sh("yes | head -c 200000")).unwrap();
-    let mut sub = host.subscribe(&id(1)).unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await; // the one place we let output pile up
+    // No output processing, so the terminal carries exactly the bytes `head` writes.
+    let mut lagging = host
+        .spawn(id(1), sh("stty -opost; yes | head -c 200000"))
+        .unwrap();
+    // Reading another subscriber to the end lets all the output pile up for `lagging`.
+    let mut drain = host.subscribe(&id(1)).unwrap();
+    while next(&mut drain).await.is_some() {}
 
+    let mut received = 0;
     let mut missed = 0;
-    let mut exited = false;
-    while let Some(item) = next(&mut sub).await {
+    let mut exits = 0;
+    while let Some(item) = next(&mut lagging).await {
         match item {
+            Output::Bytes(bytes) => received += bytes.len() as u64,
             Output::Missed { bytes } => missed += bytes,
-            Output::Exited(_) => exited = true,
+            Output::Exited(_) => exits += 1,
             _ => {}
         }
     }
 
     assert!(missed > 0);
-    assert!(exited);
+    assert_eq!(received + missed, 200_000);
+    assert_eq!(exits, 1);
+}
+
+#[tokio::test]
+async fn the_exit_report_comes_while_a_descendant_that_left_the_group_holds_the_terminal() {
+    let host = host();
+    // perl's setsid takes the descendant out of the program's group, so kill and the
+    // after-exit SIGKILL miss it; it keeps the terminal open for a minute.
+    let mut sub = host
+        .spawn(
+            id(1),
+            sh(r#"perl -MPOSIX -e '$|=1; setsid(); print "orphan=$$\n"; sleep 60' & sleep 0.3; exit 0"#),
+        )
+        .unwrap();
+
+    let (bytes, report) = collect(&mut sub).await;
+
+    assert_eq!(report, ExitReport::Code(0));
+    let text = String::from_utf8_lossy(&bytes);
+    let pid: String = text
+        .split("orphan=")
+        .nth(1)
+        .unwrap_or("")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if let Ok(pid) = pid.parse::<i32>() {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
 }
