@@ -207,4 +207,26 @@ mod tests {
         assert_eq!(next(&mut sub).await, Some(Output::Bytes(b"out".to_vec())));
         assert_eq!(next(&mut sub).await, Some(Output::Exited(report)));
     }
+
+    #[tokio::test]
+    async fn the_fake_hosts_spawning_subscription_is_lossless() {
+        let host = FakeHost::new();
+        let mut sub = host.spawn(id(), spec()).unwrap();
+        // More chunks than the channel holds, all before the first read.
+        for _ in 0..3000 {
+            host.play(&id(), b"x");
+        }
+        host.exit(&id(), ExitReport::Code(0));
+
+        let mut received = 0;
+        while let Some(item) = next(&mut sub).await {
+            match item {
+                Output::Bytes(bytes) => received += bytes.len(),
+                Output::Missed { .. } => panic!("the spawning subscription missed bytes"),
+                Output::Exited(_) => {}
+            }
+        }
+
+        assert_eq!(received, 3000);
+    }
 }

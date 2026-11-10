@@ -208,35 +208,111 @@ async fn spawning_a_missing_program_is_an_error() {
     assert!(matches!(result, Err(Error::Spawn { .. })), "{result:?}");
 }
 
-#[tokio::test]
-async fn a_lagging_subscriber_is_told_what_it_missed() {
-    let host = PtyHost::new(HostSettings {
+/// A host whose subscribers lag after two chunks.
+fn small_channel_host() -> PtyHost {
+    PtyHost::new(HostSettings {
         channel_capacity: 2,
         ..HostSettings::default()
-    });
-    // No output processing, so the terminal carries exactly the bytes `head` writes.
-    let mut lagging = host
-        .spawn(id(1), sh("stty -opost; yes | head -c 200000"))
-        .unwrap();
-    // Reading another subscriber to the end lets all the output pile up for `lagging`.
-    let mut drain = host.subscribe(&id(1)).unwrap();
-    while next(&mut drain).await.is_some() {}
+    })
+}
+
+/// No newlines, so the PTY translates nothing and the count is exact.
+const TWO_MILLION: &str = "head -c 2000000 /dev/zero | tr '\\0' a";
+
+#[tokio::test]
+async fn the_spawning_subscription_never_misses_bytes() {
+    let host = small_channel_host();
+    let mut sub = host.spawn(id(1), sh(TWO_MILLION)).unwrap();
+    // Another subscriber, read to the end, tells us the program is done; we haven't read.
+    let mut watcher = host.subscribe(&id(1)).unwrap();
+    while next(&mut watcher).await.is_some() {}
 
     let mut received = 0;
-    let mut missed = 0;
     let mut exits = 0;
-    while let Some(item) = next(&mut lagging).await {
+    while let Some(item) = next(&mut sub).await {
         match item {
             Output::Bytes(bytes) => received += bytes.len() as u64,
-            Output::Missed { bytes } => missed += bytes,
+            Output::Missed { bytes } => panic!("the spawning subscription missed {bytes} bytes"),
             Output::Exited(_) => exits += 1,
             _ => {}
         }
     }
 
-    assert!(missed > 0);
-    assert_eq!(received + missed, 200_000);
+    assert_eq!(received, 2_000_000);
     assert_eq!(exits, 1);
+}
+
+#[tokio::test]
+async fn a_later_subscriber_is_still_told_what_it_missed() {
+    let host = small_channel_host();
+    let mut first = host.spawn(id(1), sh(TWO_MILLION)).unwrap();
+    let mut later = host.subscribe(&id(1)).unwrap();
+    while next(&mut first).await.is_some() {}
+
+    let mut missed = 0;
+    while let Some(item) = next(&mut later).await {
+        if let Output::Missed { bytes } = item {
+            missed += bytes;
+        }
+    }
+
+    assert!(missed > 0);
+}
+
+#[tokio::test]
+async fn kill_reaches_a_descendant_that_left_the_process_group() {
+    let host = host();
+    let mut sub = host
+        .spawn(
+            id(1),
+            // The pid is printed after setsid, so the descendant is out of the group
+            // before the kill.
+            sh(r#"perl -MPOSIX -e '$|=1; setsid(); print "pid=$$\n"; sleep 60' & wait"#),
+        )
+        .unwrap();
+    let text = read_until(&mut sub, "pid=").await;
+    let tail = text.split("pid=").nth(1).unwrap_or("");
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    let pid = nix::unistd::Pid::from_raw(digits.parse().expect("descendant pid"));
+
+    host.kill(&id(1)).unwrap();
+
+    // Grace (200 ms) plus a second; a zombie awaiting init's reaping counts as gone.
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let gone = loop {
+        if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) || is_zombie(pid) {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+    assert!(gone, "descendant {pid} still runs");
+}
+
+fn is_zombie(pid: nix::unistd::Pid) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim().starts_with('Z'))
+}
+
+#[tokio::test]
+async fn kill_still_ends_a_plain_program_within_the_grace_period() {
+    let host = host();
+    let mut sub = host
+        .spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#))
+        .unwrap();
+    read_until(&mut sub, "ready").await;
+
+    let started = Instant::now();
+    host.kill(&id(1)).unwrap();
+    let (_, report) = collect(&mut sub).await;
+
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(report, ExitReport::Signal("KILL".into()));
 }
 
 #[tokio::test]
