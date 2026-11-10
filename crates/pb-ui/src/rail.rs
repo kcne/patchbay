@@ -2018,4 +2018,57 @@ mod tests {
         assert!(cx.debug_bounds("rail-patch").is_none());
         assert!(cx.debug_bounds("rail-runs").is_none());
     }
+
+    #[gpui::test]
+    fn the_clock_stops_when_no_run_is_live(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let rail = rail(&rig, cx);
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_some()),
+            "a live run runs the clock"
+        );
+
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "done", Some(995), Some(1000))],
+            vec![],
+        );
+
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_none()),
+            "an ended run stops it"
+        );
+    }
+
+    #[gpui::test]
+    fn the_clock_stops_on_home(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let rail = rail(&rig, cx);
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_some()),
+            "a live run runs the clock"
+        );
+
+        cx.simulate_keystrokes("cmd-left");
+
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_none()),
+            "Home stops it"
+        );
+    }
 }
