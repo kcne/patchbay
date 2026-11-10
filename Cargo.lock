@@ -5427,7 +5427,12 @@ dependencies = [
 name = "pb-pty"
 version = "0.0.0"
 dependencies = [
+ "nix 0.31.3",
  "pb-core",
+ "portable-pty",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

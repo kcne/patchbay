@@ -1,0 +1,271 @@
+//! `PtyHost` against real PTYs: `/bin/sh`, `stty`, `cat`, `sleep`; no network.
+
+use std::time::{Duration, Instant};
+
+use pb_pty::{
+    Error, ExitReport, HostSettings, Output, PtyHost, Subscription, TerminalHost, TerminalId,
+    TerminalSize, TerminalSpec,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn id(n: u128) -> TerminalId {
+    TerminalId::from_uuid(uuid::Uuid::from_u128(n))
+}
+
+fn sh(script: &str) -> TerminalSpec {
+    TerminalSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        workdir: std::env::temp_dir(),
+        env: vec![],
+        size: TerminalSize {
+            rows: 24,
+            columns: 80,
+        },
+    }
+}
+
+fn host() -> PtyHost {
+    PtyHost::new(HostSettings {
+        grace: Duration::from_millis(200),
+        ..HostSettings::default()
+    })
+}
+
+async fn next(sub: &mut Subscription) -> Option<Output> {
+    match tokio::time::timeout(WAIT, sub.next()).await {
+        Ok(item) => item,
+        Err(_) => panic!("timed out waiting for output"),
+    }
+}
+
+/// Everything up to and including the exit report.
+async fn collect(sub: &mut Subscription) -> (Vec<u8>, ExitReport) {
+    let mut bytes = Vec::new();
+    loop {
+        match next(sub).await {
+            Some(Output::Bytes(b)) => bytes.extend(b),
+            Some(Output::Exited(report)) => return (bytes, report),
+            Some(_) => {}
+            None => panic!("subscription ended without an exit report"),
+        }
+    }
+}
+
+/// Reads until `needle` shows up in the output.
+async fn read_until(sub: &mut Subscription, needle: &str) -> String {
+    let mut text = String::new();
+    while !text.contains(needle) {
+        match next(sub).await {
+            Some(Output::Bytes(b)) => text.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("expected {needle:?}, got {other:?} after {text:?}"),
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_spawned_terminal_streams_its_output_to_a_subscriber() {
+    let host = host();
+    let mut sub = host.spawn(id(1), sh("printf hello")).unwrap();
+
+    let (bytes, report) = collect(&mut sub).await;
+
+    assert!(String::from_utf8_lossy(&bytes).starts_with("hello"));
+    assert_eq!(report, ExitReport::Code(0));
+}
+
+#[tokio::test]
+async fn two_subscribers_see_the_same_bytes() {
+    let host = host();
+    let mut first = host.spawn(id(1), sh("read line; printf ab")).unwrap();
+    let mut second = host.subscribe(&id(1)).unwrap();
+    host.write(&id(1), b"go\n").unwrap();
+
+    let (a, _) = collect(&mut first).await;
+    let (b, _) = collect(&mut second).await;
+
+    assert_eq!(a, b);
+    assert!(String::from_utf8_lossy(&a).contains("ab"));
+}
+
+#[tokio::test]
+async fn written_bytes_reach_the_program_as_input() {
+    let host = host();
+    let mut spec = sh("");
+    spec.program = "cat".into();
+    spec.args = vec![];
+    let mut sub = host.spawn(id(1), spec).unwrap();
+
+    host.write(&id(1), b"ping\n").unwrap();
+
+    read_until(&mut sub, "ping").await;
+    host.kill(&id(1)).unwrap();
+}
+
+#[tokio::test]
+async fn resize_changes_the_size_the_program_sees() {
+    let host = host();
+    let mut sub = host.spawn(id(1), sh("read line; stty size")).unwrap();
+
+    host.resize(
+        &id(1),
+        TerminalSize {
+            rows: 40,
+            columns: 120,
+        },
+    )
+    .unwrap();
+    host.write(&id(1), b"go\n").unwrap();
+
+    read_until(&mut sub, "40 120").await;
+}
+
+#[tokio::test]
+async fn a_program_that_exits_reports_its_exit_code() {
+    let host = host();
+    let mut sub = host.spawn(id(1), sh("exit 3")).unwrap();
+
+    let (_, report) = collect(&mut sub).await;
+
+    assert_eq!(report, ExitReport::Code(3));
+}
+
+#[tokio::test]
+async fn kill_ends_the_terminal_and_its_children() {
+    let host = host();
+    let mut sub = host
+        .spawn(id(1), sh("sleep 60 & echo child=$!; wait"))
+        .unwrap();
+    let text = read_until(&mut sub, "child=").await;
+    let tail = text.split("child=").nth(1).unwrap_or("");
+    let pid_text: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    let pid: i32 = pid_text.parse().expect("child pid");
+
+    host.kill(&id(1)).unwrap();
+
+    collect(&mut sub).await;
+    let deadline = Instant::now() + WAIT;
+    let gone = loop {
+        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None);
+        if alive == Err(nix::errno::Errno::ESRCH) {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(gone, "child {pid} still runs");
+}
+
+#[tokio::test]
+async fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
+    let host = host();
+    let mut sub = host
+        .spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#))
+        .unwrap();
+    read_until(&mut sub, "ready").await;
+
+    let started = Instant::now();
+    host.kill(&id(1)).unwrap();
+    let (_, report) = collect(&mut sub).await;
+
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(report, ExitReport::Signal("KILL".into()));
+}
+
+#[tokio::test]
+async fn an_ended_terminal_refuses_write_and_resize() {
+    let host = host();
+    let mut sub = host.spawn(id(1), sh("exit 0")).unwrap();
+    collect(&mut sub).await;
+
+    let write = host.write(&id(1), b"x");
+    let resize = host.resize(
+        &id(1),
+        TerminalSize {
+            rows: 10,
+            columns: 10,
+        },
+    );
+    let kill = host.kill(&id(1));
+
+    assert!(matches!(write, Err(Error::Ended(t)) if t == id(1)));
+    assert!(matches!(resize, Err(Error::Ended(t)) if t == id(1)));
+    assert!(kill.is_ok());
+}
+
+#[tokio::test]
+async fn spawning_a_missing_program_is_an_error() {
+    let host = host();
+    let mut spec = sh("");
+    spec.program = "/no/such/program".into();
+
+    let result = host.spawn(id(1), spec);
+
+    assert!(matches!(result, Err(Error::Spawn { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_lagging_subscriber_is_told_what_it_missed() {
+    let host = PtyHost::new(HostSettings {
+        channel_capacity: 2,
+        ..HostSettings::default()
+    });
+    // No output processing, so the terminal carries exactly the bytes `head` writes.
+    let mut lagging = host
+        .spawn(id(1), sh("stty -opost; yes | head -c 200000"))
+        .unwrap();
+    // Reading another subscriber to the end lets all the output pile up for `lagging`.
+    let mut drain = host.subscribe(&id(1)).unwrap();
+    while next(&mut drain).await.is_some() {}
+
+    let mut received = 0;
+    let mut missed = 0;
+    let mut exits = 0;
+    while let Some(item) = next(&mut lagging).await {
+        match item {
+            Output::Bytes(bytes) => received += bytes.len() as u64,
+            Output::Missed { bytes } => missed += bytes,
+            Output::Exited(_) => exits += 1,
+            _ => {}
+        }
+    }
+
+    assert!(missed > 0);
+    assert_eq!(received + missed, 200_000);
+    assert_eq!(exits, 1);
+}
+
+#[tokio::test]
+async fn the_exit_report_comes_while_a_descendant_that_left_the_group_holds_the_terminal() {
+    let host = host();
+    // perl's setsid takes the descendant out of the program's group, so kill and the
+    // after-exit SIGKILL miss it; it keeps the terminal open for a minute.
+    let mut sub = host
+        .spawn(
+            id(1),
+            sh(r#"perl -MPOSIX -e '$|=1; setsid(); print "orphan=$$\n"; sleep 60' & sleep 0.3; exit 0"#),
+        )
+        .unwrap();
+
+    let (bytes, report) = collect(&mut sub).await;
+
+    assert_eq!(report, ExitReport::Code(0));
+    let text = String::from_utf8_lossy(&bytes);
+    let pid: String = text
+        .split("orphan=")
+        .nth(1)
+        .unwrap_or("")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if let Ok(pid) = pid.parse::<i32>() {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+}
