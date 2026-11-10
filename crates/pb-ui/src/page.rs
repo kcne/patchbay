@@ -21,13 +21,17 @@ pub(crate) fn held_for(since_second: i64, now_second: i64) -> Option<String> {
     if since_second <= 0 {
         return None;
     }
-    let seconds = (now_second - since_second).max(0);
-    Some(match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86400),
-    })
+    Some(duration_text(now_second - since_second))
+}
+
+/// A length of time as the header and the rail say it: `45s`, `3m`, `2h`, `4d`.
+pub(crate) fn duration_text(seconds: i64) -> String {
+    match seconds.max(0) {
+        seconds @ 0..60 => format!("{seconds}s"),
+        seconds @ 60..3600 => format!("{}m", seconds / 60),
+        seconds @ 3600..86400 => format!("{}h", seconds / 3600),
+        seconds => format!("{}d", seconds / 86400),
+    }
 }
 
 fn status_text(status: PatchStatus) -> String {
