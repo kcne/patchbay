@@ -1258,7 +1258,7 @@ fn the_ask_text_names_the_rule() {
 #[test]
 fn an_interactive_launch_has_no_print_flag_and_keeps_the_session_settings_and_plugin() {
     let fx = Fixture::new();
-    let step = agent(json!({"model": "opus", "effort": "high", "skill": "build"}));
+    let step = agent(json!({"model": "opus", "effort": "high", "skill": "project:build"}));
     let plugin = PathBuf::from("/runs/r1/plugin");
     let run = HeadlessRun {
         plugin_dir: Some(&plugin),

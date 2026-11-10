@@ -1,6 +1,9 @@
 //! What a session's transcript says it used (#382).
 
+use std::collections::HashMap;
 use std::io::BufRead;
+
+use serde_json::Value;
 
 /// What a session's transcript says it used: the `done` frame's turns and tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,9 +21,69 @@ pub struct TranscriptUsage {
 }
 
 /// Sums a transcript's turns and tokens.
-pub fn transcript_usage(_reader: impl BufRead) -> TranscriptUsage {
-    todo!()
+///
+/// A turn is a `user` line that is a real prompt: not a tool result, not a
+/// meta line (hooks, slash commands), not a sidechain's, not the "Request
+/// interrupted" note. Claude Code writes one line per content block, each
+/// repeating its message's `usage`, so tokens count once per message id (the
+/// last line's `usage` wins). A line that does not parse, such as the last
+/// of a transcript cut mid-write, is skipped.
+pub fn transcript_usage(reader: impl BufRead) -> TranscriptUsage {
+    let mut turns = 0;
+    let mut by_message: HashMap<String, Value> = HashMap::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if entry["isSidechain"] == true {
+            continue;
+        }
+        match entry["type"].as_str() {
+            Some("user") if is_prompt(&entry) => turns += 1,
+            Some("assistant") => {
+                if let Some(id) = entry["message"]["id"].as_str() {
+                    by_message.insert(id.to_string(), entry["message"]["usage"].clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let sum = |field: &str| -> u64 {
+        by_message
+            .values()
+            .map(|usage| usage[field].as_u64().unwrap_or(0))
+            .sum()
+    };
+    TranscriptUsage {
+        turns,
+        input_tokens: sum("input_tokens"),
+        output_tokens: sum("output_tokens"),
+        cache_read_tokens: sum("cache_read_input_tokens"),
+        cache_creation_tokens: sum("cache_creation_input_tokens"),
+    }
 }
+
+/// True for a `user` line a person typed.
+fn is_prompt(entry: &Value) -> bool {
+    if entry["isMeta"] == true {
+        return false;
+    }
+    match &entry["message"]["content"] {
+        Value::String(text) => !text.starts_with(INTERRUPTED),
+        Value::Array(blocks) => blocks.iter().any(|block| match block["type"].as_str() {
+            Some("text") => !block["text"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(INTERRUPTED),
+            Some("image") => true,
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+const INTERRUPTED: &str = "[Request interrupted";
 
 #[cfg(test)]
 mod tests {

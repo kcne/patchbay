@@ -159,8 +159,8 @@ pub struct AgentStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
-    /// How the step's runs talk to their harness.
-    #[serde(default, skip)]
+    /// How the step's runs talk to their harness; headless when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
     pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,8 +221,8 @@ pub struct RouteStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
-    /// How the step's runs talk to their harness.
-    #[serde(default, skip)]
+    /// How the step's runs talk to their harness; headless when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
     pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -638,9 +638,8 @@ pub enum StepMode {
 
 impl StepMode {
     /// True for the default, which a written workflow leaves out.
-    #[allow(dead_code)]
     fn is_headless(&self) -> bool {
-        todo!()
+        *self == Self::Headless
     }
 }
 
