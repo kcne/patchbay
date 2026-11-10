@@ -7,8 +7,19 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `FakeHost`: an in-memory TerminalHost for other crates' tests (D21).
+fake = []
+
 [dependencies]
 pb-core.workspace = true
+nix.workspace = true
+portable-pty.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
 
 [lints]
 workspace = true

@@ -1,3 +1,110 @@
-//! Terminals in PTYs behind TerminalHost, and the raw-byte recorder.
+//! Terminals in PTYs behind [`TerminalHost`], and the raw-byte recorder.
 
-use pb_core as _;
+mod host;
+
+#[cfg(feature = "fake")]
+pub mod fake;
+
+use std::path::PathBuf;
+
+pub use host::{HostSettings, PtyHost};
+pub use pb_core::TerminalId;
+
+/// Runs programs in terminals the caller names. In-process today; M2's shim implements it too.
+pub trait TerminalHost: Send + Sync {
+    /// Starts `spec` in a new terminal called `id`.
+    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<(), Error>;
+    /// Receives the terminal's output from now on.
+    fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error>;
+    /// Types `bytes` into the terminal.
+    fn write(&self, id: &TerminalId, bytes: &[u8]) -> Result<(), Error>;
+    /// Changes the terminal's size.
+    fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), Error>;
+    /// Ends the terminal and its children; Ok when it already ended.
+    fn kill(&self, id: &TerminalId) -> Result<(), Error>;
+}
+
+/// What to run in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalSpec {
+    /// The program to start.
+    pub program: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// The directory it starts in.
+    pub workdir: PathBuf,
+    /// Environment on top of the daemon's and the terminal defaults.
+    pub env: Vec<(String, String)>,
+    /// The size it starts with.
+    pub size: TerminalSize,
+}
+
+/// A terminal's size in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSize {
+    /// Lines.
+    pub rows: u16,
+    /// Columns.
+    pub columns: u16,
+}
+
+/// One piece of a terminal's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Output {
+    /// Bytes the program wrote.
+    Bytes(Vec<u8>),
+    /// Bytes this subscriber was too slow to receive.
+    Missed {
+        /// How many bytes were dropped.
+        bytes: u64,
+    },
+    /// The program ended; the last item.
+    Exited(ExitReport),
+}
+
+/// How a terminal's program ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExitReport {
+    /// The exit code; None when a signal ended it.
+    pub code: Option<u32>,
+    /// The signal's name (`KILL`, `HUP`), when one ended it.
+    pub signal: Option<String>,
+}
+
+/// Receives a terminal's output from the moment of subscribing.
+#[derive(Debug)]
+pub struct Subscription {}
+
+impl Subscription {
+    /// The next item, or None after the exit report.
+    pub async fn next(&mut self) -> Option<Output> {
+        todo!()
+    }
+}
+
+/// Why a [`TerminalHost`] call failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// No terminal has this id.
+    #[error("no terminal {0}")]
+    Unknown(TerminalId),
+    /// The terminal has ended.
+    #[error("terminal {0} has ended")]
+    Ended(TerminalId),
+    /// A live terminal already has this id.
+    #[error("terminal {0} is already running")]
+    Taken(TerminalId),
+    /// The program could not be started.
+    #[error("cannot start {program}: {reason}")]
+    Spawn {
+        /// The program asked for.
+        program: String,
+        /// What went wrong.
+        reason: String,
+    },
+    /// Reading or writing the terminal failed.
+    #[error("terminal I/O: {0}")]
+    Io(#[from] std::io::Error),
+}
