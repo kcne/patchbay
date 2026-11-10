@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 use crate::channel::Channel;
+use crate::tree::descendants;
 use crate::{
     Error, ExitReport, Subscription, TerminalHost, TerminalId, TerminalSize, TerminalSpec,
 };
@@ -22,7 +23,8 @@ pub struct HostSettings {
     /// How long a killed program may take to end after SIGHUP before SIGKILL; also how long
     /// the exit report waits for the last output once the program has ended.
     pub grace: Duration,
-    /// How many output chunks a subscriber may lag behind before it misses some.
+    /// How many output chunks a subscriber may lag behind before it misses some. The
+    /// spawning subscription is exempt: it never misses.
     pub channel_capacity: usize,
 }
 
@@ -150,6 +152,12 @@ fn abandon(group: Option<Pid>, child: &mut dyn Child) {
         }
     }
     let _ = child.wait();
+}
+
+/// Whether none of `pids` exists any more.
+fn none_alive(pids: &[Pid]) -> bool {
+    pids.iter()
+        .all(|pid| kill(*pid, None) == Err(nix::errno::Errno::ESRCH))
 }
 
 /// Waits for the program, then publishes how it ended.
@@ -289,16 +297,28 @@ impl TerminalHost for PtyHost {
         if terminal.channel.exit().is_some() {
             return Ok(());
         }
+        // Before the signal: once the leader dies, its children go to init and are lost.
+        let outside = descendants(group);
         // What closing a terminal window sends: lets the program say goodbye.
         let _ = killpg(group, Signal::SIGHUP);
+        for pid in &outside {
+            let _ = kill(*pid, Signal::SIGHUP);
+        }
         let grace = self.settings.grace;
         thread::Builder::new()
             .name(format!("pty-kill-{id}"))
             .spawn(move || {
                 let deadline = Instant::now() + grace;
-                while terminal.channel.exit().is_none() {
+                while !(terminal.channel.exit().is_some() && none_alive(&outside)) {
                     if Instant::now() >= deadline {
-                        let _ = killpg(group, Signal::SIGKILL);
+                        if terminal.channel.exit().is_none() {
+                            let _ = killpg(group, Signal::SIGKILL);
+                        }
+                        // Even after the leader ended. A pid could in theory have been
+                        // reused within the grace period; we accept that tiny risk.
+                        for pid in &outside {
+                            let _ = kill(*pid, Signal::SIGKILL);
+                        }
                         return;
                     }
                     thread::sleep(Duration::from_millis(10));

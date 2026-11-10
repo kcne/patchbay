@@ -2,6 +2,7 @@
 
 mod channel;
 mod host;
+mod tree;
 
 #[cfg(feature = "fake")]
 pub mod fake;
@@ -19,7 +20,9 @@ pub use pb_core::TerminalId;
 /// Runs programs in terminals the caller names. In-process today; M2's shim implements it too.
 pub trait TerminalHost: Send + Sync {
     /// Starts `spec` in a new terminal called `id`, and returns a subscription that sees its
-    /// output from the first byte.
+    /// output from the first byte and never drops any: its queue is unbounded, so the
+    /// caller must keep reading (the daemon's recording does), or memory grows. Later
+    /// [`subscribe`](Self::subscribe)rs can lag and are told what they missed.
     fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error>;
     /// Receives the terminal's output from now on.
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error>;
@@ -31,6 +34,11 @@ pub trait TerminalHost: Send + Sync {
     /// Changes the terminal's size.
     fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), Error>;
     /// Ends the terminal and its children; Ok when it already ended.
+    ///
+    /// SIGHUP, then SIGKILL after the grace period, to the program's process group and to
+    /// every descendant found before the signal, including those that left the group
+    /// (`setsid`). A descendant that double-forked to init earlier has no parent link left
+    /// and is not found.
     fn kill(&self, id: &TerminalId) -> Result<(), Error>;
 }
 
