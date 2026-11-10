@@ -12,7 +12,8 @@ use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId
 use serde_json::Value;
 
 pub use run_settings::{
-    PermissionReply, PermissionRequestInput, RunSettings, StopBlock, StopInput, ask_text, settings,
+    PermissionReply, PermissionRequestInput, RunSettings, SessionRule, StopBlock, StopInput,
+    ask_text, session_rule, settings,
 };
 
 /// What to start: program, arguments, environment and working directory.

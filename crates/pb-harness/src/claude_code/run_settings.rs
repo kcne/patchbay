@@ -132,12 +132,96 @@ pub struct PermissionRequestInput {
     pub permission_mode: String,
 }
 
+/// A rule "allow for this session" adds, in Claude Code's terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRule {
+    /// The tool the rule is about.
+    pub tool: String,
+    /// What it narrows to, such as `cargo test:*`; none: the whole tool.
+    pub content: Option<String>,
+}
+
+/// The rule "allow for this session" adds for this request: never Claude
+/// Code's own suggestions. None when a tool Patchbay narrows lacks the field
+/// to narrow by: the whole tool would allow far more than was asked.
+pub fn session_rule(input: &PermissionRequestInput) -> Option<SessionRule> {
+    let field = |name: &str| input.tool_input.get(name)?.as_str();
+    let content = match input.tool_name.as_str() {
+        "Bash" => Some(field("command").map(bash_rule)?),
+        "Write" | "Edit" | "MultiEdit" | "Read" => {
+            Some(field("file_path").map(|p| file_rule(p, &input.cwd))?)
+        }
+        "NotebookEdit" => Some(field("notebook_path").map(|p| file_rule(p, &input.cwd))?),
+        "WebFetch" => Some(field("url").and_then(domain_rule)?),
+        _ => None,
+    };
+    Some(SessionRule {
+        tool: input.tool_name.clone(),
+        content,
+    })
+}
+
+/// `cargo test:*` for `cargo test -p x`: the command and its subcommand, so
+/// allowing `cargo test` never allows `cargo publish`. A compound command
+/// gets itself: Claude Code checks each part on its own, so a prefix rule
+/// would promise more than it does.
+fn bash_rule(command: &str) -> String {
+    let compound = command.contains(['&', '|', ';', '`', '\n']) || command.contains("$(");
+    if compound {
+        return command.to_string();
+    }
+    let plain = |word: &str| {
+        !word.is_empty()
+            && !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    match words.next() {
+        Some(second) if plain(first) && plain(second) => format!("{first} {second}:*"),
+        _ => format!("{first}:*"),
+    }
+}
+
+/// The file's directory, recursive, relative to the working directory; a
+/// file at the root gets `./name`, anything else its exact path. Claude
+/// Code reads these paths gitignore-style: a bare `/x` is relative to the
+/// settings, so an absolute path needs `//`.
+fn file_rule(path: &str, cwd: &Path) -> String {
+    let inside = Path::new(path)
+        .strip_prefix(cwd)
+        .ok()
+        .filter(|inside| !inside.as_os_str().is_empty());
+    let Some(inside) = inside else {
+        return format!("/{path}");
+    };
+    match inside.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => format!("{}/**", dir.to_string_lossy()),
+        None => format!("./{}", inside.to_string_lossy()),
+    }
+}
+
+/// `domain:example.com` for `https://example.com/a`.
+fn domain_rule(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty()).then(|| format!("domain:{host}"))
+}
+
 /// The `PermissionRequest` reply.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionReply {
     /// Run the tool.
     Allow,
+    /// Run the tool and add a session rule, so later matching calls skip the hook.
+    AllowForSession {
+        /// The rule to add.
+        rule: SessionRule,
+    },
     /// Refuse it, telling the agent why.
     Deny {
         /// The reason the agent reads.
@@ -150,6 +234,18 @@ impl PermissionReply {
     pub fn to_json(&self) -> Value {
         let decision = match self {
             Self::Allow => json!({"behavior": "allow"}),
+            Self::AllowForSession { rule } => {
+                let mut added = json!({"toolName": rule.tool});
+                if let Some(content) = &rule.content {
+                    added["ruleContent"] = json!(content);
+                }
+                json!({"behavior": "allow", "updatedPermissions": [{
+                    "type": "addRules",
+                    "rules": [added],
+                    "behavior": "allow",
+                    "destination": "session",
+                }]})
+            }
             Self::Deny { message: None } => json!({"behavior": "deny"}),
             Self::Deny {
                 message: Some(message),
@@ -162,15 +258,24 @@ impl PermissionReply {
     }
 }
 
-/// The ask's text, `Bash: cargo publish`: the tool and the one field that
-/// says what it does. Any other tool, or a known one missing its field, shows
+/// The ask's text, `Bash: cargo publish  ·  always: Bash(cargo publish:*)`:
+/// the tool and the one field that says what it does, then the rule
+/// `always` adds, if any. Any other tool, or a known one missing its field, shows
 /// its input as one line of JSON. Never cut short: a long or multi-line
 /// command stays whole and the display clips it.
 pub fn ask_text(input: &PermissionRequestInput) -> String {
     let tool = &input.tool_name;
-    match short_form(input) {
-        Some(short) => format!("{tool}: {short}"),
-        None => format!("{tool}: {}", input.tool_input),
+    let what = match short_form(input) {
+        Some(short) => short,
+        None => input.tool_input.to_string(),
+    };
+    match session_rule(input) {
+        Some(SessionRule {
+            tool: ruled,
+            content: Some(content),
+        }) => format!("{tool}: {what}  ·  always: {ruled}({content})"),
+        Some(SessionRule { tool: ruled, .. }) => format!("{tool}: {what}  ·  always: {ruled}"),
+        None => format!("{tool}: {what}"),
     }
 }
 

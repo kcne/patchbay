@@ -218,19 +218,19 @@ pub(crate) fn request(
     })
 }
 
-/// A `permission` ask's line: `allow`, or `deny` and the reason the agent reads.
+/// A `permission` ask's line: `allow`, `always`, or `deny` and the reason the agent reads.
 fn permission_choice(line: &str) -> Result<(String, Option<String>), Failure> {
     let line = line.trim();
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     match word {
-        "allow" if rest.is_empty() => Ok(("allow".to_string(), None)),
+        "allow" | "always" if rest.is_empty() => Ok((word.to_string(), None)),
         "deny" => Ok((
             "deny".to_string(),
             (!rest.is_empty()).then(|| rest.to_string()),
         )),
         _ => Err(Failure::Usage(
-            "a permission ask takes `allow` or `deny [reason]`".to_string(),
+            "a permission ask takes `allow`, `always` or `deny [reason]`".to_string(),
         )),
     }
 }
@@ -333,6 +333,17 @@ mod tests {
         assert_eq!(deny.choice.as_deref(), Some("deny"));
         assert_eq!(deny.text.as_deref(), Some("don't publish"));
         assert_eq!(bare.text, None);
+    }
+
+    #[test]
+    fn answer_always_sends_the_choice() {
+        let Ok(always) = permission("always") else {
+            panic!("always is an answer");
+        };
+
+        assert_eq!(always.choice.as_deref(), Some("always"));
+        assert_eq!(always.text, None);
+        assert!(matches!(permission("always x"), Err(Failure::Usage(_))));
     }
 
     #[test]

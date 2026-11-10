@@ -16,7 +16,7 @@ use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
     FirstMessage, HeadlessRun, LaunchSpec, PermissionReply, PermissionRequestInput, ReportRule,
     Resume as SessionResume, RunSettings, Signal, StepRef, ask_text, continue_session,
-    first_message, headless, jobs_for, settings,
+    first_message, headless, jobs_for, session_rule, settings,
 };
 use pb_harness::report_file;
 use pb_proto::{RpcError, RunHookParams, RunHookResult};
@@ -35,6 +35,8 @@ use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
 /// A permission request whose hook waits for the person's answer (#219).
 struct HeldPermission {
     ask: AskId,
+    /// What the tool asked for: an `always` answer builds its rule from it.
+    input: PermissionRequestInput,
     reply: oneshot::Sender<Result<RunHookResult, RpcError>>,
 }
 
@@ -167,9 +169,10 @@ impl CarriedPatch {
                             (key, terminal),
                             &call.params,
                         ) {
-                            Ok(Some(ask)) => {
+                            Ok(Some((ask, input))) => {
                                 held = Some(HeldPermission {
                                     ask,
+                                    input,
                                     reply: call.reply,
                                 });
                                 if let Some(live) = live.as_mut() {
@@ -590,7 +593,7 @@ impl CarriedPatch {
         hook_world: HookWorld<'_>,
         (key, terminal): (&RunKey, TerminalId),
         hook: &RunHookParams,
-    ) -> anyhow::Result<Option<AskId>> {
+    ) -> anyhow::Result<Option<(AskId, PermissionRequestInput)>> {
         let input: PermissionRequestInput = match serde_json::from_value(hook.payload.clone()) {
             Ok(input) => input,
             Err(error) => {
@@ -621,7 +624,7 @@ impl CarriedPatch {
             return Ok(None);
         }
         self.append_to(log, hook_world.events, &decided)?;
-        Ok(Some(ask))
+        Ok(Some((ask, input)))
     }
 
     /// A held hook that went away closes its permission ask as a deny by
@@ -680,7 +683,7 @@ impl CarriedPatch {
             };
             if answer.acts {
                 return Ok(Err(Refused::Because(
-                    "a run is live: its ask takes allow or deny".to_string(),
+                    "a run is live: its ask takes allow, always or deny".to_string(),
                 )));
             }
             let cmd = PatchCommand::Answer {
@@ -703,6 +706,10 @@ impl CarriedPatch {
             let reply = decided.iter().find_map(|event| match event {
                 PatchEvent::Answered { choice, text, .. } => Some(match choice.as_deref() {
                     Some("allow") => PermissionReply::Allow,
+                    Some("always") => match held.as_ref().and_then(|w| session_rule(&w.input)) {
+                        Some(rule) => PermissionReply::AllowForSession { rule },
+                        None => PermissionReply::Allow,
+                    },
                     _ => PermissionReply::Deny {
                         message: text.clone(),
                     },
@@ -960,7 +967,12 @@ mod tests {
             RunNumber::new(1).expect("run"),
         );
         let (reply, _hook) = oneshot::channel();
-        let mut held = held.map(|ask| HeldPermission { ask, reply });
+        let input = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"},
+            "cwd": "/work", "permission_mode": "default",
+        }))
+        .expect("a request");
+        let mut held = held.map(|ask| HeldPermission { ask, input, reply });
         let mut live = Answers {
             waiting,
             told: Vec::new(),
@@ -1003,7 +1015,7 @@ mod tests {
         let (told, still_held) = told(Some(ask_id(2)), vec![answer(ask_id(2), true)]);
 
         assert!(
-            matches!(&told[..], [Refused::Because(why)] if why.contains("allow or deny")),
+            matches!(&told[..], [Refused::Because(why)] if why.contains("allow, always or deny")),
             "{told:?}"
         );
         assert!(still_held);
