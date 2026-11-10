@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 use crate::channel::Channel;
 use crate::{
@@ -18,7 +19,8 @@ use crate::{
 /// Settings of a [`PtyHost`].
 #[derive(Debug, Clone)]
 pub struct HostSettings {
-    /// How long a killed program may take to end after SIGHUP before SIGKILL.
+    /// How long a killed program may take to end after SIGHUP before SIGKILL; also how long
+    /// the exit report waits for the last output once the program has ended.
     pub grace: Duration,
     /// How many output chunks a subscriber may lag behind before it misses some.
     pub channel_capacity: usize,
@@ -126,8 +128,52 @@ fn read_output(mut reader: Box<dyn Read + Send>, channel: &Channel) {
     }
 }
 
+/// The report for what `wait` returned.
+fn report_of(status: std::io::Result<ExitStatus>) -> ExitReport {
+    match status {
+        Ok(status) => match status.signal() {
+            Some(signal) => ExitReport::Signal(signal_name(signal)),
+            None => ExitReport::Code(status.exit_code()),
+        },
+        Err(_) => ExitReport::Unknown,
+    }
+}
+
+/// Ends a program we started but could not wire up, so it doesn't run in a PTY nobody tracks.
+fn abandon(group: Option<Pid>, child: &mut dyn Child) {
+    match group {
+        Some(group) => {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+        None => {
+            let _ = child.kill();
+        }
+    }
+    let _ = child.wait();
+}
+
+/// Waits for the program, then publishes how it ended.
+fn report_exit(
+    child: &mut dyn Child,
+    terminal: &Terminal,
+    reader_finished: &mpsc::Receiver<()>,
+    grace: Duration,
+) {
+    let status = child.wait();
+    // The leader is gone; anything still holding the PTY would keep the reader open.
+    if let Some(group) = terminal.group {
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+    // A descendant that left the group (setsid) can hold the PTY for as long as it likes
+    // (Linux; macOS revokes the terminal when the leader exits): the last output gets
+    // `grace`, then the report goes anyway.
+    let _ = reader_finished.recv_timeout(grace);
+    *terminal.io.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    terminal.channel.finish(report_of(status));
+}
+
 impl TerminalHost for PtyHost {
-    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<(), Error> {
+    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error> {
         let mut terminals = self.terminals();
         if terminals
             .get(&id)
@@ -153,20 +199,26 @@ impl TerminalHost for PtyHost {
             .map_err(|e| spawn_error(&spec, e))?;
         // Ours must go, or the reader never sees the end of the output.
         drop(pair.slave);
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| spawn_error(&spec, e))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| spawn_error(&spec, e))?;
-
-        let channel = Arc::new(Channel::new(self.settings.channel_capacity));
         let group = child
             .process_id()
             .and_then(|pid| i32::try_from(pid).ok())
             .map(Pid::from_raw);
+
+        let ends = pair
+            .master
+            .try_clone_reader()
+            .and_then(|reader| Ok((reader, pair.master.take_writer()?)));
+        let (reader, writer) = match ends {
+            Ok(ends) => ends,
+            Err(e) => {
+                abandon(group, &mut *child);
+                return Err(spawn_error(&spec, e));
+            }
+        };
+
+        let channel = Arc::new(Channel::new(self.settings.channel_capacity));
+        // Before the reader starts, so the caller sees the first byte.
+        let subscription = channel.subscribe();
         let terminal = Arc::new(Terminal {
             channel: channel.clone(),
             io: Mutex::new(Some(Io {
@@ -176,43 +228,34 @@ impl TerminalHost for PtyHost {
             group,
         });
 
+        let (read_done, reader_finished) = mpsc::channel::<()>();
         let reader_channel = channel.clone();
-        let reader_thread = thread::Builder::new()
+        let reading = thread::Builder::new()
             .name(format!("pty-read-{id}"))
-            .spawn(move || read_output(reader, &reader_channel))?;
+            .spawn(move || {
+                let _done = read_done;
+                read_output(reader, &reader_channel);
+            });
+        if let Err(e) = reading {
+            abandon(group, &mut *child);
+            return Err(e.into());
+        }
 
         let waiting = terminal.clone();
-        thread::Builder::new()
+        let grace = self.settings.grace;
+        let waiter = thread::Builder::new()
             .name(format!("pty-wait-{id}"))
-            .spawn(move || {
-                let status = child.wait();
-                // The leader is gone; anything still holding the PTY would keep the reader open.
-                if let Some(group) = waiting.group {
-                    let _ = killpg(group, Signal::SIGKILL);
-                }
-                let _ = reader_thread.join();
-                *waiting.io.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                let report = match status {
-                    Ok(status) => match status.signal() {
-                        Some(signal) => ExitReport {
-                            code: None,
-                            signal: Some(signal_name(signal)),
-                        },
-                        None => ExitReport {
-                            code: Some(status.exit_code()),
-                            signal: None,
-                        },
-                    },
-                    Err(_) => ExitReport {
-                        code: None,
-                        signal: None,
-                    },
-                };
-                waiting.channel.finish(report);
-            })?;
+            .spawn(move || report_exit(&mut *child, &waiting, &reader_finished, grace));
+        if let Err(e) = waiter {
+            // The child went with the closure; its group is all we can still reach.
+            if let Some(group) = group {
+                let _ = killpg(group, Signal::SIGKILL);
+            }
+            return Err(e.into());
+        }
 
         terminals.insert(id, terminal);
-        Ok(())
+        Ok(subscription)
     }
 
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error> {
@@ -261,5 +304,82 @@ impl TerminalHost for PtyHost {
                 }
             })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_results_become_exit_reports() {
+        assert_eq!(
+            report_of(Ok(ExitStatus::with_exit_code(3))),
+            ExitReport::Code(3)
+        );
+        assert_eq!(
+            report_of(Ok(ExitStatus::with_signal("Killed: 9"))),
+            ExitReport::Signal("KILL".into())
+        );
+        assert_eq!(
+            report_of(Err(std::io::Error::other("no child"))),
+            ExitReport::Unknown
+        );
+    }
+
+    #[test]
+    fn the_exit_report_does_not_wait_for_a_reader_that_never_finishes() {
+        let pair = native_pty_system()
+            .openpty(pty_size(TerminalSize {
+                rows: 24,
+                columns: 80,
+            }))
+            .unwrap();
+        let mut child = pair
+            .slave
+            .spawn_command(CommandBuilder::new("true"))
+            .unwrap();
+        let terminal = Terminal {
+            channel: Arc::new(Channel::new(8)),
+            io: Mutex::new(None),
+            group: None,
+        };
+        // Its sender stays alive: the reader is blocked behind a held PTY.
+        let (_reader_still_running, reader_finished) = mpsc::channel::<()>();
+        let (reported, report) = mpsc::channel();
+
+        thread::spawn(move || {
+            report_exit(
+                &mut *child,
+                &terminal,
+                &reader_finished,
+                Duration::from_millis(100),
+            );
+            let _ = reported.send(terminal.channel.exit());
+        });
+
+        let report = report.recv_timeout(Duration::from_secs(5));
+        assert_eq!(report, Ok(Some(ExitReport::Code(0))));
+    }
+
+    #[test]
+    fn an_abandoned_program_is_ended_and_reaped() {
+        let pair = native_pty_system()
+            .openpty(pty_size(TerminalSize {
+                rows: 24,
+                columns: 80,
+            }))
+            .unwrap();
+        let mut command = CommandBuilder::new("sleep");
+        command.arg("60");
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.process_id().unwrap()).unwrap());
+
+        abandon(Some(pid), &mut *child);
+
+        assert_eq!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        );
     }
 }

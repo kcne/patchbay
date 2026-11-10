@@ -94,14 +94,16 @@ impl FakeHost {
 }
 
 impl TerminalHost for FakeHost {
-    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<(), Error> {
+    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error> {
         let mut inner = self.inner();
         inner.calls.push(Call::Spawn { id, spec });
         if inner.terminals.get(&id).is_some_and(|c| c.exit().is_none()) {
             return Err(Error::Taken(id));
         }
-        inner.terminals.insert(id, Arc::new(Channel::new(1024)));
-        Ok(())
+        let channel = Arc::new(Channel::new(1024));
+        let subscription = channel.subscribe();
+        inner.terminals.insert(id, channel);
+        Ok(subscription)
     }
 
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error> {
@@ -171,17 +173,15 @@ mod tests {
             rows: 40,
             columns: 120,
         };
-        host.spawn(id(), spec()).unwrap();
+        let mut first = host.spawn(id(), spec()).unwrap();
+        host.play(&id(), b"first");
         let mut sub = host.subscribe(&id()).unwrap();
 
         host.write(&id(), b"hi").unwrap();
         host.resize(&id(), size).unwrap();
         host.kill(&id()).unwrap();
         host.play(&id(), b"out");
-        let report = ExitReport {
-            code: Some(0),
-            signal: None,
-        };
+        let report = ExitReport::Code(0);
         host.exit(&id(), report.clone());
 
         assert_eq!(
@@ -199,6 +199,11 @@ mod tests {
                 Call::Kill { id: id() },
             ]
         );
+        assert_eq!(
+            next(&mut first).await,
+            Some(Output::Bytes(b"first".to_vec()))
+        );
+        assert_eq!(next(&mut first).await, Some(Output::Bytes(b"out".to_vec())));
         assert_eq!(next(&mut sub).await, Some(Output::Bytes(b"out".to_vec())));
         assert_eq!(next(&mut sub).await, Some(Output::Exited(report)));
     }

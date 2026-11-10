@@ -18,11 +18,15 @@ pub use pb_core::TerminalId;
 
 /// Runs programs in terminals the caller names. In-process today; M2's shim implements it too.
 pub trait TerminalHost: Send + Sync {
-    /// Starts `spec` in a new terminal called `id`.
-    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<(), Error>;
+    /// Starts `spec` in a new terminal called `id`, and returns a subscription that sees its
+    /// output from the first byte.
+    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error>;
     /// Receives the terminal's output from now on.
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error>;
     /// Types `bytes` into the terminal.
+    ///
+    /// Blocks while the program doesn't read its input and the PTY's input queue is full, so
+    /// call it off the async runtime (for example in `spawn_blocking`).
     fn write(&self, id: &TerminalId, bytes: &[u8]) -> Result<(), Error>;
     /// Changes the terminal's size.
     fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), Error>;
@@ -71,11 +75,14 @@ pub enum Output {
 
 /// How a terminal's program ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExitReport {
-    /// The exit code; None when a signal ended it.
-    pub code: Option<u32>,
-    /// The signal's name (`KILL`, `HUP`), when one ended it.
-    pub signal: Option<String>,
+#[non_exhaustive]
+pub enum ExitReport {
+    /// It exited with this code.
+    Code(u32),
+    /// This signal ended it, by name (`KILL`, `HUP`).
+    Signal(String),
+    /// The host could not learn how it ended.
+    Unknown,
 }
 
 /// Receives a terminal's output from the moment of subscribing.
@@ -110,28 +117,26 @@ impl Subscription {
         if let Some(output) = self.pending.pop_front() {
             return Some(output);
         }
-        let item = match self.receiver.as_mut()?.recv().await {
-            Ok(item) => item,
-            Err(broadcast::error::RecvError::Closed) => {
-                self.receiver = None;
-                return None;
+        let mut lagged = false;
+        loop {
+            match self.receiver.as_mut()?.recv().await {
+                Ok(item) if lagged => {
+                    // The first item after a lag says where the stream is now; the gap is
+                    // what we missed.
+                    let missed = item.offset().saturating_sub(self.position);
+                    let output = self.output_of(item);
+                    self.pending.push_back(output);
+                    return Some(Output::Missed { bytes: missed });
+                }
+                Ok(item) => return Some(self.output_of(item)),
+                // We can lag again before the next item arrives: keep going.
+                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
+                Err(broadcast::error::RecvError::Closed) => {
+                    self.receiver = None;
+                    return None;
+                }
             }
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                // The next item says where the stream is now; the gap is what we missed.
-                let item = match self.receiver.as_mut()?.recv().await {
-                    Ok(item) => item,
-                    Err(_) => {
-                        self.receiver = None;
-                        return None;
-                    }
-                };
-                let missed = item.offset().saturating_sub(self.position);
-                let output = self.output_of(item);
-                self.pending.push_back(output);
-                return Some(Output::Missed { bytes: missed });
-            }
-        };
-        Some(self.output_of(item))
+        }
     }
 
     fn output_of(&mut self, item: Item) -> Output {
