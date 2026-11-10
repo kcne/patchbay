@@ -19,7 +19,10 @@ fn sh(script: &str) -> TerminalSpec {
         args: vec!["-c".into(), script.into()],
         workdir: std::env::temp_dir(),
         env: vec![],
-        size: TerminalSize { rows: 24, columns: 80 },
+        size: TerminalSize {
+            rows: 24,
+            columns: 80,
+        },
     }
 }
 
@@ -31,7 +34,10 @@ fn host() -> PtyHost {
 }
 
 async fn next(sub: &mut Subscription) -> Option<Output> {
-    tokio::time::timeout(WAIT, sub.next()).await.expect("timed out waiting for output")
+    match tokio::time::timeout(WAIT, sub.next()).await {
+        Ok(item) => item,
+        Err(_) => panic!("timed out waiting for output"),
+    }
 }
 
 /// Everything up to and including the exit report.
@@ -68,13 +74,20 @@ async fn a_spawned_terminal_streams_its_output_to_a_subscriber() {
     let (bytes, report) = collect(&mut sub).await;
 
     assert!(String::from_utf8_lossy(&bytes).contains("hello"));
-    assert_eq!(report, ExitReport { code: Some(0), signal: None });
+    assert_eq!(
+        report,
+        ExitReport {
+            code: Some(0),
+            signal: None
+        }
+    );
 }
 
 #[tokio::test]
 async fn two_subscribers_see_the_same_bytes() {
     let host = host();
-    host.spawn(id(1), sh("sleep 0.2; printf a; sleep 0.2; printf b")).unwrap();
+    host.spawn(id(1), sh("sleep 0.2; printf a; sleep 0.2; printf b"))
+        .unwrap();
     let mut first = host.subscribe(&id(1)).unwrap();
     let mut second = host.subscribe(&id(1)).unwrap();
 
@@ -106,7 +119,14 @@ async fn resize_changes_the_size_the_program_sees() {
     host.spawn(id(1), sh("read line; stty size")).unwrap();
     let mut sub = host.subscribe(&id(1)).unwrap();
 
-    host.resize(&id(1), TerminalSize { rows: 40, columns: 120 }).unwrap();
+    host.resize(
+        &id(1),
+        TerminalSize {
+            rows: 40,
+            columns: 120,
+        },
+    )
+    .unwrap();
     host.write(&id(1), b"go\n").unwrap();
 
     read_until(&mut sub, "40 120").await;
@@ -120,13 +140,20 @@ async fn a_program_that_exits_reports_its_exit_code() {
 
     let (_, report) = collect(&mut sub).await;
 
-    assert_eq!(report, ExitReport { code: Some(3), signal: None });
+    assert_eq!(
+        report,
+        ExitReport {
+            code: Some(3),
+            signal: None
+        }
+    );
 }
 
 #[tokio::test]
 async fn kill_ends_the_terminal_and_its_children() {
     let host = host();
-    host.spawn(id(1), sh("sleep 60 & echo child=$!; wait")).unwrap();
+    host.spawn(id(1), sh("sleep 60 & echo child=$!; wait"))
+        .unwrap();
     let mut sub = host.subscribe(&id(1)).unwrap();
     let text = read_until(&mut sub, "child=").await;
     let tail = text.split("child=").nth(1).unwrap_or("");
@@ -153,7 +180,8 @@ async fn kill_ends_the_terminal_and_its_children() {
 #[tokio::test]
 async fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
     let host = host();
-    host.spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#)).unwrap();
+    host.spawn(id(1), sh(r#"trap "" HUP; echo ready; sleep 60"#))
+        .unwrap();
     let mut sub = host.subscribe(&id(1)).unwrap();
     read_until(&mut sub, "ready").await;
 
@@ -163,7 +191,10 @@ async fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
 
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(report.code, None);
-    assert!(report.signal.as_deref().is_some_and(|s| s.contains("KILL")), "{report:?}");
+    assert!(
+        report.signal.as_deref().is_some_and(|s| s.contains("KILL")),
+        "{report:?}"
+    );
 }
 
 #[tokio::test]
@@ -174,7 +205,13 @@ async fn an_ended_terminal_refuses_write_and_resize() {
     collect(&mut sub).await;
 
     let write = host.write(&id(1), b"x");
-    let resize = host.resize(&id(1), TerminalSize { rows: 10, columns: 10 });
+    let resize = host.resize(
+        &id(1),
+        TerminalSize {
+            rows: 10,
+            columns: 10,
+        },
+    );
     let kill = host.kill(&id(1));
 
     assert!(matches!(write, Err(Error::Ended(t)) if t == id(1)));

@@ -1,5 +1,9 @@
 //! `FakeHost`: an in-memory [`TerminalHost`] that records calls and plays scripted output.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::channel::Channel;
 use crate::{
     Error, ExitReport, Subscription, TerminalHost, TerminalId, TerminalSize, TerminalSpec,
 };
@@ -38,42 +42,94 @@ pub enum Call {
 
 /// Records what it is asked and plays what a test scripts.
 #[derive(Debug, Default)]
-pub struct FakeHost {}
+pub struct FakeHost {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    calls: Vec<Call>,
+    terminals: HashMap<TerminalId, Arc<Channel>>,
+}
 
 impl FakeHost {
     /// An empty fake.
     pub fn new() -> Self {
-        todo!()
+        Self::default()
     }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The calls so far, in order.
     pub fn calls(&self) -> Vec<Call> {
-        todo!()
+        self.inner().calls.clone()
     }
-    /// Makes the terminal print `bytes` to its subscribers.
-    pub fn play(&self, _id: &TerminalId, _bytes: &[u8]) {
-        todo!()
+
+    /// Makes the terminal print `bytes` to its subscribers. Unknown ids are ignored.
+    pub fn play(&self, id: &TerminalId, bytes: &[u8]) {
+        if let Some(channel) = self.inner().terminals.get(id) {
+            channel.push(bytes.to_vec());
+        }
     }
-    /// Ends the terminal with `report`.
-    pub fn exit(&self, _id: &TerminalId, _report: ExitReport) {
-        todo!()
+
+    /// Ends the terminal with `report`. Unknown ids are ignored.
+    pub fn exit(&self, id: &TerminalId, report: ExitReport) {
+        if let Some(channel) = self.inner().terminals.get(id) {
+            channel.finish(report);
+        }
+    }
+
+    /// Records `call` and returns the terminal, if it runs.
+    fn live(&self, id: &TerminalId, call: Call) -> Result<Arc<Channel>, Error> {
+        let mut inner = self.inner();
+        inner.calls.push(call);
+        let channel = inner.terminals.get(id).ok_or(Error::Unknown(*id))?;
+        if channel.exit().is_some() {
+            return Err(Error::Ended(*id));
+        }
+        Ok(channel.clone())
     }
 }
 
 impl TerminalHost for FakeHost {
-    fn spawn(&self, _id: TerminalId, _spec: TerminalSpec) -> Result<(), Error> {
-        todo!()
+    fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<(), Error> {
+        let mut inner = self.inner();
+        inner.calls.push(Call::Spawn { id, spec });
+        if inner.terminals.get(&id).is_some_and(|c| c.exit().is_none()) {
+            return Err(Error::Taken(id));
+        }
+        inner.terminals.insert(id, Arc::new(Channel::new(1024)));
+        Ok(())
     }
-    fn subscribe(&self, _id: &TerminalId) -> Result<Subscription, Error> {
-        todo!()
+
+    fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error> {
+        let inner = self.inner();
+        let channel = inner.terminals.get(id).ok_or(Error::Unknown(*id))?;
+        Ok(channel.subscribe())
     }
-    fn write(&self, _id: &TerminalId, _bytes: &[u8]) -> Result<(), Error> {
-        todo!()
+
+    fn write(&self, id: &TerminalId, bytes: &[u8]) -> Result<(), Error> {
+        let call = Call::Write {
+            id: *id,
+            bytes: bytes.to_vec(),
+        };
+        self.live(id, call).map(|_| ())
     }
-    fn resize(&self, _id: &TerminalId, _size: TerminalSize) -> Result<(), Error> {
-        todo!()
+
+    fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), Error> {
+        self.live(id, Call::Resize { id: *id, size }).map(|_| ())
     }
-    fn kill(&self, _id: &TerminalId) -> Result<(), Error> {
-        todo!()
+
+    /// Records the call; the terminal ends when the test calls [`FakeHost::exit`].
+    fn kill(&self, id: &TerminalId) -> Result<(), Error> {
+        let mut inner = self.inner();
+        inner.calls.push(Call::Kill { id: *id });
+        match inner.terminals.get(id) {
+            Some(_) => Ok(()),
+            None => Err(Error::Unknown(*id)),
+        }
     }
 }
 
@@ -86,7 +142,9 @@ mod tests {
     use crate::Output;
 
     async fn next(sub: &mut Subscription) -> Option<Output> {
-        tokio::time::timeout(Duration::from_secs(5), sub.next()).await.unwrap()
+        tokio::time::timeout(Duration::from_secs(5), sub.next())
+            .await
+            .unwrap()
     }
 
     fn id() -> TerminalId {
@@ -99,14 +157,20 @@ mod tests {
             args: vec![],
             workdir: PathBuf::from("/tmp"),
             env: vec![],
-            size: TerminalSize { rows: 24, columns: 80 },
+            size: TerminalSize {
+                rows: 24,
+                columns: 80,
+            },
         }
     }
 
     #[tokio::test]
     async fn the_fake_host_records_input_and_plays_scripted_output() {
         let host = FakeHost::new();
-        let size = TerminalSize { rows: 40, columns: 120 };
+        let size = TerminalSize {
+            rows: 40,
+            columns: 120,
+        };
         host.spawn(id(), spec()).unwrap();
         let mut sub = host.subscribe(&id()).unwrap();
 
@@ -114,14 +178,23 @@ mod tests {
         host.resize(&id(), size).unwrap();
         host.kill(&id()).unwrap();
         host.play(&id(), b"out");
-        let report = ExitReport { code: Some(0), signal: None };
+        let report = ExitReport {
+            code: Some(0),
+            signal: None,
+        };
         host.exit(&id(), report.clone());
 
         assert_eq!(
             host.calls(),
             vec![
-                Call::Spawn { id: id(), spec: spec() },
-                Call::Write { id: id(), bytes: b"hi".to_vec() },
+                Call::Spawn {
+                    id: id(),
+                    spec: spec()
+                },
+                Call::Write {
+                    id: id(),
+                    bytes: b"hi".to_vec()
+                },
                 Call::Resize { id: id(), size },
                 Call::Kill { id: id() },
             ]

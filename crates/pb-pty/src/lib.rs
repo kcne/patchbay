@@ -1,11 +1,17 @@
 //! Terminals in PTYs behind [`TerminalHost`], and the raw-byte recorder.
 
+mod channel;
 mod host;
 
 #[cfg(feature = "fake")]
 pub mod fake;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+
+use tokio::sync::broadcast;
+
+use channel::Item;
 
 pub use host::{HostSettings, PtyHost};
 pub use pb_core::TerminalId;
@@ -74,12 +80,71 @@ pub struct ExitReport {
 
 /// Receives a terminal's output from the moment of subscribing.
 #[derive(Debug)]
-pub struct Subscription {}
+pub struct Subscription {
+    receiver: Option<broadcast::Receiver<Item>>,
+    /// Offset of the next byte this subscriber expects.
+    position: u64,
+    pending: VecDeque<Output>,
+}
 
 impl Subscription {
+    pub(crate) fn live(receiver: broadcast::Receiver<Item>, position: u64) -> Self {
+        Self {
+            receiver: Some(receiver),
+            position,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// A subscription to a terminal that already ended: it yields the report at once.
+    pub(crate) fn ended(report: ExitReport) -> Self {
+        Self {
+            receiver: None,
+            position: 0,
+            pending: VecDeque::from([Output::Exited(report)]),
+        }
+    }
+
     /// The next item, or None after the exit report.
     pub async fn next(&mut self) -> Option<Output> {
-        todo!()
+        if let Some(output) = self.pending.pop_front() {
+            return Some(output);
+        }
+        let item = match self.receiver.as_mut()?.recv().await {
+            Ok(item) => item,
+            Err(broadcast::error::RecvError::Closed) => {
+                self.receiver = None;
+                return None;
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // The next item says where the stream is now; the gap is what we missed.
+                let item = match self.receiver.as_mut()?.recv().await {
+                    Ok(item) => item,
+                    Err(_) => {
+                        self.receiver = None;
+                        return None;
+                    }
+                };
+                let missed = item.offset().saturating_sub(self.position);
+                let output = self.output_of(item);
+                self.pending.push_back(output);
+                return Some(Output::Missed { bytes: missed });
+            }
+        };
+        Some(self.output_of(item))
+    }
+
+    fn output_of(&mut self, item: Item) -> Output {
+        match item {
+            Item::Bytes { offset, data } => {
+                self.position = offset + data.len() as u64;
+                Output::Bytes(data)
+            }
+            Item::Exited { report, .. } => {
+                self.receiver = None;
+                Output::Exited(report)
+            }
+        }
     }
 }
 
