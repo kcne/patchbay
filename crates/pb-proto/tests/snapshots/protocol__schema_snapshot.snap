@@ -1,6 +1,5 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
-assertion_line: 456
 expression: protocol_schema()
 ---
 {
@@ -1368,7 +1367,7 @@ expression: protocol_schema()
           "type": "boolean"
         },
         "started": {
-          "description": "When its first terminal started; absent while it is pending.",
+          "description": "When its first terminal started; absent until then. A run waiting\nafter a Continue is pending yet keeps this start.",
           "type": [
             "string",
             "null"
@@ -1376,7 +1375,7 @@ expression: protocol_schema()
           "format": "date-time"
         },
         "ended": {
-          "description": "When it was done or its terminal exited; absent while it is live.",
+          "description": "When it was done or its terminal exited; absent while it is live or\nwaiting after a Continue. A run a phase close ended before it started\nhas an end and no start.",
           "type": [
             "string",
             "null"
