@@ -74,7 +74,8 @@ mod tests {
 
     #[test]
     fn a_listing_gives_the_whole_subtree_and_skips_bad_lines() {
-        let listing = "  10 1 10\n 11 10 10\n  12 11 12\n  13 1 13\nnot a line\n 14 12 12\n 15 10\n";
+        let listing =
+            "  10 1 10\n 11 10 10\n  12 11 12\n  13 1 13\nnot a line\n 14 12 12\n 15 10\n";
 
         let mut found: Vec<(i32, i32)> = descendants_in(Pid::from_raw(10), listing)
             .into_iter()
