@@ -1117,12 +1117,15 @@ mod tests {
     fn every_entry_is_listed_in_its_group(cx: &mut TestAppContext) {
         let (_gallery, cx, _dir) = open(cx);
 
-        for group in Group::ALL {
+        for (at, group) in Group::ALL.iter().copied().enumerate() {
             let Some(heading) =
                 cx.debug_bounds(selector(format!("gallery-group-{}", group.slug())))
             else {
                 panic!("no heading for {}", group.slug());
             };
+            let next_heading = Group::ALL[at + 1..].iter().find_map(|later| {
+                cx.debug_bounds(selector(format!("gallery-group-{}", later.slug())))
+            });
             for entry in entries().iter().filter(|entry| entry.group == group) {
                 let Some(row) = cx.debug_bounds(selector(format!("gallery-entry-{}", entry.slug)))
                 else {
@@ -1133,6 +1136,13 @@ mod tests {
                     "{} sits above its heading",
                     entry.slug
                 );
+                if let Some(next) = next_heading {
+                    assert!(
+                        row.top() < next.top(),
+                        "{} sits under a later group's heading",
+                        entry.slug
+                    );
+                }
             }
         }
     }
@@ -1287,6 +1297,32 @@ mod tests {
         let (again, cx) = open_on(cx, None, &file);
 
         assert_eq!(name_of(&again, cx), "graph/default");
+    }
+
+    #[gpui::test]
+    fn a_named_entry_is_remembered(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (_named, cx) = open_on(cx, Some("rail/next"), &file);
+
+        let (again, cx) = open_on(cx, None, &file);
+
+        assert_eq!(name_of(&again, cx), "rail/next");
+    }
+
+    #[gpui::test]
+    fn left_and_right_do_nothing_while_the_filter_matches_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("last-entry");
+        let (gallery, cx) = open_on(cx, Some("rail/permission"), &file);
+
+        cx.simulate_input("zzz");
+        assert!(shown(&gallery, cx).is_empty());
+        cx.simulate_keystrokes("right");
+
+        assert_eq!(name_of(&gallery, cx), "rail/permission");
+        let (again, cx) = open_on(cx, None, &file);
+        assert_eq!(name_of(&again, cx), "rail/permission");
     }
 
     #[gpui::test]
