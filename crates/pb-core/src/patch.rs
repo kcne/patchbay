@@ -272,6 +272,11 @@ pub struct RunSummary {
     pub terminal: Option<TerminalId>,
     /// It was done with a valid handoff.
     pub handed_off: bool,
+    /// When its first terminal started; None while it is pending.
+    pub started: Option<Timestamp>,
+    /// When it was done or its terminal exited; None while it is live or
+    /// waiting after a Continue.
+    pub ended: Option<Timestamp>,
 }
 
 /// What the daemon tells the Patch decider.
@@ -2404,7 +2409,17 @@ impl Run {
             outcome: self.ended_with.clone(),
             terminal,
             handed_off: self.handed_off,
+            started: self.started(),
+            ended: self.ended(),
         }
+    }
+
+    fn started(&self) -> Option<Timestamp> {
+        todo!()
+    }
+
+    fn ended(&self) -> Option<Timestamp> {
+        todo!()
     }
 
     /// Remembers its live or still open terminal as one it had, whose exit
