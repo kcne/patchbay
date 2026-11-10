@@ -1,5 +1,6 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
+assertion_line: 456
 expression: protocol_schema()
 ---
 {
@@ -1365,6 +1366,22 @@ expression: protocol_schema()
         "handoff": {
           "description": "Whether the run wrote a handoff.",
           "type": "boolean"
+        },
+        "started": {
+          "description": "When its first terminal started; absent while it is pending.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "ended": {
+          "description": "When it was done or its terminal exited; absent while it is live.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
         }
       },
       "required": [

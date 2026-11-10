@@ -127,6 +127,12 @@ pub struct RunView {
     pub terminal: Option<TerminalId>,
     /// Whether the run wrote a handoff.
     pub handoff: bool,
+    /// When its first terminal started; absent while it is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Timestamp>,
+    /// When it was done or its terminal exited; absent while it is live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Timestamp>,
 }
 
 /// An open ask in the queue.
