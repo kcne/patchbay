@@ -190,6 +190,10 @@ struct Run {
     automatic_changes: u32,
     /// The outcome `RunDone` recorded; None until done.
     ended_with: Option<Outcome>,
+    /// When its first terminal started.
+    started: Option<Timestamp>,
+    /// When it was done or exited; cleared when it continues.
+    ended: Option<Timestamp>,
 }
 
 impl RunState {
@@ -2162,10 +2166,10 @@ impl PatchState {
                 key,
                 terminal,
                 restore_point,
-                ..
+                at,
             } => {
                 if let Some(run) = self.runs.get_mut(key) {
-                    run.start(*terminal, restore_point);
+                    run.start(*terminal, restore_point, *at);
                 }
             }
             // A run the gate finished keeps its terminal open (an interactive
@@ -2174,6 +2178,7 @@ impl PatchState {
                 key,
                 outcome,
                 handoff,
+                at,
                 ..
             } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2181,6 +2186,7 @@ impl PatchState {
                     run.state = RunState::Done;
                     run.handed_off = handoff.is_some();
                     run.ended_with = outcome.clone();
+                    run.ended = Some(*at);
                     run.review = None;
                     run.logged = None;
                 }
@@ -2258,10 +2264,11 @@ impl PatchState {
             }
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
-            PatchEvent::RunExited { key, .. } => {
+            PatchEvent::RunExited { key, at, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.leave_terminal();
                     run.state = RunState::Exited;
+                    run.ended = Some(*at);
                 }
                 self.close_permission_ask(key);
             }
@@ -2317,6 +2324,8 @@ impl PatchState {
                 rounds: 0,
                 automatic_changes: 0,
                 ended_with: None,
+                started: None,
+                ended: None,
             },
         );
         if let Some(phase) = self.phase.as_mut() {
@@ -2409,17 +2418,9 @@ impl Run {
             outcome: self.ended_with.clone(),
             terminal,
             handed_off: self.handed_off,
-            started: self.started(),
-            ended: self.ended(),
+            started: self.started,
+            ended: self.ended,
         }
-    }
-
-    fn started(&self) -> Option<Timestamp> {
-        todo!()
-    }
-
-    fn ended(&self) -> Option<Timestamp> {
-        todo!()
     }
 
     /// Remembers its live or still open terminal as one it had, whose exit
@@ -2438,7 +2439,8 @@ impl Run {
     /// Its live terminal, or the record of where it began: the first one
     /// starts with the workdir it found. A new terminal leaves the one it
     /// kept open.
-    fn start(&mut self, terminal: TerminalId, restore_point: &Option<CommitSha>) {
+    fn start(&mut self, terminal: TerminalId, restore_point: &Option<CommitSha>, at: Timestamp) {
+        self.started.get_or_insert(at);
         if self.never_started() {
             self.started_at = restore_point.clone();
         }
@@ -2458,6 +2460,7 @@ impl Run {
     /// straight into its live terminal (no text), it stays live. Continuing
     /// from a review uses one of its rounds.
     fn continued(&mut self, text: &Option<String>, by: By) {
+        self.ended = None;
         if self.review.take().is_some() {
             self.rounds = self.rounds.saturating_add(1);
             if by != By::Person {
