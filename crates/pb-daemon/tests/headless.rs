@@ -2256,6 +2256,8 @@ fn run_settings_are_written_beside_the_plugin_and_passed() {
     let value: Value = or_panic(serde_json::from_str(&text), "settings json");
     // Hooks come with `patchbay hook` (#217, #218): until then no hook may call it.
     assert!(value.get("hooks").is_none(), "{text}");
+    // A headless run has no statusline: only a terminal shows one.
+    assert!(value.get("statusLine").is_none(), "{text}");
     assert_eq!(
         value["permissions"]["deny"],
         serde_json::json!(["Read(.env)"])

@@ -4,12 +4,15 @@
 //! (#128). Nothing here starts a process; `patchbayd` does (#202).
 
 mod run_settings;
+mod transcript;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
+
+pub use transcript::{TranscriptUsage, transcript_usage};
 
 pub use run_settings::{
     PermissionReply, PermissionRequestInput, RunSettings, SessionRule, StopBlock, StopInput,
@@ -98,6 +101,17 @@ pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
     let mut args = strings(&["-p", "--session-id", run.session.as_str()]);
     args.extend(run_flags(run));
     launch(run, args)
+}
+
+/// Claude Code as a session in a terminal: the headless launch without `-p`
+/// and stream-json.
+pub fn interactive(_run: &HeadlessRun<'_>) -> LaunchSpec {
+    todo!()
+}
+
+/// An interactive run's Continue: `--resume`, no `-p`.
+pub fn continue_interactive(_run: &HeadlessRun<'_>, _resume: Resume<'_>) -> LaunchSpec {
+    todo!()
 }
 
 /// How a continued run picks up a session.

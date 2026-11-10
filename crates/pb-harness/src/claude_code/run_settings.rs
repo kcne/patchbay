@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pb_core::{PermissionRule, Permissions};
+use pb_core::{PermissionRule, Permissions, StepMode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -14,6 +14,8 @@ pub struct RunSettings<'a> {
     pub patchbay: Option<&'a Path>,
     /// The step's rules.
     pub permissions: Option<&'a Permissions>,
+    /// Whether the run is a session in a terminal.
+    pub mode: StepMode,
 }
 
 /// The JSON of a run's `--settings` file.

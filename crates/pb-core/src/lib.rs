@@ -29,6 +29,6 @@ pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort, FanoutMode,
     FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, OnConflict, OnLaneFail,
     PermissionRule, Permissions, Picker, Review, ReviewScope, Reviewer, RouteStep, Severity,
-    ShellStep, Step, ValidWorkflow, Verdict, Workflow, WorkflowError, WorkflowFingerprint,
-    workflow_schema,
+    ShellStep, Step, StepMode, ValidWorkflow, Verdict, Workflow, WorkflowError,
+    WorkflowFingerprint, workflow_schema,
 };

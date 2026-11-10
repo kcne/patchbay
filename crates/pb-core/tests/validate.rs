@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use pb_core::{
     AgentStep, CustomOutcome, Diagnostic, DiagnosticId, Edge, EdgeSession, FanoutMode, FanoutStep,
     HarnessId, Join, Layout, MergeBy, Outcome, Picker, Review, ReviewScope, Reviewer, RouteStep,
-    Severity, ShellStep, Step, StepId, ValidWorkflow, Workflow, WorkflowId,
+    Severity, ShellStep, Step, StepId, StepMode, ValidWorkflow, Workflow, WorkflowId,
 };
 use proptest::prelude::*;
 
@@ -835,6 +835,7 @@ fn step(index: usize, agent: bool) -> Step {
             handoff: None,
             devices: None,
             permissions: None,
+            mode: StepMode::Headless,
             max_runs: None,
             review: None,
         })
@@ -952,6 +953,7 @@ fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> S
             handoff: None,
             devices: None,
             permissions: None,
+            mode: StepMode::Headless,
             max_runs,
             review,
         }),
@@ -971,6 +973,7 @@ fn any_step(index: usize, (kind, max_runs, review, takes, picked): AnyStep) -> S
             skill: None,
             prompt: None,
             permissions: None,
+            mode: StepMode::Headless,
             max_runs,
             review,
         }),

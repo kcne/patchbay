@@ -23,7 +23,7 @@ pub use fingerprint::WorkflowFingerprint;
 pub use step::{
     AgentStep, Devices, Effort, FanoutMode, FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom,
     MergeBy, OnConflict, OnLaneFail, PermissionRule, Permissions, Picker, Review, ReviewScope,
-    Reviewer, RouteStep, ShellStep, Step, Verdict,
+    Reviewer, RouteStep, ShellStep, Step, StepMode, Verdict,
 };
 pub use validate::{Diagnostic, DiagnosticId, Severity, ValidWorkflow};
 
