@@ -276,10 +276,12 @@ pub struct RunSummary {
     pub terminal: Option<TerminalId>,
     /// It was done with a valid handoff.
     pub handed_off: bool,
-    /// When its first terminal started; None while it is pending.
+    /// When its first terminal started; None until then. A run waiting after
+    /// a Continue is pending yet keeps this start.
     pub started: Option<Timestamp>,
     /// When it was done or its terminal exited; None while it is live or
-    /// waiting after a Continue.
+    /// waiting after a Continue. A run a phase close ended before it started
+    /// has an end and no start.
     pub ended: Option<Timestamp>,
 }
 
