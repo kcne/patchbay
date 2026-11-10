@@ -137,6 +137,8 @@ fn run_view(run: &RunSummary) -> RunView {
         runs_used: run.key.path.last().map_or(1, |segment| segment.n.into()),
         terminal: run.terminal,
         handoff: run.handed_off,
+        started: run.started,
+        ended: todo!(),
     }
 }
 
@@ -306,6 +308,53 @@ harness = "claude-code"
 
     fn custom(on: &str) -> Outcome {
         Outcome::Custom(pb_core::CustomOutcome::new(on).unwrap())
+    }
+
+    fn run_after(extra: Vec<PatchEvent>) -> RunView {
+        let state = history()
+            .into_iter()
+            .chain(extra)
+            .fold(PatchState::default(), |state, event| {
+                Patch::evolve(state, &event)
+            });
+        run_view(&state.runs()[0])
+    }
+
+    #[test]
+    fn a_run_view_carries_its_start_and_end() {
+        let done = PatchEvent::RunDone {
+            key: key(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            at: at(30),
+        };
+
+        let view = run_after(vec![done]);
+
+        assert_eq!(view.started, Some(at(12)));
+        assert_eq!(view.ended, Some(at(30)));
+    }
+
+    #[test]
+    fn a_live_run_view_has_no_end() {
+        let view = run_after(vec![]);
+
+        assert_eq!(view.started, Some(at(12)));
+        assert_eq!(view.ended, None);
+    }
+
+    #[test]
+    fn a_pending_run_view_has_neither() {
+        let mut events = history();
+        events.retain(|event| !matches!(event, PatchEvent::TerminalStarted { .. }));
+        let state = events.iter().fold(PatchState::default(), |state, event| {
+            Patch::evolve(state, event)
+        });
+
+        let view = run_view(&state.runs()[0]);
+
+        assert_eq!((view.started, view.ended), (None, None));
     }
 
     #[test]
