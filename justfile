@@ -130,9 +130,9 @@ rollback:
 ui:
     cargo run --package pb-ui --bin patchbay-app
 
-# Open the component gallery
-gallery:
-    cargo run --package pb-ui --bin gallery
+# Open the component gallery, on `entry` or `entry/state` if given, else where you left off
+gallery *args:
+    cargo run --package pb-ui --bin gallery -- {{args}}
 
 # End-to-end tests: real Claude Code on mock-anthropic
 e2e:
