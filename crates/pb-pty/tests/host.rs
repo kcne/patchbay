@@ -250,44 +250,77 @@ async fn a_later_subscriber_is_still_told_what_it_missed() {
     while next(&mut first).await.is_some() {}
 
     let mut missed = 0;
+    let mut received = 0;
+    let mut exits = 0;
     while let Some(item) = next(&mut later).await {
-        if let Output::Missed { bytes } = item {
-            missed += bytes;
+        match item {
+            Output::Bytes(bytes) => received += bytes.len() as u64,
+            Output::Missed { bytes } => missed += bytes,
+            Output::Exited(_) => exits += 1,
+            _ => {}
         }
     }
 
     assert!(missed > 0);
+    assert!(received + missed <= 2_000_000, "{received} + {missed}");
+    assert_eq!(exits, 1);
+}
+
+/// Spawns `sh -c "<descendant> & wait"`, where the descendant perl calls setsid, runs
+/// `perl_setup` and prints its pid; returns that pid.
+async fn spawn_with_descendant_outside_the_group(
+    host: &PtyHost,
+    perl_setup: &str,
+) -> (Subscription, nix::unistd::Pid) {
+    // The pid is printed after setsid, so the descendant is out of the group before the kill.
+    let script = format!(
+        r#"perl -MPOSIX -e '$|=1; setsid(); {perl_setup} print "pid=$$\n"; sleep 60' & wait"#
+    );
+    let mut sub = host.spawn(id(1), sh(&script)).unwrap();
+    let text = read_until(&mut sub, "pid=").await;
+    let tail = text.split("pid=").nth(1).unwrap_or("");
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    let pid = nix::unistd::Pid::from_raw(digits.parse().expect("descendant pid"));
+    (sub, pid)
+}
+
+/// Whether `pid` is gone (or a zombie awaiting init's reaping) before `deadline`.
+async fn gone_by(pid: nix::unistd::Pid, deadline: Instant) -> bool {
+    loop {
+        if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) || is_zombie(pid) {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
 async fn kill_reaches_a_descendant_that_left_the_process_group() {
     let host = host();
-    let mut sub = host
-        .spawn(
-            id(1),
-            // The pid is printed after setsid, so the descendant is out of the group
-            // before the kill.
-            sh(r#"perl -MPOSIX -e '$|=1; setsid(); print "pid=$$\n"; sleep 60' & wait"#),
-        )
-        .unwrap();
-    let text = read_until(&mut sub, "pid=").await;
-    let tail = text.split("pid=").nth(1).unwrap_or("");
-    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    let pid = nix::unistd::Pid::from_raw(digits.parse().expect("descendant pid"));
+    let (_sub, pid) = spawn_with_descendant_outside_the_group(&host, "").await;
 
     host.kill(&id(1)).unwrap();
 
-    // Grace (200 ms) plus a second; a zombie awaiting init's reaping counts as gone.
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    let gone = loop {
-        if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) || is_zombie(pid) {
-            break true;
-        }
-        if Instant::now() > deadline {
-            break false;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    // Grace (200 ms) plus a second.
+    let gone = gone_by(pid, Instant::now() + Duration::from_millis(1200)).await;
+    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+    assert!(gone, "descendant {pid} still runs");
+}
+
+#[tokio::test]
+async fn kill_ends_a_descendant_outside_the_group_that_ignores_hangup_after_the_program_ended() {
+    let host = host();
+    // The shell dies on the hangup at once; the descendant ignores it, so only the SIGKILL
+    // at the end of the grace period, after the program has ended, can stop it.
+    let (_sub, pid) =
+        spawn_with_descendant_outside_the_group(&host, r#"$SIG{HUP}="IGNORE";"#).await;
+
+    host.kill(&id(1)).unwrap();
+
+    let gone = gone_by(pid, Instant::now() + Duration::from_millis(1200)).await;
     let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
     assert!(gone, "descendant {pid} still runs");
 }
