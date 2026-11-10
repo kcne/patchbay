@@ -819,7 +819,7 @@ fn rail_patch_view() -> Result<PatchView, serde_json::Error> {
         "steps": [
             step("impl", vec![
                 run("p1/impl#1", "done", Some("2026-11-10T10:00:00Z"), Some("2026-11-10T10:01:00Z")),
-                run("p1/impl#2", "live", Some("2026-11-10T10:00:05Z"), None),
+                run("p1/impl#2", "live", Some("2026-11-10T10:01:05Z"), None),
             ]),
             step("qa", vec![run("p1/qa#1", "pending", None, None)]),
             step("pr", vec![run("p1/pr#1", "done", None, Some("2026-11-10T10:01:30Z"))]),
