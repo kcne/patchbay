@@ -7355,6 +7355,14 @@ fn a_continued_run_keeps_its_start() {
         live_at(10),
         exited_at(15),
         continued("impl", 1, Some("go on")),
+    ]);
+    assert_eq!(run.started, Some(at(10)));
+    assert_eq!(run.ended, None);
+
+    let run = impl_run(vec![
+        live_at(10),
+        exited_at(15),
+        continued("impl", 1, Some("go on")),
         live_at(30),
     ]);
     assert_eq!(run.started, Some(at(10)));
@@ -7369,6 +7377,22 @@ fn a_continued_run_keeps_its_start() {
     ]);
     assert_eq!(run.started, Some(at(10)));
     assert_eq!(run.ended, Some(at(40)));
+}
+
+/// Closing a phase ends its unfinished runs with no outcome, even one
+/// whose terminal never started.
+#[test]
+fn a_run_closed_before_it_started_has_an_end_and_no_start() {
+    let run = impl_run(vec![PatchEvent::RunDone {
+        key: key("impl", 1),
+        outcome: None,
+        handoff: None,
+        restore_point: None,
+        at: at(20),
+    }]);
+
+    assert_eq!(run.started, None);
+    assert_eq!(run.ended, Some(at(20)));
 }
 
 #[test]
