@@ -58,7 +58,7 @@ pub struct Shell {
     /// Tells the daemon link which patch the page follows.
     watch: Option<Sender<PatchId>>,
     /// The step the graph outlines: view state, cleared when the pick moves.
-    picked_step: Option<StepId>,
+    pub(crate) picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
     /// The whole graph shrunk into its panel, as each patch is first shown
     /// and through resizes; ⌘0 toggles it with the graph at its size.
@@ -94,6 +94,7 @@ impl Shell {
                 }
             }
             RailEvent::Home => shell.go_home(cx),
+            RailEvent::PickStep(step) => shell.pick_step(step.clone(), cx),
         })
         .detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.

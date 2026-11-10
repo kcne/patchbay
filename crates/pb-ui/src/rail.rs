@@ -14,6 +14,8 @@ use pb_proto::{
 };
 use pb_theme::Theme;
 
+mod runs;
+
 use crate::components::{Key, Led, Tone, identity_color};
 use crate::skin::{tokens, typeset};
 use crate::store::{Refusal, Step, Store, identity_mark};
@@ -26,6 +28,8 @@ pub enum RailEvent {
     Answer(AskAnswer),
     /// Show the queue of every patch.
     Home,
+    /// Pick this step on the graph.
+    PickStep(StepId),
 }
 
 /// The modes of the right side. Only the ask card now; no tab bar until a second mode.
@@ -350,6 +354,9 @@ pub struct AskRail {
     error: Option<String>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
     pub(crate) theme: Option<Theme>,
+    /// The clock the Runs section reads, in epoch seconds; a timer moves it
+    /// while a shown run is live.
+    pub(crate) now: i64,
 }
 
 impl EventEmitter<RailEvent> for AskRail {}
@@ -372,6 +379,7 @@ impl AskRail {
             refused: HashMap::new(),
             error: None,
             theme: None,
+            now: 0,
         };
         rail.sync(cx);
         rail
@@ -485,6 +493,16 @@ impl AskRail {
     }
 
     /// `sync` for a rail not yet in an entity (the gallery builds its states).
+    /// The rows of the Runs section of the picked patch, at the rail's clock.
+    pub(crate) fn run_lines(&self, _cx: &App) -> Vec<runs::RunLine> {
+        todo!()
+    }
+
+    /// The Patch section's facts of the picked patch.
+    pub(crate) fn patch_facts(&self, _cx: &App) -> Option<runs::PatchFacts> {
+        todo!()
+    }
+
     pub(crate) fn sync_now(&mut self, cx: &mut Context<'_, Self>) {
         self.sync(cx);
     }
@@ -1733,5 +1751,191 @@ mod tests {
         assert_eq!(position(&rig, cx), Some((1, 2)));
         let total = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).open_total());
         assert_eq!(total, 2, "the Home row counts every open ask");
+    }
+
+    fn at(second: i64) -> String {
+        format!(
+            "1970-01-01T{:02}:{:02}:{:02}Z",
+            second / 3600,
+            second / 60 % 60,
+            second % 60
+        )
+    }
+
+    /// A run of step `step` as the daemon sends it.
+    fn run(key: &str, state: &str, started: Option<i64>, ended: Option<i64>) -> serde_json::Value {
+        let outcome = (state == "done").then_some("success");
+        json!({
+            "key": key, "state": state, "outcome": outcome, "runs_used": 1,
+            "terminal": null, "handoff": false,
+            "started": started.map(at), "ended": ended.map(at),
+        })
+    }
+
+    /// Patch 1's view: a workflow of `impl` and `qa` with these runs, and the
+    /// facts the Patch section shows.
+    fn send_view(rig: &Rig, impl_runs: Vec<serde_json::Value>, qa_runs: Vec<serde_json::Value>) {
+        let mut summary = serde_json::to_value(patch(1, "running")).expect("json");
+        summary["workdir"] = json!("/w/fix-login");
+        summary["branch"] = json!("pb/fix-login");
+        summary["brief"] = json!("Fix the login redirect\nmore");
+        let view = json!({
+            "summary": summary,
+            "steps": [
+                {"id": "impl", "kind": "agent", "max_runs": 3, "runs": impl_runs},
+                {"id": "qa", "kind": "agent", "max_runs": 3, "runs": qa_runs},
+            ],
+            "edges_taken": [],
+            "graph": {"edges": [{"id": 0, "from": "impl", "to": "qa", "on": null}]},
+            "asks": [],
+        });
+        let view = serde_json::from_value(view).expect("a patch view");
+        let _ = rig.tell.send(Heard::Patch(Box::new(view)));
+    }
+
+    fn set_now(rig: &Rig, second: i64, cx: &mut VisualTestContext) {
+        let rail = rail(rig, cx);
+        rail.update(cx, |rail, cx| {
+            rail.now = second;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn lines(
+        rig: &Rig,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(String, Option<String>, Option<String>)> {
+        let rail = rail(rig, cx);
+        cx.update(|_, cx| {
+            rail.read(cx)
+                .run_lines(cx)
+                .into_iter()
+                .map(|line| (line.key, line.outcome, line.time))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_rail_shows_the_patchs_facts(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, vec![], vec![]);
+        pick(&rig, 1, cx);
+
+        let rail = rail(&rig, cx);
+        let facts = cx
+            .update(|_, cx| rail.read(cx).patch_facts(cx))
+            .expect("facts");
+
+        assert_eq!(facts.workdir, "/w/fix-login");
+        assert_eq!(facts.branch, "pb/fix-login");
+        assert_eq!(facts.brief, "Fix the login redirect");
+        for selector in [
+            "rail-patch",
+            "rail-fact-workdir",
+            "rail-fact-branch",
+            "rail-fact-brief",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+        }
+    }
+
+    #[gpui::test]
+    fn runs_are_newest_first_with_state_outcome_and_time(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            vec![
+                run("p1/impl#1", "done", Some(100), Some(160)),
+                run("p1/impl#2", "live", Some(200), None),
+                run("p1/impl#3", "done", None, Some(150)),
+            ],
+            vec![run("p1/qa#1", "pending", None, None)],
+        );
+        pick(&rig, 1, cx);
+        set_now(&rig, 230, cx);
+
+        let got = lines(&rig, cx);
+
+        let success = Some("success".to_string());
+        assert_eq!(
+            got,
+            [
+                ("p1/qa#1".to_string(), None, None),
+                ("p1/impl#2".to_string(), None, Some("30s".to_string())),
+                ("p1/impl#3".to_string(), success.clone(), None),
+                ("p1/impl#1".to_string(), success, Some("1m".to_string())),
+            ]
+        );
+        assert!(cx.debug_bounds("rail-runs").is_some());
+    }
+
+    #[gpui::test]
+    fn a_running_runs_time_ticks(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        set_now(&rig, 1000, cx);
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("5s"));
+
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("8s"));
+    }
+
+    #[gpui::test]
+    fn clicking_a_run_selects_its_step(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            vec![
+                run("p1/impl#1", "done", Some(100), Some(160)),
+                run("p1/impl#2", "done", Some(200), Some(260)),
+            ],
+            vec![run("p1/qa#1", "done", Some(300), Some(360))],
+        );
+        pick(&rig, 1, cx);
+        let qa: StepId = serde_json::from_value(json!("qa")).expect("a step id");
+        rig.shell
+            .update_in(cx, |shell, _, cx| shell.pick_step(qa, cx));
+        let row = cx
+            .debug_bounds("rail-run-p1/impl#2")
+            .expect("the row is drawn");
+
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+
+        let picked = cx.update(|_, cx| rig.shell.read(cx).picked_step.clone());
+        let impl_step: StepId = serde_json::from_value(json!("impl")).expect("a step id");
+        assert_eq!(picked, Some(impl_step));
+    }
+
+    #[gpui::test]
+    fn a_patch_with_no_runs_says_so(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, vec![], vec![]);
+
+        pick(&rig, 1, cx);
+
+        assert!(lines(&rig, cx).is_empty());
+        assert!(cx.debug_bounds("rail-runs-none").is_some());
+    }
+
+    #[gpui::test]
+    fn home_shows_no_patch_or_runs_sections(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, vec![], vec![]);
+        pick(&rig, 1, cx);
+        cx.simulate_keystrokes("cmd-left");
+
+        assert!(cx.debug_bounds("rail-patch").is_none());
+        assert!(cx.debug_bounds("rail-runs").is_none());
     }
 }
