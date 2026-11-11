@@ -1292,6 +1292,21 @@ fn an_interactive_launch_has_no_print_flag_and_keeps_the_session_settings_and_pl
 }
 
 #[test]
+fn an_interactive_launch_without_a_first_message_passes_no_prompt() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+
+    let spec = claude_code::interactive(&fx.run(StepRef::Agent(&step), Autonomy::Manual, "  "));
+
+    assert!(
+        !spec.args.iter().any(|arg| arg.trim().is_empty()),
+        "{:?}",
+        spec.args
+    );
+    assert!(!spec.args.iter().any(|arg| arg == "--"), "{:?}", spec.args);
+}
+
+#[test]
 fn continuing_an_interactive_run_resumes_its_session() {
     let fx = Fixture::new();
     let step = agent(json!({}));

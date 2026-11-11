@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(
             usage,
             TranscriptUsage {
-                turns: 2,
+                turns: 3,
                 input_tokens: 15,
                 output_tokens: 32,
                 cache_read_tokens: 410,
@@ -124,6 +124,26 @@ mod tests {
                 output_tokens: 25,
                 cache_read_tokens: 250,
                 cache_creation_tokens: 50,
+            }
+        );
+    }
+
+    #[test]
+    fn a_reader_started_mid_transcript_sums_only_the_lines_after_it() {
+        // A Continue's transcript already holds the earlier runs' lines; the
+        // run's reader starts where the file ended when the run launched.
+        let start: usize = SESSION.lines().take(3).map(|line| line.len() + 1).sum();
+
+        let usage = transcript_usage(&SESSION.as_bytes()[start..]);
+
+        assert_eq!(
+            usage,
+            TranscriptUsage {
+                turns: 2,
+                input_tokens: 5,
+                output_tokens: 27,
+                cache_read_tokens: 310,
+                cache_creation_tokens: 10,
             }
         );
     }
