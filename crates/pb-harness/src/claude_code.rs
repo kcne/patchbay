@@ -104,11 +104,14 @@ pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
 }
 
 /// Claude Code as a session in a terminal: the headless launch without `-p`
-/// and stream-json. The first message is the last argument.
+/// and stream-json. The first message is the last argument; without one the
+/// session opens empty and the person types into the terminal.
 pub fn interactive(run: &HeadlessRun<'_>) -> LaunchSpec {
     let mut args = strings(&["--session-id", run.session.as_str()]);
     args.extend(shared_flags(run));
-    args.extend(message_args(run.message));
+    if !run.message.trim().is_empty() {
+        args.extend(message_args(run.message));
+    }
     launch(run, args)
 }
 

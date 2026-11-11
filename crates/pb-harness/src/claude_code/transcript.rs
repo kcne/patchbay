@@ -8,7 +8,7 @@ use serde_json::Value;
 /// What a session's transcript says it used: the `done` frame's turns and tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TranscriptUsage {
-    /// User prompts.
+    /// Assistant messages, one per API call.
     pub turns: u32,
     /// Input tokens.
     pub input_tokens: u64,
@@ -22,14 +22,18 @@ pub struct TranscriptUsage {
 
 /// Sums a transcript's turns and tokens.
 ///
-/// A turn is a `user` line that is a real prompt: not a tool result, not a
-/// meta line (hooks, slash commands), not a sidechain's, not the "Request
-/// interrupted" note. Claude Code writes one line per content block, each
-/// repeating its message's `usage`, so tokens count once per message id (the
-/// last line's `usage` wins). A line that does not parse, such as the last
-/// of a transcript cut mid-write, is skipped.
+/// A turn is an assistant message, as the headless `done` frame's
+/// `num_turns` counts one per API call; a sidechain's lines don't count.
+/// Claude Code writes one line per content block, each repeating its
+/// message's `usage`, so tokens count once per message id (the last line's
+/// `usage` wins). A line that does not parse, such as the last of a
+/// transcript cut mid-write, is skipped.
+///
+/// The reader must start where the run began: `--resume` appends to the
+/// session's transcript and a fork copies its history, so a Continue's file
+/// already holds the earlier runs' lines. The caller seeks to the file's
+/// length at the run's launch.
 pub fn transcript_usage(reader: impl BufRead) -> TranscriptUsage {
-    let mut turns = 0;
     let mut by_message: HashMap<String, Value> = HashMap::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
@@ -39,14 +43,10 @@ pub fn transcript_usage(reader: impl BufRead) -> TranscriptUsage {
         if entry["isSidechain"] == true {
             continue;
         }
-        match entry["type"].as_str() {
-            Some("user") if is_prompt(&entry) => turns += 1,
-            Some("assistant") => {
-                if let Some(id) = entry["message"]["id"].as_str() {
-                    by_message.insert(id.to_string(), entry["message"]["usage"].clone());
-                }
-            }
-            _ => {}
+        if entry["type"] == "assistant"
+            && let Some(id) = entry["message"]["id"].as_str()
+        {
+            by_message.insert(id.to_string(), entry["message"]["usage"].clone());
         }
     }
     let sum = |field: &str| -> u64 {
@@ -56,34 +56,13 @@ pub fn transcript_usage(reader: impl BufRead) -> TranscriptUsage {
             .sum()
     };
     TranscriptUsage {
-        turns,
+        turns: u32::try_from(by_message.len()).unwrap_or(u32::MAX),
         input_tokens: sum("input_tokens"),
         output_tokens: sum("output_tokens"),
         cache_read_tokens: sum("cache_read_input_tokens"),
         cache_creation_tokens: sum("cache_creation_input_tokens"),
     }
 }
-
-/// True for a `user` line a person typed.
-fn is_prompt(entry: &Value) -> bool {
-    if entry["isMeta"] == true {
-        return false;
-    }
-    match &entry["message"]["content"] {
-        Value::String(text) => !text.starts_with(INTERRUPTED),
-        Value::Array(blocks) => blocks.iter().any(|block| match block["type"].as_str() {
-            Some("text") => !block["text"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with(INTERRUPTED),
-            Some("image") => true,
-            _ => false,
-        }),
-        _ => false,
-    }
-}
-
-const INTERRUPTED: &str = "[Request interrupted";
 
 #[cfg(test)]
 mod tests {
