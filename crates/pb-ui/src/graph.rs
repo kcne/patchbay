@@ -4,7 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use pb_proto::{AskKind, EdgeId, EdgeView, Outcome, PatchView, RunState, StepId, StepKind};
+use pb_proto::{
+    AskKind, EdgeId, EdgeView, Outcome, PatchView, RunState, RunView, StepId, StepKind,
+};
 
 use crate::components::Tone;
 
@@ -382,6 +384,19 @@ pub(crate) fn edge_marks(view: &PatchView) -> Vec<EdgeMark> {
         .collect()
 }
 
+/// The LED of a run: running while live, its outcome's colour once ended.
+pub(crate) fn run_tone(run: &RunView) -> Tone {
+    match run.state {
+        RunState::Live => Tone::Running,
+        RunState::Done | RunState::Exited => match run.outcome {
+            Some(Outcome::Fail) => Tone::Failed,
+            Some(_) => Tone::Running,
+            None => Tone::Quiet,
+        },
+        _ => Tone::Quiet,
+    }
+}
+
 /// Per-step drawing facts.
 pub(crate) fn step_marks(view: &PatchView) -> Vec<StepMark> {
     // The steps an open cap ask stops: a `next` ask the daemon gives the why
@@ -397,15 +412,7 @@ pub(crate) fn step_marks(view: &PatchView) -> Vec<StepMark> {
         .iter()
         .map(|step| {
             let runs_used = step.runs.iter().map(|run| run.runs_used).max().unwrap_or(0);
-            let led = step.runs.last().map_or(Tone::Quiet, |run| match run.state {
-                RunState::Live => Tone::Running,
-                RunState::Done | RunState::Exited => match run.outcome {
-                    Some(Outcome::Fail) => Tone::Failed,
-                    Some(_) => Tone::Running,
-                    None => Tone::Quiet,
-                },
-                _ => Tone::Quiet,
-            });
+            let led = step.runs.last().map_or(Tone::Quiet, run_tone);
             StepMark {
                 id: step.id.clone(),
                 kind: step.kind,

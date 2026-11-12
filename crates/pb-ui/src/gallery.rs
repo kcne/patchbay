@@ -161,6 +161,7 @@ fn entries() -> Vec<Entry> {
                 "home",
                 "empty",
                 "notice",
+                "patch",
             ],
             render: rail_specimen,
         },
@@ -616,6 +617,7 @@ fn rail_cards(state: &str) -> &'static [&'static str] {
         "review" => &["review"],
         "home" => &["home"],
         "empty" => &["empty"],
+        "patch" => &["patch"],
         _ => &["notice"],
     }
 }
@@ -709,6 +711,14 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
             None,
             "lost",
         ),
+        (
+            "patch",
+            vec![
+                serde_json::json!({"kind": "permission", "text": "Bash: cargo test -p pb-ui", "patch": sample(1, "", PatchStatus::Running).id}),
+            ],
+            Some(1),
+            "patch",
+        ),
     ];
     let shown = rail_cards(specimen.state);
     let mut stack = div().flex().flex_col().gap(px(SPACE_4));
@@ -746,6 +756,13 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
                     store.update(cx, |store, _| store.hear(Heard::Asks(Vec::new())));
                     rail.sync_now(cx);
                 }
+                "patch" => {
+                    if let Ok(view) = rail_patch_view() {
+                        store.update(cx, |store, _| store.hear(Heard::Patch(Box::new(view))));
+                    }
+                    rail.set_clock(std::rc::Rc::new(|| RAIL_NOW), cx);
+                    rail.sync_now(cx);
+                }
                 "lost" => {
                     if let Some(first) = asks.first() {
                         let refused = Heard::Answered {
@@ -772,12 +789,48 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
             div()
                 .debug_selector(move || selector)
                 .w(px(pb_theme::SIZE_ASK_RAIL))
-                .h(px(pb_theme::SIZE_ASK_CARD))
+                .h(px(
+                    pb_theme::SIZE_ASK_CARD * if name == "patch" { 2.0 } else { 1.0 }
+                ))
                 .bg(theme.bg_panel)
                 .child(rail),
         );
     }
     stack.into_any_element()
+}
+
+/// The second the `patch` state's clock stands at: 2026-11-10T10:02:05Z.
+const RAIL_NOW: i64 = 1_794_304_800 + 125;
+
+/// Patch 1 with a live run, an ended one, a pending one and one closed before it started.
+fn rail_patch_view() -> Result<PatchView, serde_json::Error> {
+    let run = |key: &str, state: &str, started: Option<&str>, ended: Option<&str>| {
+        let outcome = (state == "done").then_some("success");
+        serde_json::json!({
+            "key": key, "state": state, "outcome": outcome, "runs_used": 1,
+            "terminal": null, "handoff": false, "started": started, "ended": ended,
+        })
+    };
+    let step = |id: &str, runs: Vec<serde_json::Value>| serde_json::json!({"id": id, "kind": "agent", "max_runs": 3, "runs": runs});
+    let mut summary = sample(1, "fix-login", PatchStatus::Running);
+    summary.brief = "Fix the login redirect\nand keep the query string".into();
+    serde_json::from_value(serde_json::json!({
+        "summary": summary,
+        "steps": [
+            step("impl", vec![
+                run("p1/impl#1", "done", Some("2026-11-10T10:00:00Z"), Some("2026-11-10T10:01:00Z")),
+                run("p1/impl#2", "live", Some("2026-11-10T10:01:05Z"), None),
+            ]),
+            step("qa", vec![run("p1/qa#1", "pending", None, None)]),
+            step("pr", vec![run("p1/pr#1", "done", None, Some("2026-11-10T10:01:30Z"))]),
+        ],
+        "edges_taken": [],
+        "graph": {"edges": [
+            {"id": 0, "from": "impl", "to": "qa", "on": null},
+            {"id": 1, "from": "qa", "to": "pr", "on": null},
+        ]},
+        "asks": [],
+    }))
 }
 
 fn theme_name(appearance: Appearance) -> &'static str {

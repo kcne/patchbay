@@ -1,18 +1,22 @@
 //! The right rail: the ask card over the queue, answering through `ask.answer`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px, relative,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
     StepId,
 };
 use pb_theme::Theme;
+
+mod runs;
 
 use crate::components::{Key, Led, Tone, identity_color};
 use crate::skin::{tokens, typeset};
@@ -26,6 +30,8 @@ pub enum RailEvent {
     Answer(AskAnswer),
     /// Show the queue of every patch.
     Home,
+    /// Pick this step on the graph.
+    PickStep(StepId),
 }
 
 /// The modes of the right side. Only the ask card now; no tab bar until a second mode.
@@ -350,6 +356,22 @@ pub struct AskRail {
     error: Option<String>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
     pub(crate) theme: Option<Theme>,
+    /// The time the Runs section reads, in epoch seconds: `clock` read at the
+    /// last tick.
+    now: i64,
+    /// Where `now` comes from: the wall clock, a fixed time in the gallery,
+    /// the test executor's clock in tests.
+    clock: Rc<dyn Fn() -> i64>,
+    /// The timer that rereads `clock` each second; present only while a shown run is live.
+    ticker: Option<Task<()>>,
+}
+
+fn epoch_second() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 impl EventEmitter<RailEvent> for AskRail {}
@@ -372,6 +394,9 @@ impl AskRail {
             refused: HashMap::new(),
             error: None,
             theme: None,
+            now: epoch_second(),
+            clock: Rc::new(epoch_second),
+            ticker: None,
         };
         rail.sync(cx);
         rail
@@ -395,6 +420,7 @@ impl AskRail {
     /// Brings the card in line with the store: finds the ask it is on, notices
     /// one that left, brings back a refused one.
     fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        self.keep_clock(cx);
         let open: Vec<AskId> = self
             .store
             .read(cx)
@@ -481,6 +507,58 @@ impl AskRail {
             _ => {}
         }
         self.land(&queue);
+        cx.notify();
+    }
+
+    /// The rows of the Runs section of the picked patch, at the rail's clock.
+    pub(crate) fn run_lines(&self, cx: &App) -> Vec<runs::RunLine> {
+        self.store
+            .read(cx)
+            .page()
+            .map(|view| runs::run_lines(view, self.now))
+            .unwrap_or_default()
+    }
+
+    /// The Patch section's facts of the picked patch.
+    pub(crate) fn patch_facts(&self, cx: &App) -> Option<runs::PatchFacts> {
+        let store = self.store.read(cx);
+        let pick = store.pick?;
+        // The patch's own view is the freshest; the list row stands in until it arrives.
+        let summary = match store.page() {
+            Some(view) => &view.summary,
+            None => store.patches.iter().find(|patch| patch.id == pick)?,
+        };
+        Some(runs::patch_facts(summary))
+    }
+
+    /// Rereads the clock each second while a shown run is live, and stops
+    /// when none is. Each tick reads the clock rather than counting, so ticks
+    /// a throttled or sleeping app missed don't leave the time behind.
+    fn keep_clock(&mut self, cx: &mut Context<'_, Self>) {
+        let live = self.store.read(cx).page().is_some_and(runs::has_live_clock);
+        if !live {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.now = (self.clock)();
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let ticked = this.update(cx, |rail, cx| {
+                        rail.now = (rail.clock)();
+                        cx.notify();
+                    });
+                    if ticked.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Swaps where the Runs section reads the time, and reads it at once.
+    pub(crate) fn set_clock(&mut self, clock: Rc<dyn Fn() -> i64>, cx: &mut Context<'_, Self>) {
+        self.now = clock();
+        self.clock = clock;
         cx.notify();
     }
 
@@ -766,11 +844,32 @@ impl Render for AskRail {
             .key_context("AskRail")
             .track_focus(&self.focus)
             .size_full()
-            .child(body)
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(body))
+            .children(self.sections(&theme, cx))
     }
 }
 
 impl AskRail {
+    /// The Patch and Runs sections of the picked patch, under the card.
+    fn sections(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let facts = self.patch_facts(cx)?;
+        let lines = self.run_lines(cx);
+        Some(
+            div()
+                .id("rail-sections")
+                .flex_none()
+                .max_h(relative(0.6))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(theme.line)
+                .child(runs::patch_section(&facts, theme))
+                .child(runs::runs_section(&lines, theme, cx))
+                .into_any_element(),
+        )
+    }
+
     fn empty(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
         let base = typeset(div(), pb_theme::SMALL)
             .size_full()
@@ -1733,5 +1832,289 @@ mod tests {
         assert_eq!(position(&rig, cx), Some((1, 2)));
         let total = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).open_total());
         assert_eq!(total, 2, "the Home row counts every open ask");
+    }
+
+    fn at(second: i64) -> String {
+        format!(
+            "1970-01-01T{:02}:{:02}:{:02}Z",
+            second / 3600,
+            second / 60 % 60,
+            second % 60
+        )
+    }
+
+    /// A run of step `step` as the daemon sends it.
+    fn run(key: &str, state: &str, started: Option<i64>, ended: Option<i64>) -> serde_json::Value {
+        let outcome = (state == "done").then_some("success");
+        json!({
+            "key": key, "state": state, "outcome": outcome, "runs_used": 1,
+            "terminal": null, "handoff": false,
+            "started": started.map(at), "ended": ended.map(at),
+        })
+    }
+
+    /// Patch 1's view: a workflow of `impl` and `qa` with these runs, and the
+    /// facts the Patch section shows.
+    fn send_view(
+        rig: &Rig,
+        cx: &mut VisualTestContext,
+        impl_runs: Vec<serde_json::Value>,
+        qa_runs: Vec<serde_json::Value>,
+    ) {
+        let mut summary = serde_json::to_value(patch(1, "running")).expect("json");
+        summary["workdir"] = json!("/w/fix-login");
+        summary["branch"] = json!("pb/fix-login");
+        summary["brief"] = json!("Fix the login redirect\nmore");
+        let view = json!({
+            "summary": summary,
+            "steps": [
+                {"id": "impl", "kind": "agent", "max_runs": 3, "runs": impl_runs},
+                {"id": "qa", "kind": "agent", "max_runs": 3, "runs": qa_runs},
+            ],
+            "edges_taken": [],
+            "graph": {"edges": [{"id": 0, "from": "impl", "to": "qa", "on": null}]},
+            "asks": [],
+        });
+        let view = serde_json::from_value(view).expect("a patch view");
+        let _ = rig.tell.send(Heard::Patch(Box::new(view)));
+        // The shell polls its channel every 50 ms.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
+    /// Sets the rail's clock to `second`, moving on with the test executor's clock.
+    fn set_now(rig: &Rig, second: i64, cx: &mut VisualTestContext) {
+        let rail = rail(rig, cx);
+        rail.update(cx, |rail, cx| {
+            let executor = cx.background_executor().clone();
+            let start = executor.now();
+            let clock = move || {
+                let gone = executor.now().duration_since(start).as_secs();
+                second + i64::try_from(gone).expect("a test's seconds fit")
+            };
+            rail.set_clock(Rc::new(clock), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn lines(
+        rig: &Rig,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(String, Option<String>, Option<String>)> {
+        let rail = rail(rig, cx);
+        cx.update(|_, cx| {
+            rail.read(cx)
+                .run_lines(cx)
+                .into_iter()
+                .map(|line| (line.key, line.outcome, line.time))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_rail_shows_the_patchs_facts(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, cx, vec![], vec![]);
+        pick(&rig, 1, cx);
+
+        let rail = rail(&rig, cx);
+        let facts = cx
+            .update(|_, cx| rail.read(cx).patch_facts(cx))
+            .expect("facts");
+
+        assert_eq!(facts.workdir, "/w/fix-login");
+        assert_eq!(facts.branch, "pb/fix-login");
+        assert_eq!(facts.brief, "Fix the login redirect");
+        for selector in [
+            "rail-patch",
+            "rail-fact-workdir",
+            "rail-fact-branch",
+            "rail-fact-brief",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+        }
+    }
+
+    #[gpui::test]
+    fn runs_are_newest_first_with_state_outcome_and_time(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![
+                run("p1/impl#1", "done", Some(100), Some(160)),
+                run("p1/impl#2", "live", Some(200), None),
+                run("p1/impl#3", "done", None, Some(150)),
+            ],
+            vec![run("p1/qa#1", "pending", None, None)],
+        );
+        pick(&rig, 1, cx);
+        set_now(&rig, 230, cx);
+
+        let got = lines(&rig, cx);
+
+        let success = Some("success".to_string());
+        assert_eq!(
+            got,
+            [
+                ("p1/qa#1".to_string(), None, None),
+                ("p1/impl#2".to_string(), None, Some("30s".to_string())),
+                ("p1/impl#3".to_string(), success.clone(), None),
+                ("p1/impl#1".to_string(), success, Some("1m".to_string())),
+            ]
+        );
+        assert!(cx.debug_bounds("rail-runs").is_some());
+    }
+
+    #[gpui::test]
+    fn a_running_runs_time_ticks(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        set_now(&rig, 1000, cx);
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("5s"));
+
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("8s"));
+    }
+
+    #[gpui::test]
+    fn clicking_a_run_selects_its_step(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![
+                run("p1/impl#1", "done", Some(100), Some(160)),
+                run("p1/impl#2", "done", Some(200), Some(260)),
+            ],
+            vec![run("p1/qa#1", "done", Some(300), Some(360))],
+        );
+        pick(&rig, 1, cx);
+        let qa: StepId = serde_json::from_value(json!("qa")).expect("a step id");
+        rig.shell
+            .update_in(cx, |shell, _, cx| shell.pick_step(qa, cx));
+        let row = cx
+            .debug_bounds("rail-run-p1/impl#2")
+            .expect("the row is drawn");
+
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+
+        let picked = cx.update(|_, cx| rig.shell.read(cx).picked_step.clone());
+        let impl_step: StepId = serde_json::from_value(json!("impl")).expect("a step id");
+        assert_eq!(picked, Some(impl_step));
+    }
+
+    #[gpui::test]
+    fn a_patch_with_no_runs_says_so(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, cx, vec![], vec![]);
+
+        pick(&rig, 1, cx);
+
+        assert!(lines(&rig, cx).is_empty());
+        assert!(cx.debug_bounds("rail-runs-none").is_some());
+    }
+
+    #[gpui::test]
+    fn home_shows_no_patch_or_runs_sections(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(&rig, cx, vec![], vec![]);
+        pick(&rig, 1, cx);
+        cx.simulate_keystrokes("cmd-left");
+
+        assert!(cx.debug_bounds("rail-patch").is_none());
+        assert!(cx.debug_bounds("rail-runs").is_none());
+    }
+
+    #[gpui::test]
+    fn a_running_runs_time_keeps_up_after_missed_ticks(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let wall = Rc::new(std::cell::Cell::new(1000));
+        let rail = rail(&rig, cx);
+        let read = wall.clone();
+        rail.update(cx, |rail, cx| {
+            rail.set_clock(Rc::new(move || read.get()), cx)
+        });
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("5s"));
+
+        // A throttled or sleeping app: ten seconds pass, the timer fires once.
+        wall.set(1010);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+
+        assert_eq!(lines(&rig, cx)[0].2.as_deref(), Some("15s"));
+    }
+
+    #[gpui::test]
+    fn the_clock_stops_when_no_run_is_live(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let rail = rail(&rig, cx);
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_some()),
+            "a live run runs the clock"
+        );
+
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "done", Some(995), Some(1000))],
+            vec![],
+        );
+
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_none()),
+            "an ended run stops it"
+        );
+    }
+
+    #[gpui::test]
+    fn the_clock_stops_on_home(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+        send_view(
+            &rig,
+            cx,
+            vec![run("p1/impl#1", "live", Some(995), None)],
+            vec![],
+        );
+        pick(&rig, 1, cx);
+        let rail = rail(&rig, cx);
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_some()),
+            "a live run runs the clock"
+        );
+
+        cx.simulate_keystrokes("cmd-left");
+
+        assert!(
+            cx.update(|_, cx| rail.read(cx).ticker.is_none()),
+            "Home stops it"
+        );
     }
 }
