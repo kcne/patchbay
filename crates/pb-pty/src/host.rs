@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 use crate::channel::Channel;
+use crate::tree::{descendants, outside_group};
 use crate::{
     Error, ExitReport, Subscription, TerminalHost, TerminalId, TerminalSize, TerminalSpec,
 };
@@ -22,7 +23,8 @@ pub struct HostSettings {
     /// How long a killed program may take to end after SIGHUP before SIGKILL; also how long
     /// the exit report waits for the last output once the program has ended.
     pub grace: Duration,
-    /// How many output chunks a subscriber may lag behind before it misses some.
+    /// How many output chunks a subscriber may lag behind before it misses some. The
+    /// spawning subscription is exempt: it never misses.
     pub channel_capacity: usize,
 }
 
@@ -152,6 +154,12 @@ fn abandon(group: Option<Pid>, child: &mut dyn Child) {
     let _ = child.wait();
 }
 
+/// Whether none of `pids` exists any more.
+fn none_alive(pids: &[Pid]) -> bool {
+    pids.iter()
+        .all(|pid| kill(*pid, None) == Err(nix::errno::Errno::ESRCH))
+}
+
 /// Waits for the program, then publishes how it ended.
 fn report_exit(
     child: &mut dyn Child,
@@ -216,9 +224,10 @@ impl TerminalHost for PtyHost {
             }
         };
 
-        let channel = Arc::new(Channel::new(self.settings.channel_capacity));
-        // Before the reader starts, so the caller sees the first byte.
-        let subscription = channel.subscribe();
+        // The subscription comes with the channel, before the reader starts, so the caller
+        // sees the first byte and never misses one.
+        let (channel, subscription) = Channel::new(self.settings.channel_capacity);
+        let channel = Arc::new(channel);
         let terminal = Arc::new(Terminal {
             channel: channel.clone(),
             io: Mutex::new(Some(Io {
@@ -288,16 +297,31 @@ impl TerminalHost for PtyHost {
         if terminal.channel.exit().is_some() {
             return Ok(());
         }
-        // What closing a terminal window sends: lets the program say goodbye.
-        let _ = killpg(group, Signal::SIGHUP);
         let grace = self.settings.grace;
+        // Reading the process table takes tens of milliseconds, too long for an async caller.
         thread::Builder::new()
             .name(format!("pty-kill-{id}"))
             .spawn(move || {
+                // Before the signal: once the leader dies, its children go to init and are lost.
+                let tree = descendants(group);
+                // What closing a terminal window sends: lets the program say goodbye.
+                let _ = killpg(group, Signal::SIGHUP);
+                // Group members already got it; a second would run their HUP handler twice.
+                for pid in outside_group(&tree, group) {
+                    let _ = kill(pid, Signal::SIGHUP);
+                }
+                let tree: Vec<Pid> = tree.iter().map(|child| child.pid).collect();
                 let deadline = Instant::now() + grace;
-                while terminal.channel.exit().is_none() {
+                while !(terminal.channel.exit().is_some() && none_alive(&tree)) {
                     if Instant::now() >= deadline {
-                        let _ = killpg(group, Signal::SIGKILL);
+                        if terminal.channel.exit().is_none() {
+                            let _ = killpg(group, Signal::SIGKILL);
+                        }
+                        // Even after the leader ended. A pid could in theory have been
+                        // reused within the grace period; we accept that tiny risk.
+                        for pid in &tree {
+                            let _ = kill(*pid, Signal::SIGKILL);
+                        }
                         return;
                     }
                     thread::sleep(Duration::from_millis(10));
@@ -340,7 +364,7 @@ mod tests {
             .spawn_command(CommandBuilder::new("true"))
             .unwrap();
         let terminal = Terminal {
-            channel: Arc::new(Channel::new(8)),
+            channel: Arc::new(Channel::new(8).0),
             io: Mutex::new(None),
             group: None,
         };

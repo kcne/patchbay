@@ -2,6 +2,7 @@
 
 mod channel;
 mod host;
+mod tree;
 
 #[cfg(feature = "fake")]
 pub mod fake;
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 
 use tokio::sync::broadcast;
 
-use channel::Item;
+use channel::{Item, Source};
 
 pub use host::{HostSettings, PtyHost};
 pub use pb_core::TerminalId;
@@ -19,7 +20,10 @@ pub use pb_core::TerminalId;
 /// Runs programs in terminals the caller names. In-process today; M2's shim implements it too.
 pub trait TerminalHost: Send + Sync {
     /// Starts `spec` in a new terminal called `id`, and returns a subscription that sees its
-    /// output from the first byte.
+    /// output from the first byte and never drops any: its queue is unbounded, so the
+    /// caller must keep reading (the daemon's recording does), or memory grows. Later
+    /// subscriptions from [`subscribe`](Self::subscribe) can lag and are told what they
+    /// missed.
     fn spawn(&self, id: TerminalId, spec: TerminalSpec) -> Result<Subscription, Error>;
     /// Receives the terminal's output from now on.
     fn subscribe(&self, id: &TerminalId) -> Result<Subscription, Error>;
@@ -31,6 +35,11 @@ pub trait TerminalHost: Send + Sync {
     /// Changes the terminal's size.
     fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), Error>;
     /// Ends the terminal and its children; Ok when it already ended.
+    ///
+    /// SIGHUP, then SIGKILL after the grace period, to the program's process group and to
+    /// every descendant found before the signal, including those that left the group
+    /// (`setsid`). A descendant that double-forked to init earlier has no parent link left
+    /// and is not found. Returns at once: the signals go out from a thread of their own.
     fn kill(&self, id: &TerminalId) -> Result<(), Error>;
 }
 
@@ -88,7 +97,7 @@ pub enum ExitReport {
 /// Receives a terminal's output from the moment of subscribing.
 #[derive(Debug)]
 pub struct Subscription {
-    receiver: Option<broadcast::Receiver<Item>>,
+    receiver: Option<Source>,
     /// Offset of the next byte this subscriber expects.
     position: u64,
     pending: VecDeque<Output>,
@@ -97,8 +106,17 @@ pub struct Subscription {
 impl Subscription {
     pub(crate) fn live(receiver: broadcast::Receiver<Item>, position: u64) -> Self {
         Self {
-            receiver: Some(receiver),
+            receiver: Some(Source::Broadcast(receiver)),
             position,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// The spawning subscription: its queue never drops, so it needs no position.
+    pub(crate) fn lossless(queue: tokio::sync::mpsc::UnboundedReceiver<Item>) -> Self {
+        Self {
+            receiver: Some(Source::Lossless(queue)),
+            position: 0,
             pending: VecDeque::new(),
         }
     }
@@ -117,9 +135,21 @@ impl Subscription {
         if let Some(output) = self.pending.pop_front() {
             return Some(output);
         }
+        if let Some(Source::Lossless(queue)) = self.receiver.as_mut() {
+            return match queue.recv().await {
+                Some(item) => Some(self.output_of(item)),
+                None => {
+                    self.receiver = None;
+                    None
+                }
+            };
+        }
         let mut lagged = false;
         loop {
-            match self.receiver.as_mut()?.recv().await {
+            let Some(Source::Broadcast(receiver)) = self.receiver.as_mut() else {
+                return None;
+            };
+            match receiver.recv().await {
                 Ok(item) if lagged => {
                     // The first item after a lag says where the stream is now; the gap is
                     // what we missed.
