@@ -10,6 +10,7 @@ use proptest::prelude::*;
 
 fn stop_command(patchbay: &Path) -> String {
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: Some(patchbay),
         permissions: None,
     });

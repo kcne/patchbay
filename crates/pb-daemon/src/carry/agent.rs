@@ -398,6 +398,7 @@ impl CarriedPatch {
         };
         let patchbay = world.agents.socket().and_then(|_| patchbay_binary());
         let file = settings(&RunSettings {
+            mode: pb_core::StepMode::Headless,
             patchbay: patchbay.as_deref(),
             permissions,
         });

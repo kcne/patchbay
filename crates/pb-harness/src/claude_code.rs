@@ -4,12 +4,15 @@
 //! (#128). Nothing here starts a process; `patchbayd` does (#202).
 
 mod run_settings;
+mod transcript;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
+
+pub use transcript::{TranscriptUsage, transcript_usage};
 
 pub use run_settings::{
     PermissionReply, PermissionRequestInput, RunSettings, SessionRule, StopBlock, StopInput,
@@ -100,6 +103,29 @@ pub fn headless(run: &HeadlessRun<'_>) -> LaunchSpec {
     launch(run, args)
 }
 
+/// Claude Code as a session in a terminal: the headless launch without `-p`
+/// and stream-json. The first message is the last argument; without one the
+/// session opens empty and the person types into the terminal.
+pub fn interactive(run: &HeadlessRun<'_>) -> LaunchSpec {
+    let mut args = strings(&["--session-id", run.session.as_str()]);
+    args.extend(shared_flags(run));
+    if !run.message.trim().is_empty() {
+        args.extend(message_args(run.message));
+    }
+    launch(run, args)
+}
+
+/// An interactive run's Continue: `--resume`, no `-p`. A message is the
+/// positional prompt; an empty one carries on, the session just reopens.
+pub fn continue_interactive(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec {
+    let mut args = resume_args(run, resume);
+    args.extend(shared_flags(run));
+    if !run.message.trim().is_empty() {
+        args.extend(message_args(run.message));
+    }
+    launch(run, args)
+}
+
 /// How a continued run picks up a session.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
@@ -132,24 +158,46 @@ pub fn continue_session(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec
         ..run.clone()
     };
     let mut args = vec!["-p".to_string()];
+    args.extend(resume_args(run, resume));
+    args.extend(run_flags(run));
+    launch(run, args)
+}
+
+/// `--resume` of a continued run, forking when the session is a done run's.
+fn resume_args(run: &HeadlessRun<'_>, resume: Resume<'_>) -> Vec<String> {
     match resume {
-        Resume::Same => args.extend(strings(&["--resume", run.session.as_str()])),
-        Resume::Fork { from } => args.extend(strings(&[
+        Resume::Same => strings(&["--resume", run.session.as_str()]),
+        Resume::Fork { from } => strings(&[
             "--resume",
             from.as_str(),
             "--fork-session",
             "--session-id",
             run.session.as_str(),
-        ])),
+        ]),
     }
-    args.extend(run_flags(run));
-    launch(run, args)
 }
 
 /// The flags every headless run of the step passes, ending with its message.
 fn run_flags(run: &HeadlessRun<'_>) -> Vec<String> {
-    let step = run.step;
     let mut args = strings(&["--output-format", "stream-json", "--verbose"]);
+    args.extend(shared_flags(run));
+    // Nobody is there to approve; whatever would prompt is denied.
+    args.extend(strings(&["--permission-prompts", "none"]));
+    args.extend(message_args(run.message));
+    args
+}
+
+/// Last, after `--`: a message starting with `-` (a markdown list) would
+/// otherwise be read as an option.
+fn message_args(message: &str) -> Vec<String> {
+    strings(&["--", message])
+}
+
+/// The flags a headless and an interactive run share: model, effort,
+/// permission mode, settings and plugin.
+fn shared_flags(run: &HeadlessRun<'_>) -> Vec<String> {
+    let step = run.step;
+    let mut args = Vec::new();
     if let Some(model) = step.model() {
         args.extend(strings(&["--model", model]));
     }
@@ -161,16 +209,11 @@ fn run_flags(run: &HeadlessRun<'_>) -> Vec<String> {
         "--permission-mode",
         permission_mode(run.autonomy),
     ]));
-    // Nobody is there to approve; whatever would prompt is denied.
-    args.extend(strings(&["--permission-prompts", "none"]));
     // The step's rules ride in the settings file, not in flags.
     args.extend(strings(&["--settings", &run.settings.to_string_lossy()]));
     if let (Some(_), Some(dir)) = (step.skill(), run.plugin_dir) {
         args.extend(strings(&["--plugin-dir", &dir.to_string_lossy()]));
     }
-    // Last, after `--`: a message starting with `-` (a markdown list) would
-    // otherwise be read as an option.
-    args.extend(strings(&["--", run.message]));
     args
 }
 

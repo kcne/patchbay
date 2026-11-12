@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 
-use super::{AgentStep, Edge, EdgeSession, Effort, FanoutMode, Join, Layout, Step, Workflow};
+use super::{
+    AgentStep, Edge, EdgeSession, Effort, FanoutMode, Join, Layout, Step, StepMode, Workflow,
+};
 use crate::{EdgeId, HarnessId, Outcome, StepId, WorkflowId};
 
 /// A step's run cap when neither it nor its workflow sets one (D22).
@@ -126,6 +128,7 @@ impl ValidWorkflow {
             devices: None,
             permissions: None,
             max_runs: None,
+            mode: StepMode::Headless,
             review: None,
         });
         Self {

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pb_core::{PermissionRule, Permissions};
+use pb_core::{PermissionRule, Permissions, StepMode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -14,6 +14,8 @@ pub struct RunSettings<'a> {
     pub patchbay: Option<&'a Path>,
     /// The step's rules.
     pub permissions: Option<&'a Permissions>,
+    /// Whether the run is a session in a terminal.
+    pub mode: StepMode,
 }
 
 /// The JSON of a run's `--settings` file.
@@ -25,20 +27,29 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
     let mut file = Map::new();
     if let Some(patchbay) = input.patchbay {
         let pb = shell_quoted(&patchbay.to_string_lossy());
-        file.insert(
-            "hooks".to_string(),
-            json!({
-                "PermissionRequest": [{"hooks": [{
-                    "type": "command",
-                    "command": format!("{pb} hook permission-request"),
-                    "timeout": PERMISSION_TIMEOUT_SECONDS,
-                }]}],
-                "Stop": [{"hooks": [{
-                    "type": "command",
-                    "command": format!("{pb} hook stop"),
-                }]}],
-            }),
-        );
+        let mut hooks = json!({
+            "PermissionRequest": [{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook permission-request"),
+                "timeout": PERMISSION_TIMEOUT_SECONDS,
+            }]}],
+            "Stop": [{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook stop"),
+            }]}],
+        });
+        if input.mode == StepMode::Interactive {
+            // A terminal that ends without SessionEnd exited abnormally.
+            hooks["SessionEnd"] = json!([{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook session-end"),
+            }]}]);
+            file.insert(
+                "statusLine".to_string(),
+                json!({"type": "command", "command": format!("{pb} statusline --then-user")}),
+            );
+        }
+        file.insert("hooks".to_string(), hooks);
     }
     let mut allow: Vec<String> = input
         .permissions

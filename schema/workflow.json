@@ -105,6 +105,10 @@
               "minimum": 1,
               "description": "How many runs the step may have; the workflow's `max_runs` when absent."
             },
+            "mode": {
+              "$ref": "#/$defs/StepMode",
+              "description": "How the step's runs talk to their harness; headless when absent."
+            },
             "review": {
               "description": "Who approves a run before it is done.",
               "$ref": "#/$defs/Review"
@@ -200,6 +204,10 @@
               "format": "uint32",
               "minimum": 1,
               "description": "How many runs the step may have; the workflow's `max_runs` when absent."
+            },
+            "mode": {
+              "$ref": "#/$defs/StepMode",
+              "description": "How the step's runs talk to their harness; headless when absent."
             },
             "review": {
               "description": "Who approves a run before it is done.",
@@ -366,6 +374,21 @@
       "description": "One rule in the harness's own syntax, like `Bash(cargo *)`; never blank.",
       "type": "string",
       "pattern": "\\S"
+    },
+    "StepMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "headless",
+          "description": "`claude -p`: no terminal anyone types into. The default until\n`terminal.attach` lands."
+        },
+        {
+          "type": "string",
+          "const": "interactive",
+          "description": "A real session in a terminal."
+        }
+      ],
+      "description": "How an agent or route step's runs talk to their harness (D14)."
     },
     "Review": {
       "type": "object",

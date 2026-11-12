@@ -276,6 +276,7 @@ fn drop_null(schema: &mut Schema) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{StepMode, Workflow};
 
     #[test]
     fn workflow_rejects_a_workdir_table() {
@@ -286,6 +287,70 @@ mod tests {
         match error {
             Some(WorkflowError::Shape { message, .. }) => {
                 assert!(message.contains("unknown field `workdir`"), "{message}");
+            }
+            other => panic!("expected an unknown field, got {other:?}"),
+        }
+    }
+
+    fn read_steps(steps: &str) -> Result<Workflow, WorkflowError> {
+        let text = format!("name = \"W\"\nstart = \"a\"\n\n{steps}");
+        Workflow::from_toml(crate::WorkflowId::new("w").unwrap(), &text)
+    }
+
+    fn agent_mode(workflow: &Workflow) -> StepMode {
+        match &workflow.steps[0] {
+            Step::Agent(step) => step.mode,
+            other => panic!("expected an agent step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_without_mode_runs_headless() {
+        let workflow =
+            read_steps("[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\n")
+                .unwrap();
+
+        assert_eq!(agent_mode(&workflow), StepMode::Headless);
+    }
+
+    #[test]
+    fn mode_interactive_parses_on_agent_and_route_steps() {
+        let agent = read_steps(
+            "[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"\n",
+        )
+        .unwrap();
+        let route = read_steps(
+            "[[step]]\nid = \"a\"\nkind = \"route\"\nharness = \"claude-code\"\nmode = \"interactive\"\n",
+        )
+        .unwrap();
+        let sideways = read_steps(
+            "[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"sideways\"\n",
+        );
+
+        assert_eq!(agent_mode(&agent), StepMode::Interactive);
+        match &route.steps[0] {
+            Step::Route(step) => assert_eq!(step.mode, StepMode::Interactive),
+            other => panic!("expected a route step, got {other:?}"),
+        }
+        match sideways {
+            Err(WorkflowError::Shape { message, .. }) => {
+                assert!(message.contains("sideways"), "{message}");
+            }
+            other => panic!("expected a shape error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mode_on_a_shell_step_is_a_diagnostic() {
+        let error = read_steps(
+            "[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\nmode = \"interactive\"\n",
+        )
+        .err();
+
+        match error {
+            Some(WorkflowError::Shape { path, message }) => {
+                assert!(path.contains("mode"), "{path}");
+                assert!(message.contains("unknown field `mode`"), "{message}");
             }
             other => panic!("expected an unknown field, got {other:?}"),
         }

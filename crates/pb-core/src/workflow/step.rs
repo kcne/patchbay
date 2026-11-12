@@ -159,6 +159,9 @@ pub struct AgentStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
+    /// How the step's runs talk to their harness; headless when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
+    pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
@@ -218,6 +221,9 @@ pub struct RouteStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
+    /// How the step's runs talk to their harness; headless when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
+    pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
@@ -614,6 +620,26 @@ impl JsonSchema for PermissionRule {
             "type": "string",
             "pattern": "\\S"
         })
+    }
+}
+
+/// How an agent or route step's runs talk to their harness (D14).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StepMode {
+    /// `claude -p`: no terminal anyone types into. The default until
+    /// `terminal.attach` lands.
+    #[default]
+    Headless,
+    /// A real session in a terminal.
+    Interactive,
+}
+
+impl StepMode {
+    /// True for the default, which a written workflow leaves out.
+    fn is_headless(&self) -> bool {
+        *self == Self::Headless
     }
 }
 

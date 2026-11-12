@@ -888,6 +888,7 @@ fn settings_hold_the_stop_and_permission_hooks() {
     let pb = PathBuf::from("/opt/patchbay/patchbay");
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: Some(&pb),
         permissions: None,
     });
@@ -913,6 +914,7 @@ fn hook_commands_quote_a_patchbay_path_with_a_space_or_quote() {
     let pb = PathBuf::from("/Users/me/Library/Application Support/it's/patchbay");
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: Some(&pb),
         permissions: None,
     });
@@ -935,6 +937,7 @@ fn step_permissions_compile_into_settings() {
     }));
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: None,
         permissions: Some(&rules),
     });
@@ -954,6 +957,7 @@ fn empty_rule_lists_are_left_out_but_allow_keeps_report() {
     let rules = permissions(json!({"deny": ["Read(.env)"]}));
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: None,
         permissions: Some(&rules),
     });
@@ -969,6 +973,7 @@ fn settings_without_patchbay_have_no_hooks() {
     let rules = permissions(json!({"allow": ["Read"]}));
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: None,
         permissions: Some(&rules),
     });
@@ -1111,6 +1116,7 @@ fn a_step_allowing_the_report_tool_gets_it_once() {
     let rules = permissions(json!({"allow": [REPORT_TOOL, "Read"]}));
 
     let value = claude_code::settings(&RunSettings {
+        mode: pb_core::StepMode::Headless,
         patchbay: None,
         permissions: Some(&rules),
     });
@@ -1247,4 +1253,127 @@ fn the_ask_text_names_the_rule() {
         claude_code::ask_text(&bash),
         "Bash: cargo test -p pb-core  ·  always: Bash(cargo test:*)"
     );
+}
+
+#[test]
+fn an_interactive_launch_has_no_print_flag_and_keeps_the_session_settings_and_plugin() {
+    let fx = Fixture::new();
+    let step = agent(json!({"model": "opus", "effort": "high", "skill": "project:build"}));
+    let plugin = PathBuf::from("/runs/r1/plugin");
+    let run = HeadlessRun {
+        plugin_dir: Some(&plugin),
+        ..fx.run(StepRef::Agent(&step), Autonomy::Manual, "do the thing")
+    };
+
+    let spec = claude_code::interactive(&run);
+    let headless = claude_code::headless(&run);
+
+    let args = &spec.args;
+    for flag in ["-p", "--output-format", "--verbose"] {
+        assert!(!args.iter().any(|arg| arg == flag), "{flag} in {args:?}");
+    }
+    let after = |flag: &str| {
+        let at = args.iter().position(|arg| arg == flag);
+        at.and_then(|at| args.get(at + 1)).cloned()
+    };
+    assert_eq!(after("--session-id"), Some(fx.session.as_str().to_string()));
+    assert_eq!(
+        after("--settings"),
+        Some("/runs/r1/settings.json".to_string())
+    );
+    assert_eq!(after("--plugin-dir"), Some("/runs/r1/plugin".to_string()));
+    assert_eq!(after("--permission-mode"), Some("manual".to_string()));
+    assert_eq!(after("--model"), Some("opus".to_string()));
+    assert_eq!(after("--effort"), Some("high".to_string()));
+    assert_eq!(args.last().map(String::as_str), Some("do the thing"));
+    assert_eq!(spec.env, headless.env);
+    assert_eq!(spec.cwd, headless.cwd);
+    assert_eq!(spec.program, headless.program);
+}
+
+#[test]
+fn an_interactive_launch_without_a_first_message_passes_no_prompt() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+
+    let spec = claude_code::interactive(&fx.run(StepRef::Agent(&step), Autonomy::Manual, "  "));
+
+    assert!(
+        !spec.args.iter().any(|arg| arg.trim().is_empty()),
+        "{:?}",
+        spec.args
+    );
+    assert!(!spec.args.iter().any(|arg| arg == "--"), "{:?}", spec.args);
+}
+
+#[test]
+fn continuing_an_interactive_run_resumes_its_session() {
+    let fx = Fixture::new();
+    let step = agent(json!({}));
+
+    let with_message = claude_code::continue_interactive(
+        &fx.run(StepRef::Agent(&step), Autonomy::Manual, "and the docs"),
+        Resume::Same,
+    );
+    let carry_on = claude_code::continue_interactive(
+        &fx.run(StepRef::Agent(&step), Autonomy::Manual, ""),
+        Resume::Same,
+    );
+
+    for spec in [&with_message, &carry_on] {
+        assert!(!spec.args.iter().any(|arg| arg == "-p"), "{:?}", spec.args);
+        let at = spec.args.iter().position(|arg| arg == "--resume");
+        let session = at.and_then(|at| spec.args.get(at + 1));
+        assert_eq!(session.map(String::as_str), Some(fx.session.as_str()));
+    }
+    assert_eq!(
+        with_message.args.last().map(String::as_str),
+        Some("and the docs")
+    );
+    assert!(
+        !carry_on.args.iter().any(|arg| arg.is_empty()),
+        "{:?}",
+        carry_on.args
+    );
+    assert!(
+        !carry_on.args.iter().any(|arg| arg == "--"),
+        "{:?}",
+        carry_on.args
+    );
+}
+
+#[test]
+fn interactive_settings_add_session_end_and_the_statusline() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+
+    let interactive = claude_code::settings(&RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+        mode: pb_core::StepMode::Interactive,
+    });
+    let headless = claude_code::settings(&RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+        mode: pb_core::StepMode::Headless,
+    });
+
+    let hooks = &interactive["hooks"];
+    assert_eq!(
+        hooks["PermissionRequest"],
+        headless["hooks"]["PermissionRequest"]
+    );
+    assert_eq!(hooks["Stop"], headless["hooks"]["Stop"]);
+    assert_eq!(
+        hooks["SessionEnd"],
+        json!([{"hooks": [{
+            "type": "command",
+            "command": "/opt/patchbay/patchbay hook session-end",
+        }]}])
+    );
+    assert_eq!(
+        interactive["statusLine"],
+        json!({"type": "command", "command": "/opt/patchbay/patchbay statusline --then-user"})
+    );
+    assert!(headless["hooks"].get("SessionEnd").is_none());
+    assert!(headless.get("statusLine").is_none());
 }
