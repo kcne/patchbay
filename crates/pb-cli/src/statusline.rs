@@ -6,14 +6,25 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use pb_client::{Client, data_dir};
-use pb_proto::{AskList, Method};
+use pb_proto::{AskList, HarnessId, Method, RunHookParams, RunHookResult};
 use serde_json::Value;
 
 /// The line to print: ours, then the user's own statusline's when asked.
 /// `stdin` is what Claude Code piped in; the user's command gets it too.
 pub fn line(then_user: bool, stdin: &str) -> String {
+    let forwarded = forward_to_run(stdin);
+    let line = line_of(then_user, stdin);
+    // The forward runs beside the line and never holds it for long.
+    let _ = forwarded.recv_timeout(FORWARD_PATIENCE);
+    line
+}
+
+fn line_of(then_user: bool, stdin: &str) -> String {
     let ours = open_asks().map(asks_text).unwrap_or_default();
     if !then_user {
         return ours;
@@ -26,6 +37,33 @@ pub fn line(then_user: bool, stdin: &str) -> String {
         (true, false) => theirs,
         (false, false) => format!("{ours} · {theirs}"),
     }
+}
+
+/// How long a forward may delay the line.
+const FORWARD_PATIENCE: Duration = Duration::from_millis(500);
+
+/// A session of a Patchbay run (it has `PATCHBAY_TOKEN`) tells the daemon what
+/// the statusline was given, which says what the session cost so far
+/// (`run.hook` with event `statusline`). A person's own session has no token
+/// and sends nothing. The receiver hears when it is done.
+fn forward_to_run(stdin: &str) -> mpsc::Receiver<()> {
+    let (done, forwarded) = mpsc::channel();
+    let (Ok(socket), Ok(token)) = (env::var("PATCHBAY_SOCKET"), env::var("PATCHBAY_TOKEN")) else {
+        return forwarded;
+    };
+    let Ok(payload) = serde_json::from_str::<Value>(stdin) else {
+        return forwarded;
+    };
+    thread::spawn(move || {
+        if let Ok(mut client) =
+            Client::connect_to_as_worker(&PathBuf::from(socket), "patchbay-statusline", &token)
+        {
+            let params = RunHookParams::new(HarnessId::ClaudeCode, "statusline", payload);
+            let _ = client.call::<RunHookResult>(Method::RunHook(params));
+        }
+        let _ = done.send(());
+    });
+    forwarded
 }
 
 /// `◆ 2 asks`; nothing when none is open.

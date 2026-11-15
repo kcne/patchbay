@@ -18,6 +18,8 @@ pub enum HookEvent {
     Stop,
     /// Claude asks permission for a tool; the person answers in the queue.
     PermissionRequest,
+    /// The session ended; an interactive run's terminal that ends without it crashed.
+    SessionEnd,
 }
 
 impl HookEvent {
@@ -26,6 +28,7 @@ impl HookEvent {
         match self {
             Self::Stop => "stop",
             Self::PermissionRequest => "permission-request",
+            Self::SessionEnd => "session-end",
         }
     }
 }

@@ -356,3 +356,21 @@ fn statusline_without_a_run_token_sends_nothing() {
     assert_eq!(text(&out.stdout).trim(), "mine");
     assert!(seen_after(daemon).is_empty());
 }
+
+#[test]
+fn a_session_end_hook_goes_to_the_daemon_as_run_hook() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+    let payload = json!({"hook_event_name": "SessionEnd", "reason": "other"});
+
+    let out = hook(
+        "session-end",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let seen = seen_after(daemon);
+    assert_eq!(seen[1]["params"]["event"], "session-end");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}
