@@ -51,6 +51,8 @@ pub struct Shell {
     tree: Node,
     pub(crate) focus: FocusHandle,
     pub(crate) rail: Entity<AskRail>,
+    /// The ask queue layer (⌘K), while it is open.
+    pub(crate) layer: Option<Entity<crate::layer::AskLayer>>,
     /// Where the terminal pane's focus lives; the rail's keys stand down while it has focus.
     pub(crate) terminal_focus: FocusHandle,
     /// Carries the rail's answers to the daemon link.
@@ -128,6 +130,7 @@ impl Shell {
             tree,
             focus: cx.focus_handle(),
             rail,
+            layer: None,
             terminal_focus: cx.focus_handle(),
             answers: None,
             watch,

@@ -1111,7 +1111,7 @@ impl AskRail {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use gpui::{AppContext as _, TestAppContext, VisualTestContext};
@@ -1126,13 +1126,13 @@ mod tests {
     use crate::store::tests::{ask, ask_with, patch};
     use crate::store::{Heard, Refusal};
 
-    struct Rig {
-        shell: Entity<Shell>,
-        answers: Receiver<AskAnswer>,
-        tell: Sender<Heard>,
+    pub(crate) struct Rig {
+        pub(crate) shell: Entity<Shell>,
+        pub(crate) answers: Receiver<AskAnswer>,
+        pub(crate) tell: Sender<Heard>,
     }
 
-    fn open(
+    pub(crate) fn open(
         cx: &mut TestAppContext,
         patches: Vec<PatchSummary>,
         asks: Vec<AskView>,
@@ -1166,7 +1166,7 @@ mod tests {
         )
     }
 
-    fn rail(rig: &Rig, cx: &VisualTestContext) -> Entity<AskRail> {
+    pub(crate) fn rail(rig: &Rig, cx: &VisualTestContext) -> Entity<AskRail> {
         cx.read_entity(&rig.shell, |shell, _| shell.rail.clone())
     }
 
@@ -1175,12 +1175,12 @@ mod tests {
         cx.update(|_, cx| rail.read(cx).position(cx))
     }
 
-    fn shown(rig: &Rig, cx: &mut VisualTestContext) -> Option<AskId> {
+    pub(crate) fn shown(rig: &Rig, cx: &mut VisualTestContext) -> Option<AskId> {
         let rail = rail(rig, cx);
         cx.update(|_, cx| rail.read(cx).shown(cx))
     }
 
-    fn pick(rig: &Rig, n: u8, cx: &mut VisualTestContext) {
+    pub(crate) fn pick(rig: &Rig, n: u8, cx: &mut VisualTestContext) {
         let id = patch(n, "running").id;
         rig.shell.update_in(cx, |shell, _, cx| shell.pick(id, cx));
         cx.run_until_parked();
@@ -1201,7 +1201,7 @@ mod tests {
         rig.answers.try_recv().ok()
     }
 
-    fn base(id: AskId) -> AskAnswer {
+    pub(crate) fn base(id: AskId) -> AskAnswer {
         AskAnswer {
             ask: id,
             choice: None,
@@ -1289,7 +1289,7 @@ mod tests {
             })
         );
 
-        let bare = sent_after(cx, one.clone(), &["escape"]);
+        let bare = sent_after(cx, one.clone(), &["d"]);
         assert_eq!(
             bare,
             Some(AskAnswer {
