@@ -26,8 +26,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, Ids, LiveCommands, Refused, RunEnd,
-    RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
+    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, GatePassed, Ids, LiveCommands, Refused,
+    RunEnd, RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
     write_handoff,
 };
 use crate::log::PatchLog;
@@ -136,6 +136,7 @@ impl CarriedPatch {
                 mode,
                 terminal,
                 session,
+                gate: GatePassed::default(),
             },
             &mut |signal| {
                 let now = clock.now();

@@ -8,6 +8,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::info_span;
 
@@ -99,6 +101,24 @@ pub(crate) struct AgentRun {
     /// The run's Claude Code session, which a fresh interactive run learns
     /// from its own launch rather than from a stream.
     pub(crate) session: SessionId,
+    /// Set once the run's `Stop` passed the handoff gate with a valid
+    /// handoff: an interactive run's terminal then ends (D14).
+    pub(crate) gate: GatePassed,
+}
+
+/// A workflow step's agent was let stop with a valid handoff. The carry sets
+/// it while the run's hook waits; the terminal the run is in reads it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GatePassed(Arc<AtomicBool>);
+
+impl GatePassed {
+    pub(crate) fn pass(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn passed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// What happens while `claude` runs.

@@ -370,8 +370,8 @@ mod tests {
 
     use super::*;
     use crate::carry::{
-        Carried, CarriedPatch, LiveAnswer, LiveCommands, Refused, ResultLine, ShellDone, ShellEnd,
-        ShellRun, ShellRuns, World,
+        Carried, CarriedPatch, GatePassed, LiveAnswer, LiveCommands, Refused, ResultLine,
+        ShellDone, ShellEnd, ShellRun, ShellRuns, World,
     };
     use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
     use crate::hooks::{HookCall, RunToken, RunTokens};
@@ -524,6 +524,7 @@ mod tests {
                 mode: StepMode::Interactive,
                 terminal: self.terminal,
                 session: self.session.clone(),
+                gate: GatePassed::default(),
             }
         }
 
@@ -765,6 +766,38 @@ mod tests {
         });
 
         assert_eq!(end, ShellEnd::Stopped);
+    }
+
+    /// Waits until the host was asked to kill a terminal.
+    fn killed(host: &FakeHost) {
+        let until = Instant::now() + PATIENCE;
+        while !host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Kill { .. }))
+        {
+            assert!(Instant::now() < until, "the terminal was never killed");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_passed_gate_ends_the_terminal_and_the_run_as_a_clean_exit() {
+        let rig = Rig::new();
+        let run = rig.run(&[]);
+        let gate = run.gate.clone();
+
+        let (end, seen) = rig.drive(run, |scene| {
+            scene.print("handed off\r\n");
+            gate.pass();
+            killed(&scene.host);
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(end, ShellEnd::Exit(0));
+        assert_eq!(shown(&seen), b"handed off\r\n");
     }
 
     // ── the done frame ───────────────────────────────────────────────────
@@ -1102,6 +1135,104 @@ mod tests {
             String::from_utf8_lossy(&bytes).contains("hello from claude"),
             "{recording}"
         );
+    }
+
+    /// The handoff file a run's terminal was told to write.
+    fn handoff_of(spec: &pb_pty::TerminalSpec) -> PathBuf {
+        spec.env
+            .iter()
+            .find_map(|(name, value)| (name == "PATCHBAY_HANDOFF").then(|| PathBuf::from(value)))
+            .expect("the run has a handoff path")
+    }
+
+    /// Carries the one interactive step while `script` plays its terminal.
+    fn carry_playing(dir: &Path, rig: &Rig, script: impl FnOnce(&Scene) + Send) -> Vec<PatchEvent> {
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                script(&Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                });
+            });
+            carry_rounds(dir, vec![(&mut claude, Before::Nothing)], None).0
+        })
+    }
+
+    #[test]
+    fn a_valid_stop_ends_an_interactive_workflow_step_and_its_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let (_, spec) = spawned(&scene.host);
+            let handoff = handoff_of(&spec);
+            fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
+            fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
+            scene.print("all done\r\n");
+            let reply = wait_for(scene.hook("stop", json!({})));
+            assert_eq!(reply.expect("answered").reply, None, "the stop is let go");
+            killed(&scene.host);
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        let done = events.iter().find_map(|event| match event {
+            PatchEvent::RunDone { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        });
+        assert_eq!(done, Some(Some(pb_core::Outcome::Success)), "{events:#?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { .. })),
+            "a passed gate is a clean end: {events:#?}"
+        );
+        let (id, _) = spawned(&rig.host);
+        let recording = dir.join(format!("data/recordings/{id}.pbrec"));
+        let recording = fs::read_to_string(recording).expect("the recording stays");
+        assert!(
+            recording.contains(&base64::engine::general_purpose::STANDARD.encode("all done\r\n"))
+        );
+    }
+
+    #[test]
+    fn a_refused_stop_leaves_the_terminal_running() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing(&dir, &rig, |scene| {
+            // No handoff yet: the gate refuses the stop.
+            let reply = wait_for(scene.hook("stop", json!({})));
+            let reply = reply.expect("answered").reply.expect("a reply");
+            assert_eq!(reply["decision"], "block");
+            thread::sleep(Duration::from_millis(200));
+            assert!(
+                !scene
+                    .host
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, Call::Kill { .. })),
+                "a refused stop never ends the terminal"
+            );
+            scene.ends_cleanly("prompt_input_exit");
+        });
     }
 
     #[test]
