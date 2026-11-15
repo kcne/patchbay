@@ -98,8 +98,11 @@ pub trait RestorePoints {
     /// A `save_as` that exists keeps the point it has: a retry never overwrites the first save.
     fn restore(&self, point: &CommitSha, save_as: &RestorePointName)
     -> Result<CommitSha, GitError>;
-    /// Per-file stat and unified diff from `from` to `to`.
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError>;
+    /// Per-file stat and unified diff from `from` to `to`; the text is cut at `cap` bytes.
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError>;
+    /// Like [`Self::diff`], from `from` to the workdir as it is now, untracked files
+    /// included. Records nothing: no ref, and the user's index is not touched.
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError>;
 }
 
 /// Changes between two restore points.
@@ -109,6 +112,8 @@ pub struct Diff {
     pub files: Vec<FileStat>,
     /// The changes as a unified diff; a binary file shows as "Binary files … differ".
     pub unified: String,
+    /// The unified text stopped at the cap; `files` is still complete.
+    pub cut: bool,
 }
 
 /// One file's change between two restore points; the counts are `None` for a binary file.
@@ -669,7 +674,11 @@ impl RestorePoints for RestoreRepo {
         Ok(saved)
     }
 
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
+    fn diff_to_workdir(&self, _from: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
+        todo!()
+    }
+
+    fn diff(&self, from: &CommitSha, to: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
         let (from, to) = (full_sha(from)?, full_sha(to)?);
         let numstat = self.repo_git(&[
             "diff-tree",
@@ -696,6 +705,7 @@ impl RestorePoints for RestoreRepo {
         Ok(Diff {
             files: nul_separated(&numstat).filter_map(file_stat).collect(),
             unified: String::from_utf8_lossy(&unified).into_owned(),
+            cut: false,
         })
     }
 }

@@ -13,6 +13,9 @@ use pb_git::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
+/// A cap no test diff reaches.
+const BIG: u64 = 1 << 30;
+
 /// Helpers fail with a message; the tests unwrap it.
 type Setup<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -401,7 +404,7 @@ fn diff_between_start_and_end_shows_the_runs_changes() {
     fs::write(wt.join("logo.png"), [0u8, 9, 9, 0, 9]).unwrap();
     let b = points.take(&end()).unwrap();
 
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
 
     assert_eq!(
         diff.files,
@@ -438,8 +441,8 @@ fn qa_diff_counts_deleted_and_added_files_and_same_point_is_empty() {
     fs::write(workdir.join("new.txt"), "1\n2\n").unwrap();
     let b = points.take(&end()).unwrap();
 
-    let same = points.diff(&a, &a).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let same = points.diff(&a, &a, BIG).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
 
     assert!(same.files.is_empty());
     assert!(same.unified.is_empty());
@@ -516,7 +519,7 @@ fn dir_workdir_outside_git_uses_a_private_repo() {
     let a = points.take(&start()).unwrap();
     fs::write(workdir.join("README.md"), "edited\n").unwrap();
     let b = points.take(&end()).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(points.git_dir(), private);
@@ -575,7 +578,7 @@ fn subfolder_workdir_records_only_its_own_tree() {
     fs::write(repo.join("outside.txt"), "outside\n").unwrap();
     fs::write(sibling.join("s.rs"), "changed\n").unwrap();
     let b = points.take(&end()).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(points.git_dir(), repo.join(".git"));
@@ -863,7 +866,7 @@ fn qa_odd_file_names_round_trip() {
     }
     let b = points.take(&end()).unwrap();
 
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     let mut paths: Vec<PathBuf> = diff.files.into_iter().map(|s| s.path).collect();
@@ -1341,7 +1344,7 @@ fn qa2_diff_works_after_the_worktree_is_removed() {
     )
     .unwrap();
 
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
 
     assert_eq!(diff.files.len(), 1);
     assert!(diff.unified.contains("+edited"));
@@ -1382,7 +1385,7 @@ fn diff_rejects_a_sha_that_is_not_a_full_hex_sha() {
     let option = CommitSha::new(format!("--output={}", written.display()));
 
     for bad in [option, CommitSha::new("HEAD")] {
-        let result = points.diff(&bad, &start);
+        let result = points.diff(&bad, &start, BIG);
 
         assert!(
             matches!(&result, Err(GitError::RestorePointIncomplete { .. })),
@@ -1405,7 +1408,7 @@ fn qa3_points_across_a_restart_after_git_init_stay_in_one_repo_and_diff() {
 
     let reopened = RestoreRepo::open(&workdir, &private(&root)).unwrap();
     let end = reopened.take(&end()).unwrap();
-    let diff = reopened.diff(&start, &end).unwrap();
+    let diff = reopened.diff(&start, &end, BIG).unwrap();
 
     assert_eq!(reopened.git_dir(), private(&root));
     assert_eq!(
@@ -1487,8 +1490,8 @@ fn qa3_diff_rejects_short_and_non_hex_shas_on_either_side() {
     let empty = CommitSha::new("");
 
     for bad in [short, non_hex, empty] {
-        let forward = points.diff(&start, &bad);
-        let backward = points.diff(&bad, &start);
+        let forward = points.diff(&start, &bad, BIG);
+        let backward = points.diff(&bad, &start, BIG);
 
         assert!(
             matches!(&forward, Err(GitError::RestorePointIncomplete { .. })),
@@ -1499,7 +1502,7 @@ fn qa3_diff_rejects_short_and_non_hex_shas_on_either_side() {
             "{bad:?}: {backward:?}"
         );
     }
-    assert!(points.diff(&start, &start).unwrap().files.is_empty());
+    assert!(points.diff(&start, &start, BIG).unwrap().files.is_empty());
 }
 
 // Owner review of #179: qa's known gaps, fixed.
@@ -1521,7 +1524,7 @@ fn dir_workdir_in_an_ignored_folder_uses_the_private_repo() {
     let a = points.take(&start()).unwrap();
     fs::write(scratch.join("notes.txt"), "changed\n").unwrap();
     let b = points.take(&end()).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(points.git_dir(), private);
@@ -1621,7 +1624,7 @@ fn tracked_file_that_is_now_ignored_is_in_points() {
     let a = points.take(&start()).unwrap();
     fs::write(wt.join("settings.env"), "debug=true\n").unwrap();
     let b = points.take(&end()).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(
@@ -1730,7 +1733,7 @@ fn qa4_subfolder_workdir_keeps_a_tracked_file_that_is_now_ignored() {
     let a = points.take(&start()).unwrap();
     fs::write(workdir.join("settings.env"), "debug=true\n").unwrap();
     let b = points.take(&end()).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
     points.restore(&a, &replaced()).unwrap();
 
     assert_eq!(
@@ -1964,4 +1967,220 @@ fn qa_a_retried_restore_reaches_the_point_and_keeps_what_the_first_saved() {
     points.restore(&first, &back).unwrap();
     assert_eq!(read(wt.join("README.md")), "edited after the run\n");
     assert!(!wt.join("half.txt").exists());
+}
+
+/// `n` changed files `f00.txt`…, each a few lines long: a diff of known size.
+fn change_many(workdir: &Path, n: usize) {
+    for i in 0..n {
+        let lines: String = (0..4).map(|l| format!("line {l} of file {i}\n")).collect();
+        fs::write(workdir.join(format!("f{i:02}.txt")), lines).unwrap();
+    }
+}
+
+#[test]
+fn a_diff_to_the_workdir_shows_uncommitted_and_untracked_changes() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "hello\nmore\n").unwrap();
+    fs::write(wt.join("new.txt"), "fresh\n").unwrap();
+    fs::remove_file(wt.join("src/lib.rs")).unwrap();
+
+    let diff = points.diff_to_workdir(&a, BIG).unwrap();
+
+    let stat = |path: &str, added, removed| FileStat {
+        path: PathBuf::from(path),
+        added: Some(added),
+        removed: Some(removed),
+    };
+    assert_eq!(
+        diff.files,
+        vec![
+            stat("README.md", 1, 0),
+            stat("new.txt", 1, 0),
+            stat("src/lib.rs", 0, 1),
+        ]
+    );
+    assert!(diff.unified.contains("+more\n"), "{}", diff.unified);
+    assert!(diff.unified.contains("+fresh\n"), "{}", diff.unified);
+    assert!(diff.unified.contains("-pub fn a() {}\n"), "{}", diff.unified);
+    assert!(!diff.cut);
+}
+
+#[test]
+fn a_diff_to_the_workdir_writes_no_ref_and_leaves_the_index_alone() {
+    let (_tmp, root) = temp().unwrap();
+    let (repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("README.md"), "changed\n").unwrap();
+    fs::write(wt.join("new.txt"), "fresh\n").unwrap();
+    let wt_git_dir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]).unwrap());
+    let index = wt_git_dir.join("index");
+    let refs = |dir: &Path| git(dir, &["for-each-ref"]).unwrap();
+    let (refs_before, state_before) = (refs(&repo), user_repo_state(&repo, &wt).unwrap());
+    let (index_bytes, index_mtime) = (
+        fs::read(&index).unwrap(),
+        fs::metadata(&index).unwrap().modified().unwrap(),
+    );
+
+    points.diff_to_workdir(&a, BIG).unwrap();
+
+    assert_eq!(refs(&repo), refs_before);
+    assert_eq!(user_repo_state(&repo, &wt).unwrap(), state_before);
+    assert_eq!(fs::read(&index).unwrap(), index_bytes);
+    assert_eq!(
+        fs::metadata(&index).unwrap().modified().unwrap(),
+        index_mtime
+    );
+    assert_eq!(read(wt.join("README.md")), "changed\n");
+}
+
+#[test]
+fn a_take_after_a_diff_to_the_workdir_gives_the_same_commit() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("new.txt"), "fresh\n").unwrap();
+    let without = {
+        let (_tmp2, root2) = temp().unwrap();
+        let (_repo2, wt2) = repo_and_worktree(&root2).unwrap();
+        let other = RestoreRepo::open(&wt2, &private(&root2)).unwrap();
+        other.take(&start()).unwrap();
+        fs::write(wt2.join("new.txt"), "fresh\n").unwrap();
+        other.take(&end()).unwrap()
+    };
+
+    points.diff_to_workdir(&a, BIG).unwrap();
+    let after = points.take(&end()).unwrap();
+
+    assert_eq!(after, without);
+}
+
+#[test]
+fn a_diff_to_the_workdir_leaves_out_what_restore_points_leave_out() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root))
+        .unwrap()
+        .with_size_limit(10);
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("big.bin"), "x".repeat(100)).unwrap();
+    fs::create_dir_all(wt.join(".patchbay/handoffs")).unwrap();
+    fs::write(wt.join(".patchbay/handoffs/h.md"), "note\n").unwrap();
+    fs::write(wt.join("ok.txt"), "ok\n").unwrap();
+
+    let diff = points.diff_to_workdir(&a, BIG).unwrap();
+
+    let paths: Vec<_> = diff.files.iter().map(|f| f.path.clone()).collect();
+    assert_eq!(paths, vec![PathBuf::from("ok.txt")]);
+}
+
+#[test]
+fn a_diff_to_the_workdir_works_outside_git_and_empty_means_empty() {
+    let (_tmp, root) = temp().unwrap();
+    let workdir = plain_workdir(&root).unwrap();
+    let points = RestoreRepo::open(&workdir, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+
+    let none = points.diff_to_workdir(&a, BIG).unwrap();
+    fs::write(workdir.join("README.md"), "hello\nmore\n").unwrap();
+    let some = points.diff_to_workdir(&a, BIG).unwrap();
+
+    assert!(none.files.is_empty() && none.unified.is_empty() && !none.cut);
+    assert_eq!(some.files.len(), 1);
+}
+
+#[test]
+fn a_diff_to_the_workdir_from_an_unknown_point_fails() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+
+    let result = points.diff_to_workdir(&CommitSha::new("a".repeat(40)), BIG);
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn a_diff_past_the_cap_says_it_was_cut() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    // Multi-byte text, so a cut by bytes could land inside a character.
+    fs::write(wt.join("big.txt"), "ünïcödé line of text\n".repeat(500)).unwrap();
+    let b = points.take(&end()).unwrap();
+
+    let cut_point = points.diff(&a, &b, 100).unwrap();
+    let cut_workdir = points.diff_to_workdir(&a, 100).unwrap();
+    let whole = points.diff(&a, &b, BIG).unwrap();
+    let exact = points.diff(&a, &b, whole.unified.len() as u64).unwrap();
+
+    for cut in [&cut_point, &cut_workdir] {
+        assert!(cut.cut);
+        assert!(cut.unified.len() <= 100, "{}", cut.unified.len());
+        assert!(cut.unified.ends_with('\n'), "{:?}", cut.unified);
+        assert!(whole.unified.starts_with(&cut.unified));
+    }
+    assert!(!whole.cut);
+    assert!(!exact.cut && exact.unified == whole.unified);
+}
+
+#[test]
+fn a_cap_smaller_than_the_first_line_cuts_at_a_character_boundary() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("ü.txt"), "ü\n").unwrap();
+
+    for cap in [0, 1, 5, 17, 18, 19] {
+        let diff = points.diff_to_workdir(&a, cap).unwrap();
+
+        assert!(diff.unified.len() as u64 <= cap, "cap {cap}");
+        assert!(diff.cut, "cap {cap}");
+    }
+}
+
+#[test]
+fn a_cut_diff_still_counts_every_file() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    change_many(&wt, 50);
+    let b = points.take(&end()).unwrap();
+
+    let diff = points.diff_to_workdir(&a, 200).unwrap();
+    let between = points.diff(&a, &b, 200).unwrap();
+
+    for diff in [diff, between] {
+        assert!(diff.cut);
+        assert_eq!(diff.files.len(), 50);
+        assert!(diff.files.iter().all(|f| f.added == Some(4)));
+    }
+}
+
+#[test]
+fn a_binary_file_in_a_workdir_diff_has_no_line_counts() {
+    let (_tmp, root) = temp().unwrap();
+    let (_repo, wt) = repo_and_worktree(&root).unwrap();
+    let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(wt.join("logo.png"), [0x89u8, b'P', b'N', b'G', 0, 1, 2]).unwrap();
+
+    let diff = points.diff_to_workdir(&a, BIG).unwrap();
+
+    assert_eq!(
+        diff.files,
+        vec![FileStat {
+            path: PathBuf::from("logo.png"),
+            added: None,
+            removed: None
+        }]
+    );
+    assert!(diff.unified.contains("Binary files"), "{}", diff.unified);
 }

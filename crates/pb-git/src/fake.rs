@@ -136,6 +136,13 @@ pub enum RestorePointCall {
         /// The name the replaced state was saved under.
         save_as: RestorePointName,
     },
+    /// [`RestorePoints::diff_to_workdir`].
+    DiffToWorkdir {
+        /// From.
+        from: CommitSha,
+        /// The byte cap on the unified text.
+        cap: u64,
+    },
     /// [`RestorePoints::diff`].
     Diff {
         /// From.
@@ -246,7 +253,11 @@ impl RestorePoints for FakeRestorePoints {
         Ok(saved)
     }
 
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
+    fn diff_to_workdir(&self, _from: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
+        todo!()
+    }
+
+    fn diff(&self, from: &CommitSha, to: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
         self.lock().calls.push(RestorePointCall::Diff {
             from: from.clone(),
             to: to.clone(),
