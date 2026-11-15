@@ -1,7 +1,8 @@
 //! Agent and route steps with `mode = "interactive"`: Claude Code in a
 //! terminal the daemon owns (D14). Its output is recorded byte for byte, its
 //! hooks answered as a headless run's are, and its end is told clean or crash
-//! by `SessionEnd`. Its turns and tokens come from the session's transcript
+//! by `SessionEnd`, or by a `Stop` that passed the handoff gate, which ends
+//! the terminal. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from.
 
@@ -152,6 +153,7 @@ impl TerminalClaude<'_> {
             spec,
             terminal,
             session,
+            gate,
             ..
         } = run;
         let launch_offset = self.transcript_of(&spec.cwd, session.as_str(), None);
@@ -208,7 +210,7 @@ impl TerminalClaude<'_> {
                 }
             }
             on(AgentSignal::Tick);
-            if self.ending.asked() && !killed {
+            if (self.ending.asked() || gate.passed()) && !killed {
                 killed = true;
                 // A terminal that already ended is the goal.
                 let _ = self.host.kill(&terminal);
@@ -243,6 +245,11 @@ impl TerminalClaude<'_> {
             reply: None,
         }));
         let stopped = self.ending.ended();
+        if !stopped && gate.passed() {
+            // Its Stop passed the handoff gate: the run is done, however the
+            // terminal it ended went.
+            return ShellEnd::Exit(0);
+        }
         ended(report, told.session_ended, stopped, on)
     }
 

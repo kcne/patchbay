@@ -130,13 +130,14 @@ impl CarriedPatch {
         let live = &mut world.live;
         let ending = world.ending;
         let mut held: Option<HeldPermission> = None;
+        let gate = GatePassed::default();
         let done = world.agents.run(
             AgentRun {
                 spec,
                 mode,
                 terminal,
                 session,
-                gate: GatePassed::default(),
+                gate: gate.clone(),
             },
             &mut |signal| {
                 let now = clock.now();
@@ -206,7 +207,12 @@ impl CarriedPatch {
                             &handoff,
                             &call.params,
                         ) {
-                            Ok(reply) => reply,
+                            Ok(Gated::Passed) => {
+                                gate.pass();
+                                None
+                            }
+                            Ok(Gated::Refused(reply)) => Some(reply),
+                            Ok(Gated::Not) => None,
                             Err(error) => {
                                 failure.get_or_insert(error);
                                 None
@@ -764,8 +770,9 @@ impl CarriedPatch {
     /// `Stop` is the handoff gate: the stop is refused, with the reason, while
     /// the handoff is invalid or a route step has not reported, at most twice
     /// per run (D23). An allowed stop records nothing here: the exit that
-    /// follows is the gate's one recorded pass. A permission request gets no
-    /// decision until #219.
+    /// follows is the gate's one recorded pass. A valid one passes the gate,
+    /// which ends an interactive run's terminal (D14); a session's stop is
+    /// never gated, so a session never ends on its own (D38).
     fn hook(
         &mut self,
         log: &mut PatchLog,
@@ -773,10 +780,10 @@ impl CarriedPatch {
         (key, terminal): (&RunKey, TerminalId),
         handoff: &Path,
         hook: &RunHookParams,
-    ) -> anyhow::Result<Option<Value>> {
+    ) -> anyhow::Result<Gated> {
         // A session run's handoff is its last reply, which exists only at its end.
         if hook.event != "stop" || self.session {
-            return Ok(None);
+            return Ok(Gated::Not);
         }
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let check = read_handoff(
@@ -805,7 +812,7 @@ impl CarriedPatch {
                 hook_world
                     .events
                     .warning(&format!("{key}: stop not gated: {error}"));
-                return Ok(None);
+                return Ok(Gated::Not);
             }
         };
         let reason = decided.iter().find_map(|event| match event {
@@ -813,13 +820,33 @@ impl CarriedPatch {
             _ => None,
         });
         let Some(reason) = reason else {
-            return Ok(None);
+            // A stop let go for want of blocks left finishes nothing.
+            let valid = decided.iter().any(|event| {
+                matches!(
+                    event,
+                    PatchEvent::RunDone {
+                        outcome: Some(_),
+                        ..
+                    } | PatchEvent::ReviewRequested { .. }
+                )
+            });
+            return Ok(if valid { Gated::Passed } else { Gated::Not });
         };
         self.append_to(log, hook_world.events, &decided)?;
-        Ok(Some(
+        Ok(Gated::Refused(
             serde_json::json!({"decision": "block", "reason": reason}),
         ))
     }
+}
+
+/// What the handoff gate made of a hook.
+enum Gated {
+    /// Not a gated stop, or one let go without a valid handoff.
+    Not,
+    /// A valid stop: the run is done once its agent ends.
+    Passed,
+    /// The stop is refused; the reply tells the agent why.
+    Refused(Value),
 }
 
 /// Where the step's `claude` runs: an agent or route step's own `mode`.
