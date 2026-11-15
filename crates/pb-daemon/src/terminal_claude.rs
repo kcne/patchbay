@@ -484,6 +484,8 @@ mod tests {
     enum Seen {
         Spawned,
         Session(String),
+        /// The Claude Code version `SessionStarted` records.
+        Version(String),
         Shown(Vec<u8>),
         Result(ResultLine),
         Hook(String),
@@ -570,8 +572,11 @@ mod tests {
                     AgentSignal::Spawned => seen.push(Seen::Spawned),
                     AgentSignal::Stream(pb_harness::claude_code::Signal::SessionStarted {
                         session,
-                        ..
-                    }) => seen.push(Seen::Session(session.as_str().to_string())),
+                        version,
+                    }) => {
+                        seen.push(Seen::Session(session.as_str().to_string()));
+                        seen.push(Seen::Version(version));
+                    }
                     AgentSignal::Shown(bytes) => seen.push(Seen::Shown(bytes)),
                     AgentSignal::Result(result) => seen.push(Seen::Result(result)),
                     AgentSignal::Hook(call) => {
@@ -726,6 +731,51 @@ mod tests {
         let (_, seen) = rig.drive(rig.run(&[]), |scene| scene.ends_cleanly("other"));
 
         assert_eq!(seen[1], Seen::Session(rig.session.as_str().to_string()));
+    }
+
+    #[test]
+    fn the_session_records_the_version_claude_tells_before_its_terminal_starts() {
+        let rig = Rig::new();
+        let program = rig.home.path().join("claude");
+        let asked = rig.home.path().join("asked");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho '2.1.296 (Claude Code)'\n",
+                asked.display()
+            ),
+        )
+        .expect("script");
+        let mut permissions = fs::metadata(&program).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&program, permissions).expect("chmod");
+        let mut run = rig.run(&[]);
+        run.spec.program = program;
+
+        let (_, seen) = rig.drive(run, |scene| {
+            // Asked once, before the terminal started.
+            assert_eq!(fs::read_to_string(&asked).expect("asked"), "--version\n");
+            scene.ends_cleanly("other");
+        });
+
+        assert!(
+            seen.contains(&Seen::Version("2.1.296".to_string())),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_claude_that_cannot_tell_its_version_records_unknown() {
+        let rig = Rig::new();
+        let mut run = rig.run(&[]);
+        run.spec.program = rig.home.path().join("no-claude-here");
+
+        let (_, seen) = rig.drive(run, |scene| scene.ends_cleanly("other"));
+
+        assert!(
+            seen.contains(&Seen::Version("unknown".to_string())),
+            "{seen:?}"
+        );
     }
 
     #[test]
