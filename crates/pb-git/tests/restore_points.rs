@@ -1970,11 +1970,12 @@ fn qa_a_retried_restore_reaches_the_point_and_keeps_what_the_first_saved() {
 }
 
 /// `n` changed files `f00.txt`…, each a few lines long: a diff of known size.
-fn change_many(workdir: &Path, n: usize) {
+fn change_many(workdir: &Path, n: usize) -> Setup<()> {
     for i in 0..n {
         let lines: String = (0..4).map(|l| format!("line {l} of file {i}\n")).collect();
-        fs::write(workdir.join(format!("f{i:02}.txt")), lines).unwrap();
+        fs::write(workdir.join(format!("f{i:02}.txt")), lines)?;
     }
+    Ok(())
 }
 
 #[test]
@@ -2004,7 +2005,11 @@ fn a_diff_to_the_workdir_shows_uncommitted_and_untracked_changes() {
     );
     assert!(diff.unified.contains("+more\n"), "{}", diff.unified);
     assert!(diff.unified.contains("+fresh\n"), "{}", diff.unified);
-    assert!(diff.unified.contains("-pub fn a() {}\n"), "{}", diff.unified);
+    assert!(
+        diff.unified.contains("-pub fn a() {}\n"),
+        "{}",
+        diff.unified
+    );
     assert!(!diff.cut);
 }
 
@@ -2027,36 +2032,49 @@ fn a_diff_to_the_workdir_writes_no_ref_and_leaves_the_index_alone() {
 
     points.diff_to_workdir(&a, BIG).unwrap();
 
-    assert_eq!(refs(&repo), refs_before);
-    assert_eq!(user_repo_state(&repo, &wt).unwrap(), state_before);
+    // Checked first: reading the state below may itself touch the index.
     assert_eq!(fs::read(&index).unwrap(), index_bytes);
     assert_eq!(
         fs::metadata(&index).unwrap().modified().unwrap(),
         index_mtime
     );
+    assert_eq!(refs(&repo), refs_before);
+    assert_eq!(user_repo_state(&repo, &wt).unwrap(), state_before);
     assert_eq!(read(wt.join("README.md")), "changed\n");
 }
 
 #[test]
-fn a_take_after_a_diff_to_the_workdir_gives_the_same_commit() {
+fn a_take_after_a_diff_to_the_workdir_records_the_same_tree_on_the_same_head() {
     let (_tmp, root) = temp().unwrap();
     let (_repo, wt) = repo_and_worktree(&root).unwrap();
     let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
     let a = points.take(&start()).unwrap();
     fs::write(wt.join("new.txt"), "fresh\n").unwrap();
-    let without = {
-        let (_tmp2, root2) = temp().unwrap();
-        let (_repo2, wt2) = repo_and_worktree(&root2).unwrap();
-        let other = RestoreRepo::open(&wt2, &private(&root2)).unwrap();
-        other.take(&start()).unwrap();
-        fs::write(wt2.join("new.txt"), "fresh\n").unwrap();
-        other.take(&end()).unwrap()
-    };
+    // The expected tree, from a throwaway index of our own.
+    let scratch = root.join("scratch-index");
+    let status = Command::new("git")
+        .current_dir(&wt)
+        .env("GIT_INDEX_FILE", &scratch)
+        .args(["add", "--all", "--", ".", ":(exclude).patchbay"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let expected = Command::new("git")
+        .current_dir(&wt)
+        .env("GIT_INDEX_FILE", &scratch)
+        .arg("write-tree")
+        .output()
+        .unwrap();
+    let expected = String::from_utf8(expected.stdout).unwrap();
 
+    points.diff_to_workdir(&a, BIG).unwrap();
     points.diff_to_workdir(&a, BIG).unwrap();
     let after = points.take(&end()).unwrap();
 
-    assert_eq!(after, without);
+    let tree = git(&wt, &["rev-parse", &format!("{}^{{tree}}", after.as_str())]).unwrap();
+    assert_eq!(tree, expected.trim());
+    let parent = git(&wt, &["rev-parse", &format!("{}^", after.as_str())]).unwrap();
+    assert_eq!(parent, git(&wt, &["rev-parse", "HEAD"]).unwrap());
 }
 
 #[test]
@@ -2151,7 +2169,7 @@ fn a_cut_diff_still_counts_every_file() {
     let (_repo, wt) = repo_and_worktree(&root).unwrap();
     let points = RestoreRepo::open(&wt, &private(&root)).unwrap();
     let a = points.take(&start()).unwrap();
-    change_many(&wt, 50);
+    change_many(&wt, 50).unwrap();
     let b = points.take(&end()).unwrap();
 
     let diff = points.diff_to_workdir(&a, 200).unwrap();

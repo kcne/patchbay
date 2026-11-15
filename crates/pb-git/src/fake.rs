@@ -1,16 +1,18 @@
 //! [`FakeGit`] and [`FakeRestorePoints`]: in-memory ports for tests (D21).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pb_core::{Branch, CommitSha, PatchId};
 
+use crate::restore::cut_at_line;
+
 use crate::{
-    Diff, Fetched, Git, GitError, Removed, RestorePointName, RestorePoints, UnfinishedWork,
-    Worktree,
+    Diff, Fetched, FileStat, Git, GitError, Removed, RestorePointName, RestorePoints,
+    UnfinishedWork, Worktree,
 };
 
 /// Records the worktrees it is asked to create; touches no disk and runs no git.
@@ -253,8 +255,36 @@ impl RestorePoints for FakeRestorePoints {
         Ok(saved)
     }
 
-    fn diff_to_workdir(&self, _from: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
-        todo!()
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        let mut state = self.lock();
+        state.calls.push(RestorePointCall::DiffToWorkdir {
+            from: from.clone(),
+            cap,
+        });
+        let tree =
+            state
+                .trees
+                .get(from)
+                .copied()
+                .ok_or_else(|| GitError::RestorePointIncomplete {
+                    commit: from.as_str().to_owned(),
+                    missing: "no such commit".to_owned(),
+                })?;
+        if tree == state.workdir {
+            return Ok(Diff::default());
+        }
+        // The made-up change: one file with one new line, cut like the real diff.
+        let whole = "--- /dev/null\n+++ b/workdir.txt\n+changed\n";
+        let (unified, cut) = cut_at_line(whole, cap);
+        Ok(Diff {
+            files: vec![FileStat {
+                path: PathBuf::from("workdir.txt"),
+                added: Some(1),
+                removed: Some(0),
+            }],
+            unified,
+            cut,
+        })
     }
 
     fn diff(&self, from: &CommitSha, to: &CommitSha, _cap: u64) -> Result<Diff, GitError> {

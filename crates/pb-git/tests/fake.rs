@@ -244,7 +244,9 @@ fn fake_create_again_at_its_own_path_returns_it() {
 #[test]
 fn fake_diff_to_the_workdir_is_empty_until_the_workdir_changes_and_records_the_call() {
     let points = FakeRestorePoints::new();
-    let a = points.take(&name(1, "run#1", RunBoundary::Start)).unwrap();
+    let a = points
+        .take(&name(1, "p1/impl#1", RunBoundary::Start))
+        .unwrap();
 
     let same = points.diff_to_workdir(&a, BIG).unwrap();
     points.change_workdir();
@@ -256,10 +258,11 @@ fn fake_diff_to_the_workdir_is_empty_until_the_workdir_changes_and_records_the_c
     assert!(!changed.cut);
     assert!(cut.cut && cut.unified.len() <= 3, "{cut:?}");
     assert_eq!(cut.files, changed.files);
-    assert!(points.calls().contains(&RestorePointCall::DiffToWorkdir {
-        from: a,
-        cap: BIG
-    }));
+    assert!(
+        points
+            .calls()
+            .contains(&RestorePointCall::DiffToWorkdir { from: a, cap: BIG })
+    );
 }
 
 #[test]
