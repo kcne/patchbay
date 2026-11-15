@@ -151,12 +151,15 @@ pub enum RestorePointCall {
         from: CommitSha,
         /// To.
         to: CommitSha,
+        /// The byte cap on the unified text.
+        cap: u64,
     },
 }
 
 /// Records calls in memory; touches no disk and runs no git (D21). Like [`crate::RestoreRepo`],
 /// the same workdir gives the same commit, and a restore saves the replaced state first.
-/// The workdir is a made-up tree, changed by [`Self::change_workdir`]; `diff` is empty.
+/// The workdir is a made-up tree, changed by [`Self::change_workdir`]; `diff` is empty, and
+/// `diff_to_workdir` from a point of another tree shows one made-up file, cut at the cap.
 #[derive(Debug, Default)]
 pub struct FakeRestorePoints {
     state: Mutex<FakeRepo>,
@@ -287,10 +290,11 @@ impl RestorePoints for FakeRestorePoints {
         })
     }
 
-    fn diff(&self, from: &CommitSha, to: &CommitSha, _cap: u64) -> Result<Diff, GitError> {
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError> {
         self.lock().calls.push(RestorePointCall::Diff {
             from: from.clone(),
             to: to.clone(),
+            cap,
         });
         Ok(Diff::default())
     }

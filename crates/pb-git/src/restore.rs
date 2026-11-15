@@ -101,7 +101,10 @@ pub trait RestorePoints {
     /// Per-file stat and unified diff from `from` to `to`; the text is cut at `cap` bytes.
     fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError>;
     /// Like [`Self::diff`], from `from` to the workdir as it is now, untracked files
-    /// included. Records nothing: no ref, and the user's index is not touched.
+    /// included. Records nothing: no ref, and the user's index is not touched. It stages
+    /// the workdir in the restore points' private index, as [`Self::take`] does, so it
+    /// must not run at the same time as `take` or `restore` on the same workdir: one of
+    /// them would fail on the index lock.
     fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError>;
 }
 
@@ -715,9 +718,26 @@ impl RestorePoints for RestoreRepo {
     }
 
     fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError> {
-        let from = full_sha(from)?;
+        let sha = full_sha(from)?;
+        // Checked before staging, so an unknown point writes nothing and fails as
+        // `restore` does, not with whatever `diff-tree` says.
+        let known = run(
+            repo_git(&self.git_dir).args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{sha}^{{commit}}"),
+            ]),
+            &[],
+        )?;
+        if !known.status.success() {
+            return Err(GitError::RestorePointIncomplete {
+                commit: sha.to_owned(),
+                missing: "no such commit".to_owned(),
+            });
+        }
         let (tree, _) = self.stage_workdir()?;
-        self.diff_between(from, &tree, cap)
+        self.diff_between(sha, &tree, cap)
     }
 
     fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError> {
