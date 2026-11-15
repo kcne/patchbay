@@ -379,7 +379,7 @@ mod tests {
     use crate::start::branch;
     use crate::workflow_file::load;
 
-    /// Five seconds of patience is plenty for a fake; a loaded machine gets more.
+    /// A fake answers at once; a loaded machine gets this long.
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// The transcript of a short session, as #382 recorded it: three turns,
@@ -533,28 +533,13 @@ mod tests {
             run: AgentRun,
             script: impl FnOnce(&Scene) + Send,
         ) -> (ShellEnd, Vec<Seen>) {
-            self.drive_on(&*self.host, run, |host| {
-                script(&Scene {
-                    host: self.host.clone(),
-                    terminal: host.0,
-                    calls: self.calls.clone(),
-                });
-            })
-        }
-
-        fn drive_on(
-            &self,
-            host: &dyn TerminalHost,
-            run: AgentRun,
-            script: impl FnOnce(&(TerminalId, pb_pty::TerminalSpec)) + Send,
-        ) -> (ShellEnd, Vec<Seen>) {
             let environment = StepEnvironment::fixed(Vec::new());
             let hooks = Hooks {
                 socket: PathBuf::from("/tmp/patchbayd.sock"),
                 tokens: Box::new(Tokens(self.calls.clone())),
             };
             let mut claude = TerminalClaude::new(
-                host,
+                &*self.host,
                 self.runtime.handle().clone(),
                 &environment,
                 &self.ending,
@@ -564,12 +549,13 @@ mod tests {
             let mut seen = Vec::new();
             let mut done = None;
             thread::scope(|scope| {
-                if let Some(fake) = Some(&self.host) {
-                    let _ = fake;
-                }
                 scope.spawn(|| {
-                    let spawn = spawned(&self.host);
-                    script(&spawn);
+                    let (terminal, _) = spawned(&self.host);
+                    script(&Scene {
+                        host: self.host.clone(),
+                        terminal,
+                        calls: self.calls.clone(),
+                    });
                 });
                 let finished = claude.run(run, &mut |signal| match signal {
                     AgentSignal::Spawned => seen.push(Seen::Spawned),

@@ -109,7 +109,7 @@ pub(crate) enum AgentSignal {
     /// A `stream-json` line Patchbay uses.
     Stream(Signal),
     /// What the terminal showed, newline included: Claude's text, a tool
-    /// call's line, a line of stderr.
+    /// call's line, a line of stderr; or a terminal's raw bytes.
     Shown(Vec<u8>),
     /// Claude's `result` line, which says what the run cost.
     Result(ResultLine),
