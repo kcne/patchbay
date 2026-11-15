@@ -734,7 +734,7 @@ fn fake_waiting_for(fixture: &Fixture, release: &Path) {
     fixture.fake(&format!(
         "{}\n{}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
-        until_exists(&release)
+        until_exists(release)
     ));
 }
 
@@ -3978,7 +3978,7 @@ fn fake_printing_around(fixture: &Fixture, release: &Path) {
         Fixture::init_line(),
         assistant_line("a"),
         assistant_line("b"),
-        until_exists(&release),
+        until_exists(release),
         assistant_line("c"),
     ));
 }
@@ -6583,7 +6583,7 @@ fn fake_gated(fixture: &Fixture, release: &Path) {
     fixture.fake(&format!(
         "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\necho \"$PATCHBAY_SOCKET\" > {calls}/socket-$n\necho \"$PATCHBAY_HANDOFF\" > {calls}/handoff-$n\n{}",
         Fixture::init_line(),
-        until_exists(&release),
+        until_exists(release),
         calls = calls.display()
     ));
 }
@@ -7149,7 +7149,7 @@ fn qa_fake_gated_after(fixture: &Fixture, before: &str, release: &Path) {
     fixture.fake(&format!(
         "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\n{before}\necho ready > {calls}/ready-$n\n{}",
         Fixture::init_line(),
-        until_exists(&release),
+        until_exists(release),
         calls = calls.display()
     ));
 }
