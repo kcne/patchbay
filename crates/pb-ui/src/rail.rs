@@ -3,12 +3,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
-    relative,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Task, Window, div, relative,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
@@ -18,8 +16,8 @@ use pb_theme::Theme;
 
 mod runs;
 
-use crate::card::Answering;
-use crate::components::{Key, Led, Tone, identity_color};
+use crate::card::{Answering, CardHost, CardView, card};
+use crate::components::identity_color;
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
 
@@ -86,7 +84,7 @@ pub(crate) struct Button {
     pub press: Press,
 }
 
-fn button(label: impl Into<String>, hint: impl Into<String>, press: Press) -> Button {
+pub(crate) fn button(label: impl Into<String>, hint: impl Into<String>, press: Press) -> Button {
     Button {
         label: label.into(),
         hint: hint.into(),
@@ -304,21 +302,12 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
 }
 
 /// Whether the card has a draft box.
-fn takes_text(ask: &AskView, form: &Form) -> bool {
+pub(crate) fn takes_text(ask: &AskView, form: &Form) -> bool {
     match ask.kind {
         AskKind::Permission | AskKind::Question | AskKind::Review => true,
         AskKind::Next => matches!(form, Form::Main | Form::FollowUp),
         _ => false,
     }
-}
-
-fn kind_label(kind: AskKind) -> String {
-    let word = kind.to_string();
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }
 
 /// An ask that left the queue while the card showed it: the card keeps it,
@@ -906,7 +895,6 @@ impl AskRail {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let place = self.position(cx);
         let patch = self
             .store
             .read(cx)
@@ -920,199 +908,32 @@ impl AskRail {
                 )
             });
         let draft = self.answering.read(cx).draft(ask.id);
-        let mut card = div()
-            .id("ask-card")
-            .debug_selector(|| "ask-card".to_string())
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(pb_theme::SPACE_3))
-            .p(px(pb_theme::SPACE_3))
-            .child(self.head(place, theme, cx));
-        if let Some((name, mark)) = patch {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(pb_theme::SPACE_2))
-                    .child(
-                        div()
-                            .size(px(pb_theme::SIZE_ID_MARK))
-                            .rounded(px(pb_theme::RADIUS_MARK))
-                            .bg(mark),
-                    )
-                    .child(
-                        typeset(div(), pb_theme::BODY_STRONG)
-                            .text_color(theme.text_1)
-                            .child(name),
-                    ),
-            );
-        }
-        let why = ask.why.clone().unwrap_or_default();
-        card = card.child(
-            typeset(div(), pb_theme::SMALL)
-                .text_color(theme.text_2)
-                .child(format!(
-                    "{}{}",
-                    kind_label(ask.kind),
-                    if why.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {why}")
-                    }
-                )),
-        );
-        if let Some(text) = &ask.text {
-            card = card.child(
-                typeset(div(), pb_theme::MONO)
-                    .id("ask-text")
-                    .debug_selector(|| "ask-text".to_string())
-                    .max_h(px(pb_theme::SIZE_CODE_BOX))
-                    .overflow_y_scroll()
-                    .p(px(pb_theme::SPACE_2))
-                    .rounded(px(pb_theme::RADIUS_1))
-                    .bg(theme.bg_well)
-                    .text_color(theme.text_1)
-                    .child(text.clone()),
-            );
-        }
-        if let Some(notice) = notice {
-            card = card.child(
-                typeset(div(), pb_theme::SMALL_STRONG)
-                    .debug_selector(|| "ask-notice".to_string())
-                    .text_color(theme.needs_you)
-                    .child(notice.clone()),
-            );
-        }
-        if let Some(said) = self.said(cx) {
-            card = card.child(
-                typeset(div(), pb_theme::SMALL)
-                    .debug_selector(|| "ask-said".to_string())
-                    .text_color(theme.failed)
-                    .child(said),
-            );
-        }
-        if takes_text(ask, &self.form) {
-            card = card.child(self.draft_box(&draft, theme, window, cx));
-        }
-        card.child(self.buttons(ask, notice.is_some(), theme, cx))
-            .into_any_element()
-    }
-
-    fn head(
-        &self,
-        place: Option<(usize, usize)>,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(pb_theme::SPACE_2))
-            .child(Led::new(Tone::NeedsYou).theme(theme.clone()))
-            .child(
-                typeset(div(), pb_theme::LABEL)
-                    .text_color(theme.text_1)
-                    .child("Next ask"),
-            )
-            .child(div().flex_1())
-            .when_some(place, |head, (n, m)| {
-                head.child(
-                    typeset(div(), pb_theme::MONO_XS)
-                        .text_color(theme.text_2)
-                        .child(format!("{n}/{m}")),
-                )
-                .child(
-                    div()
-                        .id("ask-up")
-                        .child(Key::new("↑").theme(theme.clone()))
-                        .on_click(
-                            cx.listener(|rail, _: &ClickEvent, _, cx| rail.step(Step::Up, cx)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("ask-down")
-                        .child(Key::new("↓").theme(theme.clone()))
-                        .on_click(
-                            cx.listener(|rail, _: &ClickEvent, _, cx| rail.step(Step::Down, cx)),
-                        ),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn draft_box(
-        &self,
-        draft: &str,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let focused = self.draft_focus.is_focused(window);
-        let shown: SharedString = if draft.is_empty() && !focused {
-            "Type a note (tab)".into()
-        } else if focused {
-            format!("{draft}▏").into()
-        } else {
-            draft.to_string().into()
+        let view = CardView {
+            prefix: "ask",
+            ask,
+            form: &self.form,
+            notice: notice.map(String::as_str),
+            said: self.said(cx),
+            draft: &draft,
+            draft_focus: &self.draft_focus,
+            patch,
+            head: Some(self.position(cx)),
         };
-        typeset(div(), pb_theme::SMALL)
-            .id("ask-draft")
-            .debug_selector(|| "ask-draft".to_string())
-            .track_focus(&self.draft_focus)
-            .on_key_down(cx.listener(|rail, event: &KeyDownEvent, window, cx| {
-                rail.draft_key(event, window, cx)
-            }))
-            .min_h(px(pb_theme::SIZE_CONTROL))
-            .px(px(pb_theme::SPACE_2))
-            .py(px(pb_theme::SPACE_1))
-            .rounded(px(pb_theme::RADIUS_1))
-            .border_1()
-            .border_color(if focused {
-                theme.text_2
-            } else {
-                theme.line_strong
-            })
-            .text_color(if draft.is_empty() {
-                theme.text_3
-            } else {
-                theme.text_1
-            })
-            .child(shown)
-            .into_any_element()
+        card(view, theme, window, cx)
+    }
+}
+
+impl CardHost for AskRail {
+    fn press(&mut self, press: Press, cx: &mut Context<'_, Self>) {
+        AskRail::press(self, press, cx);
     }
 
-    fn buttons(
-        &self,
-        ask: &AskView,
-        noticed: bool,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let list = if noticed {
-            vec![button("Dismiss", "⏎", Press::Enter)]
-        } else {
-            buttons(ask, &self.form)
-        };
-        let mut row = div().flex().flex_wrap().gap(px(pb_theme::SPACE_2));
-        for (at, spec) in list.into_iter().enumerate() {
-            let press = spec.press;
-            let selector = format!("ask-key-{}", spec.label);
-            row = row.child(
-                div()
-                    .id(ElementId::Name(format!("ask-button-{at}").into()))
-                    .debug_selector(|| selector)
-                    .on_click(cx.listener(move |rail, _: &ClickEvent, _, cx| rail.press(press, cx)))
-                    .child(
-                        Key::new(spec.label)
-                            .hint(spec.hint)
-                            .filled(at == 0)
-                            .theme(theme.clone()),
-                    ),
-            );
-        }
-        row.into_any_element()
+    fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        AskRail::draft_key(self, event, window, cx);
+    }
+
+    fn step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+        AskRail::step(self, step, cx);
     }
 }
 

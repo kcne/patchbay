@@ -3,10 +3,18 @@
 
 use std::collections::HashMap;
 
-use pb_proto::{AnswerAction, AskAnswer, AskId, AskView};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, ClickEvent, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use pb_proto::{AnswerAction, AskAnswer, AskId, AskKind, AskView};
+use pb_theme::Theme;
 
-use crate::rail::Form;
-use crate::store::{Refusal, Store};
+use crate::components::{Key, Led, Tone};
+use crate::rail::{Form, Press, button, buttons, takes_text};
+use crate::skin::typeset;
+use crate::store::{Refusal, Step, Store};
 
 /// Answers in flight and the notes being typed, for every surface that shows
 /// asks. One of these is shared, so an answer sent from one surface leaves
@@ -113,4 +121,260 @@ impl Answering {
     pub(crate) fn draft_mut(&mut self, ask: AskId) -> &mut String {
         self.drafts.entry(ask).or_default()
     }
+}
+
+/// What a surface does when the card is pressed, typed into or stepped.
+pub(crate) trait CardHost: Sized + 'static {
+    fn press(&mut self, press: Press, cx: &mut Context<'_, Self>);
+    fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>);
+    fn step(&mut self, step: Step, cx: &mut Context<'_, Self>);
+}
+
+/// Everything the card draws, read off the surface that shows it.
+pub(crate) struct CardView<'a> {
+    /// Names the card's elements: `ask` on the rail, `layer` in the layer.
+    pub prefix: &'static str,
+    pub ask: &'a AskView,
+    pub form: &'a Form,
+    /// The "answered elsewhere" notice, when the ask is gone.
+    pub notice: Option<&'a str>,
+    /// The hint or refusal under the text.
+    pub said: Option<String>,
+    pub draft: &'a str,
+    pub draft_focus: &'a FocusHandle,
+    /// The patch's name and identity colour.
+    pub patch: Option<(String, Hsla)>,
+    /// `Some` draws the "Next ask" head, with this place in the queue.
+    pub head: Option<Option<(usize, usize)>>,
+}
+
+fn kind_label(kind: AskKind) -> String {
+    let word = kind.to_string();
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// The ask card: what is asked, the note box and the buttons.
+pub(crate) fn card<T: CardHost>(
+    view: CardView<'_>,
+    theme: &Theme,
+    window: &Window,
+    cx: &mut Context<'_, T>,
+) -> AnyElement {
+    let CardView {
+        prefix,
+        ask,
+        form,
+        notice,
+        said,
+        draft,
+        draft_focus,
+        patch,
+        head: head_place,
+    } = view;
+    let mut card = div()
+        .id(ElementId::Name(format!("{prefix}-card").into()))
+        .debug_selector(|| format!("{prefix}-card"))
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(pb_theme::SPACE_3))
+        .p(px(pb_theme::SPACE_3));
+    if let Some(place) = head_place {
+        card = card.child(head(place, theme, cx));
+    }
+    if let Some((name, mark)) = patch {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(pb_theme::SPACE_2))
+                .child(
+                    div()
+                        .size(px(pb_theme::SIZE_ID_MARK))
+                        .rounded(px(pb_theme::RADIUS_MARK))
+                        .bg(mark),
+                )
+                .child(
+                    typeset(div(), pb_theme::BODY_STRONG)
+                        .text_color(theme.text_1)
+                        .child(name),
+                ),
+        );
+    }
+    let why = ask.why.clone().unwrap_or_default();
+    card = card.child(
+        typeset(div(), pb_theme::SMALL)
+            .text_color(theme.text_2)
+            .child(format!(
+                "{}{}",
+                kind_label(ask.kind),
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {why}")
+                }
+            )),
+    );
+    if let Some(text) = &ask.text {
+        card = card.child(
+            typeset(div(), pb_theme::MONO)
+                .id(ElementId::Name(format!("{prefix}-text").into()))
+                .debug_selector(|| format!("{prefix}-text"))
+                .max_h(px(pb_theme::SIZE_CODE_BOX))
+                .overflow_y_scroll()
+                .p(px(pb_theme::SPACE_2))
+                .rounded(px(pb_theme::RADIUS_1))
+                .bg(theme.bg_well)
+                .text_color(theme.text_1)
+                .child(text.clone()),
+        );
+    }
+    if let Some(notice) = notice {
+        card = card.child(
+            typeset(div(), pb_theme::SMALL_STRONG)
+                .debug_selector(|| format!("{prefix}-notice"))
+                .text_color(theme.needs_you)
+                .child(notice.to_string()),
+        );
+    }
+    if let Some(said) = said {
+        card = card.child(
+            typeset(div(), pb_theme::SMALL)
+                .debug_selector(|| format!("{prefix}-said"))
+                .text_color(theme.failed)
+                .child(said),
+        );
+    }
+    if takes_text(ask, form) {
+        card = card.child(draft_box(prefix, draft, draft_focus, theme, window, cx));
+    }
+    card.child(keys(prefix, ask, form, notice.is_some(), theme, cx))
+        .into_any_element()
+}
+
+fn head<T: CardHost>(
+    place: Option<(usize, usize)>,
+    theme: &Theme,
+    cx: &mut Context<'_, T>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(pb_theme::SPACE_2))
+        .child(Led::new(Tone::NeedsYou).theme(theme.clone()))
+        .child(
+            typeset(div(), pb_theme::LABEL)
+                .text_color(theme.text_1)
+                .child("Next ask"),
+        )
+        .child(div().flex_1())
+        .when_some(place, |head, (n, m)| {
+            head.child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .text_color(theme.text_2)
+                    .child(format!("{n}/{m}")),
+            )
+            .child(
+                div()
+                    .id("ask-up")
+                    .child(Key::new("↑").theme(theme.clone()))
+                    .on_click(
+                        cx.listener(|host: &mut T, _: &ClickEvent, _, cx| host.step(Step::Up, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ask-down")
+                    .child(Key::new("↓").theme(theme.clone()))
+                    .on_click(
+                        cx.listener(|host: &mut T, _: &ClickEvent, _, cx| {
+                            host.step(Step::Down, cx)
+                        }),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn draft_box<T: CardHost>(
+    prefix: &'static str,
+    draft: &str,
+    draft_focus: &FocusHandle,
+    theme: &Theme,
+    window: &Window,
+    cx: &mut Context<'_, T>,
+) -> AnyElement {
+    let focused = draft_focus.is_focused(window);
+    let shown: SharedString = if draft.is_empty() && !focused {
+        "Type a note (tab)".into()
+    } else if focused {
+        format!("{draft}▏").into()
+    } else {
+        draft.to_string().into()
+    };
+    typeset(div(), pb_theme::SMALL)
+        .id(ElementId::Name(format!("{prefix}-draft").into()))
+        .debug_selector(|| format!("{prefix}-draft"))
+        .track_focus(draft_focus)
+        .on_key_down(
+            cx.listener(|host: &mut T, event: &KeyDownEvent, window, cx| {
+                host.draft_key(event, window, cx)
+            }),
+        )
+        .min_h(px(pb_theme::SIZE_CONTROL))
+        .px(px(pb_theme::SPACE_2))
+        .py(px(pb_theme::SPACE_1))
+        .rounded(px(pb_theme::RADIUS_1))
+        .border_1()
+        .border_color(if focused {
+            theme.text_2
+        } else {
+            theme.line_strong
+        })
+        .text_color(if draft.is_empty() {
+            theme.text_3
+        } else {
+            theme.text_1
+        })
+        .child(shown)
+        .into_any_element()
+}
+
+fn keys<T: CardHost>(
+    prefix: &'static str,
+    ask: &AskView,
+    form: &Form,
+    noticed: bool,
+    theme: &Theme,
+    cx: &mut Context<'_, T>,
+) -> AnyElement {
+    let list = if noticed {
+        vec![button("Dismiss", "⏎", Press::Enter)]
+    } else {
+        buttons(ask, form)
+    };
+    let mut row = div().flex().flex_wrap().gap(px(pb_theme::SPACE_2));
+    for (at, spec) in list.into_iter().enumerate() {
+        let press = spec.press;
+        let selector = format!("{prefix}-key-{}", spec.label);
+        row = row.child(
+            div()
+                .id(ElementId::Name(format!("{prefix}-button-{at}").into()))
+                .debug_selector(|| selector)
+                .on_click(
+                    cx.listener(move |host: &mut T, _: &ClickEvent, _, cx| host.press(press, cx)),
+                )
+                .child(
+                    Key::new(spec.label)
+                        .hint(spec.hint)
+                        .filled(at == 0)
+                        .theme(theme.clone()),
+                ),
+        );
+    }
+    row.into_any_element()
 }
