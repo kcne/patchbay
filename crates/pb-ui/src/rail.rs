@@ -126,7 +126,7 @@ pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> 
             choice: Some("allow".into()),
             ..answer(ask)
         }),
-        (AskKind::Permission, Form::Main, Press::Escape | Press::DraftEnter) => {
+        (AskKind::Permission, Form::Main, Press::Letter('d') | Press::DraftEnter) => {
             Did::Send(AskAnswer {
                 choice: Some("deny".into()),
                 text,
@@ -241,7 +241,7 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
     match (ask.kind, form) {
         (AskKind::Permission, _) => vec![
             button("Allow", "⏎", Press::Enter),
-            button("Deny", "⎋", Press::Escape),
+            button("Deny", "d", Press::Letter('d')),
         ],
         (AskKind::Question, _) => ask
             .choices
