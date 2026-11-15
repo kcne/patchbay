@@ -16,8 +16,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
     HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, TerminalId,
-    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
+    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, StepMode,
+    TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -91,6 +91,14 @@ pub(crate) struct ShellRun<'a> {
 /// One agent or route run's `claude` to start.
 pub(crate) struct AgentRun {
     pub(crate) spec: LaunchSpec,
+    /// Where the run's `claude` goes: a piped process, or a terminal.
+    pub(crate) mode: StepMode,
+    /// The run's terminal, which `TerminalStarted` records: an interactive
+    /// run's terminal gets this id.
+    pub(crate) terminal: TerminalId,
+    /// The run's Claude Code session, which a fresh interactive run learns
+    /// from its own launch rather than from a stream.
+    pub(crate) session: SessionId,
 }
 
 /// What happens while `claude` runs.

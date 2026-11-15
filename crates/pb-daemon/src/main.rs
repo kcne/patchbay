@@ -20,6 +20,7 @@ mod shell;
 mod skills;
 mod start;
 mod stop;
+mod terminal_claude;
 mod workflow_file;
 
 use std::process::ExitCode;

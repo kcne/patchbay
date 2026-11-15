@@ -36,6 +36,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+pb-pty = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true
