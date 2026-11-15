@@ -181,7 +181,7 @@ impl Shell {
             return;
         };
         // The closed layer holds no ask: a draft only it kept can go.
-        let answering = layer.read(cx).answering.clone();
+        let answering = self.rail.read(cx).answering();
         answering.update(cx, |answering, cx| {
             answering.hold("layer", None);
             cx.notify();

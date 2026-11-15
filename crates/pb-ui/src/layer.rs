@@ -36,7 +36,7 @@ struct Gone {
 /// The ask queue layer: the list and the selected ask's card.
 pub(crate) struct AskLayer {
     store: Entity<Store>,
-    pub(crate) answering: Entity<Answering>,
+    answering: Entity<Answering>,
     /// The selected ask; it stays put when a newer ask arrives.
     at: Option<AskId>,
     /// A copy of it, for the notice if it leaves.
