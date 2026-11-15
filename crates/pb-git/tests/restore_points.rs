@@ -2147,7 +2147,11 @@ fn a_diff_to_the_workdir_of_a_subfolder_lists_only_its_own_files() {
         changed,
         vec![PathBuf::from("inner/b.rs"), PathBuf::from("new.rs")]
     );
-    assert!(diff.unified.contains("+++ b/inner/b.rs\n"), "{}", diff.unified);
+    assert!(
+        diff.unified.contains("+++ b/inner/b.rs\n"),
+        "{}",
+        diff.unified
+    );
     assert!(!diff.unified.contains("outside"), "{}", diff.unified);
 }
 
