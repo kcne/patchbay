@@ -693,6 +693,36 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// A shell loop that waits for `file` to exist.
+fn until_exists(file: &Path) -> String {
+    format!("while [ ! -e {} ]; do sleep 0.05; done", file.display())
+}
+
+#[test]
+fn a_wait_for_a_file_ends_once_its_folder_is_gone() {
+    let root = or_panic(tempfile::tempdir(), "tempdir");
+    let release = root.path().join("release");
+    let mut wait = or_panic(
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(until_exists(&release))
+            .spawn(),
+        "sh",
+    );
+    or_panic(root.close(), "remove the folder");
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if or_panic(wait.try_wait(), "wait").is_some() {
+            return;
+        }
+        if Instant::now() > until {
+            let _ = wait.kill();
+            panic!("the wait outlived its folder: a killed test would leave it running");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A fake `claude` that binds `SESSION`, waits for `release` to exist, then hands off.
 fn fake_waiting_for(fixture: &Fixture, release: &Path) {
     fixture.fake(&format!(
