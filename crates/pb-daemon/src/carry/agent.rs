@@ -247,6 +247,14 @@ impl CarriedPatch {
                         }
                         return;
                     }
+                    AgentSignal::Warned(text) => {
+                        let text = format!("{key}: {text}");
+                        events.warning(&text);
+                        if let Some(run) = run_recording {
+                            run.recording.warning(now, &text);
+                        }
+                        return;
+                    }
                     _ => {}
                 }
                 if failure.is_some() {

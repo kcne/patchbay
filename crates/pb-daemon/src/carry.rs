@@ -115,6 +115,8 @@ pub(crate) enum AgentSignal {
     Result(ResultLine),
     /// A hook the run's `claude` ran, which waits for the answer (#218).
     Hook(HookCall),
+    /// Something went wrong that doesn't end the run.
+    Warned(String),
     /// A moment passed with the run live (every 20 ms): what it waits on can
     /// be answered, and a hook that went away noticed.
     Tick,
@@ -707,8 +709,14 @@ impl CarriedPatch {
         self.record(log, world, cmd)?;
         // Ctrl-C, a crash and a reboot all leave an agent's turn unfinished:
         // carry on without asking, but only in the ask this exit opened. A
-        // shell step's command isn't run again unasked.
-        let agent = matches!(self.step(&key)?, Step::Agent(_) | Step::Route(_));
+        // shell step's command isn't run again unasked, and neither is an
+        // interactive session: a person's terminal doesn't reopen on its own,
+        // so the run waits on its ask until someone answers Continue.
+        let agent = match self.step(&key)? {
+            Step::Agent(step) => step.mode == StepMode::Headless,
+            Step::Route(step) => step.mode == StepMode::Headless,
+            _ => false,
+        };
         if agent
             && self
                 .asks

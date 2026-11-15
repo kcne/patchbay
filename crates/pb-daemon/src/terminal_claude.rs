@@ -5,13 +5,21 @@
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from.
 
+use std::fs;
+use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use pb_pty::TerminalHost;
+use pb_core::StepMode;
+use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_usage};
+use pb_proto::RunHookResult;
+use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
 use tokio::runtime::Handle;
 
-use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal};
-use crate::hooks::Hooks;
+use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
+use crate::headless::ForegroundClaude;
+use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::stop::Ending;
 
@@ -52,11 +60,75 @@ impl<'a> TerminalClaude<'a> {
     }
 }
 
+/// A patch's agent runs: each goes where its step's `mode` says, piped for
+/// headless and in a terminal for interactive.
+pub(crate) struct ClaudeRuns<'a> {
+    pub(crate) headless: ForegroundClaude<'a>,
+    pub(crate) terminal: TerminalClaude<'a>,
+}
+
+impl AgentRuns for ClaudeRuns<'_> {
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        match run.mode {
+            StepMode::Interactive => self.terminal.run(run, on),
+            _ => self.headless.run(run, on),
+        }
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        self.terminal.socket()
+    }
+}
+
+/// How often a run's output is set aside to look for a hook that waits.
+const HOOK_POLL: Duration = Duration::from_millis(20);
+
+/// The size a run's terminal starts with; a person who attaches resizes it.
+const START_SIZE: TerminalSize = TerminalSize {
+    rows: 50,
+    columns: 160,
+};
+
+/// What a run's hooks have told so far.
+#[derive(Default)]
+struct Told {
+    /// `SessionEnd` ran: the session ended on purpose.
+    session_ended: bool,
+    /// The session's cost, from the latest statusline.
+    cost_usd: Option<f64>,
+    /// The transcript, as a hook's payload named it.
+    transcript: Option<PathBuf>,
+}
+
+impl Told {
+    /// Takes what a hook says of the run. Gives the call back when it is
+    /// one the carry answers; the statusline and `SessionEnd` are answered here.
+    fn hear(&mut self, call: HookCall) -> Option<HookCall> {
+        if let Some(path) = call.params.payload["transcript_path"].as_str() {
+            self.transcript = Some(PathBuf::from(path));
+        }
+        match call.params.event.as_str() {
+            "statusline" => {
+                if let Some(cost) = call.params.payload["cost"]["total_cost_usd"].as_f64() {
+                    self.cost_usd = Some(cost);
+                }
+            }
+            "session-end" => self.session_ended = true,
+            _ => return Some(call),
+        }
+        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+        None
+    }
+}
+
 impl AgentRuns for TerminalClaude<'_> {
-    fn run(&mut self, _run: AgentRun, _on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
-        let _ = (self.host, &self.handle, self.environment, &self.ending);
-        let _ = (&self.hooks, &self.home);
-        todo!()
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        // The run's hooks arrive on `calls` while its terminal runs.
+        let (calls, hook_calls) = mpsc::channel();
+        let token = self.hooks.tokens.issue(calls);
+        let end = self.in_terminal(run, &token, &hook_calls, on);
+        self.hooks.tokens.retire(&token);
+        AgentDone { end }
     }
 
     fn socket(&self) -> Option<PathBuf> {
@@ -64,11 +136,215 @@ impl AgentRuns for TerminalClaude<'_> {
     }
 }
 
+impl TerminalClaude<'_> {
+    /// Starts the run's terminal and waits for its program, passing its output,
+    /// and the hooks it runs, to `on`.
+    fn in_terminal(
+        &mut self,
+        run: AgentRun,
+        token: &RunToken,
+        hook_calls: &mpsc::Receiver<HookCall>,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> ShellEnd {
+        let AgentRun {
+            spec,
+            terminal,
+            session,
+            ..
+        } = run;
+        let launch_offset = self.transcript_of(&spec.cwd, session.as_str(), None);
+        let launch_offset = launch_offset
+            .as_deref()
+            .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
+        let mut env: Vec<(String, String)> = self
+            .environment
+            .get()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        env.extend(spec.env.iter().cloned());
+        env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
+        let terminal_spec = TerminalSpec {
+            program: spec.program.to_string_lossy().into_owned(),
+            args: spec.args.clone(),
+            workdir: spec.cwd.clone(),
+            env,
+            size: START_SIZE,
+        };
+        self.ending.spawning();
+        let mut subscription = match self.host.spawn(terminal, terminal_spec) {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                return if self.ending.not_spawned() {
+                    ShellEnd::Stopped
+                } else {
+                    ShellEnd::NotStarted(format!(
+                        "couldn't start {}: {error}",
+                        spec.program.display()
+                    ))
+                };
+            }
+        };
+        on(AgentSignal::Spawned);
+        // A fresh interactive run is launched with its session's id: no
+        // stream says it. Claude Code's version isn't told either.
+        on(AgentSignal::Stream(Signal::SessionStarted {
+            session: session.clone(),
+            version: "unknown".to_string(),
+        }));
+        let mut told = Told::default();
+        let mut killed = false;
+        let report = loop {
+            while let Ok(call) = hook_calls.try_recv() {
+                if let Some(call) = told.hear(call) {
+                    on(AgentSignal::Hook(call));
+                }
+            }
+            on(AgentSignal::Tick);
+            if self.ending.asked() && !killed {
+                killed = true;
+                // A terminal that already ended is the goal.
+                let _ = self.host.kill(&terminal);
+            }
+            // The timer is made inside the runtime, so it is made in the future.
+            let next = self
+                .handle
+                .block_on(async { tokio::time::timeout(HOOK_POLL, subscription.next()).await });
+            match next {
+                Ok(Some(Output::Bytes(bytes))) => on(AgentSignal::Shown(bytes)),
+                Ok(Some(Output::Exited(report))) => break Some(report),
+                // Only a subscriber that reads too slowly misses output, and
+                // the spawning one never does.
+                Ok(Some(_)) => {}
+                Ok(None) => break None,
+                Err(_) => {}
+            }
+        };
+        // A hook may have come as the program exited.
+        while let Ok(call) = hook_calls.try_recv() {
+            if let Some(call) = told.hear(call) {
+                on(AgentSignal::Hook(call));
+            }
+        }
+        let usage = self.usage(&spec.cwd, session.as_str(), &told, launch_offset, on);
+        on(AgentSignal::Result(ResultLine {
+            duration_ms: None,
+            cost_usd: told.cost_usd,
+            turns: Some(usage.turns),
+            input_tokens: Some(usage.input_tokens),
+            output_tokens: Some(usage.output_tokens),
+            reply: None,
+        }));
+        let stopped = self.ending.ended();
+        ended(report, told.session_ended, stopped, on)
+    }
+
+    /// The transcript of `session` for a run in `cwd`: the file a hook named,
+    /// else where Claude Code keeps it under the home folder.
+    fn transcript_of(&self, cwd: &Path, session: &str, named: Option<&Path>) -> Option<PathBuf> {
+        named.map(Path::to_path_buf).or_else(|| {
+            self.home
+                .as_deref()
+                .map(|home| transcript_path(home, cwd, session))
+        })
+    }
+
+    /// What the run's own lines of the transcript say it used: those after
+    /// `offset`, where the file ended when the run launched.
+    fn usage(
+        &self,
+        cwd: &Path,
+        session: &str,
+        told: &Told,
+        offset: u64,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> TranscriptUsage {
+        let Some(path) = self.transcript_of(cwd, session, told.transcript.as_deref()) else {
+            on(AgentSignal::Warned(
+                "no transcript to count the run's turns and tokens from".to_string(),
+            ));
+            return TranscriptUsage::default();
+        };
+        let read = fs::File::open(&path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(offset))?;
+            Ok(transcript_usage(BufReader::new(file)))
+        });
+        read.unwrap_or_else(|error| {
+            on(AgentSignal::Warned(format!(
+                "couldn't read the transcript {}: {error}",
+                path.display()
+            )));
+            TranscriptUsage::default()
+        })
+    }
+}
+
+/// How the terminal's program ended. `SessionEnd` tells a clean exit from a
+/// crash: a program that exits without it didn't end on purpose.
+fn ended(
+    report: Option<ExitReport>,
+    session_ended: bool,
+    stopped: bool,
+    on: &mut dyn FnMut(AgentSignal),
+) -> ShellEnd {
+    if stopped {
+        return ShellEnd::Stopped;
+    }
+    match report {
+        Some(ExitReport::Code(code)) => {
+            let code = i32::try_from(code).unwrap_or(i32::MAX);
+            if session_ended {
+                ShellEnd::Exit(code)
+            } else if code == 0 {
+                ShellEnd::Unread(
+                    "it exited without SessionEnd, so Claude Code didn't end on purpose"
+                        .to_string(),
+                )
+            } else {
+                on(AgentSignal::Warned(format!(
+                    "it exited {code} without SessionEnd"
+                )));
+                ShellEnd::Exit(code)
+            }
+        }
+        Some(ExitReport::Signal(name)) => match signal_number(&name) {
+            Some(number) => ShellEnd::Signal(number),
+            None => ShellEnd::Unread(format!("ended by signal {name}")),
+        },
+        _ => ShellEnd::Unread("the terminal ended with no exit code".to_string()),
+    }
+}
+
+/// The number of the signals a terminal's program is ended by.
+fn signal_number(name: &str) -> Option<i32> {
+    Some(match name {
+        "HUP" => 1,
+        "INT" => 2,
+        "QUIT" => 3,
+        "KILL" => 9,
+        "TERM" => 15,
+        _ => return None,
+    })
+}
+
 /// Where Claude Code writes session `session`'s transcript for a run in `cwd`:
 /// `<home>/.claude/projects/<cwd with / and . as ->/<session>.jsonl`. Used when
 /// no hook payload has named the file yet.
-pub(crate) fn transcript_path(_home: &Path, _cwd: &Path, _session: &str) -> PathBuf {
-    todo!()
+pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf {
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    home.join(".claude")
+        .join("projects")
+        .join(folder)
+        .join(format!("{session}.jsonl"))
 }
 
 #[cfg(test)]

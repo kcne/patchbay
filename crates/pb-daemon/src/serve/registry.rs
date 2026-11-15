@@ -1339,6 +1339,7 @@ mod tests {
                 signalled,
                 endings: crate::stop::Endings::default(),
                 handle: tokio::runtime::Handle::current(),
+                terminals: Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
             },
             tokens: Tokens::default(),
             stopping: false,

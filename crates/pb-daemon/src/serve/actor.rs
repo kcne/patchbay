@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use pb_core::{
@@ -14,6 +15,7 @@ use pb_core::{
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 use pb_proto::{AnswerAction, AskAnswer, PatchClose, PatchSummary, RpcError, code};
+use pb_pty::PtyHost;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -34,6 +36,7 @@ use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
+use crate::terminal_claude::{ClaudeRuns, TerminalClaude};
 use crate::workflow_file::warnings;
 
 /// What every actor is given.
@@ -47,6 +50,8 @@ pub(super) struct Actors {
     pub(super) handle: Handle,
     /// The recordings of every patch's terminals.
     pub(super) recordings: Recordings,
+    /// The terminals of every patch's interactive runs.
+    pub(super) terminals: Arc<PtyHost>,
 }
 
 /// What a client asks of a patch's actor.
@@ -318,6 +323,11 @@ fn carry(
         named()
     };
     let home = user_home();
+    // Every run is given a token and the socket its hooks reach the daemon on.
+    let hooks = || Hooks {
+        socket: tools.data.join("patchbayd.sock"),
+        tokens: Box::new(InboxTokens(tools.inbox.clone())),
+    };
     let mut events = Reporting {
         patch,
         state: carried.state().clone(),
@@ -342,10 +352,17 @@ fn carry(
         restore_points: &restore_points,
         ending,
         shells: &mut ForegroundShell::new(&environment, ending),
-        agents: &mut ForegroundClaude::new(&environment, ending).with_hooks(Hooks {
-            socket: tools.data.join("patchbayd.sock"),
-            tokens: Box::new(InboxTokens(tools.inbox.clone())),
-        }),
+        agents: &mut ClaudeRuns {
+            headless: ForegroundClaude::new(&environment, ending).with_hooks(hooks()),
+            terminal: TerminalClaude::new(
+                &*tools.terminals,
+                tools.handle.clone(),
+                &environment,
+                ending,
+                hooks(),
+            )
+            .with_home(home.clone()),
+        },
         claude: &program,
         events: &mut events,
         recordings: &tools.recordings,
