@@ -51,6 +51,8 @@ pub(crate) struct AskLayer {
     draft_focus: FocusHandle,
     /// Where the keyboard focus was before the layer opened.
     pub(crate) back_to: Option<FocusHandle>,
+    /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
+    pub(crate) theme: Option<Theme>,
 }
 
 impl EventEmitter<LayerEvent> for AskLayer {}
@@ -92,6 +94,7 @@ impl AskLayer {
             focus: cx.focus_handle(),
             draft_focus: cx.focus_handle(),
             back_to,
+            theme: None,
         };
         layer.sync(cx);
         layer
@@ -201,6 +204,11 @@ impl AskLayer {
         }
         self.land(&queue);
         cx.notify();
+    }
+
+    /// `sync` for a layer not yet in an entity (the gallery builds its states).
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync(cx);
     }
 
     fn move_to(&mut self, id: Option<AskId>) {
@@ -395,7 +403,7 @@ impl Focusable for AskLayer {
 
 impl Render for AskLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = tokens(cx);
+        let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let queue = self.queue(cx);
         let panel = div()
             .id("layer-panel")
