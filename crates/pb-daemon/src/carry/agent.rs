@@ -822,7 +822,7 @@ impl CarriedPatch {
 }
 
 /// Where the step's `claude` runs: an agent or route step's own `mode`.
-fn step_mode(step: &Step) -> StepMode {
+pub(super) fn step_mode(step: &Step) -> StepMode {
     match step {
         Step::Agent(step) => step.mode,
         Step::Route(step) => step.mode,

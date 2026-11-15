@@ -372,6 +372,9 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
+    /// The live runs a pause ended: a person stopped them, so Resume carries
+    /// them on, as a restart doesn't an interactive one.
+    paused: BTreeSet<RunKey>,
     /// The runs that have a harness session to continue: bound, or resumed.
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
@@ -695,6 +698,7 @@ impl CarriedPatch {
             return Ok(false);
         };
         let (key, terminal) = (key.clone(), *terminal);
+        let paused = self.paused.contains(&key);
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             exit: None,
@@ -710,13 +714,12 @@ impl CarriedPatch {
         // Ctrl-C, a crash and a reboot all leave an agent's turn unfinished:
         // carry on without asking, but only in the ask this exit opened. A
         // shell step's command isn't run again unasked, and neither is an
-        // interactive session: a person's terminal doesn't reopen on its own,
-        // so the run waits on its ask until someone answers Continue.
-        let agent = match self.step(&key)? {
-            Step::Agent(step) => step.mode == StepMode::Headless,
-            Step::Route(step) => step.mode == StepMode::Headless,
-            _ => false,
-        };
+        // interactive session a restart cut: a person's terminal doesn't
+        // reopen on its own, so the run waits on its ask until someone answers
+        // Continue. One a person paused, Resume carries on.
+        let step = self.step(&key)?;
+        let agent = matches!(step, Step::Agent(_) | Step::Route(_))
+            && (paused || agent::step_mode(&step) == StepMode::Headless);
         if agent
             && self
                 .asks
@@ -1014,14 +1017,17 @@ impl CarriedPatch {
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
+                self.paused.remove(key);
                 self.close_permission_ask(key);
             }
             // A pause kills the live run, so no harness waits any more.
             PatchEvent::PatchPaused { .. } => {
                 self.asks.retain(|_, ask| ask.kind != AskKind::Permission);
+                self.paused.extend(self.live.keys().cloned());
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
+                self.paused.remove(key);
                 self.close_permission_ask(key);
                 if let Some(handoff) = handoff {
                     self.handoffs
