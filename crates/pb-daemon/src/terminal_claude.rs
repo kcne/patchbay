@@ -4,8 +4,8 @@
 //! by `SessionEnd`, or by a `Stop` that passed the handoff gate, which ends
 //! the terminal. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
-//! read them from, and its version from `claude --version`, run once before
-//! the terminal starts.
+//! read them from. Its version comes from `claude --version`, run once
+//! before the terminal starts.
 
 use std::fs;
 use std::io::{BufReader, Read, Seek, SeekFrom};
