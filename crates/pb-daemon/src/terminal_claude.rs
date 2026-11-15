@@ -1329,7 +1329,10 @@ mod tests {
 
         // The run took the program's own exit, so every kill check it made
         // came after the refusal.
-        assert!(!was_killed(&rig.host), "a refused stop never ends the terminal");
+        assert!(
+            !was_killed(&rig.host),
+            "a refused stop never ends the terminal"
+        );
     }
 
     #[test]
