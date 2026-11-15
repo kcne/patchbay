@@ -2119,7 +2119,36 @@ fn a_diff_to_the_workdir_from_an_unknown_point_fails() {
 
     let result = points.diff_to_workdir(&CommitSha::new("a".repeat(40)), BIG);
 
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(GitError::RestorePointIncomplete { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_diff_to_the_workdir_of_a_subfolder_lists_only_its_own_files() {
+    let (_tmp, root) = temp().unwrap();
+    let repo = repo(&root).unwrap();
+    let sub = repo.join("sub");
+    fs::create_dir_all(sub.join("inner")).unwrap();
+    fs::write(sub.join("a.rs"), "a\n").unwrap();
+    fs::write(sub.join("inner/b.rs"), "b\n").unwrap();
+    let points = RestoreRepo::open(&sub, &private(&root)).unwrap();
+    let a = points.take(&start()).unwrap();
+    fs::write(sub.join("inner/b.rs"), "changed\n").unwrap();
+    fs::write(sub.join("new.rs"), "new\n").unwrap();
+    fs::write(repo.join("README.md"), "outside\n").unwrap();
+    fs::write(repo.join("outside.txt"), "outside\n").unwrap();
+
+    let diff = points.diff_to_workdir(&a, BIG).unwrap();
+
+    let changed: Vec<PathBuf> = diff.files.into_iter().map(|f| f.path).collect();
+    assert_eq!(
+        changed,
+        vec![PathBuf::from("inner/b.rs"), PathBuf::from("new.rs")]
+    );
+    assert!(diff.unified.contains("+++ b/inner/b.rs\n"), "{}", diff.unified);
+    assert!(!diff.unified.contains("outside"), "{}", diff.unified);
 }
 
 #[test]

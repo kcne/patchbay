@@ -119,7 +119,11 @@ fn fake_restore_points_record_calls() {
                 point: a.clone(),
                 save_as: replaced,
             },
-            RestorePointCall::Diff { from: a, to: b },
+            RestorePointCall::Diff {
+                from: a,
+                to: b,
+                cap: BIG,
+            },
         ]
     );
 }
