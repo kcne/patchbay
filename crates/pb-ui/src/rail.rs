@@ -1,14 +1,14 @@
 //! The right rail: the ask card over the queue, answering through `ask.answer`.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px, relative,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    relative,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
@@ -18,9 +18,10 @@ use pb_theme::Theme;
 
 mod runs;
 
+use crate::card::Answering;
 use crate::components::{Key, Led, Tone, identity_color};
 use crate::skin::{tokens, typeset};
-use crate::store::{Refusal, Step, Store, identity_mark};
+use crate::store::{Step, Store, identity_mark};
 
 /// What the rail asks the shell to do.
 #[derive(Debug, Clone)]
@@ -342,16 +343,11 @@ pub struct AskRail {
     /// Where the shown ask stands in the queue: the ask that comes up when
     /// it leaves takes its place.
     place: usize,
-    drafts: HashMap<AskId, String>,
     pub(crate) form: Form,
-    /// Answers sent that the daemon has not confirmed or refused, with their
-    /// ask; the asks are out of the card's queue until then.
-    sent: HashMap<AskId, (AskView, AskAnswer)>,
-    /// Refused asks that had closed by the time the refusal came, waiting
-    /// for the notice while another one is up.
-    lost: Vec<AskView>,
-    /// The daemon's refusals, kept with their ask while it is open.
-    refused: HashMap<AskId, Refusal>,
+    /// The drafts and answers in flight, shared with the ask queue layer.
+    answering: Entity<Answering>,
+    /// How many refusals this card has seen come back.
+    seen: u64,
     /// The card's own hint, under the text.
     error: Option<String>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
@@ -378,7 +374,20 @@ impl EventEmitter<RailEvent> for AskRail {}
 
 impl AskRail {
     pub fn new(store: Entity<Store>, cx: &mut Context<'_, Self>) -> Self {
+        let answering = cx.new(|_| Answering::default());
+        Self::with_answering(store, answering, cx)
+    }
+
+    /// A card whose drafts and answers in flight are `answering`'s, shared
+    /// with another surface.
+    pub(crate) fn with_answering(
+        store: Entity<Store>,
+        answering: Entity<Answering>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         cx.observe(&store, |rail, _, cx| rail.sync(cx)).detach();
+        // Another surface answering or typing changes what this card shows.
+        cx.observe(&answering, |rail, _, cx| rail.sync(cx)).detach();
         let mut rail = Self {
             store,
             focus: cx.focus_handle(),
@@ -387,11 +396,9 @@ impl AskRail {
             shown: None,
             gone: None,
             place: 0,
-            drafts: HashMap::new(),
             form: Form::Main,
-            sent: HashMap::new(),
-            lost: Vec::new(),
-            refused: HashMap::new(),
+            answering,
+            seen: 0,
             error: None,
             theme: None,
             now: epoch_second(),
@@ -409,10 +416,11 @@ impl AskRail {
     /// The asks the card steps through: the filtered queue less the ones answered.
     fn queue(&self, cx: &App) -> Vec<AskView> {
         let store = self.store.read(cx);
+        let answering = self.answering.read(cx);
         store
             .queue(store.pick)
             .into_iter()
-            .filter(|ask| !self.sent.contains_key(&ask.id))
+            .filter(|ask| !answering.is_sent(ask.id))
             .cloned()
             .collect()
     }
@@ -428,39 +436,16 @@ impl AskRail {
             .iter()
             .map(|ask| ask.id)
             .collect();
-        let mut back = None;
-        for ask in self.store.update(cx, |store, _| store.take_confirmed()) {
-            self.sent.remove(&ask);
-        }
-        for (ask, refusal) in self.store.update(cx, |store, _| store.take_refusals()) {
-            if let Some((view, sent)) = self.sent.remove(&ask) {
-                // Closed before the refusal came (answered elsewhere): the
-                // person still hears their answer did not take.
-                if !open.contains(&ask) {
-                    self.lost.push(view);
-                    continue;
-                }
-                let close = match (refusal.unfinished, sent.action) {
-                    (
-                        true,
-                        Some(AnswerAction::Close {
-                            resolution,
-                            cleanup,
-                        }),
-                    ) => Some(Form::DeleteAnyway(resolution, cleanup)),
-                    _ => None,
-                };
-                back = Some((ask, close));
-            }
-            self.refused.insert(ask, refusal);
-        }
         // The card's own ask keeps its draft: it may be leaving for the notice.
         let kept = self.gone.as_ref().map(|gone| gone.ask.id).or(self.at);
-        // A sent answer stays until the daemon takes or refuses it, even when
-        // its ask closes first: a refusal may still follow.
-        self.refused.retain(|id, _| open.contains(id));
-        self.drafts
-            .retain(|id, _| open.contains(id) || Some(*id) == kept);
+        let seen = self.seen;
+        let store = self.store.clone();
+        let (returns, back) = self.answering.update(cx, |answering, cx| {
+            answering.hold("rail", kept);
+            store.update(cx, |store, _| answering.intake(store, &open));
+            answering.returned_since(seen)
+        });
+        self.seen = returns;
         let gone = self.gone.as_ref().map(|gone| gone.ask.id);
         if gone.is_some() {
             cx.notify();
@@ -479,14 +464,14 @@ impl AskRail {
             return;
         }
         let queue = self.queue(cx);
-        if !self.lost.is_empty() {
+        if self.answering.read(cx).has_lost() {
             // A refused ask still open is where the card goes after the notice.
             if let Some((ask, _)) = back
                 && let Some(place) = queue.iter().position(|open| open.id == ask)
             {
                 self.place = place;
             }
-            self.raise_lost();
+            self.raise_lost(cx);
             cx.notify();
             return;
         }
@@ -590,9 +575,12 @@ impl AskRail {
     /// The hint or the daemon's refusal the card shows under the text.
     pub(crate) fn said(&self, cx: &App) -> Option<String> {
         let id = self.shown(cx)?;
-        self.error
-            .clone()
-            .or_else(|| self.refused.get(&id).map(|refusal| refusal.why.clone()))
+        self.error.clone().or_else(|| {
+            self.answering
+                .read(cx)
+                .refusal(id)
+                .map(|refusal| refusal.why.clone())
+        })
     }
 
     /// A click on a step of the graph of `patch`: with the Go to step picker
@@ -618,7 +606,7 @@ impl AskRail {
     fn copy_draft(&self, cx: &mut Context<'_, Self>) {
         let draft = self
             .shown(cx)
-            .and_then(|id| self.drafts.get(&id).cloned())
+            .map(|id| self.answering.read(cx).draft(id))
             .unwrap_or_default();
         if !draft.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(draft));
@@ -646,12 +634,12 @@ impl AskRail {
 
     /// The draft text of the shown ask.
     #[cfg(test)]
-    pub(crate) fn draft(&self) -> String {
+    pub(crate) fn draft(&self, cx: &App) -> String {
         self.gone
             .as_ref()
             .map(|gone| gone.ask.id)
             .or(self.at)
-            .and_then(|id| self.drafts.get(&id).cloned())
+            .map(|id| self.answering.read(cx).draft(id))
             .unwrap_or_default()
     }
 
@@ -711,15 +699,18 @@ impl AskRail {
         self.at = None;
         self.form = Form::Main;
         self.place = gone.place;
-        if self.raise_lost() {
+        if self.raise_lost(cx) {
             return;
         }
         self.take_place(gone.place, cx);
     }
 
     /// Puts up the notice for the next refused ask that closed meanwhile.
-    fn raise_lost(&mut self) -> bool {
-        let Some(ask) = self.lost.pop() else {
+    fn raise_lost(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(ask) = self
+            .answering
+            .update(cx, |answering, _| answering.pop_lost())
+        else {
             return false;
         };
         self.gone = Some(Gone {
@@ -741,12 +732,14 @@ impl AskRail {
         let Some(ask) = self.shown.clone() else {
             return;
         };
-        let draft = self.drafts.get(&ask.id).cloned().unwrap_or_default();
+        let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
             Did::Send(answer) => {
                 // The answer leaves the queue at once; a refusal brings it back.
-                self.sent.insert(ask.id, (ask.clone(), answer.clone()));
-                self.refused.remove(&ask.id);
+                self.answering.update(cx, |answering, cx| {
+                    answering.send(&ask, &answer);
+                    cx.notify();
+                });
                 cx.emit(RailEvent::Answer(answer));
                 self.take_place(self.place, cx);
             }
@@ -793,6 +786,20 @@ impl AskRail {
         self.press(press, cx);
     }
 
+    /// Changes `ask`'s draft, for every surface that shows it.
+    fn type_into(
+        &mut self,
+        ask: AskId,
+        cx: &mut Context<'_, Self>,
+        edit: impl FnOnce(&mut String),
+    ) {
+        self.answering.update(cx, |answering, cx| {
+            edit(answering.draft_mut(ask));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Keys typed in the draft box.
     fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.stop_propagation();
@@ -802,21 +809,20 @@ impl AskRail {
             "enter" => self.press(Press::DraftEnter, cx),
             "escape" => self.focus_card(window, cx),
             "backspace" => {
-                self.drafts.entry(id).or_default().pop();
-                cx.notify();
+                self.type_into(id, cx, |draft| {
+                    draft.pop();
+                });
             }
             "c" if keystroke.modifiers.platform => self.copy_draft(cx),
             "v" if keystroke.modifiers.platform => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.drafts.entry(id).or_default().push_str(&text);
-                    cx.notify();
+                    self.type_into(id, cx, |draft| draft.push_str(&text));
                 }
             }
             _ => {
                 let typed = !keystroke.modifiers.platform && !keystroke.modifiers.control;
                 if let (true, Some(text)) = (typed, &keystroke.key_char) {
-                    self.drafts.entry(id).or_default().push_str(text);
-                    cx.notify();
+                    self.type_into(id, cx, |draft| draft.push_str(text));
                 }
             }
         }
@@ -913,7 +919,7 @@ impl AskRail {
                     identity_color(theme, identity_mark(&patch.id)),
                 )
             });
-        let draft = self.drafts.get(&ask.id).cloned().unwrap_or_default();
+        let draft = self.answering.read(cx).draft(ask.id);
         let mut card = div()
             .id("ask-card")
             .debug_selector(|| "ask-card".to_string())
@@ -1114,7 +1120,7 @@ impl AskRail {
 pub(crate) mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use pb_proto::{
         AnswerAction, AskView, Cleanup, PatchSummary, Resolution, ReviewAnswer, StepId,
     };
@@ -1794,7 +1800,7 @@ pub(crate) mod tests {
             cx.update(|_, cx| rail.read(cx).notice()).as_deref(),
             Some("Answered elsewhere")
         );
-        assert_eq!(cx.update(|_, cx| rail.read(cx).draft()), "not that one");
+        assert_eq!(cx.update(|_, cx| rail.read(cx).draft(cx)), "not that one");
         cx.simulate_keystrokes("escape enter");
         assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
         assert_eq!(shown(&rig, cx), Some(ask(2, 1, "question").id));

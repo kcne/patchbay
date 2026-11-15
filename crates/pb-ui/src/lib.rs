@@ -2,6 +2,7 @@
 
 use pb_term as _;
 
+pub(crate) mod card;
 pub mod components;
 pub mod gallery;
 pub(crate) mod graph;
