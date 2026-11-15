@@ -693,9 +693,15 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// A shell loop that waits for `file` to exist.
+/// A shell loop that waits for `file` to exist, or for its folder to go.
 fn until_exists(file: &Path) -> String {
-    format!("while [ ! -e {} ]; do sleep 0.05; done", file.display())
+    // A killed test never removes `file`, but its temp dir goes with it.
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    format!(
+        "while [ ! -e {} ] && [ -d {} ]; do sleep 0.05; done",
+        file.display(),
+        folder.display()
+    )
 }
 
 #[test]
@@ -726,9 +732,9 @@ fn a_wait_for_a_file_ends_once_its_folder_is_gone() {
 /// A fake `claude` that binds `SESSION`, waits for `release` to exist, then hands off.
 fn fake_waiting_for(fixture: &Fixture, release: &Path) {
     fixture.fake(&format!(
-        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{WRITE_HANDOFF}",
+        "{}\n{}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
-        release.display()
+        until_exists(&release)
     ));
 }
 
@@ -1208,9 +1214,10 @@ fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
     fixture.fake(&format!(
         "{}\nif [ $n = 1 ]; then\n\
          trap 'touch {}; sleep 1; exit 130' INT\n\
-         while :; do sleep 0.1; done\nfi\n{WRITE_HANDOFF}",
+         {}\nfi\n{WRITE_HANDOFF}",
         Fixture::init_line(),
-        interrupted.display()
+        interrupted.display(),
+        until_exists(&fixture.root.join("never"))
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -1585,9 +1592,9 @@ fn patch_list_answers_while_a_start_is_checked() {
         fs::write(
             &shell,
             format!(
-                "#!/bin/sh\ntouch {}\nwhile [ ! -e {} ]; do sleep 0.05; done\nexec /bin/sh \"$@\"\n",
+                "#!/bin/sh\ntouch {}\n{}\nexec /bin/sh \"$@\"\n",
                 started.display(),
-                release.display()
+                until_exists(&release)
             ),
         ),
         "slow shell",
@@ -1769,9 +1776,9 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
         fs::write(
             &shell,
             format!(
-                "#!/bin/sh\ntouch {}\nwhile [ ! -e {} ]; do sleep 0.05; done\nPATH={}:$PATH exec /bin/sh \"$@\"\n",
+                "#!/bin/sh\ntouch {}\n{}\nPATH={}:$PATH exec /bin/sh \"$@\"\n",
                 started.display(),
-                release.display(),
+                until_exists(&release),
                 fixture.root.display()
             ),
         ),
@@ -2240,8 +2247,8 @@ fn racing_second_answer_doesnt_wait_for_the_run() {
     let release = fixture.root.join("release");
     // The first run ends at once; the one the answer starts waits for `release`.
     let command = format!(
-        "if [ -e first ]; then while [ ! -e {} ]; do sleep 0.05; done; fi; touch first",
-        release.display()
+        "if [ -e first ]; then {}; fi; touch first",
+        until_exists(&release)
     );
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -3967,11 +3974,11 @@ fn run_warnings_are_recorded() {
 /// A fake `claude` that prints `a` and `b`, waits for `release`, then prints `c`.
 fn fake_printing_around(fixture: &Fixture, release: &Path) {
     fixture.fake(&format!(
-        "{}\n{}\n{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{}\n{WRITE_HANDOFF}",
+        "{}\n{}\n{}\n{}\n{}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
         assistant_line("a"),
         assistant_line("b"),
-        release.display(),
+        until_exists(&release),
         assistant_line("c"),
     ));
 }
@@ -4122,9 +4129,9 @@ printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}
 i=$((i+1))
 done"#;
     fixture.fake(&format!(
-        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{flood}\n{WRITE_HANDOFF}",
+        "{}\n{}\n{flood}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
-        go.display(),
+        until_exists(&go),
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -4413,9 +4420,9 @@ printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}
 i=$((i+1))
 done"#;
     fixture.fake(&format!(
-        "{}\nwhile [ ! -e {} ]; do sleep 0.05; done\n{flood}\n{WRITE_HANDOFF}",
+        "{}\n{}\n{flood}\n{WRITE_HANDOFF}",
         Fixture::init_line(),
-        go.display(),
+        until_exists(&go),
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -5408,7 +5415,7 @@ fn patch_handoff_refuses_a_run_without_one() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let release = fixture.root.join("release");
-    let command = format!("while [ ! -e {} ]; do sleep 0.05; done", release.display());
+    let command = until_exists(&release);
     let patch = or_panic(
         client.start(fixture.start_params(&shell_flow(&command), "wait")),
         "patch.start",
@@ -6574,9 +6581,9 @@ fn a_closed_patch_is_forgotten_on_command_once_its_workdir_is_gone() {
 fn fake_gated(fixture: &Fixture, release: &Path) {
     let calls = fixture.root.join("calls");
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\necho \"$PATCHBAY_SOCKET\" > {calls}/socket-$n\necho \"$PATCHBAY_HANDOFF\" > {calls}/handoff-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\necho \"$PATCHBAY_SOCKET\" > {calls}/socket-$n\necho \"$PATCHBAY_HANDOFF\" > {calls}/handoff-$n\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display()
     ));
 }
@@ -7140,9 +7147,9 @@ const QA_ROUTE: &str = "name = \"Triage\"\nstart = \"triage\"\n\n[[step]]\nid = 
 fn qa_fake_gated_after(fixture: &Fixture, before: &str, release: &Path) {
     let calls = fixture.root.join("calls");
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\n{before}\necho ready > {calls}/ready-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\n{before}\necho ready > {calls}/ready-$n\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display()
     ));
 }
@@ -7357,9 +7364,9 @@ fn a_stop_hook_after_the_streams_close_is_still_answered() {
     let release = fixture.root.join("release");
     let calls = fixture.root.join("calls");
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nexec >/dev/null 2>&1\nsleep 0.3\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nexec >/dev/null 2>&1\nsleep 0.3\necho closed > {calls}/closed-$n\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display()
     ));
     let _daemon = fixture.serve();
@@ -7426,9 +7433,9 @@ fn qa_blocks_after_the_streams_close_log_an_unchanged_file_once() {
     let release = fixture.root.join("release");
     let calls = fixture.root.join("calls");
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Notes\\nNone.\\n' > \"$PATCHBAY_HANDOFF\"\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Notes\\nNone.\\n' > \"$PATCHBAY_HANDOFF\"\nexec >/dev/null 2>&1\necho closed > {calls}/closed-$n\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display()
     ));
     let _daemon = fixture.serve();
@@ -7736,9 +7743,9 @@ fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
     // As real Claude Code: SIGINT doesn't end it at once, and its
     // `patchbay hook` child is in its process group, so it dies first.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display()
     ));
     let _daemon = fixture.serve();
@@ -7797,11 +7804,11 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
     // As real Claude Code: SIGINT doesn't end it at once. It exits only once
     // the second request was answered, however slow the machine.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; while [ ! -e {answered} ]; do sleep 0.05; done; exit 130' INT TERM\nwhile [ ! -e {} ]; do sleep 0.05; done",
+        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; {answered}; exit 130' INT TERM\n{}",
         Fixture::init_line(),
-        release.display(),
+        until_exists(&release),
         calls = calls.display(),
-        answered = answered.display()
+        answered = until_exists(&answered)
     ));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
