@@ -117,6 +117,25 @@ fn acting(ask: &AskView, action: AnswerAction, text: Option<String>) -> Did {
     })
 }
 
+/// The card's press a plain key stands for; modified keys stand for none.
+pub(crate) fn key_press(keystroke: &gpui::Keystroke) -> Option<Press> {
+    let modifiers = &keystroke.modifiers;
+    if modifiers.platform || modifiers.control || modifiers.alt {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "enter" => Some(Press::Enter),
+        "escape" => Some(Press::Escape),
+        key => match key.chars().next() {
+            Some(digit @ '1'..='9') if key.len() == 1 => {
+                Some(Press::Number(usize::from(digit as u8 - b'0')))
+            }
+            Some(letter) if key.len() == 1 => Some(Press::Letter(letter)),
+            _ => None,
+        },
+    }
+}
+
 /// What `press` does on `ask`'s card with `form` open and `draft` typed.
 pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> Did {
     let text = some_text(draft);
@@ -396,6 +415,11 @@ impl AskRail {
         };
         rail.sync(cx);
         rail
+    }
+
+    /// The drafts and answers in flight this card shares with the layer.
+    pub(crate) fn answering(&self) -> Entity<Answering> {
+        self.answering.clone()
     }
 
     fn filter(&self, cx: &App) -> Option<PatchId> {
@@ -757,20 +781,12 @@ impl AskRail {
         if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
             return;
         }
-        let press = match keystroke.key.as_str() {
-            "enter" => Press::Enter,
-            "escape" => Press::Escape,
-            "tab" => {
-                self.focus_draft(window, cx);
-                return;
-            }
-            key => match key.chars().next() {
-                Some(digit @ '1'..='9') if key.len() == 1 => {
-                    Press::Number(usize::from(digit as u8 - b'0'))
-                }
-                Some(letter) if key.len() == 1 => Press::Letter(letter),
-                _ => return,
-            },
+        if keystroke.key == "tab" {
+            self.focus_draft(window, cx);
+            return;
+        }
+        let Some(press) = key_press(keystroke) else {
+            return;
         };
         self.press(press, cx);
     }
@@ -941,6 +957,7 @@ impl CardHost for AskRail {
 pub(crate) mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
+    use gpui::px;
     use gpui::{TestAppContext, VisualTestContext};
     use pb_proto::{
         AnswerAction, AskView, Cleanup, PatchSummary, Resolution, ReviewAnswer, StepId,

@@ -1,9 +1,20 @@
 //! The ask queue over any view (⌘K): every open ask, and the selected one's card.
 
-use gpui::{App, Context, Entity};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
+};
 use pb_proto::{AskAnswer, AskId, AskView, PatchId};
+use pb_theme::Theme;
 
-use crate::store::Store;
+use crate::card::{Answering, CardHost, CardView, card};
+use crate::components::identity_color;
+use crate::rail::{Did, Form, Press, key_press, pressed};
+use crate::shell::{NextAsk, PreviousAsk};
+use crate::skin::{tokens, typeset};
+use crate::store::{Step, Store, identity_mark};
 
 /// What the layer asks the shell to do.
 #[derive(Debug, Clone)]
@@ -14,46 +25,597 @@ pub(crate) enum LayerEvent {
     Close,
 }
 
-/// The ask queue layer: the list and the selected ask's card.
-pub(crate) struct AskLayer {}
+/// An ask that closed elsewhere while selected: the card keeps it, with its
+/// draft, until the person dismisses the notice.
+struct Gone {
+    ask: AskView,
+    /// Where it stood in the list, for the ask that takes its place.
+    place: usize,
+}
 
-impl gpui::EventEmitter<LayerEvent> for AskLayer {}
+/// The ask queue layer: the list and the selected ask's card.
+pub(crate) struct AskLayer {
+    store: Entity<Store>,
+    answering: Entity<Answering>,
+    /// The selected ask; it stays put when a newer ask arrives.
+    at: Option<AskId>,
+    /// A copy of it, for the notice if it leaves.
+    shown: Option<AskView>,
+    /// Where it stands in the list: the ask that takes its place when it leaves.
+    place: usize,
+    gone: Option<Gone>,
+    form: Form,
+    error: Option<String>,
+    seen: u64,
+    focus: FocusHandle,
+    draft_focus: FocusHandle,
+    /// Where the keyboard focus was before the layer opened.
+    pub(crate) back_to: Option<FocusHandle>,
+}
+
+impl EventEmitter<LayerEvent> for AskLayer {}
 
 /// The open asks grouped by patch: the group with the newest ask first, each
 /// group's asks newest first. `asks` is in arrival order, oldest first.
-pub(crate) fn newest_first_by_patch(_asks: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
-    todo!("group the queue newest first")
+pub(crate) fn newest_first_by_patch(asks: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
+    let mut groups: Vec<(PatchId, Vec<AskView>)> = Vec::new();
+    for ask in asks.iter().rev() {
+        match groups.iter_mut().find(|(patch, _)| *patch == ask.patch) {
+            Some((_, group)) => group.push(ask.clone()),
+            None => groups.push((ask.patch, vec![ask.clone()])),
+        }
+    }
+    groups
 }
 
 impl AskLayer {
-    /// The rows as the list shows them: patch, then its asks.
-    pub(crate) fn groups(&self, _cx: &App) -> Vec<(PatchId, Vec<AskId>)> {
-        todo!("the layer's rows")
+    pub(crate) fn new(
+        store: Entity<Store>,
+        answering: Entity<Answering>,
+        back_to: Option<FocusHandle>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        cx.observe(&store, |layer, _, cx| layer.sync(cx)).detach();
+        cx.observe(&answering, |layer, _, cx| layer.sync(cx))
+            .detach();
+        let seen = answering.read(cx).returned_since(u64::MAX).0;
+        let mut layer = Self {
+            store,
+            answering,
+            at: None,
+            shown: None,
+            place: 0,
+            gone: None,
+            form: Form::Main,
+            error: None,
+            seen,
+            focus: cx.focus_handle(),
+            draft_focus: cx.focus_handle(),
+            back_to,
+        };
+        layer.sync(cx);
+        layer
+    }
+
+    /// The open asks in the order the list shows them, less the ones answered.
+    fn queue(&self, cx: &App) -> Vec<AskView> {
+        let answering = self.answering.read(cx);
+        let open: Vec<AskView> = self
+            .store
+            .read(cx)
+            .queue(None)
+            .into_iter()
+            .filter(|ask| !answering.is_sent(ask.id))
+            .cloned()
+            .collect();
+        newest_first_by_patch(&open)
+            .into_iter()
+            .flat_map(|(_, asks)| asks)
+            .collect()
+    }
+
+    /// The rows as the list shows them: each patch, then its asks.
+    #[cfg(test)]
+    pub(crate) fn groups(&self, cx: &App) -> Vec<(PatchId, Vec<AskId>)> {
+        let open: Vec<AskView> = self.queue(cx);
+        let mut groups: Vec<(PatchId, Vec<AskId>)> = Vec::new();
+        for ask in open {
+            match groups.last_mut() {
+                Some((patch, asks)) if *patch == ask.patch => asks.push(ask.id),
+                _ => groups.push((ask.patch, vec![ask.id])),
+            }
+        }
+        groups
     }
 
     /// The ask the card shows.
     pub(crate) fn selected(&self) -> Option<AskId> {
-        todo!("the selected ask")
+        self.gone.as_ref().map(|gone| gone.ask.id).or(self.at)
     }
 
-    /// The count in the header.
-    pub(crate) fn count(&self, _cx: &App) -> usize {
-        todo!("the open count")
+    /// The number of open asks, as the header says.
+    #[cfg(test)]
+    pub(crate) fn count(&self, cx: &App) -> usize {
+        self.queue(cx).len()
     }
 
     /// The draft of the selected ask.
-    pub(crate) fn draft(&self, _cx: &App) -> String {
-        todo!("the shared draft")
+    #[cfg(test)]
+    pub(crate) fn draft(&self, cx: &App) -> String {
+        self.selected()
+            .map(|id| self.answering.read(cx).draft(id))
+            .unwrap_or_default()
+    }
+
+    /// Brings the layer in line with the store: finds the selected ask,
+    /// notices one that left, goes back to a refused one.
+    fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        let open: Vec<AskId> = self
+            .store
+            .read(cx)
+            .queue(None)
+            .iter()
+            .map(|ask| ask.id)
+            .collect();
+        let kept = self.selected();
+        let store = self.store.clone();
+        let seen = self.seen;
+        let (returns, back) = self.answering.update(cx, |answering, cx| {
+            answering.hold("layer", kept);
+            store.update(cx, |store, _| answering.intake(store, &open));
+            answering.returned_since(seen)
+        });
+        self.seen = returns;
+        if self.gone.is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some(at) = self.at
+            && !open.contains(&at)
+            && let Some(ask) = self.shown.take()
+        {
+            self.gone = Some(Gone {
+                ask,
+                place: self.place,
+            });
+            cx.notify();
+            return;
+        }
+        let queue = self.queue(cx);
+        match back {
+            // A refused answer: back to its ask, with the reason.
+            Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
+                self.move_to(Some(ask));
+                if let Some(form) = close {
+                    self.form = form;
+                }
+            }
+            _ if !self
+                .at
+                .is_some_and(|at| queue.iter().any(|ask| ask.id == at)) =>
+            {
+                let to = queue.get(self.place).or(queue.last()).map(|ask| ask.id);
+                self.move_to(to);
+            }
+            _ => {}
+        }
+        self.land(&queue);
+        cx.notify();
+    }
+
+    fn move_to(&mut self, id: Option<AskId>) {
+        if self.at != id {
+            self.at = id;
+            self.form = Form::Main;
+            self.error = None;
+        }
+    }
+
+    /// Keeps a copy of the selected ask, and its place in `queue`.
+    fn land(&mut self, queue: &[AskView]) {
+        let at = self
+            .at
+            .and_then(|at| queue.iter().position(|ask| ask.id == at));
+        self.shown = at.and_then(|at| queue.get(at).cloned());
+        if let Some(at) = at {
+            self.place = at;
+        }
     }
 
     /// Selects `ask`, as a click on its row does.
-    pub(crate) fn select(&mut self, _ask: AskId, _cx: &mut Context<'_, Self>) {
-        todo!("select a row")
+    pub(crate) fn select(&mut self, ask: AskId, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            return;
+        }
+        let queue = self.queue(cx);
+        if queue.iter().any(|open| open.id == ask) {
+            self.move_to(Some(ask));
+            self.land(&queue);
+            cx.notify();
+        }
     }
 
-    #[allow(dead_code)]
-    fn store(&self) -> Option<Entity<Store>> {
-        None
+    /// The hint or the daemon's refusal the card shows under the text.
+    fn said(&self, cx: &App) -> Option<String> {
+        let id = self.selected()?;
+        self.error.clone().or_else(|| {
+            self.answering
+                .read(cx)
+                .refusal(id)
+                .map(|refusal| refusal.why.clone())
+        })
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(gone) = self.gone.take() else { return };
+        self.at = None;
+        self.form = Form::Main;
+        self.place = gone.place;
+        let queue = self.queue(cx);
+        let to = queue.get(gone.place).or(queue.last()).map(|ask| ask.id);
+        self.move_to(to);
+        self.land(&queue);
+        cx.notify();
+    }
+
+    fn copy_draft(&self, cx: &mut Context<'_, Self>) {
+        let draft = self
+            .selected()
+            .map(|id| self.answering.read(cx).draft(id))
+            .unwrap_or_default();
+        if !draft.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(draft));
+        }
+    }
+
+    fn type_into(
+        &mut self,
+        ask: AskId,
+        cx: &mut Context<'_, Self>,
+        edit: impl FnOnce(&mut String),
+    ) {
+        self.answering.update(cx, |answering, cx| {
+            edit(answering.draft_mut(ask));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Keys typed while no text box has focus.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Nothing typed here reaches the views under the layer.
+        cx.stop_propagation();
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform && keystroke.key == "c" {
+            self.copy_draft(cx);
+            return;
+        }
+        if keystroke.key == "tab" {
+            window.focus(&self.draft_focus, cx);
+            return;
+        }
+        if let Some(press) = key_press(keystroke) {
+            self.press(press, cx);
+        }
+    }
+}
+
+impl CardHost for AskLayer {
+    /// A key or click on a button: does what the card says, and closes on an
+    /// Esc the card has no use for.
+    fn press(&mut self, press: Press, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            if matches!(press, Press::Enter | Press::Escape) {
+                self.dismiss(cx);
+            }
+            return;
+        }
+        let Some(ask) = self.shown.clone() else {
+            if press == Press::Escape {
+                cx.emit(LayerEvent::Close);
+            }
+            return;
+        };
+        let draft = self.answering.read(cx).draft(ask.id);
+        match pressed(&ask, &self.form, press, &draft) {
+            Did::Send(answer) => {
+                self.answering.update(cx, |answering, cx| {
+                    answering.send(&ask, &answer);
+                    cx.notify();
+                });
+                cx.emit(LayerEvent::Answer(answer));
+                let queue = self.queue(cx);
+                let to = queue.get(self.place).or(queue.last()).map(|ask| ask.id);
+                self.move_to(to);
+                self.land(&queue);
+            }
+            Did::Open(form) => {
+                self.form = form;
+                self.error = None;
+            }
+            Did::Say(hint) => self.error = Some(hint),
+            Did::Nothing if press == Press::Escape => cx.emit(LayerEvent::Close),
+            Did::Nothing => {}
+        }
+        cx.notify();
+    }
+
+    fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.stop_propagation();
+        let Some(id) = self.selected() else { return };
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "enter" => self.press(Press::DraftEnter, cx),
+            "escape" => window.focus(&self.focus, cx),
+            "backspace" => self.type_into(id, cx, |draft| {
+                draft.pop();
+            }),
+            "c" if keystroke.modifiers.platform => self.copy_draft(cx),
+            "v" if keystroke.modifiers.platform => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.type_into(id, cx, |draft| draft.push_str(&text));
+                }
+            }
+            _ => {
+                let typed = !keystroke.modifiers.platform && !keystroke.modifiers.control;
+                if let (true, Some(text)) = (typed, &keystroke.key_char) {
+                    self.type_into(id, cx, |draft| draft.push_str(text));
+                }
+            }
+        }
+    }
+
+    /// ↑ / ↓: the row above or below.
+    fn step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            return;
+        }
+        let queue = self.queue(cx);
+        let Some(at) = self
+            .at
+            .and_then(|id| queue.iter().position(|ask| ask.id == id))
+        else {
+            return;
+        };
+        let to = match step {
+            Step::Down => (at + 1).min(queue.len() - 1),
+            Step::Up => at.saturating_sub(1),
+        };
+        self.move_to(Some(queue[to].id));
+        self.land(&queue);
+        cx.notify();
+    }
+}
+
+impl Focusable for AskLayer {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for AskLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = tokens(cx);
+        let queue = self.queue(cx);
+        let panel = div()
+            .id("layer-panel")
+            .debug_selector(|| "layer-panel".to_string())
+            // A click inside the panel is not a click outside it.
+            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+            .occlude()
+            .w(px(pb_theme::SIZE_PATCH_LIST + pb_theme::SIZE_ASK_RAIL))
+            .max_w(relative(0.9))
+            .h(relative(0.7))
+            .flex()
+            .flex_col()
+            .rounded(px(pb_theme::RADIUS_2))
+            .border_1()
+            .border_color(theme.line_strong)
+            .bg(theme.bg_panel)
+            .overflow_hidden()
+            .child(self.header(queue.len(), &theme))
+            .child(if queue.is_empty() && self.gone.is_none() {
+                self.empty(&theme)
+            } else {
+                self.body(&queue, &theme, window, cx)
+            });
+        div()
+            .id("layer")
+            .key_context("AskLayer")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|layer, _: &NextAsk, _, cx| layer.step(Step::Down, cx)))
+            .on_action(cx.listener(|layer, _: &PreviousAsk, _, cx| layer.step(Step::Up, cx)))
+            .on_key_down(cx.listener(|layer, event: &KeyDownEvent, window, cx| {
+                layer.key_down(event, window, cx)
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, _| {})
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LayerEvent::Close)))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel)
+    }
+}
+
+impl AskLayer {
+    fn header(&self, count: usize, theme: &Theme) -> AnyElement {
+        div()
+            .flex_none()
+            .h(px(pb_theme::SIZE_PANEL_HEAD))
+            .px(px(pb_theme::SPACE_3))
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_2))
+            .border_b_1()
+            .border_color(theme.line)
+            .child(
+                typeset(div(), pb_theme::LABEL)
+                    .text_color(theme.text_1)
+                    .child("Ask queue"),
+            )
+            .child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .text_color(theme.text_2)
+                    .child(count.to_string()),
+            )
+            .child(div().flex_1())
+            .child(
+                typeset(div(), pb_theme::SMALL)
+                    .text_color(theme.text_3)
+                    .child("↑↓ select · ⏎ answer · ⎋ close"),
+            )
+            .into_any_element()
+    }
+
+    fn empty(&self, theme: &Theme) -> AnyElement {
+        typeset(div(), pb_theme::SMALL)
+            .debug_selector(|| "layer-empty".to_string())
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.text_3)
+            .child("No open asks")
+            .into_any_element()
+    }
+
+    fn body(
+        &self,
+        queue: &[AskView],
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(self.list(queue, theme, cx))
+            .child(self.card(theme, window, cx))
+            .into_any_element()
+    }
+
+    fn list(&self, queue: &[AskView], theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let selected = self.selected();
+        let mut list = div()
+            .id("layer-list")
+            .w(px(pb_theme::SIZE_PATCH_LIST))
+            .flex_none()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.line);
+        let mut row_at = 0;
+        for (patch, asks) in newest_first_by_patch(queue) {
+            let name = self
+                .store
+                .read(cx)
+                .patches
+                .iter()
+                .find(|one| one.id == patch)
+                .map(|one| one.name.clone())
+                .unwrap_or_default();
+            list = list.child(
+                div()
+                    .h(px(pb_theme::SIZE_GROUP_HEAD))
+                    .px(px(pb_theme::SPACE_3))
+                    .flex()
+                    .items_center()
+                    .gap(px(pb_theme::SPACE_2))
+                    .child(
+                        div()
+                            .size(px(pb_theme::SIZE_ID_MARK))
+                            .rounded(px(pb_theme::RADIUS_MARK))
+                            .bg(identity_color(theme, identity_mark(&patch))),
+                    )
+                    .child(
+                        typeset(div(), pb_theme::SMALL_STRONG)
+                            .text_color(theme.text_2)
+                            .child(name),
+                    ),
+            );
+            for ask in asks {
+                let id = ask.id;
+                let line = ask
+                    .text
+                    .as_deref()
+                    .and_then(|text| text.lines().next())
+                    .unwrap_or_default()
+                    .to_string();
+                list = list.child(
+                    div()
+                        .id(ElementId::Name(format!("layer-row-{row_at}").into()))
+                        .debug_selector(|| format!("layer-row-{row_at}"))
+                        .h(px(pb_theme::SIZE_ROW))
+                        .px(px(pb_theme::SPACE_3))
+                        .flex()
+                        .items_center()
+                        .gap(px(pb_theme::SPACE_2))
+                        .when(Some(id) == selected, |row| row.bg(theme.bg_selected))
+                        .child(
+                            typeset(div(), pb_theme::SMALL_STRONG)
+                                .text_color(theme.text_1)
+                                .child(ask.kind.to_string()),
+                        )
+                        .child(
+                            typeset(div(), pb_theme::SMALL)
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(theme.text_2)
+                                .child(line),
+                        )
+                        .on_click(
+                            cx.listener(move |layer, _: &ClickEvent, _, cx| layer.select(id, cx)),
+                        ),
+                );
+                row_at += 1;
+            }
+        }
+        list.into_any_element()
+    }
+
+    fn card(&self, theme: &Theme, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let shown = self
+            .gone
+            .as_ref()
+            .map(|gone| &gone.ask)
+            .or(self.shown.as_ref());
+        let Some(ask) = shown else {
+            return div().flex_1().into_any_element();
+        };
+        let patch = self
+            .store
+            .read(cx)
+            .patches
+            .iter()
+            .find(|patch| patch.id == ask.patch)
+            .map(|patch| {
+                (
+                    patch.name.clone(),
+                    identity_color(theme, identity_mark(&patch.id)),
+                )
+            });
+        let draft = self.answering.read(cx).draft(ask.id);
+        let notice = self.gone.as_ref().map(|_| "Answered elsewhere");
+        let view = CardView {
+            prefix: "layer",
+            ask,
+            form: &self.form,
+            notice,
+            said: self.said(cx),
+            draft: &draft,
+            draft_focus: &self.draft_focus,
+            patch,
+            head: None,
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(card(view, theme, window, cx))
+            .into_any_element()
     }
 }
 
@@ -206,12 +768,16 @@ mod tests {
         assert_eq!(
             groups(&rig, cx),
             [
-                (patch(1, "running").id, vec![asks[0].id]),
                 (patch(2, "running").id, vec![asks[1].id]),
+                (patch(1, "running").id, vec![asks[0].id]),
             ],
-            "the answered ask left the list at once"
+            "the answered ask left the list at once, and p2's ask is now the newest"
         );
-        assert_eq!(selected(&rig, cx), Some(asks[0].id));
+        assert_eq!(
+            selected(&rig, cx),
+            Some(asks[1].id),
+            "the row that took its place"
+        );
     }
 
     #[gpui::test]
@@ -268,10 +834,11 @@ mod tests {
         cx.simulate_keystrokes("cmd-k");
 
         cx.simulate_keystrokes("c");
-        assert!(cx.debug_bounds("ask-key-Done, keep workdir").is_some());
+        assert!(cx.debug_bounds("layer-key-Done, keep workdir").is_some());
         cx.simulate_keystrokes("escape");
         assert!(
-            cx.debug_bounds("ask-key-Continue").is_some(),
+            cx.debug_bounds("layer-key-Continue").is_some()
+                && cx.debug_bounds("layer-key-Done, keep workdir").is_none(),
             "the main form"
         );
         assert!(is_open(&rig, cx));
