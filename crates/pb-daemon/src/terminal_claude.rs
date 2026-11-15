@@ -1324,17 +1324,53 @@ mod tests {
             let reply = wait_for(scene.hook("stop", json!({})));
             let reply = reply.expect("answered").reply.expect("a reply");
             assert_eq!(reply["decision"], "block");
-            thread::sleep(Duration::from_millis(200));
-            assert!(
-                !scene
-                    .host
-                    .calls()
-                    .iter()
-                    .any(|call| matches!(call, Call::Kill { .. })),
-                "a refused stop never ends the terminal"
-            );
             scene.ends_cleanly("prompt_input_exit");
         });
+
+        // The run took the program's own exit, so every kill check it made
+        // came after the refusal.
+        assert!(!was_killed(&rig.host), "a refused stop never ends the terminal");
+    }
+
+    #[test]
+    fn a_stop_let_go_without_a_valid_handoff_leaves_the_terminal_running() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            // No handoff ever: the stops are refused until the blocks run out.
+            let mut replies = Vec::new();
+            for _ in 0..3 {
+                let reply = wait_for(scene.hook("stop", json!({})));
+                replies.push(reply.expect("answered").reply);
+            }
+            assert!(replies[0].is_some() && replies[1].is_some(), "{replies:?}");
+            assert_eq!(replies[2], None, "the third stop is let go");
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(
+            !was_killed(&rig.host),
+            "a stop let go without a valid handoff never ends the terminal"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                PatchEvent::RunDone {
+                    outcome: Some(pb_core::Outcome::Success),
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    /// Whether the run killed its terminal.
+    fn was_killed(host: &FakeHost) -> bool {
+        host.calls()
+            .iter()
+            .any(|call| matches!(call, Call::Kill { .. }))
     }
 
     #[test]
