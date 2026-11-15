@@ -4,14 +4,17 @@
 //! by `SessionEnd`, or by a `Stop` that passed the handoff gate, which ends
 //! the terminal. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
-//! read them from.
+//! read them from, and its version from `claude --version`, run once before
+//! the terminal starts.
 
 use std::fs;
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::str::FromStr;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use pb_core::StepMode;
 use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_usage};
@@ -172,6 +175,13 @@ impl TerminalClaude<'_> {
             })
             .collect();
         env.extend(spec.env.iter().cloned());
+        let version = claude_version(&spec.program, &env).unwrap_or_else(|| {
+            on(AgentSignal::Warned(format!(
+                "{} --version told no version",
+                spec.program.display()
+            )));
+            "unknown".to_string()
+        });
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
         let terminal_spec = TerminalSpec {
             program: spec.program.to_string_lossy().into_owned(),
@@ -196,10 +206,10 @@ impl TerminalClaude<'_> {
         };
         on(AgentSignal::Spawned);
         // A fresh interactive run is launched with its session's id: no
-        // stream says it. Claude Code's version isn't told either.
+        // stream says it, nor Claude Code's version.
         on(AgentSignal::Stream(Signal::SessionStarted {
             session: session.clone(),
-            version: "unknown".to_string(),
+            version,
         }));
         let mut told = Told::default();
         let mut killed = false;
@@ -327,6 +337,41 @@ fn ended(
         },
         _ => ShellEnd::Unread("the terminal ended with no exit code".to_string()),
     }
+}
+
+/// How long `claude --version` gets before the run starts without it.
+const VERSION_PATIENCE: Duration = Duration::from_secs(10);
+
+/// The version `program --version` tells (`2.1.296 (Claude Code)` →
+/// `2.1.296`), run once in the run's environment before its terminal starts.
+/// None when it doesn't start, fails, says no version or takes too long.
+fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = Instant::now() + VERSION_PATIENCE;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => thread::sleep(HOOK_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let version = out.split_whitespace().next()?;
+    (status.success() && version.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| version.to_string())
 }
 
 /// The number of signal `name` (`SEGV`, `HUP`…), as this system numbers it.
