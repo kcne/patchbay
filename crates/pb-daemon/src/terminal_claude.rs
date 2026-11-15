@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -320,16 +321,11 @@ fn ended(
     }
 }
 
-/// The number of the signals a terminal's program is ended by.
+/// The number of signal `name` (`SEGV`, `HUP`…), as this system numbers it.
 fn signal_number(name: &str) -> Option<i32> {
-    Some(match name {
-        "HUP" => 1,
-        "INT" => 2,
-        "QUIT" => 3,
-        "KILL" => 9,
-        "TERM" => 15,
-        _ => return None,
-    })
+    nix::sys::signal::Signal::from_str(&format!("SIG{name}"))
+        .ok()
+        .map(|signal| signal as i32)
 }
 
 /// Where Claude Code writes session `session`'s transcript for a run in `cwd`:
