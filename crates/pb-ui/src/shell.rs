@@ -180,6 +180,12 @@ impl Shell {
         let Some(layer) = self.layer.take() else {
             return;
         };
+        // The closed layer holds no ask: a draft only it kept can go.
+        let answering = layer.read(cx).answering.clone();
+        answering.update(cx, |answering, cx| {
+            answering.hold("layer", None);
+            cx.notify();
+        });
         let back = layer
             .read(cx)
             .back_to

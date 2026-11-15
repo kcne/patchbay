@@ -3,14 +3,14 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use pb_proto::{AskAnswer, AskId, AskView, PatchId};
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost, CardView, card};
-use crate::components::{Tone, identity_color};
+use crate::components::{Led, Tone, identity_color};
 use crate::rail::{Did, Form, Press, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
@@ -36,7 +36,7 @@ struct Gone {
 /// The ask queue layer: the list and the selected ask's card.
 pub(crate) struct AskLayer {
     store: Entity<Store>,
-    answering: Entity<Answering>,
+    pub(crate) answering: Entity<Answering>,
     /// The selected ask; it stays put when a newer ask arrives.
     at: Option<AskId>,
     /// A copy of it, for the notice if it leaves.
@@ -70,9 +70,27 @@ pub(crate) fn newest_first_by_patch(asks: &[AskView]) -> Vec<(PatchId, Vec<AskVi
     groups
 }
 
-/// The light a row shows for its ask's kind.
-pub(crate) fn kind_tone(_kind: pb_proto::AskKind) -> Tone {
-    Tone::NeedsYou
+/// The light a row shows for its ask's kind: red for a limit or a time
+/// limit gone past, quiet for an idle agent, the needs-you light otherwise.
+pub(crate) fn kind_tone(kind: pb_proto::AskKind) -> Tone {
+    use pb_proto::AskKind;
+    match kind {
+        AskKind::Limit | AskKind::Timeout => Tone::Failed,
+        AskKind::Idle => Tone::Quiet,
+        _ => Tone::NeedsYou,
+    }
+}
+
+/// `queue`, already in list order, cut into its patches' runs of rows.
+fn rows_by_patch(queue: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
+    let mut groups: Vec<(PatchId, Vec<AskView>)> = Vec::new();
+    for ask in queue {
+        match groups.last_mut() {
+            Some((patch, asks)) if *patch == ask.patch => asks.push(ask.clone()),
+            _ => groups.push((ask.patch, vec![ask.clone()])),
+        }
+    }
+    groups
 }
 
 impl AskLayer {
@@ -125,15 +143,10 @@ impl AskLayer {
     /// The rows as the list shows them: each patch, then its asks.
     #[cfg(test)]
     pub(crate) fn groups(&self, cx: &App) -> Vec<(PatchId, Vec<AskId>)> {
-        let open: Vec<AskView> = self.queue(cx);
-        let mut groups: Vec<(PatchId, Vec<AskId>)> = Vec::new();
-        for ask in open {
-            match groups.last_mut() {
-                Some((patch, asks)) if *patch == ask.patch => asks.push(ask.id),
-                _ => groups.push((ask.patch, vec![ask.id])),
-            }
-        }
-        groups
+        rows_by_patch(&self.queue(cx))
+            .into_iter()
+            .map(|(patch, asks)| (patch, asks.iter().map(|ask| ask.id).collect()))
+            .collect()
     }
 
     /// The ask the card shows.
@@ -441,7 +454,8 @@ impl Render for AskLayer {
             .on_key_down(cx.listener(|layer, event: &KeyDownEvent, window, cx| {
                 layer.key_down(event, window, cx)
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, _| {})
+            // A click outside the panel closes the layer and reaches nothing under it.
+            .occlude()
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LayerEvent::Close)))
             .absolute()
             .top_0()
@@ -522,7 +536,7 @@ impl AskLayer {
             .border_r_1()
             .border_color(theme.line);
         let mut row_at = 0;
-        for (patch, asks) in newest_first_by_patch(queue) {
+        for (patch, asks) in rows_by_patch(queue) {
             let name = self
                 .store
                 .read(cx)
@@ -568,6 +582,12 @@ impl AskLayer {
                         .items_center()
                         .gap(px(pb_theme::SPACE_2))
                         .when(Some(id) == selected, |row| row.bg(theme.bg_selected))
+                        .child(
+                            div()
+                                .debug_selector(|| format!("layer-row-{row_at}-light"))
+                                .flex_none()
+                                .child(Led::new(kind_tone(ask.kind)).theme(theme.clone())),
+                        )
                         .child(
                             typeset(div(), pb_theme::SMALL_STRONG)
                                 .text_color(theme.text_1)
