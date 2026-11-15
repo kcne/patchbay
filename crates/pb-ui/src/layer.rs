@@ -10,7 +10,7 @@ use pb_proto::{AskAnswer, AskId, AskView, PatchId};
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost, CardView, card};
-use crate::components::identity_color;
+use crate::components::{Tone, identity_color};
 use crate::rail::{Did, Form, Press, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
@@ -68,6 +68,11 @@ pub(crate) fn newest_first_by_patch(asks: &[AskView]) -> Vec<(PatchId, Vec<AskVi
         }
     }
     groups
+}
+
+/// The light a row shows for its ask's kind.
+pub(crate) fn kind_tone(_kind: pb_proto::AskKind) -> Tone {
+    Tone::NeedsYou
 }
 
 impl AskLayer {
@@ -935,6 +940,101 @@ mod tests {
 
         assert_eq!(selected(&rig, cx), Some(asks[0].id));
         assert!(rig.answers.try_recv().is_err(), "the notice took the key");
+    }
+
+    /// Clicks the list's row `at` and says which ask it selected.
+    fn click_row(rig: &Rig, at: usize, cx: &mut VisualTestContext) -> Option<AskId> {
+        let row = cx
+            .debug_bounds(Box::leak(format!("layer-row-{at}").into_boxed_str()))
+            .expect("the row is drawn");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        selected(rig, cx)
+    }
+
+    #[gpui::test]
+    fn the_list_draws_its_rows_in_the_selection_order(cx: &mut TestAppContext) {
+        let asks = vec![
+            ask(1, 1, "permission"),
+            ask(2, 2, "permission"),
+            ask(3, 1, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("cmd-k");
+        let top = cx.debug_bounds("layer-row-0").expect("row 0");
+        let next = cx.debug_bounds("layer-row-1").expect("row 1");
+        assert!(top.origin.y < next.origin.y, "row 0 is on top");
+
+        let drawn: Vec<Option<AskId>> = (0..3).map(|at| click_row(&rig, at, cx)).collect();
+
+        assert_eq!(
+            drawn,
+            [Some(asks[2].id), Some(asks[0].id), Some(asks[1].id)],
+            "the newest ask on top, its patch's older ask under it, then the other patch"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_outside_the_panel_reaches_nothing_under_it(cx: &mut TestAppContext) {
+        let one = ask(1, 1, "permission");
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one]);
+        let allow = cx
+            .debug_bounds("ask-key-Allow")
+            .expect("the rail's keys are drawn");
+        cx.simulate_keystrokes("cmd-k");
+        let panel = cx.debug_bounds("layer-panel").expect("the panel is drawn");
+        assert!(
+            !panel.contains(&allow.center()),
+            "the rail's Allow is outside the panel: {allow:?} {panel:?}"
+        );
+
+        cx.simulate_click(allow.center(), gpui::Modifiers::none());
+
+        assert!(!is_open(&rig, cx), "a click outside closes the layer");
+        assert!(
+            rig.answers.try_recv().is_err(),
+            "the click did not reach the rail's Allow"
+        );
+    }
+
+    #[gpui::test]
+    fn each_row_has_a_light_for_its_kind(cx: &mut TestAppContext) {
+        let (_rig, cx) = two_patches(cx, vec![ask(1, 1, "permission"), ask(2, 2, "timeout")]);
+
+        cx.simulate_keystrokes("cmd-k");
+
+        assert!(cx.debug_bounds("layer-row-0-light").is_some());
+        assert!(cx.debug_bounds("layer-row-1-light").is_some());
+        assert_eq!(kind_tone(pb_proto::AskKind::Permission), Tone::NeedsYou);
+        assert_eq!(kind_tone(pb_proto::AskKind::Timeout), Tone::Failed);
+        assert_eq!(kind_tone(pb_proto::AskKind::Limit), Tone::Failed);
+        assert_eq!(kind_tone(pb_proto::AskKind::Idle), Tone::Quiet);
+    }
+
+    #[gpui::test]
+    fn closing_the_layer_lets_go_of_its_draft(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "permission"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        let answering = cx.read_entity(&rail(&rig, cx), |rail, _| rail.answering());
+        cx.simulate_keystrokes("cmd-k");
+        assert_eq!(selected(&rig, cx), Some(asks[1].id));
+        cx.simulate_keystrokes("tab l a t e r");
+        assert_eq!(
+            cx.read_entity(&answering, |answering, _| answering.draft(asks[1].id)),
+            "later"
+        );
+        cx.simulate_keystrokes("escape escape");
+        assert!(!is_open(&rig, cx));
+
+        let _ = rig.tell.send(Heard::Asks(vec![asks[0].clone()]));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.read_entity(&answering, |answering, _| answering.draft(asks[1].id)),
+            "",
+            "nobody holds the closed ask, so its draft goes"
+        );
     }
 
     #[gpui::test]
