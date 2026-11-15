@@ -373,7 +373,8 @@ mod tests {
 
     use super::*;
     use crate::carry::{
-        Carried, CarriedPatch, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, World,
+        Carried, CarriedPatch, LiveAnswer, LiveCommands, Refused, ResultLine, ShellDone, ShellEnd,
+        ShellRun, ShellRuns, World,
     };
     use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
     use crate::hooks::{HookCall, RunToken, RunTokens};
@@ -690,6 +691,29 @@ mod tests {
     }
 
     #[test]
+    fn a_program_ended_by_any_signal_ends_with_its_number() {
+        use nix::sys::signal::Signal as Sig;
+        let signals = [
+            ("SEGV", Sig::SIGSEGV),
+            ("ABRT", Sig::SIGABRT),
+            ("BUS", Sig::SIGBUS),
+            ("PIPE", Sig::SIGPIPE),
+            ("HUP", Sig::SIGHUP),
+        ];
+        for (name, signal) in signals {
+            let rig = Rig::new();
+
+            let (end, _) = rig.drive(rig.run(&[]), |scene| {
+                scene
+                    .host
+                    .exit(&scene.terminal, ExitReport::Signal(name.to_string()));
+            });
+
+            assert_eq!(end, ShellEnd::Signal(signal as i32), "{name}");
+        }
+    }
+
+    #[test]
     fn the_run_ends_on_the_programs_exit_not_on_session_end() {
         let rig = Rig::new();
 
@@ -734,56 +758,6 @@ mod tests {
         };
         assert_eq!(env("PATCHBAY_TOKEN"), Some("token-1"));
         assert_eq!(env("PATCHBAY_RUN"), Some("p1/work#1"));
-    }
-
-    #[test]
-    fn a_permission_ask_from_an_interactive_run_answers_through_the_queue() {
-        let rig = Rig::new();
-        let allowed = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
-        let environment = StepEnvironment::fixed(Vec::new());
-        let hooks = Hooks {
-            socket: PathBuf::from("/tmp/patchbayd.sock"),
-            tokens: Box::new(Tokens(rig.calls.clone())),
-        };
-        let mut claude = TerminalClaude::new(
-            &*rig.host,
-            rig.runtime.handle().clone(),
-            &environment,
-            &rig.ending,
-            hooks,
-        );
-        let mut answered = None;
-
-        thread::scope(|scope| {
-            let script = scope.spawn(|| {
-                let (id, _) = spawned(&rig.host);
-                let scene = Scene {
-                    host: rig.host.clone(),
-                    terminal: id,
-                    calls: rig.calls.clone(),
-                };
-                let reply = wait_for(scene.hook(
-                    "permission-request",
-                    json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-                ));
-                scene.ends_cleanly("other");
-                reply
-            });
-            claude.run(rig.run(&[]), &mut |signal| {
-                // The carry holds the ask in the queue and answers it later.
-                if let AgentSignal::Hook(call) = signal
-                    && call.params.event == "permission-request"
-                {
-                    let _ = call
-                        .reply
-                        .send(Ok(RunHookResult::new(Some(allowed.clone()))));
-                }
-            });
-            answered = Some(script.join().expect("script"));
-        });
-
-        let reply = answered.expect("answered").expect("no error");
-        assert_eq!(reply.reply, Some(allowed));
     }
 
     #[test]
@@ -943,11 +917,23 @@ mod tests {
         }
     }
 
-    /// One interactive step, carried in rounds, each with its own `agents`; a
-    /// round may answer the open ask with Continue first. The log at the end.
+    /// What a round does to the patch before it is carried.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Before {
+        Nothing,
+        /// A person answers the open ask with Continue.
+        Continue,
+        /// A person pauses the patch, then resumes it.
+        PauseResume,
+    }
+
+    /// One interactive step, carried in rounds, each with its own `agents`
+    /// and what comes first; `live` takes the clients' commands while a run
+    /// is live. The log at the end.
     fn carry_rounds(
         dir: &Path,
-        rounds: Vec<(&mut dyn AgentRuns, bool)>,
+        rounds: Vec<(&mut dyn AgentRuns, Before)>,
+        mut live: Option<&mut dyn LiveCommands>,
     ) -> (Vec<PatchEvent>, PathBuf) {
         let repo = dir.join("repo");
         fs::create_dir(&repo).expect("repo");
@@ -1002,7 +988,7 @@ mod tests {
         };
         let ending = Ending::new();
         let mut first = true;
-        for (agents, continues) in rounds {
+        for (agents, before) in rounds {
             let mut carried = CarriedPatch::fold(&log).expect("fold");
             let mut sink = Quiet;
             let mut world = World {
@@ -1017,7 +1003,9 @@ mod tests {
                 events: &mut sink,
                 recordings: &Recordings::new(&data),
                 run: None,
-                live: None,
+                live: live
+                    .as_mut()
+                    .map(|live| &mut **live as &mut dyn LiveCommands),
                 data: &data,
                 home: None,
             };
@@ -1027,7 +1015,21 @@ mod tests {
                     .expect("open");
                 first = false;
             }
-            if continues {
+            if before == Before::PauseResume {
+                for cmd in [
+                    PatchCommand::Pause {
+                        by: By::Person,
+                        now: crate::carry::Clock::now(&clock),
+                    },
+                    PatchCommand::Resume {
+                        by: By::Person,
+                        now: crate::carry::Clock::now(&clock),
+                    },
+                ] {
+                    carried.record(&mut log, &mut world, cmd).expect("pause");
+                }
+            }
+            if before == Before::Continue {
                 let ask = carried.open_asks().first().expect("an open ask").id;
                 let answer = PatchCommand::Answer {
                     ask,
@@ -1088,7 +1090,7 @@ mod tests {
                 scene.print("hello from claude\r\n");
                 scene.ends_cleanly("prompt_input_exit");
             });
-            carry_rounds(&dir, vec![(&mut claude, false)])
+            carry_rounds(&dir, vec![(&mut claude, Before::Nothing)], None)
         });
 
         let (id, spec) = spawned(&rig.host);
@@ -1125,7 +1127,14 @@ mod tests {
         let dir = tmp.path().canonicalize().expect("canonical");
         let mut before = Stopped::default();
 
-        let (events, _) = carry_rounds(&dir, vec![(&mut before, false), (&mut Never, false)]);
+        let (events, _) = carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+            ],
+            None,
+        );
 
         let count = |is: fn(&PatchEvent) -> bool| events.iter().filter(|event| is(event)).count();
         assert_eq!(
@@ -1160,10 +1169,11 @@ mod tests {
         carry_rounds(
             &dir,
             vec![
-                (&mut before, false),
-                (&mut Never, false),
-                (&mut after, true),
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+                (&mut after, Before::Continue),
             ],
+            None,
         );
 
         let session = before.launched[0].session.as_str().to_string();
@@ -1179,5 +1189,142 @@ mod tests {
             .position(|arg| arg == "--resume")
             .expect("--resume");
         assert_eq!(args[at + 1], session);
+    }
+
+    #[test]
+    fn pause_then_resume_continues_an_interactive_session() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let (mut before, mut after) = (Stopped::default(), Stopped::default());
+
+        let (events, _) = carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut after, Before::PauseResume),
+            ],
+            None,
+        );
+
+        let session = before.launched[0].session.as_str().to_string();
+        let relaunch = after.launched.first().expect("Resume carried the run on");
+        assert_eq!(relaunch.mode, StepMode::Interactive);
+        let args = &relaunch.spec.args;
+        let at = args
+            .iter()
+            .position(|arg| arg == "--resume")
+            .expect("--resume");
+        assert_eq!(args[at + 1], session);
+        // Patchbay answered the exit's ask itself: nobody was asked.
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                PatchEvent::Answered {
+                    by: By::Patchbay,
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    /// A person who allows every permission ask the queue is told of.
+    #[derive(Default)]
+    struct Allows {
+        waiting: Vec<LiveAnswer>,
+        answered: Vec<pb_core::AskId>,
+    }
+
+    impl LiveCommands for Allows {
+        fn answers(
+            &mut self,
+            record: &mut dyn FnMut(
+                LiveAnswer,
+            )
+                -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+        ) -> anyhow::Result<()> {
+            for answer in self.waiting.drain(..) {
+                let ask = answer.ask;
+                if record(answer)?.is_ok() {
+                    self.answered.push(ask);
+                }
+            }
+            Ok(())
+        }
+
+        fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
+            for ask in asks {
+                if ask.kind == pb_core::AskKind::Permission && !self.answered.contains(&ask.id) {
+                    self.waiting.push(LiveAnswer {
+                        ask: ask.id,
+                        choice: Some("allow".to_string()),
+                        text: None,
+                        acts: false,
+                        via: Via::Cli,
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_permission_ask_from_an_interactive_run_answers_through_the_queue() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let mut person = Allows::default();
+
+        let (events, reply) = thread::scope(|scope| {
+            let script = scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                let reply = wait_for(scene.hook(
+                    "permission-request",
+                    json!({"session_id": "s", "tool_name": "Bash",
+                        "tool_input": {"command": "ls"}, "cwd": "/work",
+                        "permission_mode": "default"}),
+                ));
+                scene.ends_cleanly("other");
+                reply
+            });
+            let (events, _) = carry_rounds(
+                &dir,
+                vec![(&mut claude, Before::Nothing)],
+                Some(&mut person),
+            );
+            (events, script.join().expect("script"))
+        });
+
+        let opened = events.iter().find_map(|event| match event {
+            PatchEvent::AskOpened {
+                ask,
+                kind: pb_core::AskKind::Permission,
+                ..
+            } => Some(*ask),
+            _ => None,
+        });
+        let opened = opened.expect("a permission ask in the queue");
+        assert_eq!(person.answered, [opened]);
+        let reply = reply.expect("no error").reply.expect("a decision");
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"]["behavior"], "allow",
+            "{reply}"
+        );
     }
 }
