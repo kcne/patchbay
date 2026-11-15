@@ -334,7 +334,10 @@ mod tests {
             terminal
         });
 
-        cx.simulate_keystrokes("cmd-k escape");
+        cx.simulate_keystrokes("cmd-k");
+        assert!(is_open(&rig, cx));
+        assert!(!cx.update(|window, _| terminal.is_focused(window)));
+        cx.simulate_keystrokes("escape");
         assert!(cx.update(|window, _| terminal.is_focused(window)));
 
         cx.simulate_keystrokes("cmd-k cmd-k");
