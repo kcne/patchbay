@@ -283,6 +283,9 @@ pub struct RunSummary {
     /// waiting after a Continue. A run a phase close ended before it started
     /// has an end and no start.
     pub ended: Option<Timestamp>,
+    /// Where the workdir was when its first terminal started; None until
+    /// then, and for a run with no restore point.
+    pub restore_point: Option<CommitSha>,
 }
 
 /// What the daemon tells the Patch decider.
@@ -2422,6 +2425,7 @@ impl Run {
             handed_off: self.handed_off,
             started: self.started,
             ended: self.ended,
+            restore_point: todo!(),
         }
     }
 

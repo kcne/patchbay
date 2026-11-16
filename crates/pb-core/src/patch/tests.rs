@@ -7333,6 +7333,16 @@ fn a_run_view_carries_its_start_and_end() {
     assert_eq!(run.ended, Some(at(20)));
 }
 
+/// The restore point a Review page diffs from.
+#[test]
+fn a_run_view_carries_where_the_workdir_was_when_it_started() {
+    let started = impl_run(vec![live_at(10), done_at(20)]);
+    let waiting = impl_run(vec![]);
+
+    assert_eq!(started.restore_point, Some(restore_point()));
+    assert_eq!(waiting.restore_point, None);
+}
+
 #[test]
 fn a_live_run_has_no_end() {
     let run = impl_run(vec![live_at(10)]);
