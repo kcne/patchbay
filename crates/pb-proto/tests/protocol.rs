@@ -13,8 +13,8 @@ use pb_proto::{
     Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchFollowUp, PatchList,
     PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId,
     Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams, RunHookResult,
-    RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, Topic, WorkflowSource, check_version,
-    code, error_codes, from_line, protocol_schema, to_line,
+    RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput, TerminalResize, Topic,
+    WorkflowSource, check_version, code, error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -192,8 +192,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.6.1"));
-    assert!(check_version(&version("0.6.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.7.0"));
+    assert!(check_version(&version("0.7.7")).is_ok());
 }
 
 #[test]
@@ -276,6 +276,17 @@ fn every_method_round_trips() {
                 ],
                 since: Some(7),
             }),
+        ),
+        (
+            "terminal.input",
+            Method::TerminalInput(TerminalInput::new(
+                TerminalId::from_uuid(uuid(4)),
+                "bHMNCg==",
+            )),
+        ),
+        (
+            "terminal.resize",
+            Method::TerminalResize(TerminalResize::new(TerminalId::from_uuid(uuid(4)), 40, 120)),
         ),
     ];
 
@@ -573,7 +584,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.6.1");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.7.0");
 }
 
 #[test]

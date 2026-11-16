@@ -510,6 +510,32 @@ mod tests {
     }
 
     #[test]
+    fn a_subscriber_from_the_start_replays_the_whole_session() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(1_000));
+        recording.output(at(1_010), b"claude> ");
+        recording.output(at(1_020), b"ls\r\n");
+        recording.output(at(1_030), b"Cargo.toml\r\n");
+
+        let followed = recordings.follow(terminal, 0).unwrap();
+        recording.output(at(1_040), b"claude> ");
+
+        let replayed: Vec<u8> = followed
+            .missed
+            .iter()
+            .flat_map(|frame| {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &frame.bytes_b64)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(replayed, b"claude> ls\r\nCargo.toml\r\n");
+        let mut live = followed.live.expect("live");
+        assert_eq!(live.frames.try_recv().map(|frame| frame.seq), Ok(4));
+    }
+
+    #[test]
     fn qa_a_follower_gets_the_missed_frames_then_the_live_ones_once_each() {
         let data = tempfile::tempdir().unwrap();
         let recordings = Recordings::new(data.path());
