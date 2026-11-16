@@ -467,6 +467,21 @@ fn the_cursor_carries_the_text_colour_drawn_over_it() {
 }
 
 #[test]
+fn a_hidden_cursor_stays_hidden_when_the_program_shows_it() {
+    let (mut terminal, _) = screen(&dark());
+
+    terminal.hide_cursor(true);
+    show(&mut terminal, "\x1b[?25hshown");
+    let hidden = terminal.frame().cursor;
+    terminal.hide_cursor(false);
+    let back = terminal.frame().cursor;
+
+    assert_eq!(hidden, None, "a hidden cursor is not drawn");
+    assert!(back.is_some(), "the program's cursor shows again once unhidden");
+    assert!(terminal.frame().rows[0].text().starts_with("shown"));
+}
+
+#[test]
 fn the_cursor_on_a_wide_glyph_covers_both_cells() {
     let (mut terminal, _) = screen(&dark());
 

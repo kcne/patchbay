@@ -871,7 +871,43 @@ mod tests {
 
         let pane = pane(&rig, cx);
         assert!(pane.read_with(cx, |pane, _| pane.read_only()));
-        assert!(pane.read_with(cx, |pane, _| pane.note()).is_some());
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.note()).as_deref(),
+            Some("no such terminal")
+        );
+    }
+
+    #[gpui::test]
+    fn an_escape_split_across_an_ended_runs_frames_leaves_no_stray_text(
+        cx: &mut TestAppContext,
+    ) {
+        let view = view(
+            vec![run(
+                "p1/impl#1",
+                "done",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![],
+        );
+        let (rig, cx) = open(cx, view);
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(1, "\x1b[3"),
+        });
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(2, "1mred"),
+        });
+        settle(cx);
+
+        let pane = pane(&rig, cx);
+        let screen = pane.update(cx, |pane, cx| pane.screen_text(cx));
+        assert!(screen.starts_with("red"), "got {screen:?}");
+        assert!(
+            !pane.update(cx, |pane, cx| pane.cursor_shown(cx)),
+            "a read-only pane draws no cursor"
+        );
     }
 
     #[gpui::test]
