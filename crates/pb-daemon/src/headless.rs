@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use pb_core::StepMode;
 use pb_harness::claude_code::{LaunchSpec, StreamError, claude_program, signal};
 use serde_json::Value;
 use tracing::warn;
@@ -88,6 +89,14 @@ fn is_program(path: &std::path::Path) -> bool {
 
 impl AgentRuns for ForegroundClaude<'_> {
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        if run.mode == StepMode::Interactive {
+            return AgentDone {
+                end: ShellEnd::NotStarted(
+                    "interactive steps run in a terminal patchbayd owns: use `patchbayd serve`"
+                        .to_string(),
+                ),
+            };
+        }
         let mut spec = run.spec;
         // The run's hooks arrive on `calls` while its process runs.
         let (calls, hook_calls) = mpsc::channel();

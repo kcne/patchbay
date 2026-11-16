@@ -284,3 +284,93 @@ fn a_connection_closed_mid_wait_prints_nothing() {
     let hooks = seen.iter().filter(|r| r["method"] == "run.hook").count();
     assert_eq!(hooks, 1, "no resend");
 }
+
+/// Runs `patchbay statusline --then-user` in a project whose own statusline
+/// prints `mine`, with `stdin`; the run's env as given.
+fn statusline(stdin: &str, socket: Option<&PathBuf>, token: Option<&str>) -> Output {
+    let home = or_panic(TempDir::new_in("/tmp"), "home");
+    let project = or_panic(TempDir::new_in("/tmp"), "project");
+    or_panic(std::fs::create_dir(project.path().join(".claude")), "dir");
+    or_panic(
+        std::fs::write(
+            project.path().join(".claude/settings.json"),
+            r#"{"statusLine": {"type": "command", "command": "echo mine"}}"#,
+        ),
+        "settings",
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
+    // The asks come from the home's daemon, which isn't there; the forward
+    // goes to the run's socket.
+    command
+        .args(["statusline", "--then-user"])
+        .current_dir(project.path())
+        .env("PATCHBAY_HOME", home.path())
+        .env_remove("PATCHBAY_SOCKET")
+        .env_remove("PATCHBAY_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(socket) = socket {
+        command.env("PATCHBAY_SOCKET", socket);
+    }
+    if let Some(token) = token {
+        command.env("PATCHBAY_TOKEN", token);
+    }
+    let mut child = or_panic(command.spawn(), "spawn patchbay");
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin.as_bytes());
+    }
+    or_panic(child.wait_with_output(), "wait")
+}
+
+/// What the fake daemon saw once the run is over: a connection of our own
+/// ends its wait for one that never came.
+fn seen_after(daemon: Daemon) -> Vec<Value> {
+    drop(std::os::unix::net::UnixStream::connect(&daemon.socket));
+    or_panic(daemon.seen.join().map_err(|_| "daemon thread"), "join")
+}
+
+#[test]
+fn statusline_forwards_the_sessions_cost() {
+    let payload = json!({"session_id": "s1", "transcript_path": "/tmp/t.jsonl",
+                         "cost": {"total_cost_usd": 0.42}});
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+
+    let out = statusline(&payload.to_string(), Some(&daemon.socket), Some(TOKEN));
+
+    // Its line is printed as ever.
+    assert_eq!(text(&out.stdout).trim(), "mine");
+    let seen = seen_after(daemon);
+    assert_eq!(seen[0]["params"]["token"], TOKEN);
+    assert_eq!(seen[1]["method"], "run.hook");
+    assert_eq!(seen[1]["params"]["event"], "statusline");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}
+
+#[test]
+fn statusline_without_a_run_token_sends_nothing() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+
+    let out = statusline("{}", Some(&daemon.socket), None);
+
+    assert_eq!(text(&out.stdout).trim(), "mine");
+    assert!(seen_after(daemon).is_empty());
+}
+
+#[test]
+fn a_session_end_hook_goes_to_the_daemon_as_run_hook() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+    let payload = json!({"hook_event_name": "SessionEnd", "reason": "other"});
+
+    let out = hook(
+        "session-end",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let seen = seen_after(daemon);
+    assert_eq!(seen[1]["params"]["event"], "session-end");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}

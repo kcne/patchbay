@@ -1,0 +1,1585 @@
+//! Agent and route steps with `mode = "interactive"`: Claude Code in a
+//! terminal the daemon owns (D14). Its output is recorded byte for byte, its
+//! hooks answered as a headless run's are, and its end is told clean or crash
+//! by `SessionEnd`, or by a `Stop` that passed the handoff gate, which ends
+//! the terminal. Its turns and tokens come from the session's transcript
+//! and its cost from the statusline: the `done` frame has no `result` line to
+//! read them from. Its version comes from `claude --version`, run once
+//! before the terminal starts.
+
+use std::fs;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::str::FromStr;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pb_core::StepMode;
+use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_usage};
+use pb_proto::RunHookResult;
+use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
+use tokio::runtime::Handle;
+
+use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
+use crate::headless::ForegroundClaude;
+use crate::hooks::{HookCall, Hooks, RunToken};
+use crate::login_env::StepEnvironment;
+use crate::stop::Ending;
+
+/// Runs agent and route steps in terminals, the login shell's environment on
+/// top of the daemon's own (a terminal can't clear it yet: #391).
+pub(crate) struct TerminalClaude<'a> {
+    host: &'a dyn TerminalHost,
+    /// The daemon's runtime, which the terminal's output is awaited on.
+    handle: Handle,
+    environment: &'a StepEnvironment,
+    ending: Ending,
+    hooks: Hooks,
+    /// The home folder Claude Code keeps its transcripts under.
+    home: Option<PathBuf>,
+}
+
+impl<'a> TerminalClaude<'a> {
+    pub(crate) fn new(
+        host: &'a dyn TerminalHost,
+        handle: Handle,
+        environment: &'a StepEnvironment,
+        ending: &Ending,
+        hooks: Hooks,
+    ) -> Self {
+        Self {
+            host,
+            handle,
+            environment,
+            ending: ending.clone(),
+            hooks,
+            home: None,
+        }
+    }
+
+    /// Where Claude Code's transcripts are looked for: `<home>/.claude/projects`.
+    pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+}
+
+/// A patch's agent runs: each goes where its step's `mode` says, piped for
+/// headless and in a terminal for interactive.
+pub(crate) struct ClaudeRuns<'a> {
+    pub(crate) headless: ForegroundClaude<'a>,
+    pub(crate) terminal: TerminalClaude<'a>,
+}
+
+impl AgentRuns for ClaudeRuns<'_> {
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        match run.mode {
+            StepMode::Interactive => self.terminal.run(run, on),
+            _ => self.headless.run(run, on),
+        }
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        self.terminal.socket()
+    }
+}
+
+/// How often a run's output is set aside to look for a hook that waits.
+const HOOK_POLL: Duration = Duration::from_millis(20);
+
+/// The size a run's terminal starts with; a person who attaches resizes it.
+const START_SIZE: TerminalSize = TerminalSize {
+    rows: 50,
+    columns: 160,
+};
+
+/// What a run's hooks have told so far.
+#[derive(Default)]
+struct Told {
+    /// `SessionEnd` ran: the session ended on purpose.
+    session_ended: bool,
+    /// The session's cost, from the latest statusline.
+    cost_usd: Option<f64>,
+    /// The transcript, as a hook's payload named it.
+    transcript: Option<PathBuf>,
+}
+
+impl Told {
+    /// Takes what a hook says of the run. Gives the call back when it is
+    /// one the carry answers; the statusline and `SessionEnd` are answered here.
+    fn hear(&mut self, call: HookCall) -> Option<HookCall> {
+        if let Some(path) = call.params.payload["transcript_path"].as_str() {
+            self.transcript = Some(PathBuf::from(path));
+        }
+        match call.params.event.as_str() {
+            "statusline" => {
+                if let Some(cost) = call.params.payload["cost"]["total_cost_usd"].as_f64() {
+                    self.cost_usd = Some(cost);
+                }
+            }
+            "session-end" => self.session_ended = true,
+            _ => return Some(call),
+        }
+        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+        None
+    }
+}
+
+impl AgentRuns for TerminalClaude<'_> {
+    fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        // The run's hooks arrive on `calls` while its terminal runs.
+        let (calls, hook_calls) = mpsc::channel();
+        let token = self.hooks.tokens.issue(calls);
+        let end = self.in_terminal(run, &token, &hook_calls, on);
+        self.hooks.tokens.retire(&token);
+        AgentDone { end }
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        Some(self.hooks.socket.clone())
+    }
+}
+
+impl TerminalClaude<'_> {
+    /// Starts the run's terminal and waits for its program, passing its output,
+    /// and the hooks it runs, to `on`.
+    fn in_terminal(
+        &mut self,
+        run: AgentRun,
+        token: &RunToken,
+        hook_calls: &mpsc::Receiver<HookCall>,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> ShellEnd {
+        let AgentRun {
+            spec,
+            terminal,
+            session,
+            gate,
+            ..
+        } = run;
+        let launch_offset = self.transcript_of(&spec.cwd, session.as_str(), None);
+        let launch_offset = launch_offset
+            .as_deref()
+            .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
+        let mut env: Vec<(String, String)> = self
+            .environment
+            .get()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        env.extend(spec.env.iter().cloned());
+        let version = claude_version(&spec.program, &env).unwrap_or_else(|| {
+            on(AgentSignal::Warned(format!(
+                "{} --version told no version",
+                spec.program.display()
+            )));
+            "unknown".to_string()
+        });
+        env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
+        let terminal_spec = TerminalSpec {
+            program: spec.program.to_string_lossy().into_owned(),
+            args: spec.args.clone(),
+            workdir: spec.cwd.clone(),
+            env,
+            size: START_SIZE,
+        };
+        self.ending.spawning();
+        let mut subscription = match self.host.spawn(terminal, terminal_spec) {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                return if self.ending.not_spawned() {
+                    ShellEnd::Stopped
+                } else {
+                    ShellEnd::NotStarted(format!(
+                        "couldn't start {}: {error}",
+                        spec.program.display()
+                    ))
+                };
+            }
+        };
+        on(AgentSignal::Spawned);
+        // A fresh interactive run is launched with its session's id: no
+        // stream says it, nor Claude Code's version.
+        on(AgentSignal::Stream(Signal::SessionStarted {
+            session: session.clone(),
+            version,
+        }));
+        let mut told = Told::default();
+        let mut killed = false;
+        let report = loop {
+            while let Ok(call) = hook_calls.try_recv() {
+                if let Some(call) = told.hear(call) {
+                    on(AgentSignal::Hook(call));
+                }
+            }
+            on(AgentSignal::Tick);
+            if (self.ending.asked() || gate.passed()) && !killed {
+                killed = true;
+                // A terminal that already ended is the goal.
+                let _ = self.host.kill(&terminal);
+            }
+            // The timer is made inside the runtime, so it is made in the future.
+            let next = self
+                .handle
+                .block_on(async { tokio::time::timeout(HOOK_POLL, subscription.next()).await });
+            match next {
+                Ok(Some(Output::Bytes(bytes))) => on(AgentSignal::Shown(bytes)),
+                Ok(Some(Output::Exited(report))) => break Some(report),
+                // Only a subscriber that reads too slowly misses output, and
+                // the spawning one never does.
+                Ok(Some(_)) => {}
+                Ok(None) => break None,
+                Err(_) => {}
+            }
+        };
+        // A hook may have come as the program exited.
+        while let Ok(call) = hook_calls.try_recv() {
+            if let Some(call) = told.hear(call) {
+                on(AgentSignal::Hook(call));
+            }
+        }
+        let usage = self.usage(&spec.cwd, session.as_str(), &told, launch_offset, on);
+        on(AgentSignal::Result(ResultLine {
+            duration_ms: None,
+            cost_usd: told.cost_usd,
+            turns: Some(usage.turns),
+            input_tokens: Some(usage.input_tokens),
+            output_tokens: Some(usage.output_tokens),
+            reply: None,
+        }));
+        let stopped = self.ending.ended();
+        if !stopped && gate.passed() {
+            // Its Stop passed the handoff gate: the run is done, however the
+            // terminal it ended went.
+            return ShellEnd::Exit(0);
+        }
+        ended(report, told.session_ended, stopped, on)
+    }
+
+    /// The transcript of `session` for a run in `cwd`: the file a hook named,
+    /// else where Claude Code keeps it under the home folder.
+    fn transcript_of(&self, cwd: &Path, session: &str, named: Option<&Path>) -> Option<PathBuf> {
+        named.map(Path::to_path_buf).or_else(|| {
+            self.home
+                .as_deref()
+                .map(|home| transcript_path(home, cwd, session))
+        })
+    }
+
+    /// What the run's own lines of the transcript say it used: those after
+    /// `offset`, where the file ended when the run launched.
+    fn usage(
+        &self,
+        cwd: &Path,
+        session: &str,
+        told: &Told,
+        offset: u64,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> TranscriptUsage {
+        let Some(path) = self.transcript_of(cwd, session, told.transcript.as_deref()) else {
+            on(AgentSignal::Warned(
+                "no transcript to count the run's turns and tokens from".to_string(),
+            ));
+            return TranscriptUsage::default();
+        };
+        let read = fs::File::open(&path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(offset))?;
+            Ok(transcript_usage(BufReader::new(file)))
+        });
+        read.unwrap_or_else(|error| {
+            on(AgentSignal::Warned(format!(
+                "couldn't read the transcript {}: {error}",
+                path.display()
+            )));
+            TranscriptUsage::default()
+        })
+    }
+}
+
+/// How the terminal's program ended. `SessionEnd` tells a clean exit from a
+/// crash: a program that exits without it didn't end on purpose.
+fn ended(
+    report: Option<ExitReport>,
+    session_ended: bool,
+    stopped: bool,
+    on: &mut dyn FnMut(AgentSignal),
+) -> ShellEnd {
+    if stopped {
+        return ShellEnd::Stopped;
+    }
+    match report {
+        Some(ExitReport::Code(code)) => {
+            let code = i32::try_from(code).unwrap_or(i32::MAX);
+            if session_ended {
+                ShellEnd::Exit(code)
+            } else if code == 0 {
+                ShellEnd::Unread(
+                    "it exited without SessionEnd, so Claude Code didn't end on purpose"
+                        .to_string(),
+                )
+            } else {
+                on(AgentSignal::Warned(format!(
+                    "it exited {code} without SessionEnd"
+                )));
+                ShellEnd::Exit(code)
+            }
+        }
+        Some(ExitReport::Signal(name)) => match signal_number(&name) {
+            Some(number) => ShellEnd::Signal(number),
+            None => ShellEnd::Unread(format!("ended by signal {name}")),
+        },
+        _ => ShellEnd::Unread("the terminal ended with no exit code".to_string()),
+    }
+}
+
+/// How long `claude --version` gets before the run starts without it.
+const VERSION_PATIENCE: Duration = Duration::from_secs(10);
+
+/// The version `program --version` tells (`2.1.296 (Claude Code)` →
+/// `2.1.296`), run once in the run's environment before its terminal starts.
+/// None when it doesn't start, fails, says no version or takes too long.
+fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = Instant::now() + VERSION_PATIENCE;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => thread::sleep(HOOK_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let version = out.split_whitespace().next()?;
+    (status.success() && version.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| version.to_string())
+}
+
+/// The number of signal `name` (`SEGV`, `HUP`…), as this system numbers it.
+fn signal_number(name: &str) -> Option<i32> {
+    nix::sys::signal::Signal::from_str(&format!("SIG{name}"))
+        .ok()
+        .map(|signal| signal as i32)
+}
+
+/// Where Claude Code writes session `session`'s transcript for a run in `cwd`:
+/// `<home>/.claude/projects/<cwd with / and . as ->/<session>.jsonl`. Used when
+/// no hook payload has named the file yet.
+pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf {
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    home.join(".claude")
+        .join("projects")
+        .join(folder)
+        .join(format!("{session}.jsonl"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+    use std::sync::mpsc::Sender;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use base64::Engine;
+    use pb_core::{
+        Action, Autonomy, Brief, By, Driver, PatchCommand, PatchEvent, PatchName, SessionId,
+        StepMode, TerminalId, Via, WorkdirSpec,
+    };
+    use pb_git::{GitCli, default_worktree_path};
+    use pb_harness::claude_code::LaunchSpec;
+    use pb_proto::{RunHookParams, RunHookResult};
+    use pb_pty::fake::{Call, FakeHost};
+    use pb_pty::{ExitReport, HostSettings, PtyHost};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::sync::oneshot;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::carry::{
+        Carried, CarriedPatch, GatePassed, LiveAnswer, LiveCommands, Refused, ResultLine,
+        ShellDone, ShellEnd, ShellRun, ShellRuns, World,
+    };
+    use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
+    use crate::hooks::{HookCall, RunToken, RunTokens};
+    use crate::log::PatchLog;
+    use crate::recording::Recordings;
+    use crate::start::branch;
+    use crate::workflow_file::load;
+
+    /// A fake answers at once; a loaded machine gets this long.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// The transcript of a short session, as #382 recorded it: three turns,
+    /// 15 input and 32 output tokens.
+    const SESSION: &str =
+        include_str!("../../pb-harness/tests/fixtures/transcript-session-2.1.296.jsonl");
+
+    /// Hands the run's hook channel to the test.
+    struct Tokens(Arc<Mutex<Option<Sender<HookCall>>>>);
+
+    impl RunTokens for Tokens {
+        fn issue(&self, calls: Sender<HookCall>) -> RunToken {
+            *self.0.lock().expect("lock") = Some(calls);
+            RunToken::new("token-1")
+        }
+
+        fn retire(&self, _token: &RunToken) {}
+    }
+
+    /// What a test script has to work with once the terminal runs.
+    struct Scene {
+        host: Arc<FakeHost>,
+        terminal: TerminalId,
+        calls: Arc<Mutex<Option<Sender<HookCall>>>>,
+    }
+
+    impl Scene {
+        /// Prints `text` in the terminal.
+        fn print(&self, text: &str) {
+            self.host.play(&self.terminal, text.as_bytes());
+        }
+
+        /// The terminal's program ends with `code`.
+        fn exit(&self, code: u32) {
+            self.host.exit(&self.terminal, ExitReport::Code(code));
+        }
+
+        /// Runs the hook `event` with `payload`; the receiver gets the daemon's answer.
+        fn hook(
+            &self,
+            event: &str,
+            payload: Value,
+        ) -> oneshot::Receiver<Result<RunHookResult, pb_proto::RpcError>> {
+            let (reply, answer) = oneshot::channel();
+            let params = RunHookParams::new(pb_core::HarnessId::ClaudeCode, event, payload);
+            let calls = self.calls.lock().expect("lock");
+            let sent = calls
+                .as_ref()
+                .expect("the run has a token")
+                .send(HookCall { params, reply });
+            assert!(sent.is_ok(), "the run listens for hooks");
+            answer
+        }
+
+        /// Claude Code's SessionEnd hook, and the program's exit after it.
+        fn ends_cleanly(&self, reason: &str) {
+            let answer = self.hook("session-end", json!({"reason": reason}));
+            let _ = wait_for(answer);
+            self.exit(0);
+        }
+    }
+
+    fn wait_for<T>(mut answer: oneshot::Receiver<T>) -> T {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            match answer.try_recv() {
+                Ok(value) => return value,
+                Err(oneshot::error::TryRecvError::Empty) if Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("no answer: {error}"),
+            }
+        }
+    }
+
+    /// Waits until the host was asked to spawn a terminal, and returns the call.
+    fn spawned(host: &FakeHost) -> (TerminalId, pb_pty::TerminalSpec) {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let found = host.calls().into_iter().find_map(|call| match call {
+                Call::Spawn { id, spec } => Some((id, spec)),
+                _ => None,
+            });
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(Instant::now() < until, "no terminal was spawned");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// What a run showed its recording, in order.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Spawned,
+        Session(String),
+        /// The Claude Code version `SessionStarted` records.
+        Version(String),
+        Shown(Vec<u8>),
+        Result(ResultLine),
+        Hook(String),
+    }
+
+    struct Rig {
+        runtime: tokio::runtime::Runtime,
+        host: Arc<FakeHost>,
+        calls: Arc<Mutex<Option<Sender<HookCall>>>>,
+        home: TempDir,
+        ending: Ending,
+        terminal: TerminalId,
+        session: SessionId,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self {
+                runtime: tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .expect("runtime"),
+                host: Arc::new(FakeHost::new()),
+                calls: Arc::default(),
+                home: tempfile::tempdir().expect("home"),
+                ending: Ending::new(),
+                terminal: TerminalId::from_uuid(Uuid::new_v4()),
+                session: SessionId::new(Uuid::new_v4().to_string()).expect("session"),
+            }
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.home.path().join("work")
+        }
+
+        fn run(&self, args: &[&str]) -> AgentRun {
+            AgentRun {
+                spec: LaunchSpec {
+                    program: PathBuf::from("claude"),
+                    args: args.iter().map(|arg| (*arg).to_string()).collect(),
+                    env: vec![("PATCHBAY_RUN".to_string(), "p1/work#1".to_string())],
+                    cwd: self.cwd(),
+                },
+                mode: StepMode::Interactive,
+                terminal: self.terminal,
+                session: self.session.clone(),
+                gate: GatePassed::default(),
+            }
+        }
+
+        /// Runs `run` in a terminal of the fake host while `script` plays the
+        /// program and its hooks; what the run said to its recording, and how it ended.
+        fn drive(
+            &self,
+            run: AgentRun,
+            script: impl FnOnce(&Scene) + Send,
+        ) -> (ShellEnd, Vec<Seen>) {
+            let environment = StepEnvironment::fixed(Vec::new());
+            let hooks = Hooks {
+                socket: PathBuf::from("/tmp/patchbayd.sock"),
+                tokens: Box::new(Tokens(self.calls.clone())),
+            };
+            let mut claude = TerminalClaude::new(
+                &*self.host,
+                self.runtime.handle().clone(),
+                &environment,
+                &self.ending,
+                hooks,
+            )
+            .with_home(Some(self.home.path().to_path_buf()));
+            let mut seen = Vec::new();
+            let mut done = None;
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (terminal, _) = spawned(&self.host);
+                    script(&Scene {
+                        host: self.host.clone(),
+                        terminal,
+                        calls: self.calls.clone(),
+                    });
+                });
+                let finished = claude.run(run, &mut |signal| match signal {
+                    AgentSignal::Spawned => seen.push(Seen::Spawned),
+                    AgentSignal::Stream(pb_harness::claude_code::Signal::SessionStarted {
+                        session,
+                        version,
+                    }) => {
+                        seen.push(Seen::Session(session.as_str().to_string()));
+                        seen.push(Seen::Version(version));
+                    }
+                    AgentSignal::Shown(bytes) => seen.push(Seen::Shown(bytes)),
+                    AgentSignal::Result(result) => seen.push(Seen::Result(result)),
+                    AgentSignal::Hook(call) => {
+                        seen.push(Seen::Hook(call.params.event.clone()));
+                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                    }
+                    _ => {}
+                });
+                done = Some(finished.end);
+            });
+            (done.expect("the run ended"), seen)
+        }
+    }
+
+    fn shown(seen: &[Seen]) -> Vec<u8> {
+        seen.iter()
+            .filter_map(|seen| match seen {
+                Seen::Shown(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn result(seen: &[Seen]) -> Option<&ResultLine> {
+        seen.iter().find_map(|seen| match seen {
+            Seen::Result(result) => Some(result),
+            _ => None,
+        })
+    }
+
+    /// A fixed-up transcript line of one assistant message with these tokens.
+    fn assistant_line(id: &str, input: u64, output: u64) -> String {
+        json!({"type": "assistant", "message": {"id": id, "usage":
+            {"input_tokens": input, "output_tokens": output}}})
+        .to_string()
+    }
+
+    // ── the terminal run itself ──────────────────────────────────────────
+
+    #[test]
+    fn the_recording_keeps_every_byte_of_a_fast_program() {
+        let rig = Rig::new();
+        let dir = tempfile::tempdir().expect("dir");
+        let program = dir.path().join("fast.sh");
+        fs::write(
+            &program,
+            "#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' 'x'\n",
+        )
+        .expect("script");
+        let mut permissions = fs::metadata(&program).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&program, permissions).expect("chmod");
+        let host = PtyHost::new(HostSettings::default());
+        let mut run = rig.run(&[]);
+        run.spec.program = program;
+        run.spec.cwd = dir.path().to_path_buf();
+
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: PathBuf::from("/tmp/patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let mut seen = Vec::new();
+        claude.run(run, &mut |signal| {
+            if let AgentSignal::Shown(bytes) = signal {
+                seen.push(Seen::Shown(bytes));
+            }
+        });
+
+        let x = shown(&seen).iter().filter(|byte| **byte == b'x').count();
+        assert_eq!(x, 2_000_000);
+    }
+
+    #[test]
+    fn an_exit_with_session_end_ends_the_run_cleanly() {
+        for reason in ["prompt_input_exit", "other"] {
+            let rig = Rig::new();
+
+            let (end, seen) = rig.drive(rig.run(&["--session-id", "s"]), |scene| {
+                scene.print("hello\r\n");
+                scene.ends_cleanly(reason);
+            });
+
+            assert_eq!(end, ShellEnd::Exit(0), "{reason}");
+            assert_eq!(seen[0], Seen::Spawned);
+            assert_eq!(shown(&seen), b"hello\r\n");
+        }
+    }
+
+    #[test]
+    fn an_exit_without_session_end_is_a_crash() {
+        let rig = Rig::new();
+
+        let (end, _) = rig.drive(rig.run(&[]), |scene| scene.exit(0));
+
+        let ShellEnd::Unread(why) = end else {
+            panic!("a crash isn't a clean exit: {end:?}");
+        };
+        assert!(why.contains("SessionEnd"), "{why}");
+    }
+
+    #[test]
+    fn a_program_ended_by_any_signal_ends_with_its_number() {
+        use nix::sys::signal::Signal as Sig;
+        let signals = [
+            ("SEGV", Sig::SIGSEGV),
+            ("ABRT", Sig::SIGABRT),
+            ("BUS", Sig::SIGBUS),
+            ("PIPE", Sig::SIGPIPE),
+            ("HUP", Sig::SIGHUP),
+        ];
+        for (name, signal) in signals {
+            let rig = Rig::new();
+
+            let (end, _) = rig.drive(rig.run(&[]), |scene| {
+                scene
+                    .host
+                    .exit(&scene.terminal, ExitReport::Signal(name.to_string()));
+            });
+
+            assert_eq!(end, ShellEnd::Signal(signal as i32), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_run_ends_on_the_programs_exit_not_on_session_end() {
+        let rig = Rig::new();
+
+        let (end, seen) = rig.drive(rig.run(&[]), |scene| {
+            let _ = wait_for(scene.hook("session-end", json!({"reason": "other"})));
+            // A child still holds the terminal: the program hasn't exited.
+            scene.print("still here\r\n");
+            scene.exit(0);
+        });
+
+        assert_eq!(end, ShellEnd::Exit(0));
+        assert_eq!(shown(&seen), b"still here\r\n");
+    }
+
+    #[test]
+    fn the_session_is_known_from_the_launch() {
+        let rig = Rig::new();
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| scene.ends_cleanly("other"));
+
+        assert_eq!(seen[1], Seen::Session(rig.session.as_str().to_string()));
+    }
+
+    #[test]
+    fn the_session_records_the_version_claude_tells_before_its_terminal_starts() {
+        let rig = Rig::new();
+        let program = rig.home.path().join("claude");
+        let asked = rig.home.path().join("asked");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho '2.1.296 (Claude Code)'\n",
+                asked.display()
+            ),
+        )
+        .expect("script");
+        let mut permissions = fs::metadata(&program).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&program, permissions).expect("chmod");
+        let mut run = rig.run(&[]);
+        run.spec.program = program;
+
+        let (_, seen) = rig.drive(run, |scene| {
+            // Asked once, before the terminal started.
+            assert_eq!(fs::read_to_string(&asked).expect("asked"), "--version\n");
+            scene.ends_cleanly("other");
+        });
+
+        assert!(
+            seen.contains(&Seen::Version("2.1.296".to_string())),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_claude_that_cannot_tell_its_version_records_unknown() {
+        let rig = Rig::new();
+        let mut run = rig.run(&[]);
+        run.spec.program = rig.home.path().join("no-claude-here");
+
+        let (_, seen) = rig.drive(run, |scene| scene.ends_cleanly("other"));
+
+        assert!(
+            seen.contains(&Seen::Version("unknown".to_string())),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn the_terminal_is_spawned_with_the_runs_program_env_token_and_workdir() {
+        let rig = Rig::new();
+
+        rig.drive(rig.run(&["--session-id", "s", "do it"]), |scene| {
+            scene.ends_cleanly("other")
+        });
+
+        let (id, spec) = spawned(&rig.host);
+        assert_eq!(id, rig.terminal);
+        assert_eq!(spec.program, "claude");
+        assert_eq!(spec.args, ["--session-id", "s", "do it"]);
+        assert_eq!(spec.workdir, rig.cwd());
+        let env = |name: &str| {
+            spec.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(env("PATCHBAY_TOKEN"), Some("token-1"));
+        assert_eq!(env("PATCHBAY_RUN"), Some("p1/work#1"));
+    }
+
+    #[test]
+    fn stopping_the_patch_kills_the_terminal_and_records_nothing_of_the_end() {
+        let rig = Rig::new();
+
+        let (end, _) = rig.drive(rig.run(&[]), |scene| {
+            rig.ending.end_for_close();
+            let until = Instant::now() + PATIENCE;
+            while !scene
+                .host
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Kill { .. }))
+            {
+                assert!(Instant::now() < until, "the terminal was never killed");
+                thread::sleep(Duration::from_millis(1));
+            }
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(end, ShellEnd::Stopped);
+    }
+
+    /// Waits until the host was asked to kill a terminal.
+    fn killed(host: &FakeHost) {
+        let until = Instant::now() + PATIENCE;
+        while !host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Kill { .. }))
+        {
+            assert!(Instant::now() < until, "the terminal was never killed");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_passed_gate_ends_the_terminal_and_the_run_as_a_clean_exit() {
+        let rig = Rig::new();
+        let run = rig.run(&[]);
+        let gate = run.gate.clone();
+
+        let (end, seen) = rig.drive(run, |scene| {
+            scene.print("handed off\r\n");
+            gate.pass();
+            killed(&scene.host);
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(end, ShellEnd::Exit(0));
+        assert_eq!(shown(&seen), b"handed off\r\n");
+    }
+
+    // ── the done frame ───────────────────────────────────────────────────
+
+    #[test]
+    fn the_done_frame_carries_transcript_tokens_and_statusline_cost() {
+        let rig = Rig::new();
+        let transcript = rig.home.path().join("session.jsonl");
+        fs::write(&transcript, SESSION).expect("transcript");
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| {
+            let path = transcript.to_str().expect("utf-8");
+            let _ = wait_for(scene.hook(
+                "statusline",
+                json!({"transcript_path": path, "cost": {"total_cost_usd": 0.1}}),
+            ));
+            let _ = wait_for(scene.hook(
+                "statusline",
+                json!({"transcript_path": path, "cost": {"total_cost_usd": 0.42}}),
+            ));
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!(line.turns, Some(3));
+        assert_eq!(line.input_tokens, Some(15));
+        assert_eq!(line.output_tokens, Some(32));
+        assert_eq!(line.cost_usd, Some(0.42));
+    }
+
+    #[test]
+    fn a_run_no_statusline_reached_has_no_cost() {
+        let rig = Rig::new();
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| scene.ends_cleanly("other"));
+
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!((line.cost_usd, line.turns), (None, Some(0)));
+    }
+
+    #[test]
+    fn a_continue_counts_only_its_own_transcript_lines() {
+        let rig = Rig::new();
+        let path = transcript_path(rig.home.path(), &rig.cwd(), rig.session.as_str());
+        fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        // The earlier run's lines are there when this one launches.
+        fs::write(&path, SESSION).expect("transcript");
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open");
+            writeln!(file, "{}", assistant_line("msg_new", 7, 9)).expect("append");
+            scene.ends_cleanly("other");
+        });
+
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!(
+            (line.turns, line.input_tokens, line.output_tokens),
+            (Some(1), Some(7), Some(9))
+        );
+    }
+
+    #[test]
+    fn a_transcript_that_is_missing_counts_for_nothing_and_does_not_fail_the_run() {
+        let rig = Rig::new();
+
+        let (end, seen) = rig.drive(rig.run(&[]), |scene| {
+            let _ =
+                wait_for(scene.hook("statusline", json!({"transcript_path": "/nowhere/t.jsonl"})));
+            scene.ends_cleanly("other");
+        });
+
+        assert_eq!(end, ShellEnd::Exit(0));
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!((line.turns, line.input_tokens), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn the_transcript_is_where_claude_code_keeps_it() {
+        let path = transcript_path(Path::new("/home/me"), Path::new("/work/my.repo/x"), "abc");
+
+        assert_eq!(
+            path,
+            Path::new("/home/me/.claude/projects/-work-my-repo-x/abc.jsonl")
+        );
+    }
+
+    // ── through the carry ────────────────────────────────────────────────
+
+    /// Every step of a shell patch passes.
+    struct Passes;
+
+    impl ShellRuns for Passes {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            ShellDone {
+                end: ShellEnd::Exit(0),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    /// An agent that spawns, says its session, and is stopped with the daemon;
+    /// and what each of its runs was launched with.
+    #[derive(Default)]
+    struct Stopped {
+        launched: Vec<AgentRun>,
+    }
+
+    impl AgentRuns for Stopped {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            on(AgentSignal::Spawned);
+            on(AgentSignal::Stream(
+                pb_harness::claude_code::Signal::SessionStarted {
+                    session: run.session.clone(),
+                    version: "2.1.296".to_string(),
+                },
+            ));
+            self.launched.push(run);
+            AgentDone {
+                end: ShellEnd::Stopped,
+            }
+        }
+    }
+
+    /// An agent that must never run.
+    struct Never;
+
+    impl AgentRuns for Never {
+        fn run(&mut self, _run: AgentRun, _on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            panic!("recovery doesn't launch a run");
+        }
+    }
+
+    /// What a round does to the patch before it is carried.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Before {
+        Nothing,
+        /// A person answers the open ask with Continue.
+        Continue,
+        /// A person pauses the patch, then resumes it.
+        PauseResume,
+    }
+
+    /// One interactive step, carried in rounds, each with its own `agents`
+    /// and what comes first; `live` takes the clients' commands while a run
+    /// is live. The log at the end.
+    fn carry_rounds(
+        dir: &Path,
+        rounds: Vec<(&mut dyn AgentRuns, Before)>,
+        mut live: Option<&mut dyn LiveCommands>,
+    ) -> (Vec<PatchEvent>, PathBuf) {
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).expect("repo");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=QA",
+                "-c",
+                "user.email=qa@patchbay.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success());
+        }
+        let file = dir.join("one.toml");
+        fs::write(
+            &file,
+            "name = \"One\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"\n",
+        )
+        .expect("workflow");
+        let workflow = load(&file).expect("valid workflow");
+        let data = dir.join("data");
+        let (git, clock, mut ids) = (GitCli, SystemClock, RandomIds);
+        let patch = crate::carry::Ids::patch(&mut ids);
+        let mut log = PatchLog::create(&data, patch).expect("log");
+        let restore_points = RepoRestorePoints::of_patch(&data, patch);
+        let name = PatchName::new("one").expect("name");
+        let workdir = default_worktree_path(&data, &repo, &name);
+        let open = PatchCommand::Open {
+            patch,
+            name: name.clone(),
+            driver: Driver::Workflow(Box::new(workflow)),
+            brief: Brief::new("qa".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: repo.clone(),
+                path: workdir.clone(),
+            },
+            branch: branch(&name),
+            autonomy: Autonomy::Manual,
+            now: crate::carry::Clock::now(&clock),
+        };
+        let ending = Ending::new();
+        let mut first = true;
+        for (agents, before) in rounds {
+            let mut carried = CarriedPatch::fold(&log).expect("fold");
+            let mut sink = Quiet;
+            let mut world = World {
+                clock: &clock,
+                ids: &mut ids,
+                git: &git,
+                restore_points: &restore_points,
+                ending: &ending,
+                shells: &mut Passes,
+                agents,
+                claude: Path::new("claude"),
+                events: &mut sink,
+                recordings: &Recordings::new(&data),
+                run: None,
+                live: live
+                    .as_mut()
+                    .map(|live| &mut **live as &mut dyn LiveCommands),
+                data: &data,
+                home: None,
+            };
+            if first {
+                carried
+                    .record(&mut log, &mut world, open.clone())
+                    .expect("open");
+                first = false;
+            }
+            if before == Before::PauseResume {
+                for cmd in [
+                    PatchCommand::Pause {
+                        by: By::Person,
+                        now: crate::carry::Clock::now(&clock),
+                    },
+                    PatchCommand::Resume {
+                        by: By::Person,
+                        now: crate::carry::Clock::now(&clock),
+                    },
+                ] {
+                    carried.record(&mut log, &mut world, cmd).expect("pause");
+                }
+            }
+            if before == Before::Continue {
+                let ask = carried.open_asks().first().expect("an open ask").id;
+                let answer = PatchCommand::Answer {
+                    ask,
+                    choice: None,
+                    text: None,
+                    action: Some(Action::Continue),
+                    review: None,
+                    next: crate::carry::Ids::ask(world.ids),
+                    by: By::Person,
+                    via: Via::Cli,
+                    now: crate::carry::Clock::now(&clock),
+                };
+                carried
+                    .record(&mut log, &mut world, answer)
+                    .expect("answer");
+            }
+            let carried = carried.carry(&mut log, &mut world).expect("carry");
+            assert!(matches!(carried, Carried::Waits(_) | Carried::Stopped));
+        }
+        (log.read().expect("the log"), workdir)
+    }
+
+    /// Hears nothing.
+    struct Quiet;
+
+    impl crate::carry::EventSink for Quiet {
+        fn event(&mut self, _event: &PatchEvent) {}
+
+        fn warning(&mut self, _text: &str) {}
+    }
+
+    #[test]
+    fn an_interactive_step_runs_in_a_terminal_and_is_recorded() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+
+        let (events, workdir) = thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                scene.print("hello from claude\r\n");
+                scene.ends_cleanly("prompt_input_exit");
+            });
+            carry_rounds(&dir, vec![(&mut claude, Before::Nothing)], None)
+        });
+
+        let (id, spec) = spawned(&rig.host);
+        assert!(!spec.args.iter().any(|arg| arg == "-p"), "{:?}", spec.args);
+        assert!(spec.args.iter().any(|arg| arg == "--session-id"));
+        assert_eq!(spec.workdir, workdir);
+        assert!(spec.env.iter().any(|(name, _)| name == "PATCHBAY_TOKEN"));
+        let started = events.iter().find_map(|event| match event {
+            PatchEvent::TerminalStarted { terminal, .. } => Some(*terminal),
+            _ => None,
+        });
+        assert_eq!(started, Some(id));
+        let recording = fs::read_to_string(dir.join(format!("data/recordings/{id}.pbrec")))
+            .expect("a recording");
+        let bytes: Vec<u8> = recording
+            .lines()
+            .filter_map(|line| serde_json::from_str::<pb_proto::RecordingLine>(line).ok())
+            .filter(|line| !line.frame.bytes_b64.is_empty())
+            .flat_map(|line| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(line.frame.bytes_b64)
+                    .expect("base64")
+            })
+            .collect();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("hello from claude"),
+            "{recording}"
+        );
+    }
+
+    /// The handoff file a run's terminal was told to write.
+    fn handoff_of(spec: &pb_pty::TerminalSpec) -> PathBuf {
+        spec.env
+            .iter()
+            .find_map(|(name, value)| (name == "PATCHBAY_HANDOFF").then(|| PathBuf::from(value)))
+            .expect("the run has a handoff path")
+    }
+
+    /// Carries the one interactive step while `script` plays its terminal.
+    fn carry_playing(dir: &Path, rig: &Rig, script: impl FnOnce(&Scene) + Send) -> Vec<PatchEvent> {
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                script(&Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                });
+            });
+            carry_rounds(dir, vec![(&mut claude, Before::Nothing)], None).0
+        })
+    }
+
+    #[test]
+    fn a_valid_stop_ends_an_interactive_workflow_step_and_its_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let (_, spec) = spawned(&scene.host);
+            let handoff = handoff_of(&spec);
+            fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
+            fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
+            scene.print("all done\r\n");
+            let reply = wait_for(scene.hook("stop", json!({})));
+            assert_eq!(reply.expect("answered").reply, None, "the stop is let go");
+            killed(&scene.host);
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        let done = events.iter().find_map(|event| match event {
+            PatchEvent::RunDone { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        });
+        assert_eq!(done, Some(Some(pb_core::Outcome::Success)), "{events:#?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { .. })),
+            "a passed gate is a clean end: {events:#?}"
+        );
+        let (id, _) = spawned(&rig.host);
+        let recording = dir.join(format!("data/recordings/{id}.pbrec"));
+        let recording = fs::read_to_string(recording).expect("the recording stays");
+        assert!(
+            recording.contains(&base64::engine::general_purpose::STANDARD.encode("all done\r\n"))
+        );
+    }
+
+    #[test]
+    fn a_refused_stop_leaves_the_terminal_running() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing(&dir, &rig, |scene| {
+            // No handoff yet: the gate refuses the stop.
+            let reply = wait_for(scene.hook("stop", json!({})));
+            let reply = reply.expect("answered").reply.expect("a reply");
+            assert_eq!(reply["decision"], "block");
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        // The run took the program's own exit, so every kill check it made
+        // came after the refusal.
+        assert!(
+            !was_killed(&rig.host),
+            "a refused stop never ends the terminal"
+        );
+    }
+
+    #[test]
+    fn a_stop_let_go_without_a_valid_handoff_leaves_the_terminal_running() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            // No handoff ever: the stops are refused until the blocks run out.
+            let mut replies = Vec::new();
+            for _ in 0..3 {
+                let reply = wait_for(scene.hook("stop", json!({})));
+                replies.push(reply.expect("answered").reply);
+            }
+            assert!(replies[0].is_some() && replies[1].is_some(), "{replies:?}");
+            assert_eq!(replies[2], None, "the third stop is let go");
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(
+            !was_killed(&rig.host),
+            "a stop let go without a valid handoff never ends the terminal"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                PatchEvent::RunDone {
+                    outcome: Some(pb_core::Outcome::Success),
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    /// Whether the run killed its terminal.
+    fn was_killed(host: &FakeHost) -> bool {
+        host.calls()
+            .iter()
+            .any(|call| matches!(call, Call::Kill { .. }))
+    }
+
+    #[test]
+    fn a_daemon_restart_ends_a_live_interactive_run_as_paused() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let mut before = Stopped::default();
+
+        let (events, _) = carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+            ],
+            None,
+        );
+
+        let count = |is: fn(&PatchEvent) -> bool| events.iter().filter(|event| is(event)).count();
+        assert_eq!(
+            count(|e| matches!(e, PatchEvent::RunExited { .. })),
+            1,
+            "{events:#?}"
+        );
+        // No run was started to carry on: the one terminal is the first.
+        assert_eq!(
+            count(|e| matches!(e, PatchEvent::TerminalStarted { .. })),
+            1
+        );
+        // The ask is the usual `exited` one, left open.
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                PatchEvent::AskOpened {
+                    why: Some(pb_core::Why::Exited),
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    #[test]
+    fn continue_after_a_restart_resumes_the_session() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let (mut before, mut after) = (Stopped::default(), Stopped::default());
+
+        carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+                (&mut after, Before::Continue),
+            ],
+            None,
+        );
+
+        let session = before.launched[0].session.as_str().to_string();
+        let relaunch = after
+            .launched
+            .first()
+            .expect("Continue launched the run again");
+        assert_eq!(relaunch.mode, StepMode::Interactive);
+        let args = &relaunch.spec.args;
+        assert!(!args.iter().any(|arg| arg == "-p"), "{args:?}");
+        let at = args
+            .iter()
+            .position(|arg| arg == "--resume")
+            .expect("--resume");
+        assert_eq!(args[at + 1], session);
+    }
+
+    #[test]
+    fn pause_then_resume_continues_an_interactive_session() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let (mut before, mut after) = (Stopped::default(), Stopped::default());
+
+        let (events, _) = carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut after, Before::PauseResume),
+            ],
+            None,
+        );
+
+        let session = before.launched[0].session.as_str().to_string();
+        let relaunch = after.launched.first().expect("Resume carried the run on");
+        assert_eq!(relaunch.mode, StepMode::Interactive);
+        let args = &relaunch.spec.args;
+        let at = args
+            .iter()
+            .position(|arg| arg == "--resume")
+            .expect("--resume");
+        assert_eq!(args[at + 1], session);
+        // Patchbay answered the exit's ask itself: nobody was asked.
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                PatchEvent::Answered {
+                    by: By::Patchbay,
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    /// A person who allows every permission ask the queue is told of.
+    #[derive(Default)]
+    struct Allows {
+        waiting: Vec<LiveAnswer>,
+        answered: Vec<pb_core::AskId>,
+    }
+
+    impl LiveCommands for Allows {
+        fn answers(
+            &mut self,
+            record: &mut dyn FnMut(
+                LiveAnswer,
+            )
+                -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
+        ) -> anyhow::Result<()> {
+            for answer in self.waiting.drain(..) {
+                let ask = answer.ask;
+                if record(answer)?.is_ok() {
+                    self.answered.push(ask);
+                }
+            }
+            Ok(())
+        }
+
+        fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
+            for ask in asks {
+                if ask.kind == pb_core::AskKind::Permission && !self.answered.contains(&ask.id) {
+                    self.waiting.push(LiveAnswer {
+                        ask: ask.id,
+                        choice: Some("allow".to_string()),
+                        text: None,
+                        acts: false,
+                        via: Via::Cli,
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_permission_ask_from_an_interactive_run_answers_through_the_queue() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let mut person = Allows::default();
+
+        let (events, reply) = thread::scope(|scope| {
+            let script = scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                let reply = wait_for(scene.hook(
+                    "permission-request",
+                    json!({"session_id": "s", "tool_name": "Bash",
+                        "tool_input": {"command": "ls"}, "cwd": "/work",
+                        "permission_mode": "default"}),
+                ));
+                scene.ends_cleanly("other");
+                reply
+            });
+            let (events, _) = carry_rounds(
+                &dir,
+                vec![(&mut claude, Before::Nothing)],
+                Some(&mut person),
+            );
+            (events, script.join().expect("script"))
+        });
+
+        let opened = events.iter().find_map(|event| match event {
+            PatchEvent::AskOpened {
+                ask,
+                kind: pb_core::AskKind::Permission,
+                ..
+            } => Some(*ask),
+            _ => None,
+        });
+        let opened = opened.expect("a permission ask in the queue");
+        assert_eq!(person.answered, [opened]);
+        let reply = reply.expect("no error").reply.expect("a decision");
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"]["behavior"], "allow",
+            "{reply}"
+        );
+    }
+}

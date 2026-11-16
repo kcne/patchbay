@@ -10,13 +10,14 @@ use anyhow::Context;
 use jiff::Timestamp;
 use pb_core::{
     AskId, By, CommitSha, Continuation, HandoffCheck, HandoffSha, HarnessId, Outcome, PatchCommand,
-    PatchError, PatchEvent, RunKey, SkillRef, Step, TerminalId, WantKind, Workflow, handoff_path,
+    PatchError, PatchEvent, RunKey, SessionId, SkillRef, Step, StepMode, TerminalId, WantKind,
+    Workflow, handoff_path,
 };
 use pb_git::{RestorePointName, RunBoundary};
 use pb_harness::claude_code::{
     FirstMessage, HeadlessRun, LaunchSpec, PermissionReply, PermissionRequestInput, ReportRule,
-    Resume as SessionResume, RunSettings, Signal, StepRef, ask_text, continue_session,
-    first_message, headless, jobs_for, session_rule, settings,
+    Resume as SessionResume, RunSettings, Signal, StepRef, ask_text, continue_interactive,
+    continue_session, first_message, headless, interactive, jobs_for, session_rule, settings,
 };
 use pb_harness::report_file;
 use pb_proto::{RpcError, RunHookParams, RunHookResult};
@@ -25,8 +26,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, Ids, LiveCommands, Refused, RunEnd,
-    RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
+    AgentRun, AgentSignal, CarriedPatch, Clock, EventSink, GatePassed, Ids, LiveCommands, Refused,
+    RunEnd, RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
     write_handoff,
 };
 use crate::log::PatchLog;
@@ -102,7 +103,7 @@ impl CarriedPatch {
             }
         };
         let _running = Running::enter();
-        let spec = self.launch_spec(
+        let (spec, session) = self.launch_spec(
             world,
             (key, step),
             (&continuation, message),
@@ -116,6 +117,7 @@ impl CarriedPatch {
         };
         let start_point = take_restore_point(world, &points, &point(RunBoundary::Start));
         let terminal = world.ids.terminal();
+        let mode = step_mode(step);
 
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
@@ -128,152 +130,180 @@ impl CarriedPatch {
         let live = &mut world.live;
         let ending = world.ending;
         let mut held: Option<HeldPermission> = None;
-        let done = world.agents.run(AgentRun { spec }, &mut |signal| {
-            let now = clock.now();
-            match signal {
-                AgentSignal::Hook(call) => {
-                    if call.params.event == "permission-request" {
-                        // A new request can come before a tick saw the old hook go.
-                        match self.release_gone_hook(
-                            log,
-                            (&mut *events, clock),
-                            (key, terminal),
-                            (&mut held, ending.asked()),
-                        ) {
-                            Ok(true) => {
-                                if let Some(live) = live.as_mut() {
-                                    live.asks_changed(self.open_asks());
+        let gate = GatePassed::default();
+        let done = world.agents.run(
+            AgentRun {
+                spec,
+                mode,
+                terminal,
+                session,
+                gate: gate.clone(),
+            },
+            &mut |signal| {
+                let now = clock.now();
+                match signal {
+                    AgentSignal::Hook(call) => {
+                        if call.params.event == "permission-request" {
+                            // A new request can come before a tick saw the old hook go.
+                            match self.release_gone_hook(
+                                log,
+                                (&mut *events, clock),
+                                (key, terminal),
+                                (&mut held, ending.asked()),
+                            ) {
+                                Ok(true) => {
+                                    if let Some(live) = live.as_mut() {
+                                        live.asks_changed(self.open_asks());
+                                    }
+                                }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    failure.get_or_insert(error);
                                 }
                             }
-                            Ok(false) => {}
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                            }
                         }
-                    }
-                    let hook_world = HookWorld {
-                        clock,
-                        ids: &mut *ids,
-                        events: &mut *events,
-                    };
-                    if call.params.event == "permission-request" && failure.is_some() {
-                        // The run reports a failure once it ends: an ask held now
-                        // would keep claude waiting on its hook until it times out.
-                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                        return;
-                    }
-                    if call.params.event == "permission-request" {
-                        match self.permission_requested(
+                        let hook_world = HookWorld {
+                            clock,
+                            ids: &mut *ids,
+                            events: &mut *events,
+                        };
+                        if call.params.event == "permission-request" && failure.is_some() {
+                            // The run reports a failure once it ends: an ask held now
+                            // would keep claude waiting on its hook until it times out.
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                            return;
+                        }
+                        if call.params.event == "permission-request" {
+                            match self.permission_requested(
+                                log,
+                                hook_world,
+                                (key, terminal),
+                                &call.params,
+                            ) {
+                                Ok(Some((ask, input))) => {
+                                    held = Some(HeldPermission {
+                                        ask,
+                                        input,
+                                        reply: call.reply,
+                                    });
+                                    if let Some(live) = live.as_mut() {
+                                        live.asks_changed(self.open_asks());
+                                    }
+                                }
+                                Ok(None) => {
+                                    let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                                }
+                                Err(error) => {
+                                    failure.get_or_insert(error);
+                                    let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                                }
+                            }
+                            return;
+                        }
+                        let reply = match self.hook(
                             log,
                             hook_world,
                             (key, terminal),
+                            &handoff,
                             &call.params,
                         ) {
-                            Ok(Some((ask, input))) => {
-                                held = Some(HeldPermission {
-                                    ask,
-                                    input,
-                                    reply: call.reply,
-                                });
-                                if let Some(live) = live.as_mut() {
-                                    live.asks_changed(self.open_asks());
-                                }
+                            Ok(Gated::Passed) => {
+                                gate.pass();
+                                None
                             }
-                            Ok(None) => {
-                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                            }
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                            }
-                        }
-                        return;
-                    }
-                    let reply =
-                        match self.hook(log, hook_world, (key, terminal), &handoff, &call.params) {
-                            Ok(reply) => reply,
+                            Ok(Gated::Refused(reply)) => Some(reply),
+                            Ok(Gated::Not) => None,
                             Err(error) => {
                                 failure.get_or_insert(error);
                                 None
                             }
                         };
-                    let _ = call.reply.send(Ok(RunHookResult::new(reply)));
-                    return;
-                }
-                AgentSignal::Tick => {
-                    if failure.is_some() {
-                        // Nothing more is recorded; let a held hook go, no decision,
-                        // so claude carries on and the run can end and report.
-                        if let Some(held) = held.take() {
-                            let _ = held.reply.send(Ok(RunHookResult::new(None)));
+                        let _ = call.reply.send(Ok(RunHookResult::new(reply)));
+                        return;
+                    }
+                    AgentSignal::Tick => {
+                        if failure.is_some() {
+                            // Nothing more is recorded; let a held hook go, no decision,
+                            // so claude carries on and the run can end and report.
+                            if let Some(held) = held.take() {
+                                let _ = held.reply.send(Ok(RunHookResult::new(None)));
+                            }
+                            return;
+                        }
+                        let result = self.live_permission(
+                            log,
+                            (&mut *events, &mut *ids, clock),
+                            (key, terminal),
+                            (&mut held, ending.asked()),
+                            live.as_mut().map(|live| &mut **live),
+                        );
+                        if let Err(error) = result {
+                            failure = Some(error);
                         }
                         return;
                     }
-                    let result = self.live_permission(
-                        log,
-                        (&mut *events, &mut *ids, clock),
-                        (key, terminal),
-                        (&mut held, ending.asked()),
-                        live.as_mut().map(|live| &mut **live),
-                    );
-                    if let Err(error) = result {
-                        failure = Some(error);
+                    AgentSignal::Shown(text) => {
+                        if let Some(run) = run_recording {
+                            run.recording.output(now, &text);
+                        }
+                        return;
                     }
+                    AgentSignal::Result(result) => {
+                        if let Some(run) = run_recording {
+                            run.result = Some(result);
+                        }
+                        return;
+                    }
+                    AgentSignal::Warned(text) => {
+                        let text = format!("{key}: {text}");
+                        events.warning(&text);
+                        if let Some(run) = run_recording {
+                            run.recording.warning(now, &text);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                if failure.is_some() {
                     return;
                 }
-                AgentSignal::Shown(text) => {
-                    if let Some(run) = run_recording {
-                        run.recording.output(now, &text);
+                let cmd = match signal {
+                    AgentSignal::Spawned => {
+                        spawned = true;
+                        *run_recording = Some(RunRecording {
+                            recording: recordings.begin(terminal, now),
+                            began: now,
+                            result: None,
+                            end: None,
+                        });
+                        PatchCommand::TerminalStarted {
+                            key: key.clone(),
+                            terminal,
+                            restore_point: start_point.clone(),
+                            now,
+                        }
                     }
-                    return;
-                }
-                AgentSignal::Result(result) => {
-                    if let Some(run) = run_recording {
-                        run.result = Some(result);
+                    AgentSignal::Stream(Signal::SessionStarted { session, version }) => {
+                        PatchCommand::SessionStarted {
+                            key: key.clone(),
+                            session,
+                            harness: HarnessId::ClaudeCode,
+                            version,
+                            cwd: workdir.clone(),
+                            now,
+                        }
                     }
-                    return;
-                }
-                _ => {}
-            }
-            if failure.is_some() {
-                return;
-            }
-            let cmd = match signal {
-                AgentSignal::Spawned => {
-                    spawned = true;
-                    *run_recording = Some(RunRecording {
-                        recording: recordings.begin(terminal, now),
-                        began: now,
-                        result: None,
-                        end: None,
-                    });
-                    PatchCommand::TerminalStarted {
-                        key: key.clone(),
-                        terminal,
-                        restore_point: start_point.clone(),
-                        now,
+                    AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
+                        limit = Some(resets_at);
+                        return;
                     }
+                    _ => return,
+                };
+                if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
+                    failure = Some(error);
                 }
-                AgentSignal::Stream(Signal::SessionStarted { session, version }) => {
-                    PatchCommand::SessionStarted {
-                        key: key.clone(),
-                        session,
-                        harness: HarnessId::ClaudeCode,
-                        version,
-                        cwd: workdir.clone(),
-                        now,
-                    }
-                }
-                AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
-                    limit = Some(resets_at);
-                    return;
-                }
-                _ => return,
-            };
-            if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
-                failure = Some(error);
-            }
-        });
+            },
+        );
         if let Some(run) = &mut world.run {
             run.end = Some(done.end.clone());
         }
@@ -398,7 +428,7 @@ impl CarriedPatch {
         };
         let patchbay = world.agents.socket().and_then(|_| patchbay_binary());
         let file = settings(&RunSettings {
-            mode: pb_core::StepMode::Headless,
+            mode: step_mode(step),
             patchbay: patchbay.as_deref(),
             permissions,
         });
@@ -416,7 +446,7 @@ impl CarriedPatch {
         (key, step): (&RunKey, &Step),
         (continuation, message): (&Option<Continuation>, Option<String>),
         (handoff, plugin_dir, settings): (&Path, Option<&Path>, &Path),
-    ) -> anyhow::Result<LaunchSpec> {
+    ) -> anyhow::Result<(LaunchSpec, SessionId)> {
         let workflow = self.workflow.as_ref().context("the patch has no phase")?;
         let workdir = self.workdir.as_ref().context("the patch has no workdir")?;
         let autonomy = self.autonomy.context("the patch has no autonomy")?;
@@ -467,14 +497,24 @@ impl CarriedPatch {
             settings,
             socket: socket.as_deref(),
         };
-        Ok(match continuation {
-            None => headless(&run),
-            Some(Continuation::Session(_) | Continuation::Resume(_)) => {
+        let spec = match (step_mode(step), continuation) {
+            (StepMode::Interactive, None) => interactive(&run),
+            (StepMode::Interactive, Some(Continuation::Session(_) | Continuation::Resume(_))) => {
+                continue_interactive(&run, SessionResume::Same)
+            }
+            (StepMode::Interactive, Some(Continuation::Fork(from))) => {
+                continue_interactive(&run, SessionResume::Fork { from })
+            }
+            (_, None) => headless(&run),
+            (_, Some(Continuation::Session(_) | Continuation::Resume(_))) => {
                 continue_session(&run, SessionResume::Same)
             }
-            Some(Continuation::Fork(from)) => continue_session(&run, SessionResume::Fork { from }),
-            Some(_) => anyhow::bail!("{key}: patchbayd can't resume that way yet"),
-        })
+            (_, Some(Continuation::Fork(from))) => {
+                continue_session(&run, SessionResume::Fork { from })
+            }
+            (_, Some(_)) => anyhow::bail!("{key}: patchbayd can't resume that way yet"),
+        };
+        Ok((spec, session))
     }
 
     /// The first message of a fresh session.
@@ -730,8 +770,9 @@ impl CarriedPatch {
     /// `Stop` is the handoff gate: the stop is refused, with the reason, while
     /// the handoff is invalid or a route step has not reported, at most twice
     /// per run (D23). An allowed stop records nothing here: the exit that
-    /// follows is the gate's one recorded pass. A permission request gets no
-    /// decision until #219.
+    /// follows is the gate's one recorded pass. A valid one passes the gate,
+    /// which ends an interactive run's terminal (D14); a session's stop is
+    /// never gated, so a session never ends on its own (D38).
     fn hook(
         &mut self,
         log: &mut PatchLog,
@@ -739,10 +780,10 @@ impl CarriedPatch {
         (key, terminal): (&RunKey, TerminalId),
         handoff: &Path,
         hook: &RunHookParams,
-    ) -> anyhow::Result<Option<Value>> {
+    ) -> anyhow::Result<Gated> {
         // A session run's handoff is its last reply, which exists only at its end.
         if hook.event != "stop" || self.session {
-            return Ok(None);
+            return Ok(Gated::Not);
         }
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let check = read_handoff(
@@ -771,7 +812,7 @@ impl CarriedPatch {
                 hook_world
                     .events
                     .warning(&format!("{key}: stop not gated: {error}"));
-                return Ok(None);
+                return Ok(Gated::Not);
             }
         };
         let reason = decided.iter().find_map(|event| match event {
@@ -779,12 +820,41 @@ impl CarriedPatch {
             _ => None,
         });
         let Some(reason) = reason else {
-            return Ok(None);
+            // A stop let go for want of blocks left finishes nothing.
+            let valid = decided.iter().any(|event| {
+                matches!(
+                    event,
+                    PatchEvent::RunDone {
+                        outcome: Some(_),
+                        ..
+                    } | PatchEvent::ReviewRequested { .. }
+                )
+            });
+            return Ok(if valid { Gated::Passed } else { Gated::Not });
         };
         self.append_to(log, hook_world.events, &decided)?;
-        Ok(Some(
+        Ok(Gated::Refused(
             serde_json::json!({"decision": "block", "reason": reason}),
         ))
+    }
+}
+
+/// What the handoff gate made of a hook.
+enum Gated {
+    /// Not a gated stop, or one let go without a valid handoff.
+    Not,
+    /// A valid stop: the run is done once its agent ends.
+    Passed,
+    /// The stop is refused; the reply tells the agent why.
+    Refused(Value),
+}
+
+/// Where the step's `claude` runs: an agent or route step's own `mode`.
+pub(super) fn step_mode(step: &Step) -> StepMode {
+    match step {
+        Step::Agent(step) => step.mode,
+        Step::Route(step) => step.mode,
+        _ => StepMode::Headless,
     }
 }
 

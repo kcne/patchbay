@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::Pid;
+use pb_pty::{HostSettings, PtyHost};
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -138,6 +140,7 @@ async fn daemon(
         signalled: signalled.clone(),
         endings,
         handle: tokio::runtime::Handle::current(),
+        terminals: Arc::new(PtyHost::new(HostSettings::default())),
     };
     let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.

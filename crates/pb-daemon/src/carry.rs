@@ -8,6 +8,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::info_span;
 
@@ -16,8 +18,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
     HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, TerminalId,
-    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
+    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, StepMode,
+    TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -91,6 +93,32 @@ pub(crate) struct ShellRun<'a> {
 /// One agent or route run's `claude` to start.
 pub(crate) struct AgentRun {
     pub(crate) spec: LaunchSpec,
+    /// Where the run's `claude` goes: a piped process, or a terminal.
+    pub(crate) mode: StepMode,
+    /// The run's terminal, which `TerminalStarted` records: an interactive
+    /// run's terminal gets this id.
+    pub(crate) terminal: TerminalId,
+    /// The run's Claude Code session, which a fresh interactive run learns
+    /// from its own launch rather than from a stream.
+    pub(crate) session: SessionId,
+    /// Set once the run's `Stop` passed the handoff gate with a valid
+    /// handoff: an interactive run's terminal then ends (D14).
+    pub(crate) gate: GatePassed,
+}
+
+/// A workflow step's agent was let stop with a valid handoff. The carry sets
+/// it while the run's hook waits; the terminal the run is in reads it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GatePassed(Arc<AtomicBool>);
+
+impl GatePassed {
+    pub(crate) fn pass(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn passed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// What happens while `claude` runs.
@@ -101,12 +129,14 @@ pub(crate) enum AgentSignal {
     /// A `stream-json` line Patchbay uses.
     Stream(Signal),
     /// What the terminal showed, newline included: Claude's text, a tool
-    /// call's line, a line of stderr.
+    /// call's line, a line of stderr; or a terminal's raw bytes.
     Shown(Vec<u8>),
     /// Claude's `result` line, which says what the run cost.
     Result(ResultLine),
     /// A hook the run's `claude` ran, which waits for the answer (#218).
     Hook(HookCall),
+    /// Something went wrong that doesn't end the run.
+    Warned(String),
     /// A moment passed with the run live (every 20 ms): what it waits on can
     /// be answered, and a hook that went away noticed.
     Tick,
@@ -362,6 +392,9 @@ pub(crate) struct CarriedPatch {
     asks: HashMap<AskId, AskView>,
     /// The terminal each live run is in, from `TerminalStarted` until the run's end.
     live: BTreeMap<RunKey, TerminalId>,
+    /// The live runs a pause ended: a person stopped them, so Resume carries
+    /// them on, as a restart doesn't an interactive one.
+    paused: BTreeSet<RunKey>,
     /// The runs that have a harness session to continue: bound, or resumed.
     sessions: BTreeSet<RunKey>,
     /// The newest handoff a run ended with: the next fresh run's context.
@@ -685,6 +718,7 @@ impl CarriedPatch {
             return Ok(false);
         };
         let (key, terminal) = (key.clone(), *terminal);
+        let paused = self.paused.contains(&key);
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             exit: None,
@@ -699,8 +733,13 @@ impl CarriedPatch {
         self.record(log, world, cmd)?;
         // Ctrl-C, a crash and a reboot all leave an agent's turn unfinished:
         // carry on without asking, but only in the ask this exit opened. A
-        // shell step's command isn't run again unasked.
-        let agent = matches!(self.step(&key)?, Step::Agent(_) | Step::Route(_));
+        // shell step's command isn't run again unasked, and neither is an
+        // interactive session a restart cut: a person's terminal doesn't
+        // reopen on its own, so the run waits on its ask until someone answers
+        // Continue. One a person paused, Resume carries on.
+        let step = self.step(&key)?;
+        let agent = matches!(step, Step::Agent(_) | Step::Route(_))
+            && (paused || agent::step_mode(&step) == StepMode::Headless);
         if agent
             && self
                 .asks
@@ -998,14 +1037,17 @@ impl CarriedPatch {
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
+                self.paused.remove(key);
                 self.close_permission_ask(key);
             }
             // A pause kills the live run, so no harness waits any more.
             PatchEvent::PatchPaused { .. } => {
                 self.asks.retain(|_, ask| ask.kind != AskKind::Permission);
+                self.paused.extend(self.live.keys().cloned());
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
+                self.paused.remove(key);
                 self.close_permission_ask(key);
                 if let Some(handoff) = handoff {
                     self.handoffs
