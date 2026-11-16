@@ -97,6 +97,8 @@ struct Follow {
     pending: Vec<PatchId>,
     /// The terminals subscribed, each once: the daemon replays its recording from the start.
     watched: HashSet<TerminalId>,
+    /// Terminals still to subscribe, kept when a subscribe breaks so the next connection tries again.
+    unwatched: Vec<TerminalId>,
 }
 
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
@@ -159,10 +161,11 @@ fn listen(
         while let Ok(call) = terminals.try_recv() {
             let broke = match call {
                 TerminalCall::Watch(terminal) => {
-                    if !follow.watched.insert(terminal) {
-                        continue;
+                    if !follow.watched.contains(&terminal) && !follow.unwatched.contains(&terminal)
+                    {
+                        follow.unwatched.push(terminal);
                     }
-                    client.subscribe(vec![Topic::Terminal(terminal)]).err()
+                    None
                 }
                 TerminalCall::Input { terminal, bytes } => {
                     let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -180,6 +183,19 @@ fn listen(
             };
             if let Some(error) = broke {
                 return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+        }
+        // The daemon replays a terminal's recording right after its subscribe. A refusal
+        // goes to the pane and leaves it unwatched, so a later watch asks again.
+        while let Some(&terminal) = follow.unwatched.first() {
+            let result = client.subscribe(vec![Topic::Terminal(terminal)]);
+            let subscribed = result.is_ok();
+            if let Some(error) = refused(result.err(), terminal, tell) {
+                return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+            follow.unwatched.remove(0);
+            if subscribed {
+                follow.watched.insert(terminal);
             }
         }
         match client.next_event(WAIT) {
