@@ -13,6 +13,7 @@ mod log;
 mod logging;
 mod login_env;
 mod name;
+mod notify;
 mod recording;
 mod resume;
 mod serve;

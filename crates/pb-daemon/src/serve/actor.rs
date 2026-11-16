@@ -26,6 +26,7 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
+use crate::notify::Notify;
 use crate::carry::{Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, Refused, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
@@ -52,6 +53,8 @@ pub(super) struct Actors {
     pub(super) recordings: Recordings,
     /// The terminals of every patch's interactive runs.
     pub(super) terminals: Arc<PtyHost>,
+    /// Tells a person an ask opened.
+    pub(super) notify: Arc<dyn Notify>,
 }
 
 /// What a client asks of a patch's actor.
@@ -334,6 +337,7 @@ fn carry(
         driver: carried.driver().cloned(),
         handoffs: carried.handoffs().clone(),
         inbox: tools.inbox.clone(),
+        notify: tools.notify.clone(),
     };
     // The commands clients send; the carry takes the live run's answers.
     let queue = RefCell::new(Queue {
@@ -869,6 +873,19 @@ struct Reporting {
     /// Every run the patch spawned, with where its valid handoff was.
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
+    notify: Arc<dyn Notify>,
+}
+
+impl Reporting {
+    /// Reporting for a patch as the actor starts: its folded state, no event of it yet.
+    fn of(
+        _patch: PatchId,
+        _carried: &CarriedPatch,
+        _inbox: mpsc::UnboundedSender<Inbox>,
+        _notify: Arc<dyn Notify>,
+    ) -> Self {
+        todo!()
+    }
 }
 
 impl EventSink for Reporting {
@@ -943,6 +960,104 @@ mod tests {
     use crate::start::branch;
     use crate::workflow_file::load;
 
+    /// A `Reporting` for a patch the log has no events of, and the notifier it shows with.
+    fn reporting_with(notify: crate::notify::Fake) -> (Reporting, Arc<crate::notify::Fake>) {
+        let notify = Arc::new(notify);
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let reporting = Reporting {
+            patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+            state: PatchState::default(),
+            driver: None,
+            handoffs: BTreeMap::new(),
+            inbox,
+            notify: notify.clone(),
+        };
+        (reporting, notify)
+    }
+
+    fn opened_patch() -> PatchEvent {
+        PatchEvent::PatchOpened {
+            patch: PatchId::from_uuid(uuid::Uuid::from_u128(1)),
+            name: PatchName::new("fix-login").unwrap(),
+            brief: Brief::new("fix the login".to_owned()),
+            workdir: WorkdirSpec::Worktree {
+                repo: PathBuf::from("/tmp/repo"),
+                path: PathBuf::from("/tmp/work"),
+            },
+            branch: crate::start::branch(&PatchName::new("fix-login").unwrap()),
+            autonomy: Autonomy::Manual,
+            at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        }
+    }
+
+    fn opened_ask(ask: u128) -> PatchEvent {
+        PatchEvent::AskOpened {
+            ask: AskId::from_uuid(uuid::Uuid::from_u128(ask)),
+            kind: pb_core::AskKind::Next,
+            run: None,
+            why: Some(pb_core::Why::NoReport),
+            text: "build r1 ended without a handoff\nsecond line".to_owned(),
+            choices: Vec::new(),
+            at: jiff::Timestamp::from_second(1_800_000_001).unwrap(),
+        }
+    }
+
+    #[test]
+    fn ask_opened_notifies_once() {
+        let (mut reporting, notify) = reporting_with(crate::notify::Fake::default());
+
+        reporting.event(&opened_patch());
+        reporting.event(&opened_ask(2));
+
+        let shown = notify.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].0, "fix-login");
+        assert!(shown[0].1.contains("no report"), "{}", shown[0].1);
+        assert!(shown[0].1.contains("build r1 ended without a handoff"));
+        assert!(!shown[0].1.contains("second line"));
+    }
+
+    #[test]
+    fn asks_replayed_at_startup_dont_notify() {
+        let dir = tempfile::tempdir().unwrap();
+        let patch = PatchId::from_uuid(uuid::Uuid::from_u128(1));
+        let mut log = PatchLog::create(dir.path(), patch).unwrap();
+        log.append(&[opened_patch(), opened_ask(2)]).unwrap();
+        let notify = Arc::new(crate::notify::Fake::default());
+        let (inbox, _received) = mpsc::unbounded_channel();
+
+        // As `carry` starts: the log is folded, and only what happens next reaches the sink.
+        let carried = CarriedPatch::fold(&log).unwrap();
+        let reporting = Reporting::of(patch, &carried, inbox, notify.clone());
+
+        assert_eq!(carried.open_asks().len(), 1);
+        assert!(notify.shown.lock().unwrap().is_empty());
+        drop(reporting);
+    }
+
+    #[test]
+    fn failing_notifier_never_fails_the_patch() {
+        let fake = crate::notify::Fake {
+            fails: true,
+            ..Default::default()
+        };
+        let (mut reporting, _notify) = reporting_with(fake);
+        let (inbox, mut received) = mpsc::unbounded_channel();
+        reporting.inbox = inbox;
+
+        reporting.event(&opened_patch());
+        reporting.event(&opened_ask(2));
+
+        // The row still reached the registry.
+        let mut summaries = 0;
+        while let Ok(message) = received.try_recv() {
+            if matches!(message, Inbox::Summary(_)) {
+                summaries += 1;
+            }
+        }
+        assert_eq!(summaries, 2);
+    }
+
     /// A workflow phase, then a Follow up with a session driver: the view
     /// shows the session phase's one step and no graph.
     #[test]
@@ -997,6 +1112,7 @@ mod tests {
             driver: None,
             handoffs: BTreeMap::new(),
             inbox,
+            notify: Arc::new(crate::notify::Silent),
         };
 
         for event in &events {
