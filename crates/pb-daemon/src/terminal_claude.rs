@@ -28,8 +28,8 @@ use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::stop::Ending;
 
-/// Runs agent and route steps in terminals, in the login shell's environment
-/// and nothing of the daemon's own.
+/// Runs agent and route steps in terminals, in exactly the login shell's
+/// environment, with the step env and token on top.
 pub(crate) struct TerminalClaude<'a> {
     host: &'a dyn TerminalHost,
     /// The daemon's runtime, which the terminal's output is awaited on.

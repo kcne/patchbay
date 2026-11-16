@@ -54,7 +54,9 @@ pub struct TerminalSpec {
     pub workdir: PathBuf,
     /// The environment: on top of the daemon's, or the whole of it when `exact_env`.
     pub env: Vec<(String, String)>,
-    /// `true`: the program sees only `TERM`, `COLORTERM` and `env`, nothing of the daemon's.
+    /// `true`: the program sees only `TERM`, `COLORTERM`, `SHELL` and `env`, nothing
+    /// else of the daemon's. portable-pty always sets `SHELL`: from `env`, else the
+    /// password database.
     pub exact_env: bool,
     /// The size it starts with.
     pub size: TerminalSize,
