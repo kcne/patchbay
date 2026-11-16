@@ -15,7 +15,7 @@ use pb_core::{
 use pb_git::GitCli;
 use pb_harness::claude_code::claude_program;
 use pb_proto::{AnswerAction, AskAnswer, PatchClose, PatchSummary, RpcError, code};
-use pb_pty::PtyHost;
+use pb_pty::TerminalHost;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -51,7 +51,7 @@ pub(super) struct Actors {
     /// The recordings of every patch's terminals.
     pub(super) recordings: Recordings,
     /// The terminals of every patch's interactive runs.
-    pub(super) terminals: Arc<PtyHost>,
+    pub(super) terminals: Arc<dyn TerminalHost>,
 }
 
 /// What a client asks of a patch's actor.

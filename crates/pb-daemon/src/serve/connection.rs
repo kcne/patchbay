@@ -457,6 +457,22 @@ async fn call(
             let result = receive.await.unwrap_or(Ok(RunHookResult::new(None)))?;
             Response::new(id, &result).map_err(|_| internal())
         }
+        Method::TerminalInput(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::TerminalInput(params, send))
+                .map_err(|_| internal())?;
+            let done = receive.await.map_err(|_| internal())??;
+            Response::new(id, &done).map_err(|_| internal())
+        }
+        Method::TerminalResize(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::TerminalResize(params, send))
+                .map_err(|_| internal())?;
+            let done = receive.await.map_err(|_| internal())??;
+            Response::new(id, &done).map_err(|_| internal())
+        }
         Method::Subscribe(params) => {
             subscribe(params, (inbox, recordings), session).await?;
             Response::new(id, &Empty {}).map_err(|_| internal())

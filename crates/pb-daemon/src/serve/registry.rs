@@ -12,11 +12,12 @@ use std::time::Duration;
 use anyhow::Context;
 use pb_core::{
     AskId, Branch, CloseReason, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus,
-    RunKey, Via,
+    RunKey, TerminalId, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
-    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
+    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck,
+    TerminalInput, TerminalResize, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -28,7 +29,7 @@ use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
 use super::tokens::Tokens;
-use super::{opening, rows};
+use super::{opening, rows, terminals};
 use crate::carry::CarriedPatch;
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -120,6 +121,10 @@ pub(super) enum Inbox {
         pb_proto::RunHookParams,
         oneshot::Sender<Result<pb_proto::RunHookResult, RpcError>>,
     ),
+    /// A client types into a terminal: base64 bytes.
+    TerminalInput(TerminalInput, oneshot::Sender<Result<Empty, RpcError>>),
+    /// A client resizes a terminal.
+    TerminalResize(TerminalResize, oneshot::Sender<Result<Empty, RpcError>>),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -483,6 +488,8 @@ pub(super) async fn keep(
             Inbox::Handoff(patch, run, reply) => {
                 let _ = reply.send(registry.handoff_paths(patch, &run));
             }
+            Inbox::TerminalInput(params, reply) => registry.terminal_input(params, reply),
+            Inbox::TerminalResize(params, reply) => registry.terminal_resize(params, reply),
             Inbox::AskList(reply) => {
                 let _ = reply.send(registry.ask_list());
             }
@@ -913,6 +920,46 @@ impl Registry {
     }
 
     /// One patch in full: its row, steps, runs and open asks.
+    /// Whether a run of some patch has `terminal`: the host only knows the
+    /// interactive ones, so a run's terminal it doesn't know is headless.
+    fn of_a_run(&self, terminal: TerminalId) -> bool {
+        self.shapes
+            .values()
+            .any(|shape| shape.has_terminal(terminal))
+    }
+
+    /// Types into a terminal off this task: a write blocks while the program
+    /// doesn't read.
+    fn terminal_input(
+        &self,
+        params: TerminalInput,
+        reply: oneshot::Sender<Result<Empty, RpcError>>,
+    ) {
+        let (host, of_a_run) = (self.tools.terminals.clone(), self.of_a_run(params.terminal));
+        tokio::task::spawn_blocking(move || {
+            let typed = terminals::input(&*host, of_a_run, params.terminal, &params.bytes);
+            let _ = reply.send(typed.map(|()| Empty {}));
+        });
+    }
+
+    fn terminal_resize(
+        &self,
+        params: TerminalResize,
+        reply: oneshot::Sender<Result<Empty, RpcError>>,
+    ) {
+        let size = pb_pty::TerminalSize {
+            rows: params.rows,
+            columns: params.columns,
+        };
+        let sized = terminals::resize(
+            &*self.tools.terminals,
+            self.of_a_run(params.terminal),
+            params.terminal,
+            size,
+        );
+        let _ = reply.send(sized.map(|()| Empty {}));
+    }
+
     fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
         let summary = self.row(patch)?;
         let asks = self.asks.get(&patch).cloned().unwrap_or_default();

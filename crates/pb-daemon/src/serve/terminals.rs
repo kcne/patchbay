@@ -15,8 +15,15 @@ pub(super) fn input(
     terminal: TerminalId,
     bytes_b64: &str,
 ) -> Result<(), RpcError> {
-    let _ = (host, of_a_run, terminal, bytes_b64);
-    todo!("type into the terminal")
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(bytes_b64)
+        .map_err(|error| RpcError {
+            code: code::INVALID_PARAMS,
+            message: format!("`bytes` is not base64: {error}"),
+            data: None,
+        })?;
+    host.write(&terminal, &bytes)
+        .map_err(|error| refusal(error, of_a_run, terminal))
 }
 
 /// Gives `terminal` `rows` × `columns`. The last resize wins, whoever sent it.
@@ -26,8 +33,38 @@ pub(super) fn resize(
     terminal: TerminalId,
     size: TerminalSize,
 ) -> Result<(), RpcError> {
-    let _ = (host, of_a_run, terminal, size);
-    todo!("resize the terminal")
+    host.resize(&terminal, size)
+        .map_err(|error| refusal(error, of_a_run, terminal))
+}
+
+/// What the client reads when the host can't take its call.
+fn refusal(error: Error, of_a_run: bool, terminal: TerminalId) -> RpcError {
+    let (code, data) = match error {
+        Error::Ended(_) => (code::TERMINAL_ENDED, ErrorData::TerminalEnded { terminal }),
+        Error::Unknown(_) if of_a_run => (code::NO_PTY, ErrorData::NoPty { terminal }),
+        Error::Unknown(_) => (
+            code::UNKNOWN_TERMINAL,
+            ErrorData::UnknownTerminal { terminal },
+        ),
+        other => {
+            return RpcError {
+                code: code::INTERNAL_ERROR,
+                message: other.to_string(),
+                data: None,
+            };
+        }
+    };
+    RpcError {
+        code,
+        message: match data {
+            ErrorData::TerminalEnded { .. } => format!("terminal {terminal} has ended"),
+            ErrorData::NoPty { .. } => {
+                format!("terminal {terminal} is a headless run's: it has no PTY")
+            }
+            _ => format!("no terminal {terminal}"),
+        },
+        data: Some(data),
+    }
 }
 
 #[cfg(test)]

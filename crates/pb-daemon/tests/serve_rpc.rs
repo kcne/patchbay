@@ -4064,6 +4064,35 @@ fn a_run_without_a_result_line_ends_with_a_done_frame() {
 }
 
 #[test]
+fn typing_into_a_headless_runs_terminal_is_refused_over_the_socket() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "go")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+
+    let typed = client.call(Method::TerminalInput(pb_proto::TerminalInput::new(
+        terminal, "bHMNCg==",
+    )));
+    let resized = client.call(Method::TerminalResize(pb_proto::TerminalResize::new(
+        terminal, 30, 100,
+    )));
+
+    for line in [typed, resized] {
+        let Line::Error(error) = line else {
+            panic!("a headless run's terminal took a call: {line:?}");
+        };
+        assert_eq!(error.error.code, code::NO_PTY, "{error:?}");
+    }
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
 fn an_unknown_terminal_is_refused() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();

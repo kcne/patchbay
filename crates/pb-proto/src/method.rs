@@ -112,8 +112,10 @@ pub struct TerminalInput {
 
 impl TerminalInput {
     pub fn new(terminal: TerminalId, bytes: impl Into<String>) -> Self {
-        let _ = (terminal, bytes.into());
-        todo!("a terminal.input's params")
+        Self {
+            terminal,
+            bytes: bytes.into(),
+        }
     }
 }
 
@@ -128,8 +130,11 @@ pub struct TerminalResize {
 
 impl TerminalResize {
     pub fn new(terminal: TerminalId, rows: u16, columns: u16) -> Self {
-        let _ = (terminal, rows, columns);
-        todo!("a terminal.resize's params")
+        Self {
+            terminal,
+            rows,
+            columns,
+        }
     }
 }
 

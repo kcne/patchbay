@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use pb_core::{
-    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
+    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, TerminalId,
+    ValidWorkflow,
 };
 use pb_proto::{
     AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
@@ -45,6 +46,16 @@ pub(super) struct Shape {
 /// The steps of the current phase's driver in order, each with the runs it
 /// had, and the edges the phase took. Only a workflow driver has a graph: a
 /// session's one `session` step is not a workflow the person drew.
+impl Shape {
+    /// Whether a run of the current phase has this terminal.
+    pub(super) fn has_terminal(&self, terminal: TerminalId) -> bool {
+        self.steps
+            .iter()
+            .flat_map(|step| &step.runs)
+            .any(|run| run.terminal == Some(terminal))
+    }
+}
+
 pub(super) fn shape(
     driver: &Driver,
     state: &PatchState,
