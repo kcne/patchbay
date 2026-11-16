@@ -871,9 +871,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_escape_split_across_an_ended_runs_frames_leaves_no_stray_text(
-        cx: &mut TestAppContext,
-    ) {
+    fn an_escape_split_across_an_ended_runs_frames_leaves_no_stray_text(cx: &mut TestAppContext) {
         let view = view(
             vec![run(
                 "p1/impl#1",

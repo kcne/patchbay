@@ -477,7 +477,10 @@ fn a_hidden_cursor_stays_hidden_when_the_program_shows_it() {
     let back = terminal.frame().cursor;
 
     assert_eq!(hidden, None, "a hidden cursor is not drawn");
-    assert!(back.is_some(), "the program's cursor shows again once unhidden");
+    assert!(
+        back.is_some(),
+        "the program's cursor shows again once unhidden"
+    );
     assert!(terminal.frame().rows[0].text().starts_with("shown"));
 }
 
