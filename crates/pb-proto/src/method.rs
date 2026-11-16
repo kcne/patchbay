@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId};
+use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId, TerminalId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 16] = [
+pub(crate) const METHOD_NAMES: [&str; 18] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -25,6 +25,8 @@ pub(crate) const METHOD_NAMES: [&str; 16] = [
     "ask.list",
     "ask.answer",
     "subscribe",
+    "terminal.input",
+    "terminal.resize",
     "run.hook",
 ];
 
@@ -86,10 +88,58 @@ pub enum Method {
     /// Starts pushing `event` notifications. Result: `Empty`.
     #[serde(rename = "subscribe")]
     Subscribe(Subscribe),
+    /// Types into a live interactive run's terminal. Result: `Empty`.
+    #[serde(rename = "terminal.input")]
+    TerminalInput(TerminalInput),
+    /// Resizes a live interactive run's terminal; the last resize wins.
+    /// Result: `Empty`.
+    #[serde(rename = "terminal.resize")]
+    TerminalResize(TerminalResize),
     /// A harness's hook payload, forwarded as read; a worker method (D47).
     /// Result: `RunHookResult`.
     #[serde(rename = "run.hook")]
     RunHook(RunHookParams),
+}
+
+/// `terminal.input` params.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalInput {
+    pub terminal: TerminalId,
+    /// What to type, base64 as a frame's `bytes_b64`: keystrokes are bytes.
+    pub bytes: String,
+}
+
+impl TerminalInput {
+    pub fn new(terminal: TerminalId, bytes: impl Into<String>) -> Self {
+        Self {
+            terminal,
+            bytes: bytes.into(),
+        }
+    }
+}
+
+/// `terminal.resize` params.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalResize {
+    pub terminal: TerminalId,
+    /// At least 1.
+    #[schemars(range(min = 1))]
+    pub rows: u16,
+    /// At least 1.
+    #[schemars(range(min = 1))]
+    pub columns: u16,
+}
+
+impl TerminalResize {
+    pub fn new(terminal: TerminalId, rows: u16, columns: u16) -> Self {
+        Self {
+            terminal,
+            rows,
+            columns,
+        }
+    }
 }
 
 /// `run.hook` params: a harness's hook payload, forwarded as read (worker method, D47).

@@ -12,11 +12,12 @@ use std::time::Duration;
 use anyhow::Context;
 use pb_core::{
     AskId, Branch, CloseReason, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus,
-    RunKey, Via,
+    RunKey, TerminalId, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
-    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck, code,
+    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck,
+    TerminalInput, TerminalResize, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -27,8 +28,9 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
+use super::terminals::RunOf;
 use super::tokens::Tokens;
-use super::{opening, rows};
+use super::{opening, rows, terminals};
 use crate::carry::CarriedPatch;
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -120,6 +122,10 @@ pub(super) enum Inbox {
         pb_proto::RunHookParams,
         oneshot::Sender<Result<pb_proto::RunHookResult, RpcError>>,
     ),
+    /// A client types into a terminal: base64 bytes.
+    TerminalInput(TerminalInput, oneshot::Sender<Result<Empty, RpcError>>),
+    /// A client resizes a terminal.
+    TerminalResize(TerminalResize, oneshot::Sender<Result<Empty, RpcError>>),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -483,6 +489,8 @@ pub(super) async fn keep(
             Inbox::Handoff(patch, run, reply) => {
                 let _ = reply.send(registry.handoff_paths(patch, &run));
             }
+            Inbox::TerminalInput(params, reply) => registry.terminal_input(params, reply),
+            Inbox::TerminalResize(params, reply) => registry.terminal_resize(params, reply),
             Inbox::AskList(reply) => {
                 let _ = reply.send(registry.ask_list());
             }
@@ -912,6 +920,47 @@ impl Registry {
         }
     }
 
+    /// Which run has `terminal`: the host only knows live interactive ones.
+    fn run_of(&self, terminal: TerminalId) -> RunOf {
+        self.shapes
+            .values()
+            .map(|shape| shape.run_of(terminal))
+            .find(|run| *run != RunOf::None)
+            .unwrap_or(RunOf::None)
+    }
+
+    /// Types into a terminal off this task: a write blocks while the program
+    /// doesn't read.
+    fn terminal_input(
+        &self,
+        params: TerminalInput,
+        reply: oneshot::Sender<Result<Empty, RpcError>>,
+    ) {
+        let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
+        tokio::task::spawn_blocking(move || {
+            let typed = terminals::input(&*host, run, params.terminal, &params.bytes);
+            let _ = reply.send(typed.map(|()| Empty {}));
+        });
+    }
+
+    /// Resizes a terminal off this task: a PTY's resize waits for its
+    /// terminal's lock, which a blocked write holds.
+    fn terminal_resize(
+        &self,
+        params: TerminalResize,
+        reply: oneshot::Sender<Result<Empty, RpcError>>,
+    ) {
+        let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
+        let size = pb_pty::TerminalSize {
+            rows: params.rows,
+            columns: params.columns,
+        };
+        tokio::task::spawn_blocking(move || {
+            let sized = terminals::resize(&*host, run, params.terminal, size);
+            let _ = reply.send(sized.map(|()| Empty {}));
+        });
+    }
+
     /// One patch in full: its row, steps, runs and open asks.
     fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
         let summary = self.row(patch)?;
@@ -1316,37 +1365,11 @@ mod tests {
         patch: PatchId,
         ask: AskId,
     ) -> Registry {
-        let (_signal, signalled) = tokio::sync::watch::channel(false);
-        let mut registry = Registry {
-            patches: BTreeMap::new(),
-            live: HashMap::new(),
-            deferred: HashMap::new(),
-            landed: HashSet::new(),
-            fetching: None,
-            fetches: Fetches::default(),
-            asks: HashMap::new(),
-            shapes: HashMap::new(),
-            workdirs: HashMap::new(),
-            unreadable_closed: HashMap::new(),
-            answering: HashMap::new(),
-            actors: JoinSet::new(),
-            checks: JoinSet::new(),
-            checks_ending: Ending::new(),
-            tools: Actors {
-                recordings: crate::recording::Recordings::new(data),
-                data: data.to_path_buf(),
-                inbox,
-                signalled,
-                endings: crate::stop::Endings::default(),
-                handle: tokio::runtime::Handle::current(),
-                terminals: Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
-            },
-            tokens: Tokens::default(),
-            stopping: false,
-            subscribers: HashMap::new(),
-            pushed_patches: Vec::new(),
-            pushed_asks: Vec::new(),
-        };
+        let mut registry = bare(
+            data,
+            inbox,
+            Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+        );
         registry.asks.insert(
             patch,
             vec![AskView {
@@ -1370,6 +1393,113 @@ mod tests {
             },
         );
         registry
+    }
+
+    /// A terminal host whose resize waits until the test lets it go, as a
+    /// PTY's resize waits for its terminal's lock while a write into a full
+    /// input queue holds it. It gives up after a while, so a regression
+    /// fails the test instead of hanging it.
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl pb_pty::TerminalHost for Held {
+        fn spawn(
+            &self,
+            id: TerminalId,
+            _spec: pb_pty::TerminalSpec,
+        ) -> Result<pb_pty::Subscription, pb_pty::Error> {
+            Err(pb_pty::Error::Unknown(id))
+        }
+
+        fn subscribe(&self, id: &TerminalId) -> Result<pb_pty::Subscription, pb_pty::Error> {
+            Err(pb_pty::Error::Unknown(*id))
+        }
+
+        fn write(&self, id: &TerminalId, _bytes: &[u8]) -> Result<(), pb_pty::Error> {
+            Err(pb_pty::Error::Unknown(*id))
+        }
+
+        fn resize(
+            &self,
+            _id: &TerminalId,
+            _size: pb_pty::TerminalSize,
+        ) -> Result<(), pb_pty::Error> {
+            let held = self.0.lock().expect("held");
+            let _ = held.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        }
+
+        fn kill(&self, _id: &TerminalId) -> Result<(), pb_pty::Error> {
+            Ok(())
+        }
+    }
+
+    /// The registry task serves every patch: a resize that waits on its
+    /// terminal must not hold it.
+    #[test]
+    fn a_resize_waiting_on_its_terminal_leaves_the_registry_free() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let data = tempfile::tempdir().expect("data");
+            let (inbox, _inbox) = mpsc::unbounded_channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let registry = bare(
+                data.path(),
+                inbox,
+                Arc::new(Held(std::sync::Mutex::new(held))),
+            );
+            let terminal = TerminalId::from_uuid(Uuid::new_v4());
+            let (reply, mut sized) = oneshot::channel();
+
+            registry.terminal_resize(TerminalResize::new(terminal, 30, 100), reply);
+
+            assert!(
+                sized.try_recv().is_err(),
+                "the resize ran on the registry task"
+            );
+            release.send(()).expect("release");
+            assert!(sized.await.expect("answered").is_ok());
+        });
+    }
+
+    /// A registry with no patches, on `terminals`.
+    fn bare(
+        data: &Path,
+        inbox: mpsc::UnboundedSender<Inbox>,
+        terminals: Arc<dyn pb_pty::TerminalHost>,
+    ) -> Registry {
+        let (_signal, signalled) = tokio::sync::watch::channel(false);
+        Registry {
+            patches: BTreeMap::new(),
+            live: HashMap::new(),
+            deferred: HashMap::new(),
+            landed: HashSet::new(),
+            fetching: None,
+            fetches: Fetches::default(),
+            asks: HashMap::new(),
+            shapes: HashMap::new(),
+            workdirs: HashMap::new(),
+            unreadable_closed: HashMap::new(),
+            answering: HashMap::new(),
+            actors: JoinSet::new(),
+            checks: JoinSet::new(),
+            checks_ending: Ending::new(),
+            tools: Actors {
+                recordings: crate::recording::Recordings::new(data),
+                data: data.to_path_buf(),
+                inbox,
+                signalled,
+                endings: crate::stop::Endings::default(),
+                handle: tokio::runtime::Handle::current(),
+                terminals,
+            },
+            tokens: Tokens::default(),
+            stopping: false,
+            subscribers: HashMap::new(),
+            pushed_patches: Vec::new(),
+            pushed_asks: Vec::new(),
+        }
     }
 
     /// What `log` writes for `fetches`, captured at debug level.
