@@ -240,7 +240,10 @@ mod tests {
 
     #[test]
     fn a_claude_code_variable_the_daemon_has_never_reaches_a_step() {
-        let daemon = vec![pair("CLAUDECODE", "1"), pair("CLAUDE_CODE_ENTRYPOINT", "cli")];
+        let daemon = vec![
+            pair("CLAUDECODE", "1"),
+            pair("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ];
         let login = vec![
             pair("PATH", "/bin"),
             pair("CLAUDECODE", "1"),
