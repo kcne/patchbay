@@ -197,7 +197,7 @@ impl TerminalHost for PtyHost {
         command.args(&spec.args);
         command.cwd(&spec.workdir);
         if spec.exact_env {
-            todo!("clear the inherited environment")
+            command.env_clear();
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");

@@ -188,7 +188,7 @@ impl TerminalClaude<'_> {
             args: spec.args.clone(),
             workdir: spec.cwd.clone(),
             env,
-            exact_env: false,
+            exact_env: true,
             size: START_SIZE,
         };
         self.ending.spawning();
