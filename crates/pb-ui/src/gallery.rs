@@ -11,8 +11,10 @@ use gpui::{
 use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
 use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 
+use crate::card::Answering;
 use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
 use crate::graph::page_graph;
+use crate::layer::AskLayer;
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, Form};
 use crate::skin::{tokens, typeset};
@@ -164,6 +166,13 @@ fn entries() -> Vec<Entry> {
                 "patch",
             ],
             render: rail_specimen,
+        },
+        Entry {
+            group: Group::Rail,
+            slug: "ask-layer",
+            name: "Ask queue layer",
+            states: &["list", "refused", "empty"],
+            render: layer_specimen,
         },
         entry(Group::Terminal, "terminal", "Terminal", terminal_specimen),
     ]
@@ -620,6 +629,91 @@ fn rail_cards(state: &str) -> &'static [&'static str] {
         "patch" => &["patch"],
         _ => &["notice"],
     }
+}
+
+/// The ask queue layer over a window's worth of ground: asks of three
+/// patches, one with the daemon's refusal, and the empty queue.
+fn layer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (theme, appearance) = (specimen.theme, specimen.appearance);
+    let state = specimen.state;
+    let key = format!("ask-layer-{}-{state}", theme_name(appearance));
+    let layer = window.use_keyed_state(key, cx, |_, cx| {
+        let store = cx.new(|_| Store::default());
+        let answering = cx.new(|_| Answering::default());
+        let patches = (1..=3)
+            .map(|n| sample(n, &format!("patch-{n}"), PatchStatus::NeedsYou))
+            .collect();
+        let ask = |n: u8, kind: &str, text: &str| {
+            serde_json::from_value::<pb_proto::AskView>(serde_json::json!({
+                "id": format!("00000000-0000-0000-0000-0000000001{n:02x}"),
+                "patch": format!("00000000-0000-0000-0000-0000000000{:02x}", n % 3 + 1),
+                "kind": kind, "why": null, "run": null, "text": text, "steps": [],
+            }))
+            .ok()
+        };
+        let asks: Vec<pb_proto::AskView> = if state == "empty" {
+            Vec::new()
+        } else {
+            [
+                (
+                    1,
+                    "permission",
+                    "Bash: cargo test -p pb-core --no-fail-fast",
+                ),
+                (2, "review", "The inspect step is done; review its diff."),
+                (3, "permission", "Write: src/lib.rs"),
+                (4, "permission", "Bash: git push origin main"),
+            ]
+            .into_iter()
+            .filter_map(|(n, kind, text)| ask(n, kind, text))
+            .collect()
+        };
+        store.update(cx, |store, _| {
+            store.hear(Heard::Patches(patches));
+            store.hear(Heard::Asks(asks.clone()));
+        });
+        let mut layer = AskLayer::new(store.clone(), answering.clone(), None, cx);
+        layer.theme = Some(theme.clone());
+        if state == "refused"
+            && let Some(last) = asks.last()
+        {
+            let refused = Heard::Answered {
+                ask: last.id,
+                result: Err(Refusal {
+                    why: "the run has ended".into(),
+                    unfinished: false,
+                }),
+            };
+            // The answer went out, then came back refused.
+            answering.update(cx, |answering, _| {
+                answering.send(
+                    last,
+                    &pb_proto::AskAnswer {
+                        ask: last.id,
+                        choice: Some("allow".into()),
+                        text: None,
+                        action: None,
+                        review: None,
+                        confirm: false,
+                    },
+                )
+            });
+            store.update(cx, |store, _| store.hear(refused));
+            layer.sync_now(cx);
+        }
+        layer
+    });
+    let selector = format!("gallery-{}-AskLayer-{state}", theme_name(appearance));
+    div()
+        .debug_selector(move || selector)
+        .relative()
+        .w(px(pb_theme::SIZE_PATCH_LIST
+            + pb_theme::SIZE_ASK_RAIL
+            + 2.0 * SPACE_4))
+        .h(px(pb_theme::SIZE_GRAPH * 1.5))
+        .bg(theme.bg_ground)
+        .child(layer)
+        .into_any_element()
 }
 
 /// The right rail's states: each ask kind, a `next` ask with its close confirm and
@@ -1447,6 +1541,24 @@ mod tests {
                     cx.debug_bounds(selector(format!("gallery-{theme}-AskRail-{card}")))
                         .is_some(),
                     "no {card} card in {theme}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_ask_queue_layer_renders_each_state_in_both_themes(cx: &mut TestAppContext) {
+        let (gallery, cx, _dir) = open(cx);
+        gallery.update(cx, |gallery, cx| gallery.set_mode(ThemeMode::Both, cx));
+
+        for state in ["list", "refused", "empty"] {
+            gallery.update(cx, |gallery, cx| gallery.select("ask-layer", state, cx));
+            cx.run_until_parked();
+            for theme in ["Dark", "Light"] {
+                assert!(
+                    cx.debug_bounds(selector(format!("gallery-{theme}-AskLayer-{state}")))
+                        .is_some(),
+                    "no {state} layer in {theme}"
                 );
             }
         }

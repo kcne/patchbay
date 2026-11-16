@@ -2,9 +2,11 @@
 
 use pb_term as _;
 
+pub(crate) mod card;
 pub mod components;
 pub mod gallery;
 pub(crate) mod graph;
+pub(crate) mod layer;
 pub(crate) mod layout;
 pub mod link;
 pub mod page;

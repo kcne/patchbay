@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
-    Styled, Window, actions, div, point, px,
+    Styled, Window, actions, deferred, div, point, px,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use pb_proto::{AskAnswer, PatchId, StepId};
@@ -15,6 +15,7 @@ use pb_theme::Theme;
 
 use crate::components::{GroupHead, PatchRow, TitleBar};
 use crate::graph::page_graph;
+use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, RailEvent};
@@ -29,7 +30,8 @@ actions!(
         FitGraph,
         GoHome,
         NextAsk,
-        PreviousAsk
+        PreviousAsk,
+        ToggleQueue
     ]
 );
 
@@ -40,9 +42,13 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell")),
         gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
         gpui::KeyBinding::new("cmd-left", GoHome, Some("Shell")),
+        // The queue opens over any view, a terminal's focus included.
+        gpui::KeyBinding::new("cmd-k", ToggleQueue, None),
         // The card's own context is deeper than the shell's, so ↑ ↓ step asks there.
         gpui::KeyBinding::new("down", NextAsk, Some("AskRail")),
         gpui::KeyBinding::new("up", PreviousAsk, Some("AskRail")),
+        gpui::KeyBinding::new("down", NextAsk, Some("AskLayer")),
+        gpui::KeyBinding::new("up", PreviousAsk, Some("AskLayer")),
     ]);
 }
 
@@ -51,6 +57,8 @@ pub struct Shell {
     tree: Node,
     pub(crate) focus: FocusHandle,
     pub(crate) rail: Entity<AskRail>,
+    /// The ask queue layer (⌘K), while it is open.
+    pub(crate) layer: Option<Entity<crate::layer::AskLayer>>,
     /// Where the terminal pane's focus lives; the rail's keys stand down while it has focus.
     pub(crate) terminal_focus: FocusHandle,
     /// Carries the rail's answers to the daemon link.
@@ -128,6 +136,7 @@ impl Shell {
             tree,
             focus: cx.focus_handle(),
             rail,
+            layer: None,
             terminal_focus: cx.focus_handle(),
             answers: None,
             watch,
@@ -135,6 +144,55 @@ impl Shell {
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
         }
+    }
+
+    /// ⌘K: opens the ask queue over the view, or takes it down.
+    fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.layer.is_some() {
+            self.close_queue(window, cx);
+            return;
+        }
+        let back_to = window.focused(cx);
+        let answering = self.rail.read(cx).answering();
+        let store = self.store.clone();
+        let layer = cx.new(|cx| AskLayer::new(store, answering, back_to, cx));
+        cx.subscribe_in(
+            &layer,
+            window,
+            |shell, _, event: &LayerEvent, window, cx| match event {
+                LayerEvent::Answer(answer) => {
+                    if let Some(answers) = &shell.answers {
+                        let _ = answers.send(answer.clone());
+                    }
+                }
+                LayerEvent::Close => shell.close_queue(window, cx),
+            },
+        )
+        .detach();
+        let focus = layer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.layer = Some(layer);
+        cx.notify();
+    }
+
+    /// Takes the queue down and gives the focus back to where it was.
+    fn close_queue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(layer) = self.layer.take() else {
+            return;
+        };
+        // The closed layer holds no ask: a draft only it kept can go.
+        let answering = self.rail.read(cx).answering();
+        answering.update(cx, |answering, cx| {
+            answering.hold("layer", None);
+            cx.notify();
+        });
+        let back = layer
+            .read(cx)
+            .back_to
+            .clone()
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&back, cx);
+        cx.notify();
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
@@ -461,6 +519,9 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(Step::Down, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(Step::Up, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleQueue, window, cx| this.toggle_queue(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &FitGraph, _, cx| this.fit_graph(cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.go_home(cx);
@@ -474,14 +535,16 @@ impl Render for Shell {
             }))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.terminal_focus.contains_focused(window, cx) {
+                if this.layer.is_none() && !this.terminal_focus.contains_focused(window, cx) {
                     this.rail
                         .update(cx, |rail, cx| rail.key_down(event, window, cx));
                 }
             }))
+            .relative()
             .size_full()
             .bg(theme.bg_ground)
             .child(self.node(&tree, &[], &theme, cx))
+            .children(self.layer.clone().map(deferred))
     }
 }
 

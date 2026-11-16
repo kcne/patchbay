@@ -49,4 +49,4 @@ Layout, left to right:
 - **Title bar** (40 px): counts, Claude usage.
 - **Patch list**: grouped by the patch statuses of `VOCABULARY.md` (D32): Needs you / Running / Waiting / Paused / Finished. Stuck patches are gathered in a Stuck group of their own, in the `failed` colour; stuck is shown next to a status, not a status itself.
 - **Patch page** (centre): header with Pop out ⌘O, a 300 px workflow graph panel, the terminal.
-- **Right rail**: the next ask with Allow ⏎ / Deny ⎋, the patch's facts, its runs.
+- **Right rail**: the next ask with Allow ⏎ / Deny d, the patch's facts, its runs.

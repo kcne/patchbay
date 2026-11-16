@@ -577,7 +577,7 @@ The UI is built on gpui-component and styled only through `pb-theme`, which is g
 | History | Timeline + DataTable (M2) |
 | Other | Settings, FirstRun, DeviceStudio |
 
-**Keyboard:** ⌘K queue · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings · Pop out ⌘O · Fit graph ⌘0.
+**Keyboard:** ⌘K queue (↑ / ↓ select, 1–9, ⏎, Esc closes) · Esc never sends an answer; permission Deny is d · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings · Pop out ⌘O · Fit graph ⌘0.
 
 ## Device packages v1
 
