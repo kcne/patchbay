@@ -265,7 +265,7 @@ Code: `on_lane_fail`, `OnLaneFail`.
 
 **Ask**
 Something a patch needs answered, raised in the one queue. A question carries the agent's choices; a `next` ask takes an action.
-Code: `Ask`, `AskId`, `AskOpened`. _Avoid:_ attention item, notification, alert, request, prompt.
+Code: `Ask`, `AskId`, `AskOpened`. _Avoid:_ attention item, notification (that is the banner that points at an ask), alert, request, prompt.
 
 **Ask queue**
 Every open ask from every patch, in one list: the ⌘K layer over every view, and `patchbay asks` in the terminal.
@@ -274,6 +274,10 @@ Code: `ask.list`. _Avoid:_ attention queue, inbox.
 **Home**
 The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. With no patch picked, the right rail's ask card steps through every patch's asks, oldest first; a picked patch shows only its own.
 Code: `GoHome`, `Store::queue(None)`. _Avoid:_ inbox, all patches, dashboard.
+
+**Notification**
+The macOS banner the daemon shows when an ask opens: the patch's name as its title, why the ask opened and its first line as its text. Only an ask as it opens shows one, never an ask read back from the log. On by default; `PATCHBAY_NOTIFY=1` turns it on and any other value off, and a daemon with its own `PATCHBAY_HOME` (every test's) shows none unless told to. Not an ask: it only points at one.
+Code: `Notify`, `Osascript`, `Silent`. _Avoid:_ alert, toast, ask (for the banner).
 
 **Ask kind**
 Why an ask was raised.
