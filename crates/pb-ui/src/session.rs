@@ -178,23 +178,16 @@ impl SessionPane {
         // What the screen answered to the output was answered by the person's terminal
         // when the program asked; a replay must not answer it again.
         self.output.try_iter().for_each(drop);
-        self.hide_cursor_if_read_only(cx);
         cx.notify();
     }
 
     /// A read-only pane draws no cursor, even one the program shows again.
     fn hide_cursor_if_read_only(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.read_only() {
-            return;
-        }
+        let hidden = self.read_only();
         self.pane.update(cx, |pane, cx| {
-            let terminal = pane.terminal_mut();
-            terminal.feed(b"\x1b[?25l");
-            terminal.tick(Instant::now());
+            pane.terminal_mut().hide_cursor(hidden);
             cx.notify();
         });
-        // Hiding the cursor asks the program nothing; drop what the screen made of it all the same.
-        self.output.try_iter().for_each(drop);
     }
 
     /// The daemon refused the terminal's input.
@@ -202,7 +195,7 @@ impl SessionPane {
         match error {
             code::HEADLESS_TERMINAL => self.headless = true,
             code::TERMINAL_ENDED => self.closed = Some("ended".to_string()),
-            code::UNKNOWN_TERMINAL => self.closed = Some(format!("no such terminal: {why}")),
+            code::UNKNOWN_TERMINAL => self.closed = Some("no such terminal".to_string()),
             // Anything else, a resize the daemon would not take say, passes: say why, keep typing on.
             _ => self.refused = Some(why),
         }

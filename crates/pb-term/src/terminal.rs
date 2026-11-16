@@ -259,6 +259,8 @@ pub struct Terminal {
     decorated: bool,
     /// Text an input method is composing, shown at the cursor.
     preedit: Option<String>,
+    /// The owner hides the cursor, whatever the program asks.
+    cursor_hidden: bool,
 }
 
 impl Terminal {
@@ -298,6 +300,7 @@ impl Terminal {
             hover: None,
             hovered: None,
             urls: None,
+            cursor_hidden: false,
             decorated: false,
             preedit: None,
         }
@@ -357,6 +360,12 @@ impl Terminal {
         self.follow_output(anchor_line);
     }
 
+    /// Draws no cursor while `hidden`, even one the program shows; a screen nobody types into
+    /// hides it. Kept out of the byte stream, so it never cuts into a sequence the program sent.
+    pub fn hide_cursor(&mut self, hidden: bool) {
+        self.cursor_hidden = hidden;
+    }
+
     /// Colours the screen with another theme's palette.
     pub fn set_palette(&mut self, palette: &pb_theme::Terminal) {
         self.palette = Palette::new(palette);
@@ -401,7 +410,11 @@ impl Terminal {
         self.frame.columns = self.size.columns;
         self.frame.foreground = self.color_at(FOREGROUND);
         self.frame.background = self.color_at(BACKGROUND);
-        self.frame.cursor = self.build_cursor(offset);
+        self.frame.cursor = if self.cursor_hidden {
+            None
+        } else {
+            self.build_cursor(offset)
+        };
         self.frame.preedit = self.build_preedit(offset);
         let history = self.term.history_size();
         self.frame.scrollbar = (history > 0).then_some(Scrollbar {
