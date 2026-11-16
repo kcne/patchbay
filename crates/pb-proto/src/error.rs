@@ -36,7 +36,7 @@ pub mod code {
     /// No terminal has this id.
     pub const UNKNOWN_TERMINAL: i64 = -32007;
     /// The terminal is a headless run's: it has no PTY to type into.
-    pub const NO_PTY: i64 = -32008;
+    pub const HEADLESS_TERMINAL: i64 = -32008;
 }
 
 /// Every code with its name, for the generated protocol doc.
@@ -54,7 +54,7 @@ pub fn error_codes() -> Vec<(&'static str, i64)> {
         ("unknown_run", code::UNKNOWN_RUN),
         ("terminal_ended", code::TERMINAL_ENDED),
         ("unknown_terminal", code::UNKNOWN_TERMINAL),
-        ("no_pty", code::NO_PTY),
+        ("headless_terminal", code::HEADLESS_TERMINAL),
     ]
 }
 
@@ -120,7 +120,7 @@ pub enum ErrorData {
     /// No terminal has this id.
     UnknownTerminal { terminal: TerminalId },
     /// The terminal belongs to a headless run, which has no PTY.
-    NoPty { terminal: TerminalId },
+    HeadlessTerminal { terminal: TerminalId },
     /// A name this build doesn't know, sent by a newer compatible peer; the
     /// code and message still tell the client what failed.
     #[serde(other)]

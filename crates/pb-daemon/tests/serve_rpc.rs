@@ -4087,7 +4087,7 @@ fn typing_into_a_headless_runs_terminal_is_refused_over_the_socket() {
         let Line::Error(error) = line else {
             panic!("a headless run's terminal took a call: {line:?}");
         };
-        assert_eq!(error.error.code, code::NO_PTY, "{error:?}");
+        assert_eq!(error.error.code, code::HEADLESS_TERMINAL, "{error:?}");
     }
     or_panic(fs::write(&release, ""), "release");
 }

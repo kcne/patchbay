@@ -205,6 +205,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::serve::terminals::RunOf;
 
     const AGENT: &str = r#"
 name = "agent"
@@ -443,5 +444,41 @@ harness = "claude-code"
 
         assert_eq!(state.edges_taken(), [EdgeId::new(7)]);
         assert!(taken_edges(&workflow, &state).is_empty());
+    }
+    fn agent_shape(extra: Vec<PatchEvent>) -> Shape {
+        let workflow = Workflow::from_toml(WorkflowId::new("test").unwrap(), AGENT)
+            .unwrap()
+            .validate()
+            .unwrap();
+        let state = history()
+            .into_iter()
+            .chain(extra)
+            .fold(PatchState::default(), |state, event| {
+                Patch::evolve(state, &event)
+            });
+        shape(
+            &Driver::Workflow(Box::new(workflow)),
+            &state,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn a_runs_terminal_is_live_until_the_run_ends() {
+        let terminal = TerminalId::from_uuid(Uuid::from_u128(3));
+        let done = PatchEvent::RunDone {
+            key: key(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            at: at(30),
+        };
+
+        assert_eq!(agent_shape(vec![]).run_of(terminal), RunOf::Live);
+        assert_eq!(agent_shape(vec![done]).run_of(terminal), RunOf::Ended);
+        assert_eq!(
+            agent_shape(vec![]).run_of(TerminalId::from_uuid(Uuid::from_u128(9))),
+            RunOf::None
+        );
     }
 }

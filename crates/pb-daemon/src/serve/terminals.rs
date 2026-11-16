@@ -41,7 +41,7 @@ pub(super) fn resize(
 fn refusal(error: Error, of_a_run: bool, terminal: TerminalId) -> RpcError {
     let (code, data) = match error {
         Error::Ended(_) => (code::TERMINAL_ENDED, ErrorData::TerminalEnded { terminal }),
-        Error::Unknown(_) if of_a_run => (code::NO_PTY, ErrorData::NoPty { terminal }),
+        Error::Unknown(_) if of_a_run => (code::HEADLESS_TERMINAL, ErrorData::HeadlessTerminal { terminal }),
         Error::Unknown(_) => (
             code::UNKNOWN_TERMINAL,
             ErrorData::UnknownTerminal { terminal },
@@ -58,7 +58,7 @@ fn refusal(error: Error, of_a_run: bool, terminal: TerminalId) -> RpcError {
         code,
         message: match data {
             ErrorData::TerminalEnded { .. } => format!("terminal {terminal} has ended"),
-            ErrorData::NoPty { .. } => {
+            ErrorData::HeadlessTerminal { .. } => {
                 format!("terminal {terminal} is a headless run's: it has no PTY")
             }
             _ => format!("no terminal {terminal}"),
@@ -104,7 +104,7 @@ mod tests {
         let host = FakeHost::new();
         running(&host, id(1));
 
-        input(&host, true, id(1), &typed("ls\r")).expect("typed");
+        input(&host, RunOf::Live, id(1), &typed("ls\r")).expect("typed");
 
         assert!(host.calls().contains(&Call::Write {
             id: id(1),
@@ -118,7 +118,7 @@ mod tests {
         running(&host, id(1));
         host.exit(&id(1), ExitReport::Code(0));
 
-        let error = input(&host, true, id(1), &typed("ls\r")).expect_err("refused");
+        let error = input(&host, RunOf::Live, id(1), &typed("ls\r")).expect_err("refused");
 
         assert_eq!(error.code, code::TERMINAL_ENDED);
         assert_eq!(
@@ -131,17 +131,17 @@ mod tests {
     fn input_to_a_headless_runs_terminal_is_refused() {
         let host = FakeHost::new();
 
-        let error = input(&host, true, id(2), &typed("ls\r")).expect_err("refused");
+        let error = input(&host, RunOf::Live, id(2), &typed("ls\r")).expect_err("refused");
 
-        assert_eq!(error.code, code::NO_PTY);
-        assert_eq!(data_of(&error), Some(ErrorData::NoPty { terminal: id(2) }));
+        assert_eq!(error.code, code::HEADLESS_TERMINAL);
+        assert_eq!(data_of(&error), Some(ErrorData::HeadlessTerminal { terminal: id(2) }));
     }
 
     #[test]
     fn input_to_an_unknown_terminal_is_refused() {
         let host = FakeHost::new();
 
-        let error = input(&host, false, id(3), &typed("ls\r")).expect_err("refused");
+        let error = input(&host, RunOf::None, id(3), &typed("ls\r")).expect_err("refused");
 
         assert_eq!(error.code, code::UNKNOWN_TERMINAL);
     }
@@ -151,7 +151,7 @@ mod tests {
         let host = FakeHost::new();
         running(&host, id(1));
 
-        let error = input(&host, true, id(1), "not base64!").expect_err("refused");
+        let error = input(&host, RunOf::Live, id(1), "not base64!").expect_err("refused");
 
         assert_eq!(error.code, code::INVALID_PARAMS);
         assert!(!host.calls().iter().any(|c| matches!(c, Call::Write { .. })));
@@ -163,8 +163,8 @@ mod tests {
         running(&host, id(1));
         let size = |rows, columns| TerminalSize { rows, columns };
 
-        resize(&host, true, id(1), size(30, 100)).expect("first");
-        resize(&host, true, id(1), size(50, 200)).expect("second");
+        resize(&host, RunOf::Live, id(1), size(30, 100)).expect("first");
+        resize(&host, RunOf::Live, id(1), size(50, 200)).expect("second");
 
         let sizes: Vec<TerminalSize> = host
             .calls()
@@ -183,7 +183,7 @@ mod tests {
 
         let error = resize(
             &host,
-            true,
+            RunOf::Live,
             id(2),
             TerminalSize {
                 rows: 10,
@@ -192,6 +192,32 @@ mod tests {
         )
         .expect_err("refused");
 
-        assert_eq!(error.code, code::NO_PTY);
+        assert_eq!(error.code, code::HEADLESS_TERMINAL);
+    }
+
+    #[test]
+    fn input_to_an_ended_runs_terminal_the_host_forgot_is_refused_as_ended() {
+        let host = FakeHost::new();
+
+        let error = input(&host, RunOf::Ended, id(4), &typed("ls\r")).expect_err("refused");
+
+        assert_eq!(error.code, code::TERMINAL_ENDED);
+        assert_eq!(
+            data_of(&error),
+            Some(ErrorData::TerminalEnded { terminal: id(4) })
+        );
+    }
+
+    #[test]
+    fn a_resize_to_zero_rows_or_columns_is_invalid_params() {
+        let host = FakeHost::new();
+        running(&host, id(1));
+
+        for (rows, columns) in [(0, 80), (24, 0), (0, 0)] {
+            let error = resize(&host, RunOf::Live, id(1), TerminalSize { rows, columns })
+                .expect_err("refused");
+            assert_eq!(error.code, code::INVALID_PARAMS, "{rows}x{columns}");
+        }
+        assert!(!host.calls().iter().any(|c| matches!(c, Call::Resize { .. })));
     }
 }
