@@ -199,6 +199,13 @@ impl SessionPane {
         })
     }
 
+    /// Whether the screen draws a cursor.
+    #[cfg(test)]
+    pub(crate) fn cursor_shown(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        self.pane
+            .update(cx, |pane, _| pane.terminal_mut().frame().cursor.is_some())
+    }
+
     /// The line under the terminal, when there is one.
     pub(crate) fn note(&self) -> Option<String> {
         if self.headless {
@@ -317,7 +324,7 @@ impl Render for SessionPane {
 mod tests {
     use std::sync::mpsc::{self, Receiver};
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
     use serde_json::json;
 
     use super::*;
@@ -531,20 +538,26 @@ mod tests {
             vec![],
         );
         let (rig, cx) = open(cx, view);
-
         let _ = rig.tell.send(Heard::Terminal {
             terminal: term(1),
             frame: frame(1, "hello"),
         });
+        settle(cx);
+        let pane = pane(&rig, cx);
+        let replayed = pane.update(cx, |pane, cx| pane.screen_text(cx));
+        assert!(replayed.starts_with("hello"), "the recording: {replayed:?}");
+
         let _ = rig.tell.send(Heard::Terminal {
             terminal: term(1),
             frame: frame(2, " world"),
         });
         settle(cx);
 
-        let pane = pane(&rig, cx);
         let text = pane.update(cx, |pane, cx| pane.screen_text(cx));
-        assert!(text.starts_with("hello world"), "got {text:?}");
+        assert!(
+            text.starts_with("hello world"),
+            "a later frame is appended: {text:?}"
+        );
         let watches = rig
             .calls
             .try_iter()
@@ -690,6 +703,10 @@ mod tests {
             pane.update(cx, |pane, cx| pane.screen_text(cx))
                 .starts_with("bye")
         );
+        assert!(
+            !pane.update(cx, |pane, cx| pane.cursor_shown(cx)),
+            "a read-only pane draws no cursor"
+        );
     }
 
     #[gpui::test]
@@ -720,8 +737,135 @@ mod tests {
         assert!(pane.read_with(cx, |pane, _| pane.read_only()));
     }
 
-    #[allow(dead_code)]
-    fn _modifiers() -> Modifiers {
-        Modifiers::default()
+    fn a_live_rig(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+        let view = view(
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![],
+        );
+        open(cx, view)
+    }
+
+    fn inside(rig: &Rig, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            rig.shell
+                .read(cx)
+                .terminal_focus
+                .contains_focused(window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn arrow_keys_in_a_focused_terminal_reach_the_program(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+        let _ = rig.tell.send(Heard::Patches(vec![
+            patch(0, "running"),
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        settle(cx);
+        let before = cx.read_entity(&rig.shell, |shell, cx| shell.store.read(cx).pick);
+        focus_pane(&rig, cx);
+
+        cx.simulate_keystrokes("up down");
+
+        assert_eq!(typed(&rig), b"\x1b[A\x1b[B");
+        let after = cx.read_entity(&rig.shell, |shell, cx| shell.store.read(cx).pick);
+        assert_eq!(after, before, "the patch pick stays");
+        assert!(inside(&rig, cx), "the terminal keeps focus");
+    }
+
+    #[gpui::test]
+    fn clicking_outside_the_terminal_gives_focus_back(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+        focus_pane(&rig, cx);
+        let bounds = cx.debug_bounds("session-pane").expect("the pane is drawn");
+
+        let above = point(
+            bounds.origin.x + gpui::px(4.0),
+            bounds.origin.y - gpui::px(4.0),
+        );
+        cx.simulate_click(above, Modifiers::default());
+
+        assert!(!inside(&rig, cx), "focus left the terminal");
+    }
+
+    #[gpui::test]
+    fn clicking_inside_the_terminal_keeps_focus(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+        focus_pane(&rig, cx);
+        let bounds = cx.debug_bounds("session-pane").expect("the pane is drawn");
+
+        cx.simulate_click(bounds.center(), Modifiers::default());
+
+        assert!(inside(&rig, cx), "the terminal keeps focus");
+    }
+
+    #[gpui::test]
+    fn a_refused_resize_keeps_typing_on(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+        let _ = rig.tell.send(Heard::Refused {
+            terminal: term(1),
+            code: pb_proto::code::INVALID_PARAMS,
+            why: "rows must be at least 1".into(),
+        });
+        settle(cx);
+        let pane = pane(&rig, cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.note()).as_deref(),
+            Some("rows must be at least 1"),
+            "the line says why"
+        );
+        assert!(!pane.read_with(cx, |pane, _| pane.read_only()));
+        focus_pane(&rig, cx);
+
+        cx.simulate_input("ls");
+
+        assert_eq!(typed(&rig), b"ls", "typing still reaches the run");
+    }
+
+    #[gpui::test]
+    fn an_unknown_terminal_is_read_only(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+
+        let _ = rig.tell.send(Heard::Refused {
+            terminal: term(1),
+            code: pb_proto::code::UNKNOWN_TERMINAL,
+            why: "no terminal 1".into(),
+        });
+        settle(cx);
+
+        let pane = pane(&rig, cx);
+        assert!(pane.read_with(cx, |pane, _| pane.read_only()));
+        assert!(pane.read_with(cx, |pane, _| pane.note()).is_some());
+    }
+
+    #[gpui::test]
+    fn a_headless_pane_draws_no_cursor(cx: &mut TestAppContext) {
+        let (rig, cx) = a_live_rig(cx);
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(1, "out"),
+        });
+        let _ = rig.tell.send(Heard::Refused {
+            terminal: term(1),
+            code: pb_proto::code::HEADLESS_TERMINAL,
+            why: "headless".into(),
+        });
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(2, "\x1b[?25hmore"),
+        });
+        settle(cx);
+
+        let pane = pane(&rig, cx);
+        assert!(
+            !pane.update(cx, |pane, cx| pane.cursor_shown(cx)),
+            "no cursor, even when the program shows it again"
+        );
     }
 }

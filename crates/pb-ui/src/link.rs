@@ -577,4 +577,161 @@ mod tests {
         }
         drop(heard);
     }
+
+    /// A fake daemon connection that answers each request with what `answer`
+    /// makes of it, a result or an error; `None` hangs up without answering.
+    fn serve_by(
+        stream: UnixStream,
+        seen: &mpsc::Sender<String>,
+        answer: impl Fn(&Value) -> Option<Value>,
+    ) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let _ = seen.send(line.clone());
+            let Some(reply) = answer(&request) else {
+                return;
+            };
+            let mut reply = reply;
+            reply["jsonrpc"] = json!("2.0");
+            reply["id"] = request["id"].clone();
+            if writeln!(writer, "{reply}").is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The usual answers: hello, an empty list, `{}` for anything else.
+    fn usual(request: &Value) -> Value {
+        match request["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}})
+            }
+            "patch.list" => json!({"result": {"patches": []}}),
+            _ => json!({"result": {}}),
+        }
+    }
+
+    fn terminal() -> TerminalId {
+        serde_json::from_value(json!("00000000-0000-0000-0001-000000000001")).expect("a terminal")
+    }
+
+    fn subscribes_terminal(request: &Value) -> bool {
+        request["method"] == "subscribe"
+            && request["params"]["topics"]
+                .as_array()
+                .is_some_and(|topics| {
+                    topics
+                        .iter()
+                        .any(|t| t.as_str().is_some_and(|t| t.starts_with("terminal:")))
+                })
+    }
+
+    #[test]
+    fn a_refused_terminal_subscribe_tells_the_pane_and_keeps_the_link() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(if subscribes_terminal(request) {
+                    json!({"error": {"code": code::UNKNOWN_TERMINAL, "message": "no such terminal"}})
+                } else {
+                    usual(request)
+                })
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        call.send(TerminalCall::Watch(terminal())).expect("watch");
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let mut told = Vec::new();
+        loop {
+            let item = heard.recv_timeout(LONG).expect("the link tells the pane");
+            if let Heard::Refused {
+                terminal: refused,
+                code: got,
+                ..
+            } = &item
+            {
+                assert_eq!((*refused, *got), (terminal(), code::UNKNOWN_TERMINAL));
+                break;
+            }
+            told.push(item);
+        }
+        assert!(
+            !told.iter().any(|item| matches!(item, Heard::Lost(_))),
+            "a refusal is not a lost connection"
+        );
+
+        // Not marked watched: a later watch asks again.
+        call.send(TerminalCall::Watch(terminal()))
+            .expect("watch again");
+        let mut asked = 0;
+        while asked < 2 {
+            let line = seen.recv_timeout(LONG).expect("the link subscribes again");
+            let request: Value = serde_json::from_str(&line).expect("json");
+            if subscribes_terminal(&request) {
+                asked += 1;
+            }
+        }
+        drop(heard);
+    }
+
+    #[test]
+    fn a_terminal_subscribe_cut_by_a_break_is_tried_after_the_reconnect() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve_by(first, &seen_tx, |request| {
+                (!subscribes_terminal(request)).then(|| usual(request))
+            });
+            let _ = seen_tx.send("--- second connection ---".into());
+            let (second, _) = listener.accept().expect("accept 2");
+            serve_by(second, &seen_tx, |request| Some(usual(request)));
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        call.send(TerminalCall::Watch(terminal())).expect("watch");
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut second = false;
+        loop {
+            let line = seen.recv_timeout(LONG).unwrap_or_else(|_| {
+                panic!("the second connection subscribes the terminal: {lines:#?}")
+            });
+            second |= line.starts_with("---");
+            let request: Value = serde_json::from_str(&line).unwrap_or_default();
+            let done = second && subscribes_terminal(&request);
+            lines.push(line);
+            if done {
+                break;
+            }
+        }
+        drop(heard);
+    }
 }
