@@ -11,6 +11,8 @@ use gpui::{
 use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
 use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 
+use gpui::prelude::FluentBuilder as _;
+
 use crate::card::Answering;
 use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
 use crate::graph::page_graph;
@@ -175,6 +177,13 @@ fn entries() -> Vec<Entry> {
             render: layer_specimen,
         },
         entry(Group::Terminal, "terminal", "Terminal", terminal_specimen),
+        Entry {
+            group: Group::Terminal,
+            slug: "session-pane",
+            name: "Session pane",
+            states: &["live", "ended", "headless"],
+            render: session_specimen,
+        },
     ]
 }
 
@@ -1082,6 +1091,31 @@ fn terminal_specimen(s: &Specimen<'_>, window: &mut Window, _: &mut App) -> AnyE
         .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
         .bg(frame.background.to_hsla())
         .child(pb_term::TerminalView::new(&frame))
+        .into_any_element()
+}
+
+/// The session pane as the patch page shows it: a live run has no line under
+/// it; an ended or headless run says why it takes no typing.
+fn session_specimen(s: &Specimen<'_>, window: &mut Window, _: &mut App) -> AnyElement {
+    let (cell_width, cell_height) = pb_term::cell_size(window);
+    let frame = terminal_specimen_frame(s.appearance, cell_width, cell_height);
+    let note = match s.state {
+        "ended" => Some("ended 3m ago"),
+        "headless" => Some("headless run: output only"),
+        _ => None,
+    };
+    div()
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
+                .bg(frame.background.to_hsla())
+                .child(pb_term::TerminalView::new(&frame)),
+        )
+        .when_some(note, |pane, note| {
+            pane.child(crate::session::note_line(s.theme, note.to_string()))
+        })
         .into_any_element()
 }
 

@@ -1,14 +1,17 @@
 //! The daemon link: one thread owns the `pb-client` connection and tells the store what it hears.
 
+use base64::Engine as _;
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
-    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, Topic, code,
+    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, TerminalId,
+    TerminalInput, TerminalResize, Topic, code,
 };
 
+use crate::session::TerminalCall;
 use crate::store::{Heard, Refusal};
 
 /// How long one wait for an event lasts before the thread looks again.
@@ -20,11 +23,21 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// Starts the link thread. It ends when `tell` has no listener left. `watch`
 /// carries the patches the page wants to follow; each is subscribed once.
 /// `answers` carries the ask card's answers; each is sent as `ask.answer`
-/// and its result comes back as `Heard::Answered`.
-pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>, answers: Receiver<AskAnswer>) {
+/// and its result comes back as `Heard::Answered`. `terminals` carries the
+/// session pane's watching, typing and resizing; frames come back as `Heard::Terminal`.
+pub fn spawn(
+    tell: Sender<Heard>,
+    watch: Receiver<PatchId>,
+    answers: Receiver<AskAnswer>,
+    terminals: Receiver<TerminalCall>,
+) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell, &watch, &answers, || Client::connect("patchbay-app")))
+        .spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect("patchbay-app")
+            })
+        })
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
@@ -34,6 +47,7 @@ fn run(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
     answers: &Receiver<AskAnswer>,
+    terminals: &Receiver<TerminalCall>,
     mut connect: impl FnMut() -> Result<Client, ConnectError>,
 ) {
     let mut wait = SHORTEST;
@@ -58,6 +72,7 @@ fn run(
             tell,
             watch,
             answers,
+            terminals,
             &mut subscribed,
             &mut follow,
         ) {
@@ -80,6 +95,8 @@ fn run(
 struct Follow {
     followed: HashSet<PatchId>,
     pending: Vec<PatchId>,
+    /// The terminals subscribed, each once: the daemon replays its recording from the start.
+    watched: HashSet<TerminalId>,
 }
 
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
@@ -89,6 +106,7 @@ fn listen(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
     answers: &Receiver<AskAnswer>,
+    terminals: &Receiver<TerminalCall>,
     subscribed: &mut bool,
     follow: &mut Follow,
 ) -> bool {
@@ -138,6 +156,32 @@ fn listen(
                 return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
             }
         }
+        while let Ok(call) = terminals.try_recv() {
+            let broke = match call {
+                TerminalCall::Watch(terminal) => {
+                    if !follow.watched.insert(terminal) {
+                        continue;
+                    }
+                    client.subscribe(vec![Topic::Terminal(terminal)]).err()
+                }
+                TerminalCall::Input { terminal, bytes } => {
+                    let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    let call = Method::TerminalInput(TerminalInput::new(terminal, bytes));
+                    refused(client.call::<Empty>(call).err(), terminal, tell)
+                }
+                TerminalCall::Resize {
+                    terminal,
+                    rows,
+                    columns,
+                } => {
+                    let call = Method::TerminalResize(TerminalResize::new(terminal, rows, columns));
+                    refused(client.call::<Empty>(call).err(), terminal, tell)
+                }
+            };
+            if let Some(error) = broke {
+                return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+        }
         match client.next_event(WAIT) {
             Ok(Some(Event {
                 body: EventBody::Patches(patches),
@@ -163,9 +207,37 @@ fn listen(
                     return false;
                 }
             }
+            Ok(Some(Event {
+                topic: Topic::Terminal(terminal),
+                body: EventBody::Terminal(frame),
+            })) => {
+                if tell.send(Heard::Terminal { terminal, frame }).is_err() {
+                    return false;
+                }
+            }
             Ok(_) => {}
             Err(error) => return tell.send(Heard::Lost(error.to_string())).is_ok(),
         }
+    }
+}
+
+/// Tells the pane why the daemon refused its call; a broken connection comes back
+/// to the caller instead.
+fn refused(
+    error: Option<CallError>,
+    terminal: TerminalId,
+    tell: &Sender<Heard>,
+) -> Option<CallError> {
+    match error? {
+        CallError::Rpc(error) => {
+            let _ = tell.send(Heard::Refused {
+                terminal,
+                code: error.code,
+                why: error.message,
+            });
+            None
+        }
+        broken => Some(broken),
     }
 }
 
@@ -268,7 +340,7 @@ mod tests {
         let (_follow, watch) = mpsc::channel();
         let (_answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -316,7 +388,7 @@ mod tests {
         // has dealt with both asks for patch 1.
         follow.send(id(2)).expect("watch another");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -361,7 +433,7 @@ mod tests {
             })
             .expect("send");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -482,7 +554,7 @@ mod tests {
             .expect("a patch id");
         follow.send(patch).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });

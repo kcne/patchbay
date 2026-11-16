@@ -1,9 +1,20 @@
 //! The session pane: the picked run's terminal on the patch page, live, with typing.
 
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
-use gpui::{App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Window};
-use pb_proto::{Frame, PatchView, RunKey, RunState, StepId, TerminalId};
+use base64::Engine as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Window, canvas, div, px,
+};
+use pb_proto::{Frame, FrameKind, PatchView, RunKey, RunState, RunView, StepId, TerminalId, code};
+use pb_term::{GridSize, OutputReceiver, Terminal, TerminalPane};
+use pb_theme::Appearance;
+
+use crate::page::duration_text;
+use crate::skin::{appearance_of, tokens, typeset};
 
 /// What the pane asks of the daemon link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,82 +48,276 @@ pub(crate) struct Picked {
 /// Which run's terminal to show: the picked run's, else the picked step's latest
 /// run, else the patch's live run, else its latest.
 pub(crate) fn picked_run(
-    _view: &PatchView,
-    _step: Option<&StepId>,
-    _run: Option<&RunKey>,
+    view: &PatchView,
+    step: Option<&StepId>,
+    run: Option<&RunKey>,
 ) -> Option<Picked> {
-    todo!()
+    fn runs<'a>(
+        view: &'a PatchView,
+        only: Option<&'a StepId>,
+    ) -> impl Iterator<Item = &'a RunView> {
+        view.steps
+            .iter()
+            .filter(move |each| only.is_none_or(|step| &each.id == step))
+            .flat_map(|each| each.runs.iter())
+            .filter(|run| run.terminal.is_some())
+    }
+    let found = if let Some(key) = run {
+        runs(view, None).find(|each| &each.key == key)
+    } else if step.is_some() {
+        runs(view, step).last()
+    } else {
+        // The latest by start; a later one in the list wins a tie.
+        let latest = |live: bool| {
+            runs(view, None)
+                .filter(|run| !live || run.state == RunState::Live)
+                .max_by_key(|run| run.started)
+        };
+        latest(true).or_else(|| latest(false))
+    }?;
+    Some(Picked {
+        run: found.key.clone(),
+        terminal: found.terminal?,
+        state: found.state,
+        ended: found.ended,
+    })
+}
+
+/// The line under the terminal: why it is read-only.
+pub(crate) fn note_line(theme: &pb_theme::Theme, note: String) -> gpui::Div {
+    typeset(div(), pb_theme::MONO_XS)
+        .debug_selector(|| "session-note".to_string())
+        .px(px(pb_theme::SPACE_3))
+        .py(px(pb_theme::SPACE_1))
+        .border_t_1()
+        .border_color(theme.line)
+        .text_color(theme.text_3)
+        .child(note)
 }
 
 /// One terminal on the page.
-pub(crate) struct SessionPane {}
+pub(crate) struct SessionPane {
+    picked: Picked,
+    pane: Entity<TerminalPane>,
+    /// What the terminal wants sent to the program: typing, never the replies to a replay.
+    output: OutputReceiver,
+    calls: Option<Sender<TerminalCall>>,
+    /// The grid the emulator has been fitted to.
+    fitted: Option<GridSize>,
+    /// The size last sent to the daemon, in rows and columns.
+    sent: Option<(u16, u16)>,
+    /// The daemon said this run has no input: it is headless.
+    headless: bool,
+    /// The daemon said the run just ended, or another reason typing was refused.
+    refusal: Option<String>,
+    appearance: Option<Appearance>,
+}
 
 impl SessionPane {
     pub(crate) fn new(
-        _picked: Picked,
-        _calls: Option<Sender<TerminalCall>>,
-        _cx: &mut Context<'_, Self>,
+        picked: Picked,
+        calls: Option<Sender<TerminalCall>>,
+        cx: &mut Context<'_, Self>,
     ) -> Self {
-        todo!()
-    }
-
-    /// The terminal this pane shows.
-    pub(crate) fn terminal(&self) -> TerminalId {
-        todo!()
+        let (output, receiver) = pb_term::output();
+        let size = GridSize {
+            columns: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let terminal = Terminal::new(size, &pb_theme::Terminal::dark(), output);
+        let pane = cx.new(|cx| TerminalPane::new(terminal, cx));
+        // Typing reaches the program through the pane's output.
+        cx.observe(&pane, |this, _, _| this.send_typing()).detach();
+        if let Some(calls) = &calls {
+            let _ = calls.send(TerminalCall::Watch(picked.terminal));
+        }
+        Self {
+            picked,
+            pane,
+            output: receiver,
+            calls,
+            fitted: None,
+            sent: None,
+            headless: false,
+            refusal: None,
+            appearance: None,
+        }
     }
 
     /// The run changed state: ended runs turn read-only.
-    pub(crate) fn set_picked(&mut self, _picked: Picked, _cx: &mut Context<'_, Self>) {
-        todo!()
+    pub(crate) fn set_picked(&mut self, picked: Picked, cx: &mut Context<'_, Self>) {
+        if self.picked != picked {
+            self.picked = picked;
+            cx.notify();
+        }
     }
 
     /// A frame of the terminal's output, in `seq` order.
-    pub(crate) fn feed(&mut self, _frame: &Frame, _cx: &mut Context<'_, Self>) {
-        todo!()
+    pub(crate) fn feed(&mut self, frame: &Frame, cx: &mut Context<'_, Self>) {
+        if matches!(frame.kind, Some(FrameKind::Done(_))) {
+            return;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&frame.bytes_b64) else {
+            return;
+        };
+        self.pane.update(cx, |pane, cx| {
+            let terminal = pane.terminal_mut();
+            terminal.feed(&bytes);
+            terminal.tick(Instant::now());
+            cx.notify();
+        });
+        // What the screen answered to the output was answered by the person's terminal
+        // when the program asked; a replay must not answer it again.
+        self.output.try_iter().for_each(drop);
+        cx.notify();
     }
 
     /// The daemon refused the terminal's input.
-    pub(crate) fn refused(&mut self, _code: i64, _why: String, _cx: &mut Context<'_, Self>) {
-        todo!()
+    pub(crate) fn refused(&mut self, error: i64, why: String, cx: &mut Context<'_, Self>) {
+        match error {
+            code::HEADLESS_TERMINAL => self.headless = true,
+            code::TERMINAL_ENDED => self.refusal = Some("ended".to_string()),
+            _ => self.refusal = Some(why),
+        }
+        cx.notify();
     }
 
     /// The screen as text, one line per row.
-    pub(crate) fn screen_text(&mut self, _cx: &mut Context<'_, Self>) -> String {
-        todo!()
+    #[cfg(test)]
+    pub(crate) fn screen_text(&mut self, cx: &mut Context<'_, Self>) -> String {
+        self.pane.update(cx, |pane, _| {
+            let rows: Vec<String> = pane
+                .terminal_mut()
+                .frame()
+                .rows
+                .iter()
+                .map(|row| row.text().trim_end().to_string())
+                .collect();
+            rows.join("\n")
+        })
     }
 
     /// The line under the terminal, when there is one.
     pub(crate) fn note(&self) -> Option<String> {
-        todo!()
+        if self.headless {
+            return Some("headless run: output only".to_string());
+        }
+        if self.picked.state != RunState::Live {
+            let ago = self.picked.ended.map(|ended| {
+                let now = jiff::Timestamp::now().as_second();
+                format!(" {} ago", duration_text(now - ended.as_second()))
+            });
+            return Some(format!("ended{}", ago.unwrap_or_default()));
+        }
+        self.refusal.clone()
     }
 
     /// Whether typing is not sent.
     pub(crate) fn read_only(&self) -> bool {
-        todo!()
+        self.headless || self.picked.state != RunState::Live || self.refusal.is_some()
+    }
+
+    /// Sends what was typed since the last time; a read-only pane drops it.
+    fn send_typing(&mut self) {
+        let typed: Vec<u8> = self.output.try_iter().flatten().collect();
+        if typed.is_empty() || self.read_only() {
+            return;
+        }
+        if let Some(calls) = &self.calls {
+            let _ = calls.send(TerminalCall::Input {
+                terminal: self.picked.terminal,
+                bytes: typed,
+            });
+        }
+    }
+
+    /// The pane's area now holds `grid`: the emulator follows, and a live run's
+    /// terminal is told once per change.
+    fn fit(&mut self, grid: GridSize, cx: &mut Context<'_, Self>) {
+        if self.fitted == Some(grid) {
+            return;
+        }
+        self.fitted = Some(grid);
+        let size = self.pane.update(cx, |pane, cx| {
+            pane.terminal_mut().resize(grid);
+            cx.notify();
+            pane.terminal_mut().size()
+        });
+        let now = (size.rows, size.columns);
+        if self.sent != Some(now) && !self.read_only() {
+            self.sent = Some(now);
+            if let Some(calls) = &self.calls {
+                let _ = calls.send(TerminalCall::Resize {
+                    terminal: self.picked.terminal,
+                    rows: now.0,
+                    columns: now.1,
+                });
+            }
+        }
+        cx.notify();
     }
 }
 
 impl Focusable for SessionPane {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        todo!()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.pane.focus_handle(cx)
     }
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        gpui::div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = tokens(cx);
+        let appearance = appearance_of(window.appearance());
+        if self.appearance != Some(appearance) {
+            self.appearance = Some(appearance);
+            let palette = match appearance {
+                Appearance::Dark => pb_theme::Terminal::dark(),
+                _ => pb_theme::Terminal::light(),
+            };
+            self.pane
+                .update(cx, |pane, _| pane.terminal_mut().set_palette(&palette));
+        }
+        let entity = cx.entity();
+        // Measures the area the pane has and fits the grid to it, after this frame.
+        let fitting = canvas(
+            move |bounds, window, cx| {
+                let grid = pb_term::fit_grid(window, bounds.size);
+                if entity.read(cx).fitted != Some(grid) {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        entity.update(cx, |this, cx| this.fit(grid, cx));
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let note = self.note();
+        div()
+            .debug_selector(|| "session-pane".to_string())
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .relative()
+                    .overflow_hidden()
+                    .child(fitting)
+                    .child(self.pane.clone()),
+            )
+            .when_some(note, |pane, note| pane.child(note_line(&theme, note)))
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: Entity<SessionPane>) {}
 
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{self, Receiver};
 
-    use base64::Engine as _;
-    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
     use serde_json::json;
 
     use super::*;
@@ -127,7 +332,12 @@ mod tests {
     }
 
     /// A run of `step` with terminal `terminal`.
-    fn run(key: &str, state: &str, terminal: Option<u8>, started: Option<&str>) -> serde_json::Value {
+    fn run(
+        key: &str,
+        state: &str,
+        terminal: Option<u8>,
+        started: Option<&str>,
+    ) -> serde_json::Value {
         let ended = (state == "done" || state == "exited").then_some("2026-11-16T10:30:00Z");
         json!({
             "key": key, "state": state, "outcome": null, "runs_used": 1,
@@ -225,14 +435,22 @@ mod tests {
     #[gpui::test]
     fn the_pane_shows_the_picked_runs_terminal(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
 
         let (rig, cx) = open(cx, view);
 
         assert_eq!(shown(&rig, cx), Some(term(1)));
-        assert!(cx.debug_bounds("session-pane").is_some(), "the pane is drawn");
+        assert!(
+            cx.debug_bounds("session-pane").is_some(),
+            "the pane is drawn"
+        );
         assert_eq!(rig.calls.try_recv(), Ok(TerminalCall::Watch(term(1))));
     }
 
@@ -243,14 +461,28 @@ mod tests {
                 run("p1/impl#1", "done", Some(1), Some("2026-11-16T09:00:00Z")),
                 run("p1/impl#2", "live", Some(2), Some("2026-11-16T10:00:00Z")),
             ],
-            vec![run("p1/qa#1", "done", Some(3), Some("2026-11-16T09:30:00Z"))],
+            vec![run(
+                "p1/qa#1",
+                "done",
+                Some(3),
+                Some("2026-11-16T09:30:00Z"),
+            )],
         );
         let (rig, cx) = open(cx, view);
-        assert_eq!(shown(&rig, cx), Some(term(2)), "the live run, with nothing picked");
+        assert_eq!(
+            shown(&rig, cx),
+            Some(term(2)),
+            "the live run, with nothing picked"
+        );
 
-        rig.shell
-            .update_in(cx, |shell, _, cx| shell.pick_step(StepId::new("qa").expect("a step id"), cx));
-        assert_eq!(shown(&rig, cx), Some(term(3)), "the picked step's latest run");
+        rig.shell.update_in(cx, |shell, _, cx| {
+            shell.pick_step(StepId::new("qa").expect("a step id"), cx)
+        });
+        assert_eq!(
+            shown(&rig, cx),
+            Some(term(3)),
+            "the picked step's latest run"
+        );
 
         rig.shell.update_in(cx, |shell, _, cx| {
             shell.pick_run("p1/impl#1".parse().expect("a run key"), cx);
@@ -261,8 +493,18 @@ mod tests {
     #[test]
     fn nothing_live_shows_the_latest_run() {
         let view = view(
-            vec![run("p1/impl#1", "done", Some(1), Some("2026-11-16T09:00:00Z"))],
-            vec![run("p1/qa#1", "done", Some(2), Some("2026-11-16T09:30:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "done",
+                Some(1),
+                Some("2026-11-16T09:00:00Z"),
+            )],
+            vec![run(
+                "p1/qa#1",
+                "done",
+                Some(2),
+                Some("2026-11-16T09:30:00Z"),
+            )],
         );
 
         let picked = picked_run(&view, None, None).expect("a run");
@@ -280,13 +522,24 @@ mod tests {
     #[gpui::test]
     fn a_live_terminal_replays_then_follows(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
 
-        let _ = rig.tell.send(Heard::Terminal { terminal: term(1), frame: frame(1, "hello") });
-        let _ = rig.tell.send(Heard::Terminal { terminal: term(1), frame: frame(2, " world") });
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(1, "hello"),
+        });
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(2, " world"),
+        });
         settle(cx);
 
         let pane = pane(&rig, cx);
@@ -303,7 +556,12 @@ mod tests {
     #[gpui::test]
     fn typing_into_a_focused_pane_sends_terminal_input(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
@@ -318,7 +576,12 @@ mod tests {
     #[gpui::test]
     fn command_shortcuts_stay_with_the_app(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
@@ -334,7 +597,12 @@ mod tests {
     #[gpui::test]
     fn leaving_the_terminal_gives_focus_back(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
@@ -342,17 +610,32 @@ mod tests {
 
         cx.simulate_keystrokes("cmd-shift-e");
 
-        let inside = cx.update(|window, cx| rig.shell.read(cx).terminal_focus.contains_focused(window, cx));
+        let inside = cx.update(|window, cx| {
+            rig.shell
+                .read(cx)
+                .terminal_focus
+                .contains_focused(window, cx)
+        });
         assert!(!inside, "focus left the terminal");
         cx.simulate_keystrokes("enter");
-        let inside = cx.update(|window, cx| rig.shell.read(cx).terminal_focus.contains_focused(window, cx));
+        let inside = cx.update(|window, cx| {
+            rig.shell
+                .read(cx)
+                .terminal_focus
+                .contains_focused(window, cx)
+        });
         assert!(inside, "⏎ goes back in");
     }
 
     #[gpui::test]
     fn resizing_the_pane_sends_terminal_resize(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
@@ -379,11 +662,19 @@ mod tests {
     #[gpui::test]
     fn an_ended_runs_pane_is_read_only(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "done",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);
-        let _ = rig.tell.send(Heard::Terminal { terminal: term(1), frame: frame(1, "bye") });
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame: frame(1, "bye"),
+        });
         settle(cx);
         focus_pane(&rig, cx);
 
@@ -395,13 +686,21 @@ mod tests {
         assert!(pane.read_with(cx, |pane, _| pane.read_only()));
         let note = pane.read_with(cx, |pane, _| pane.note()).expect("a line");
         assert!(note.starts_with("ended"), "got {note:?}");
-        assert!(pane.update(cx, |pane, cx| pane.screen_text(cx)).starts_with("bye"));
+        assert!(
+            pane.update(cx, |pane, cx| pane.screen_text(cx))
+                .starts_with("bye")
+        );
     }
 
     #[gpui::test]
     fn a_refused_input_shows_a_line_not_a_dialog(cx: &mut TestAppContext) {
         let view = view(
-            vec![run("p1/impl#1", "live", Some(1), Some("2026-11-16T10:00:00Z"))],
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
             vec![],
         );
         let (rig, cx) = open(cx, view);

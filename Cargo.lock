@@ -5481,10 +5481,12 @@ dependencies = [
 name = "pb-ui"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
  "insta",
+ "jiff",
  "pb-client",
  "pb-proto",
  "pb-term",
