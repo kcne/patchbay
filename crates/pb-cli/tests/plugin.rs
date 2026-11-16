@@ -52,6 +52,8 @@ fn just_install_puts_the_plugin_in_place() {
         .arg(repo_root().join("justfile"))
         .arg("install-plugin")
         .env("PATCHBAY_HOME", tmp.path())
+        // A test never shows a real notification.
+        .env("PATCHBAY_NOTIFY", "0")
         .output();
 
     let output = or_panic(output, "just did not run");
@@ -171,6 +173,8 @@ fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &s
             .args(args)
             .current_dir(repo)
             .env("PATCHBAY_HOME", home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", login)
             .env("SHELL", "/bin/sh")

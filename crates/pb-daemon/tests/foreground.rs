@@ -53,7 +53,9 @@ impl ForegroundFixture {
             .arg(brief)
             .args(args)
             .current_dir(&self.repo)
-            .env("PATCHBAY_HOME", &self.home);
+            .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0");
         or_panic(command.output(), "patchbayd did not run")
     }
 
@@ -68,6 +70,8 @@ impl ForegroundFixture {
                 .arg(brief)
                 .current_dir(&self.repo)
                 .env("PATCHBAY_HOME", &self.home)
+                // A test never shows a real notification.
+                .env("PATCHBAY_NOTIFY", "0")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -249,6 +253,8 @@ fn closed_stdout_doesnt_stop_the_patch() {
             .arg("x")
             .current_dir(&fixture.repo)
             .env("PATCHBAY_HOME", &fixture.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn(),
@@ -343,6 +349,8 @@ fn non_utf8_line_is_refused_not_the_end() {
             .arg("x")
             .current_dir(&fixture.repo)
             .env("PATCHBAY_HOME", &fixture.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -419,6 +427,8 @@ fn stdin_that_fails_to_read_exits_1_with_the_ask_open() {
             .arg("x")
             .current_dir(&fixture.repo)
             .env("PATCHBAY_HOME", &fixture.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .stdin(stdin)
             .output(),
         "patchbayd did not run",

@@ -104,6 +104,8 @@ fn hook(event: &str, stdin: &str, socket: Option<&PathBuf>, token: Option<&str>)
     command
         .args(["hook", event])
         .env("PATCHBAY_HOME", home.path())
+        // A test never shows a real notification.
+        .env("PATCHBAY_NOTIFY", "0")
         .env_remove("PATCHBAY_SOCKET")
         .env_remove("PATCHBAY_TOKEN")
         .stdin(Stdio::piped())
@@ -305,6 +307,8 @@ fn statusline(stdin: &str, socket: Option<&PathBuf>, token: Option<&str>) -> Out
         .args(["statusline", "--then-user"])
         .current_dir(project.path())
         .env("PATCHBAY_HOME", home.path())
+        // A test never shows a real notification.
+        .env("PATCHBAY_NOTIFY", "0")
         .env_remove("PATCHBAY_SOCKET")
         .env_remove("PATCHBAY_TOKEN")
         .stdin(Stdio::piped())

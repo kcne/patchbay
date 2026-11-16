@@ -71,6 +71,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("HOME", self.root.join("userhome"))
             .env("PATCHBAY_CLAUDE", &self.claude)
             .env("SHELL", "/bin/sh")

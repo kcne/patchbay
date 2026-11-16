@@ -47,6 +47,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("SHELL", "/bin/sh")
             // Short, so a step that ignores signals ends the test quickly.
             .env("PATCHBAY_TERM_AFTER_MS", "300")
