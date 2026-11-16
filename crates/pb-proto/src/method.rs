@@ -9,12 +9,13 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 18] = [
+pub(crate) const METHOD_NAMES: [&str; 19] = [
     "initialize",
     "patch.start",
     "patch.list",
     "patch.get",
     "patch.handoff",
+    "patch.diff",
     "patch.pause",
     "patch.resume",
     "patch.close",
@@ -54,6 +55,10 @@ pub enum Method {
     /// and observers may call it (D47). Result: `Handoff`.
     #[serde(rename = "patch.handoff")]
     PatchHandoff { patch: PatchId, run: RunKey },
+    /// What a run changed, or with no run what the whole phase did, from the
+    /// restore points: a read (D47). Result: `DiffView`.
+    #[serde(rename = "patch.diff")]
+    PatchDiff(PatchDiff),
     /// Anyone may pause a patch. Result: `PatchSummary`.
     #[serde(rename = "patch.pause")]
     PatchPause { patch: PatchId },
@@ -208,6 +213,59 @@ pub struct WorkflowSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Handoff {
     pub text: String,
+}
+
+/// `patch.diff` params.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchDiff {
+    pub patch: PatchId,
+    /// A run of the current phase: its restore point to the next run's, or to
+    /// the workdir for the newest. Else the phase's whole diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunKey>,
+}
+
+impl PatchDiff {
+    pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
+        Self { patch, run }
+    }
+}
+
+/// `patch.diff` result.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiffView {
+    /// False when the run has no restore point (a shell step in a `dir`
+    /// workdir): there is nothing to compare, and the rest is empty.
+    pub recorded: bool,
+    /// Each changed file, in path order; complete even when `unified` is cut.
+    pub files: Vec<FileChange>,
+    /// The changes as a unified diff.
+    pub unified: String,
+    /// `unified` stopped at the daemon's size cap.
+    pub cut: bool,
+}
+
+impl DiffView {
+    /// What a run with no restore point answers.
+    pub fn unrecorded() -> Self {
+        todo!()
+    }
+}
+
+/// One file's change in a `DiffView`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileChange {
+    /// Relative to the workdir.
+    pub path: String,
+    /// Lines added; absent for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    /// Lines removed; absent for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
 }
 
 /// `patch.start` params.

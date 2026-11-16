@@ -18,10 +18,10 @@ pub use line::{
     ErrorResponse, Line, Notification, Request, RequestId, Response, from_line, to_line,
 };
 pub use method::{
-    AnswerAction, AskAnswer, AskList, Cleanup, Empty, Handoff, InitializeParams, InitializeResult,
-    Method, PatchClose, PatchContinue, PatchFollowUp, PatchList, PatchStart, PatchStarted,
-    Resolution, ReviewAnswer, RunHookParams, RunHookResult, TerminalInput, TerminalResize,
-    WorkflowSource,
+    AnswerAction, AskAnswer, AskList, Cleanup, DiffView, Empty, FileChange, Handoff,
+    InitializeParams, InitializeResult, Method, PatchClose, PatchContinue, PatchDiff,
+    PatchFollowUp, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, RunHookParams,
+    RunHookResult, TerminalInput, TerminalResize, WorkflowSource,
 };
 pub use pb_core::{
     AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,

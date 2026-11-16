@@ -371,6 +371,7 @@ async fn call(
             let text = read_handoff(&run, paths).await?;
             Response::new(id, &Handoff { text }).map_err(|_| internal())
         }
+        Method::PatchDiff(_) => todo!(),
         Method::AskList => {
             let (send, receive) = oneshot::channel();
             inbox.send(Inbox::AskList(send)).map_err(|_| internal())?;
