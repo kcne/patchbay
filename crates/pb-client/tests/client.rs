@@ -350,10 +350,17 @@ fn a_drop_heard_during_a_call_does_not_fail_the_call() {
 
     let called = client.call::<Value>(Method::PatchList);
 
-    assert!(called.is_ok(), "the drop is not the call's answer: {called:?}");
+    assert!(
+        called.is_ok(),
+        "the drop is not the call's answer: {called:?}"
+    );
     let _ = or_panic(client.next_event(Duration::from_millis(500)), "next");
     let again = subscribes(&seen_rx, 2);
-    assert_eq!(again[1]["params"], json!({"topics": [text]}), "from the start: no frame came");
+    assert_eq!(
+        again[1]["params"],
+        json!({"topics": [text]}),
+        "from the start: no frame came"
+    );
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
 }
