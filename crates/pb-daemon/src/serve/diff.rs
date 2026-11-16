@@ -97,3 +97,54 @@ fn view(diff: Diff) -> DiffView {
 fn failed(error: &pb_git::GitError) -> RpcError {
     internal(format!("couldn't read the diff: {error}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha(digit: char) -> CommitSha {
+        CommitSha::new(digit.to_string().repeat(40))
+    }
+
+    fn run(n: u32, start: Option<char>, end: Option<char>) -> RunPoints {
+        RunPoints {
+            key: format!("p1/work#{n}").parse().unwrap(),
+            start: start.map(sha),
+            end: end.map(sha),
+        }
+    }
+
+    fn span(points: &[RunPoints], run: Option<u32>) -> Span {
+        let key: Option<RunKey> = run.map(|n| format!("p1/work#{n}").parse().unwrap());
+        Span::new(points, key.as_ref(), "/w".into(), "/g".into()).unwrap()
+    }
+
+    #[test]
+    fn a_phase_whose_first_run_has_no_point_starts_at_the_next_one() {
+        let points = [run(1, None, None), run(2, Some('b'), None)];
+
+        let span = span(&points, None);
+
+        assert_eq!(span.from, Some(sha('b')));
+        assert_eq!(span.to, None);
+    }
+
+    #[test]
+    fn an_ended_run_ends_at_its_own_end_point() {
+        // Rerun from start: run 2 starts where run 1 did.
+        let points = [run(1, Some('a'), Some('c')), run(2, Some('a'), None)];
+
+        let span = span(&points, Some(1));
+
+        assert_eq!((span.from, span.to), (Some(sha('a')), Some(sha('c'))));
+    }
+
+    #[test]
+    fn a_run_with_no_end_point_ends_at_the_next_runs_start() {
+        let points = [run(1, Some('a'), None), run(2, Some('b'), None)];
+
+        let span = span(&points, Some(1));
+
+        assert_eq!((span.from, span.to), (Some(sha('a')), Some(sha('b'))));
+    }
+}
