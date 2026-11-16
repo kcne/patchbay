@@ -2425,7 +2425,7 @@ impl Run {
             handed_off: self.handed_off,
             started: self.started,
             ended: self.ended,
-            restore_point: todo!(),
+            restore_point: self.started_at.clone(),
         }
     }
 

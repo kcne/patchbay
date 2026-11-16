@@ -233,7 +233,6 @@ impl PatchDiff {
 }
 
 /// `patch.diff` result.
-#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DiffView {
     /// False when the run has no restore point (a shell step in a `dir`
@@ -250,12 +249,16 @@ pub struct DiffView {
 impl DiffView {
     /// What a run with no restore point answers.
     pub fn unrecorded() -> Self {
-        todo!()
+        Self {
+            recorded: false,
+            files: Vec::new(),
+            unified: String::new(),
+            cut: false,
+        }
     }
 }
 
 /// One file's change in a `DiffView`.
-#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileChange {
     /// Relative to the workdir.

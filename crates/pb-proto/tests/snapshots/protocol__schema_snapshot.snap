@@ -1,5 +1,6 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
+assertion_line: 474
 expression: protocol_schema()
 ---
 {
@@ -180,6 +181,23 @@ expression: protocol_schema()
                 "patch",
                 "run"
               ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "What a run changed, or with no run what the whole phase did, from the\nrestore points: a read (D47). Result: `DiffView`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "patch.diff"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchDiff"
             }
           },
           "required": [
@@ -563,6 +581,29 @@ expression: protocol_schema()
     "RunKey": {
       "type": "string",
       "pattern": "^s[1-9][0-9]*(/[a-z0-9_-]+(\\.[0-9]+)?#[1-9][0-9]*)*$"
+    },
+    "PatchDiff": {
+      "description": "`patch.diff` params.",
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "run": {
+          "description": "A run of the current phase: its restore point to the next run's, or to\nthe workdir for the newest. Else the phase's whole diff.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "patch"
+      ]
     },
     "PatchClose": {
       "description": "`patch.close` params.",

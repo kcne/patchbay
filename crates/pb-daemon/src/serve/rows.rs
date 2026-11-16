@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use super::terminals::RunOf;
 use jiff::Timestamp;
 use pb_core::{
-    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, TerminalId,
-    ValidWorkflow,
+    CommitSha, Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary,
+    TerminalId, ValidWorkflow,
 };
 use pb_proto::{
     AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
@@ -42,6 +42,9 @@ pub(super) struct Shape {
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
+    /// The current phase's runs in spawn order, each with where the workdir
+    /// was when its first terminal started.
+    pub(super) restore_points: Vec<(RunKey, Option<CommitSha>)>,
 }
 
 impl Shape {
@@ -97,6 +100,10 @@ pub(super) fn shape(
         edges_taken: taken_edges(workflow, state),
         graph: driver.workflow().map(graph),
         handoffs: handoffs.clone(),
+        restore_points: runs
+            .iter()
+            .map(|run| (run.key.clone(), run.restore_point.clone()))
+            .collect(),
     }
 }
 

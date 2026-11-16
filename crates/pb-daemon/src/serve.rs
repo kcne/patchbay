@@ -35,6 +35,7 @@ mod actor;
 mod asks;
 mod connection;
 mod detach;
+mod diff;
 mod opening;
 mod registry;
 mod rows;

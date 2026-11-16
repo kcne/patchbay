@@ -108,6 +108,7 @@ mod tests {
             args: Vec::new(),
             workdir: std::env::temp_dir(),
             env: Vec::new(),
+            exact_env: false,
             size: TerminalSize {
                 rows: 24,
                 columns: 80,

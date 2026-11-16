@@ -16,8 +16,8 @@ use pb_core::{
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
-    AskView, Cleanup, Empty, PatchClose, PatchStart, PatchSummary, PatchView, RpcError, Stuck,
-    TerminalInput, TerminalResize, code,
+    AskView, Cleanup, DiffView, Empty, PatchClose, PatchDiff, PatchStart, PatchSummary, PatchView,
+    RpcError, Stuck, TerminalInput, TerminalResize, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -30,8 +30,9 @@ use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinish
 use super::rows::Shape;
 use super::terminals::RunOf;
 use super::tokens::Tokens;
-use super::{opening, rows, terminals};
+use super::{diff, opening, rows, terminals};
 use crate::carry::CarriedPatch;
+use crate::foreground::RepoRestorePoints;
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
 use crate::start::Taken;
@@ -122,6 +123,8 @@ pub(super) enum Inbox {
         pb_proto::RunHookParams,
         oneshot::Sender<Result<pb_proto::RunHookResult, RpcError>>,
     ),
+    /// A client asks for a run's or the phase's diff.
+    Diff(PatchDiff, oneshot::Sender<Result<DiffView, RpcError>>),
     /// A client types into a terminal: base64 bytes.
     TerminalInput(TerminalInput, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client resizes a terminal.
@@ -489,6 +492,7 @@ pub(super) async fn keep(
             Inbox::Handoff(patch, run, reply) => {
                 let _ = reply.send(registry.handoff_paths(patch, &run));
             }
+            Inbox::Diff(params, reply) => registry.diff(params, reply),
             Inbox::TerminalInput(params, reply) => registry.terminal_input(params, reply),
             Inbox::TerminalResize(params, reply) => registry.terminal_resize(params, reply),
             Inbox::AskList(reply) => {
@@ -990,6 +994,31 @@ impl Registry {
             paths.push(kept.join("handoffs").join(name));
         }
         Ok(paths)
+    }
+
+    /// A run's or the phase's diff, read off this task: git takes a while.
+    fn diff(&self, params: PatchDiff, reply: oneshot::Sender<Result<DiffView, RpcError>>) {
+        let plan = self.row(params.patch).and_then(|row| {
+            let shape = self.shapes.get(&params.patch);
+            let points = shape.map_or(&[][..], |shape| &shape.restore_points[..]);
+            let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
+            diff::Plan::new(
+                points,
+                params.run.as_ref(),
+                PathBuf::from(&row.workdir),
+                private.private_git_dir,
+            )
+        });
+        match plan {
+            Ok(plan) => {
+                tokio::task::spawn_blocking(move || {
+                    let _ = reply.send(plan.read());
+                });
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
     }
 
     /// Whether every `patch:<id>` topic `subscriber` names is a patch.
