@@ -408,6 +408,10 @@ Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host)
 
 _Avoid:_ Run view, Tracks view, pipeline, strip.
 
+**Session pane**
+The patch page's view of the picked run's terminal: its recording replayed, then live, taking typing while it has focus. An ended or headless run's pane is read-only, with a line under it saying why. It shows the run's session; the terminal is still a terminal.
+Code: `SessionPane`, `TerminalCall`. _Avoid:_ session (for the terminal it shows), console, output view.
+
 ## Building Patchbay
 
 Words for how Patchbay itself is built. They never appear in the product.
