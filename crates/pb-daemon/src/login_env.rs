@@ -59,8 +59,12 @@ impl StepEnvironment {
                     env::vars_os().collect()
                 }
             };
+            let daemon_env: Vec<_> = env::vars_os().collect();
+            let mut env = without_claude_code_session(env, &daemon_env);
             env.extend(
-                env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
+                daemon_env
+                    .into_iter()
+                    .filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
             );
             env
         })
@@ -84,7 +88,14 @@ fn without_claude_code_session(
     env: Vec<(OsString, OsString)>,
     daemon_env: &[(OsString, OsString)],
 ) -> Vec<(OsString, OsString)> {
-    todo!()
+    env.into_iter()
+        .filter(|entry| !(is_claude_code_session_name(&entry.0) && daemon_env.contains(entry)))
+        .collect()
+}
+
+fn is_claude_code_session_name(name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    name == b"CLAUDECODE" || name.starts_with(b"CLAUDE_CODE_")
 }
 
 fn read_login_environment(ending: &Ending) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
