@@ -52,8 +52,10 @@ pub struct TerminalSpec {
     pub args: Vec<String>,
     /// The directory it starts in.
     pub workdir: PathBuf,
-    /// Environment on top of the daemon's and the terminal defaults.
+    /// The environment: on top of the daemon's, or the whole of it when `exact_env`.
     pub env: Vec<(String, String)>,
+    /// `true`: the program sees only `TERM`, `COLORTERM` and `env`, nothing of the daemon's.
+    pub exact_env: bool,
     /// The size it starts with.
     pub size: TerminalSize,
 }

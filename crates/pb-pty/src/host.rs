@@ -196,6 +196,9 @@ impl TerminalHost for PtyHost {
         let mut command = CommandBuilder::new(&spec.program);
         command.args(&spec.args);
         command.cwd(&spec.workdir);
+        if spec.exact_env {
+            todo!("clear the inherited environment")
+        }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         for (key, value) in &spec.env {
