@@ -108,8 +108,10 @@ pub(crate) struct SessionPane {
     sent: Option<(u16, u16)>,
     /// The daemon said this run has no input: it is headless.
     headless: bool,
-    /// The daemon said the run just ended, or another reason typing was refused.
-    refusal: Option<String>,
+    /// The daemon said typing can never reach this terminal: it ended, or it is unknown.
+    closed: Option<String>,
+    /// The daemon refused the last call for a passing reason; typing stays on.
+    refused: Option<String>,
     appearance: Option<Appearance>,
 }
 
@@ -129,11 +131,12 @@ impl SessionPane {
         let terminal = Terminal::new(size, &pb_theme::Terminal::dark(), output);
         let pane = cx.new(|cx| TerminalPane::new(terminal, cx));
         // Typing reaches the program through the pane's output.
-        cx.observe(&pane, |this, _, _| this.send_typing()).detach();
+        cx.observe(&pane, |this, _, cx| this.send_typing(cx))
+            .detach();
         if let Some(calls) = &calls {
             let _ = calls.send(TerminalCall::Watch(picked.terminal));
         }
-        Self {
+        let mut this = Self {
             picked,
             pane,
             output: receiver,
@@ -141,15 +144,19 @@ impl SessionPane {
             fitted: None,
             sent: None,
             headless: false,
-            refusal: None,
+            closed: None,
+            refused: None,
             appearance: None,
-        }
+        };
+        this.hide_cursor_if_read_only(cx);
+        this
     }
 
     /// The run changed state: ended runs turn read-only.
     pub(crate) fn set_picked(&mut self, picked: Picked, cx: &mut Context<'_, Self>) {
         if self.picked != picked {
             self.picked = picked;
+            self.hide_cursor_if_read_only(cx);
             cx.notify();
         }
     }
@@ -171,16 +178,35 @@ impl SessionPane {
         // What the screen answered to the output was answered by the person's terminal
         // when the program asked; a replay must not answer it again.
         self.output.try_iter().for_each(drop);
+        self.hide_cursor_if_read_only(cx);
         cx.notify();
+    }
+
+    /// A read-only pane draws no cursor, even one the program shows again.
+    fn hide_cursor_if_read_only(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.read_only() {
+            return;
+        }
+        self.pane.update(cx, |pane, cx| {
+            let terminal = pane.terminal_mut();
+            terminal.feed(b"\x1b[?25l");
+            terminal.tick(Instant::now());
+            cx.notify();
+        });
+        // Hiding the cursor asks the program nothing; drop what the screen made of it all the same.
+        self.output.try_iter().for_each(drop);
     }
 
     /// The daemon refused the terminal's input.
     pub(crate) fn refused(&mut self, error: i64, why: String, cx: &mut Context<'_, Self>) {
         match error {
             code::HEADLESS_TERMINAL => self.headless = true,
-            code::TERMINAL_ENDED => self.refusal = Some("ended".to_string()),
-            _ => self.refusal = Some(why),
+            code::TERMINAL_ENDED => self.closed = Some("ended".to_string()),
+            code::UNKNOWN_TERMINAL => self.closed = Some(format!("no such terminal: {why}")),
+            // Anything else, a resize the daemon would not take say, passes: say why, keep typing on.
+            _ => self.refused = Some(why),
         }
+        self.hide_cursor_if_read_only(cx);
         cx.notify();
     }
 
@@ -218,19 +244,23 @@ impl SessionPane {
             });
             return Some(format!("ended{}", ago.unwrap_or_default()));
         }
-        self.refusal.clone()
+        self.closed.clone().or_else(|| self.refused.clone())
     }
 
     /// Whether typing is not sent.
     pub(crate) fn read_only(&self) -> bool {
-        self.headless || self.picked.state != RunState::Live || self.refusal.is_some()
+        self.headless || self.picked.state != RunState::Live || self.closed.is_some()
     }
 
     /// Sends what was typed since the last time; a read-only pane drops it.
-    fn send_typing(&mut self) {
+    fn send_typing(&mut self, cx: &mut Context<'_, Self>) {
         let typed: Vec<u8> = self.output.try_iter().flatten().collect();
         if typed.is_empty() || self.read_only() {
             return;
+        }
+        // A passing refusal's line stays until the next try.
+        if self.refused.take().is_some() {
+            cx.notify();
         }
         if let Some(calls) = &self.calls {
             let _ = calls.send(TerminalCall::Input {
@@ -416,7 +446,7 @@ mod tests {
     }
 
     fn shown(rig: &Rig, cx: &mut VisualTestContext) -> Option<TerminalId> {
-        cx.update(|_, cx| rig.shell.read(cx).session_terminal(cx))
+        cx.read_entity(&rig.shell, |shell, _| shell.shown_terminal())
     }
 
     fn focus_pane(rig: &Rig, cx: &mut VisualTestContext) {

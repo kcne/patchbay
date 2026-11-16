@@ -30,7 +30,7 @@ actions!(
         SelectNext,
         SelectPrevious,
         FitGraph,
-        FocusSession,
+        FocusTerminal,
         GoHome,
         LeaveTerminal,
         NextAsk,
@@ -42,12 +42,13 @@ actions!(
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        gpui::KeyBinding::new("down", SelectNext, Some("Shell")),
-        gpui::KeyBinding::new("up", SelectPrevious, Some("Shell")),
+        // A terminal with focus takes the arrows for its program.
+        gpui::KeyBinding::new("down", SelectNext, Some("Shell && !terminal")),
+        gpui::KeyBinding::new("up", SelectPrevious, Some("Shell && !terminal")),
         gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
         gpui::KeyBinding::new("cmd-left", GoHome, Some("Shell")),
         // ⏎ goes into the terminal when no card has the key; ⌘⇧E comes back out.
-        gpui::KeyBinding::new("enter", FocusSession, Some("Shell && !terminal")),
+        gpui::KeyBinding::new("enter", FocusTerminal, Some("Shell && !terminal")),
         gpui::KeyBinding::new("cmd-shift-e", LeaveTerminal, None),
         // The queue opens over any view, a terminal's focus included.
         gpui::KeyBinding::new("cmd-k", ToggleQueue, None),
@@ -75,9 +76,9 @@ pub struct Shell {
     /// Carries the session panes' watching, typing and resizing to the daemon link.
     pub(crate) terminals: Option<Sender<TerminalCall>>,
     /// A session pane for every terminal the page has shown, so one comes back as it was.
-    sessions: HashMap<TerminalId, Entity<SessionPane>>,
+    panes: HashMap<TerminalId, Entity<SessionPane>>,
     /// The terminal the page shows now.
-    session: Option<TerminalId>,
+    shown: Option<TerminalId>,
     /// The run picked by hand: it beats the picked step.
     picked_run: Option<RunKey>,
     /// The step the graph outlines: view state, cleared when the pick moves.
@@ -129,7 +130,7 @@ impl Shell {
                     let applied = this.update(cx, |shell, cx| {
                         let item = match item {
                             Heard::Terminal { terminal, frame } => {
-                                if let Some(pane) = shell.sessions.get(&terminal) {
+                                if let Some(pane) = shell.panes.get(&terminal) {
                                     pane.update(cx, |pane, cx| pane.feed(&frame, cx));
                                 }
                                 return;
@@ -139,7 +140,7 @@ impl Shell {
                                 code,
                                 why,
                             } => {
-                                if let Some(pane) = shell.sessions.get(&terminal) {
+                                if let Some(pane) = shell.panes.get(&terminal) {
                                     pane.update(cx, |pane, cx| pane.refused(code, why, cx));
                                 }
                                 return;
@@ -156,7 +157,7 @@ impl Shell {
                         if moved {
                             shell.pick_moved(cx);
                         }
-                        shell.sync_session(cx);
+                        shell.sync_pane(cx);
                     });
                     if applied.is_err() {
                         return;
@@ -178,8 +179,8 @@ impl Shell {
             answers: None,
             watch,
             terminals: None,
-            sessions: HashMap::new(),
-            session: None,
+            panes: HashMap::new(),
+            shown: None,
             picked_run: None,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
@@ -189,13 +190,13 @@ impl Shell {
 
     /// The terminal the session pane shows now.
     #[cfg(test)]
-    pub(crate) fn session_terminal(&self, _cx: &App) -> Option<TerminalId> {
-        self.session
+    pub(crate) fn shown_terminal(&self) -> Option<TerminalId> {
+        self.shown
     }
 
     /// The session pane showing now.
     pub(crate) fn session_pane(&self) -> Option<Entity<SessionPane>> {
-        self.sessions.get(&self.session?).cloned()
+        self.panes.get(&self.shown?).cloned()
     }
 
     /// Shows the run's terminal: a pick from the rail's runs beats the picked step.
@@ -205,35 +206,35 @@ impl Shell {
     )]
     pub(crate) fn pick_run(&mut self, run: RunKey, cx: &mut Context<'_, Self>) {
         self.picked_run = Some(run);
-        self.sync_session(cx);
+        self.sync_pane(cx);
     }
 
     /// The page shows the terminal of the picked run, step or patch, with a pane of its own.
-    fn sync_session(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync_pane(&mut self, cx: &mut Context<'_, Self>) {
         let picked =
             self.store.read(cx).page().and_then(|view| {
                 picked_run(view, self.picked_step.as_ref(), self.picked_run.as_ref())
             });
         let Some(picked) = picked else {
-            self.session = None;
+            self.shown = None;
             cx.notify();
             return;
         };
         let terminal = picked.terminal;
-        match self.sessions.get(&terminal) {
+        match self.panes.get(&terminal) {
             Some(pane) => pane.update(cx, |pane, cx| pane.set_picked(picked, cx)),
             None => {
                 let calls = self.terminals.clone();
                 let pane = cx.new(|cx| SessionPane::new(picked, calls, cx));
-                self.sessions.insert(terminal, pane);
+                self.panes.insert(terminal, pane);
             }
         }
-        self.session = Some(terminal);
+        self.shown = Some(terminal);
         cx.notify();
     }
 
     /// ⏎ with nothing else taking it: into the terminal, if there is one.
-    fn focus_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.session_pane() {
             Some(pane) => {
                 let focus = pane.read(cx).focus_handle(cx);
@@ -321,7 +322,7 @@ impl Shell {
         });
         self.picked_step = None;
         self.picked_run = None;
-        self.sync_session(cx);
+        self.sync_pane(cx);
     }
 
     /// A click on a step of the graph: outlines it, and answers the Go to step
@@ -333,7 +334,7 @@ impl Shell {
         }
         self.picked_step = Some(step);
         self.picked_run = None;
-        self.sync_session(cx);
+        self.sync_pane(cx);
     }
 
     /// The page follows the picked patch: the link subscribes to it, the
@@ -346,7 +347,7 @@ impl Shell {
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
         }
-        self.sync_session(cx);
+        self.sync_pane(cx);
     }
 
     /// ⌘0: the whole graph in its panel, or back to its size from its start.
@@ -584,12 +585,21 @@ impl Shell {
                     .theme(theme.clone()),
             );
         }
-        page.child(div().flex_1().track_focus(&self.terminal_focus).child(
-            match self.session_pane() {
-                Some(pane) => div().size_full().child(pane).into_any_element(),
-                None => empty(theme, "The terminal opens here."),
-            },
-        ))
+        page.child(
+            div()
+                .flex_1()
+                .track_focus(&self.terminal_focus)
+                // A click anywhere else takes the keys back to the app.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    if this.terminal_focus.contains_focused(window, cx) {
+                        this.leave_terminal(window, cx);
+                    }
+                }))
+                .child(match self.session_pane() {
+                    Some(pane) => div().size_full().child(pane).into_any_element(),
+                    None => empty(theme, "The terminal opens here."),
+                }),
+        )
         .into_any_element()
     }
 }
@@ -633,7 +643,7 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &FitGraph, _, cx| this.fit_graph(cx)))
             .on_action(
-                cx.listener(|this, _: &FocusSession, window, cx| this.focus_session(window, cx)),
+                cx.listener(|this, _: &FocusTerminal, window, cx| this.focus_pane(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &LeaveTerminal, window, cx| this.leave_terminal(window, cx)),
