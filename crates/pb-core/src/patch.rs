@@ -2192,7 +2192,11 @@ impl PatchState {
                 at,
             } => {
                 if let Some(run) = self.runs.get_mut(key) {
-                    run.ended_at = restore_point.clone();
+                    // Close ends an exited or review-waiting run with no
+                    // point of its own; it keeps the one it recorded.
+                    if let Some(point) = restore_point {
+                        run.ended_at = Some(point.clone());
+                    }
                     run.leave_terminal();
                     run.state = RunState::Done;
                     run.handed_off = handoff.is_some();
