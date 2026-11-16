@@ -28,8 +28,10 @@ pub(super) struct Span {
 }
 
 impl Span {
-    /// A run's restore point to the next run's, or to the workdir for the
-    /// newest; with no `run`, the phase's first run's point to the workdir.
+    /// A run's restore point to where it last ended, else to the next run's
+    /// start (a Rerun from start begins where the run it reruns did, so that
+    /// would hide what the run did), else to the workdir; with no `run`, the
+    /// phase's first restore point to the workdir.
     pub(super) fn new(
         points: &[RunPoints],
         run: Option<&RunKey>,
@@ -37,15 +39,16 @@ impl Span {
         private_git_dir: PathBuf,
     ) -> Result<Self, RpcError> {
         let (from, to) = match run {
-            None => (points.first().and_then(|run| run.start.clone()), None),
+            None => (points.iter().find_map(|run| run.start.clone()), None),
             Some(run) => {
                 let Some(at) = points.iter().position(|points| &points.key == run) else {
                     return Err(refused(format!(
                         "run {run} is not in the patch's current phase"
                     )));
                 };
-                let next = points[at + 1..].iter().find_map(|run| run.start.clone());
-                (points[at].start.clone(), next)
+                let ended = points[at].end.clone();
+                let next = || points[at + 1..].iter().find_map(|run| run.start.clone());
+                (points[at].start.clone(), ended.or_else(next))
             }
         };
         Ok(Self {
@@ -61,6 +64,9 @@ impl Span {
         let Some(from) = self.from else {
             return Ok(DiffView::unrecorded());
         };
+        if !self.workdir.is_dir() {
+            return Err(refused("the patch's workdir is gone".to_string()));
+        }
         // Opened as the patch's actor opens them, so this read waits its turn
         // with the actor's restore points instead of failing either.
         let points = RepoRestorePoints {
