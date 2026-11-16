@@ -50,7 +50,7 @@ impl StepEnvironment {
     /// `PATCHBAY_*` variables win.
     pub(crate) fn get(&self) -> &[(OsString, OsString)] {
         self.login_env.get_or_init(|| {
-            let mut env = match read_login_environment(&self.ending) {
+            let env = match read_login_environment(&self.ending) {
                 Ok(env) => env,
                 // The step it was for is ended as it spawns.
                 Err(LoginEnvError::Ended) => env::vars_os().collect(),
