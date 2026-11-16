@@ -160,12 +160,26 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_started_by_a_test_never_uses_the_real_notifier() {
+    fn a_home_of_its_own_keeps_a_daemon_silent_by_default() {
         // Tests start the daemon in a home of their own.
         assert_eq!(choose(None, true), Chosen::Silent);
         // A person's daemon, with no setting, notifies where it can.
         if cfg!(target_os = "macos") {
             assert_eq!(choose(None, false), Chosen::Real);
+        }
+    }
+
+    #[test]
+    fn any_setting_but_1_turns_notifications_off() {
+        for setting in ["off", "false", "no", "", "2"] {
+            assert_eq!(
+                choose(Some(OsStr::new(setting)), false),
+                Chosen::Silent,
+                "{setting:?}"
+            );
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(choose(Some(OsStr::new("1")), true), Chosen::Real);
         }
     }
 }

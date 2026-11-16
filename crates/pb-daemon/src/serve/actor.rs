@@ -1036,7 +1036,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_replayed_at_startup_dont_notify() {
+    fn folding_a_log_with_an_open_ask_shows_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let patch = PatchId::from_uuid(uuid::Uuid::from_u128(1));
         let mut log = PatchLog::create(dir.path(), patch).unwrap();
