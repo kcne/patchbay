@@ -7998,3 +7998,107 @@ fn a_diff_past_the_cap_says_it_was_cut() {
     assert_eq!(changed(&diff), ["big.txt"]);
     assert!(diff.unified.len() < 3_000_000, "{}", diff.unified.len());
 }
+
+/// The next open ask of `patch` other than `seen`.
+fn next_ask(client: &mut Client, patch: &str, seen: AskId) -> AskView {
+    eventually("the patch has a new ask", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|ask| ask.patch.to_string() == patch && ask.id != seen)
+    })
+}
+
+#[test]
+fn a_run_rerun_from_start_keeps_its_own_diff() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    let first = client.ask_of(&patch);
+    or_panic(
+        client.answer(first.id, AnswerAction::Rerun { from_start: true }),
+        "ask.answer",
+    );
+    next_ask(&mut client, &patch, first.id);
+
+    let diff = or_panic(client.diff(&patch, Some("p1/work#1")), "patch.diff");
+
+    assert_eq!(changed(&diff), ["a.txt"]);
+}
+
+#[test]
+fn a_run_with_no_restore_point_says_so() {
+    let fixture = Fixture::new();
+    // A file where the restore points' folder of refs goes: no point is taken.
+    or_panic(
+        fs::write(fixture.repo.join(".git/refs/patchbay"), ""),
+        "refs stand-in",
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let run = or_panic(client.diff(&patch, Some("p1/work#1")), "patch.diff");
+    let phase = or_panic(client.diff(&patch, None), "patch.diff");
+
+    for diff in [run, phase] {
+        assert!(!diff.recorded);
+        assert!(diff.files.is_empty(), "{:?}", diff.files);
+        assert!(diff.unified.is_empty());
+    }
+}
+
+#[test]
+fn a_diff_of_an_unknown_patch_or_run_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let run = client
+        .diff(&patch, Some("p1/elsewhere#1"))
+        .expect_err("an unknown run");
+    let other = client
+        .diff("00000000-0000-4000-8000-000000000000", None)
+        .expect_err("an unknown patch");
+
+    assert_eq!(run.code, code::INVALID_PARAMS, "{run:?}");
+    assert_eq!(other.code, code::INVALID_PARAMS, "{other:?}");
+}
+
+#[test]
+fn a_diff_of_a_patch_whose_workdir_is_gone_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+
+    let error = client.diff(&patch, None).expect_err("no workdir");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("workdir is gone"), "{error:?}");
+}
