@@ -60,7 +60,10 @@ fn a_daemon_started_by_a_test_never_uses_the_real_notifier() {
 
     let started = fixture.start(FAILS, "quiet", &["--name", "quiet"]);
     assert_eq!(started.open.len(), 1, "{started:?}");
-    // The daemon ends before the check: a notifier it spawned has had its turn.
+    // The daemon picks its notifier before its socket answers, and says which.
+    let log = fixture.daemon_log();
+    assert!(log.contains("notifications off"), "{log}");
+    assert!(!log.contains("notifications on"), "{log}");
     fixture.restart();
 
     assert_eq!(recorded(&calls), Vec::<String>::new());
@@ -74,6 +77,8 @@ fn asks_replayed_at_startup_dont_notify() {
 
     let started = fixture.start(FAILS, "first", &["--name", "first"]);
     assert_eq!(started.open.len(), 1, "{started:?}");
+    let log = fixture.daemon_log();
+    assert!(log.contains("notifications on"), "{log}");
     eventually("the first ask notifies", || {
         (recorded(&calls).len() == 1).then_some(())
     });
