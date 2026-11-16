@@ -26,7 +26,9 @@ fn or_panic<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> T {
 
 /// Serves one connection: answers every request with `{}` (or the
 /// initialize result), sends each request to `seen`, and writes `push` after
-/// the answer to the request whose method is `after`.
+/// the answer to the first request whose method is `after`. Only the first:
+/// a client that resubscribes must not get the push again, or the write
+/// races the test dropping it.
 fn serve(
     stream: UnixStream,
     seen: mpsc::Sender<Seen>,
@@ -35,6 +37,7 @@ fn serve(
     hang_up_after_push: bool,
 ) {
     let mut writer = or_panic(stream.try_clone(), "clone");
+    let mut pushed = false;
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
         let request: Value = or_panic(serde_json::from_str(&line), "request json");
@@ -47,7 +50,8 @@ fn serve(
         let _ = seen.send(request.clone());
         let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
         or_panic(writeln!(writer, "{answer}"), "answer");
-        if method == after {
+        if method == after && !pushed {
+            pushed = true;
             for line in &push {
                 or_panic(writeln!(writer, "{line}"), "push");
             }
