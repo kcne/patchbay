@@ -220,8 +220,8 @@ pub struct Handoff {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatchDiff {
     pub patch: PatchId,
-    /// A run of the current phase: its restore point to the next run's, or to
-    /// the workdir for the newest. Else the phase's whole diff.
+    /// A run of the current phase: its restore point to where it last ended,
+    /// else to the next run's, else to the workdir. Else the phase's whole diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunKey>,
 }

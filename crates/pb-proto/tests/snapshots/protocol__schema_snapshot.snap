@@ -1,6 +1,5 @@
 ---
 source: crates/pb-proto/tests/protocol.rs
-assertion_line: 474
 expression: protocol_schema()
 ---
 {
@@ -590,7 +589,7 @@ expression: protocol_schema()
           "$ref": "#/$defs/PatchId"
         },
         "run": {
-          "description": "A run of the current phase: its restore point to the next run's, or to\nthe workdir for the newest. Else the phase's whole diff.",
+          "description": "A run of the current phase: its restore point to where it last ended,\nelse to the next run's, else to the workdir. Else the phase's whole diff.",
           "anyOf": [
             {
               "$ref": "#/$defs/RunKey"
