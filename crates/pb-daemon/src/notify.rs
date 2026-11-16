@@ -5,7 +5,15 @@
 //! notifier from how it is started, and every test gets [`Silent`] or [`Fake`].
 
 use std::ffi::OsStr;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::thread;
+
+use pb_core::{AskKind, Why};
+use tracing::warn;
+
+use crate::foreground::why_text;
 
 /// Shows one notification.
 pub(crate) trait Notify: Send + Sync {
@@ -30,8 +38,36 @@ impl Notify for Silent {
 pub(crate) struct Osascript;
 
 impl Notify for Osascript {
-    fn show(&self, _title: &str, _text: &str) -> Result<(), NotifyError> {
-        todo!()
+    fn show(&self, title: &str, text: &str) -> Result<(), NotifyError> {
+        // The text goes in as arguments, so no quote in it can end the script.
+        let mut command = Command::new("osascript");
+        command
+            .args(["-e", "on run argv"])
+            .args([
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv)",
+            ])
+            .args(["-e", "end run"])
+            .args([text, title])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|error| NotifyError(format!("couldn't run osascript: {error}")))?;
+        // Waited for off the actor's thread: a stuck osascript holds up nothing.
+        thread::spawn(move || {
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            match child.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => warn!("osascript ended with {status}: {}", said.trim()),
+                Err(error) => warn!("couldn't wait for osascript: {error}"),
+            }
+        });
+        Ok(())
     }
 }
 
@@ -43,13 +79,45 @@ pub(crate) enum Chosen {
 }
 
 /// `setting` is `PATCHBAY_NOTIFY`; `home_set` is whether `PATCHBAY_HOME` is.
-pub(crate) fn choose(_setting: Option<&OsStr>, _home_set: bool) -> Chosen {
-    todo!()
+///
+/// `0` turns it off until Settings exist, `1` turns it on. With no setting a
+/// daemon notifies on macOS unless it was started in a home of its own, as
+/// every test does: a test run must never show a real notification.
+pub(crate) fn choose(setting: Option<&OsStr>, home_set: bool) -> Chosen {
+    let wanted = match setting.and_then(OsStr::to_str) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => !home_set,
+    };
+    if wanted && cfg!(target_os = "macos") {
+        Chosen::Real
+    } else {
+        Chosen::Silent
+    }
 }
 
 /// The notifier `patchbayd`'s startup picks from its environment.
 pub(crate) fn from_environment() -> Arc<dyn Notify> {
-    todo!()
+    let setting = std::env::var_os("PATCHBAY_NOTIFY");
+    let home_set = std::env::var_os("PATCHBAY_HOME").is_some();
+    match choose(setting.as_deref(), home_set) {
+        Chosen::Real => Arc::new(Osascript),
+        Chosen::Silent => Arc::new(Silent),
+    }
+}
+
+/// What an opened ask says: why it opened, then the first line of its text.
+pub(crate) fn ask_line(why: Option<&Why>, kind: AskKind, text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    let head = match why {
+        Some(why) => why_text(why),
+        None => kind.to_string(),
+    };
+    if first.is_empty() {
+        head
+    } else {
+        format!("{head}: {first}")
+    }
 }
 
 #[cfg(test)]

@@ -26,13 +26,13 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
-use crate::notify::Notify;
 use crate::carry::{Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, Refused, World};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
+use crate::notify::{Notify, ask_line};
 use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
@@ -331,14 +331,7 @@ fn carry(
         socket: tools.data.join("patchbayd.sock"),
         tokens: Box::new(InboxTokens(tools.inbox.clone())),
     };
-    let mut events = Reporting {
-        patch,
-        state: carried.state().clone(),
-        driver: carried.driver().cloned(),
-        handoffs: carried.handoffs().clone(),
-        inbox: tools.inbox.clone(),
-        notify: tools.notify.clone(),
-    };
+    let mut events = Reporting::of(patch, &carried, tools.inbox.clone(), tools.notify.clone());
     // The commands clients send; the carry takes the live run's answers.
     let queue = RefCell::new(Queue {
         commands,
@@ -877,14 +870,32 @@ struct Reporting {
 }
 
 impl Reporting {
+    /// Shows a notification titled with the patch's name; a failure is a log line.
+    fn tell(&self, text: &str) {
+        let name = self
+            .state
+            .summary()
+            .map_or_else(|| self.patch.to_string(), |folded| folded.name.to_string());
+        if let Err(error) = self.notify.show(&name, text) {
+            warn!("patch {}: couldn't notify: {error}", self.patch);
+        }
+    }
+
     /// Reporting for a patch as the actor starts: its folded state, no event of it yet.
     fn of(
-        _patch: PatchId,
-        _carried: &CarriedPatch,
-        _inbox: mpsc::UnboundedSender<Inbox>,
-        _notify: Arc<dyn Notify>,
+        patch: PatchId,
+        carried: &CarriedPatch,
+        inbox: mpsc::UnboundedSender<Inbox>,
+        notify: Arc<dyn Notify>,
     ) -> Self {
-        todo!()
+        Self {
+            patch,
+            state: carried.state().clone(),
+            driver: carried.driver().cloned(),
+            handoffs: carried.handoffs().clone(),
+            inbox,
+            notify,
+        }
     }
 }
 
@@ -907,6 +918,13 @@ impl EventSink for Reporting {
         {
             self.handoffs
                 .insert(key.clone(), Some(handoff.path.clone()));
+        }
+        // Only events as they happen: the log folded at startup never reaches here.
+        if let PatchEvent::AskOpened {
+            kind, why, text, ..
+        } = event
+        {
+            self.tell(&ask_line(why.as_ref(), *kind, text));
         }
         if let PatchEvent::WorkdirReady { path, .. } = event {
             let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
@@ -1030,7 +1048,7 @@ mod tests {
         let carried = CarriedPatch::fold(&log).unwrap();
         let reporting = Reporting::of(patch, &carried, inbox, notify.clone());
 
-        assert_eq!(carried.open_asks().len(), 1);
+        assert!(carried.state().summary().is_some());
         assert!(notify.shown.lock().unwrap().is_empty());
         drop(reporting);
     }
