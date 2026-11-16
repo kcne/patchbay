@@ -185,6 +185,7 @@ mod tests {
     use std::io::{self, BufReader, Read};
 
     use super::*;
+    use pb_git::{RestorePointName, RunBoundary};
 
     /// A stdin that fails on read, as a closed or broken terminal does.
     struct Broken;
@@ -246,5 +247,70 @@ mod tests {
         // The error prints next and would follow `> `.
         assert_eq!(out, b"> \n");
         assert_eq!(read.unwrap_err().to_string(), "broken stdin");
+    }
+
+    /// A git repo with one empty commit.
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        dir
+    }
+
+    /// `patch.diff` reads the workdir off the patch's actor while it takes
+    /// restore points; neither may fail on the other's index lock.
+    #[test]
+    fn a_diff_to_the_workdir_never_costs_a_restore_point() {
+        let repo = repo();
+        let workdir = repo.path().canonicalize().unwrap();
+        let data = tempfile::TempDir::new().unwrap();
+        let patch = PatchId::from_uuid(Uuid::new_v4());
+        let opened = RepoRestorePoints::of_patch(data.path(), patch);
+        let name = |n: u32| RestorePointName {
+            patch,
+            run: format!("p1/work#{n}").parse().unwrap(),
+            at: RunBoundary::Start,
+        };
+        let first = opened.open(&workdir).unwrap().take(&name(1)).unwrap();
+
+        let reading = {
+            let (workdir, data) = (workdir.clone(), data.path().to_path_buf());
+            std::thread::spawn(move || {
+                let points = RepoRestorePoints::of_patch(&data, patch);
+                (0..40)
+                    .map(|_| points.open(&workdir)?.diff_to_workdir(&first, 1 << 20))
+                    .filter(Result::is_err)
+                    .count()
+            })
+        };
+        let failed_takes = (2..42)
+            .map(|n| {
+                std::fs::write(workdir.join("a.txt"), n.to_string()).unwrap();
+                opened.open(&workdir)?.take(&name(n))
+            })
+            .filter(|taken| taken.as_ref().is_err())
+            .count();
+
+        assert_eq!(failed_takes, 0);
+        assert_eq!(reading.join().unwrap(), 0);
     }
 }
