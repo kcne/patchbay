@@ -19,6 +19,7 @@ fn sh(script: &str) -> TerminalSpec {
         args: vec!["-c".into(), script.into()],
         workdir: std::env::temp_dir(),
         env: vec![],
+        exact_env: false,
         size: TerminalSize {
             rows: 24,
             columns: 80,
@@ -63,6 +64,25 @@ async fn read_until(sub: &mut Subscription, needle: &str) -> String {
         }
     }
     text
+}
+
+#[tokio::test]
+async fn a_terminal_with_an_exact_environment_sees_only_its_spec() {
+    // SAFETY: the variable is unique to this test and nothing else reads it.
+    unsafe { std::env::set_var("PB_PTY_TEST_DAEMON_ONLY", "leaked") };
+    let host = host();
+    let mut spec = sh("/usr/bin/env");
+    spec.env = vec![("PB_PTY_TEST_SPEC".into(), "given".into())];
+    spec.exact_env = true;
+    let mut sub = host.spawn(id(90), spec).unwrap();
+
+    let (bytes, _) = collect(&mut sub).await;
+
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("PB_PTY_TEST_SPEC=given"), "{text}");
+    assert!(text.contains("TERM=xterm-256color"), "{text}");
+    assert!(text.contains("COLORTERM=truecolor"), "{text}");
+    assert!(!text.contains("PB_PTY_TEST_DAEMON_ONLY"), "{text}");
 }
 
 #[tokio::test]
