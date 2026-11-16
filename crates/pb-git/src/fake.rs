@@ -1,16 +1,18 @@
 //! [`FakeGit`] and [`FakeRestorePoints`]: in-memory ports for tests (D21).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pb_core::{Branch, CommitSha, PatchId};
 
+use crate::restore::cut_at_line;
+
 use crate::{
-    Diff, Fetched, Git, GitError, Removed, RestorePointName, RestorePoints, UnfinishedWork,
-    Worktree,
+    Diff, Fetched, FileStat, Git, GitError, Removed, RestorePointName, RestorePoints,
+    UnfinishedWork, Worktree,
 };
 
 /// Records the worktrees it is asked to create; touches no disk and runs no git.
@@ -136,18 +138,28 @@ pub enum RestorePointCall {
         /// The name the replaced state was saved under.
         save_as: RestorePointName,
     },
+    /// [`RestorePoints::diff_to_workdir`].
+    DiffToWorkdir {
+        /// From.
+        from: CommitSha,
+        /// The byte cap on the unified text.
+        cap: u64,
+    },
     /// [`RestorePoints::diff`].
     Diff {
         /// From.
         from: CommitSha,
         /// To.
         to: CommitSha,
+        /// The byte cap on the unified text.
+        cap: u64,
     },
 }
 
 /// Records calls in memory; touches no disk and runs no git (D21). Like [`crate::RestoreRepo`],
 /// the same workdir gives the same commit, and a restore saves the replaced state first.
-/// The workdir is a made-up tree, changed by [`Self::change_workdir`]; `diff` is empty.
+/// The workdir is a made-up tree, changed by [`Self::change_workdir`]; `diff` is empty, and
+/// `diff_to_workdir` from a point of another tree shows one made-up file, cut at the cap.
 #[derive(Debug, Default)]
 pub struct FakeRestorePoints {
     state: Mutex<FakeRepo>,
@@ -246,10 +258,43 @@ impl RestorePoints for FakeRestorePoints {
         Ok(saved)
     }
 
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        let mut state = self.lock();
+        state.calls.push(RestorePointCall::DiffToWorkdir {
+            from: from.clone(),
+            cap,
+        });
+        let tree =
+            state
+                .trees
+                .get(from)
+                .copied()
+                .ok_or_else(|| GitError::RestorePointIncomplete {
+                    commit: from.as_str().to_owned(),
+                    missing: "no such commit".to_owned(),
+                })?;
+        if tree == state.workdir {
+            return Ok(Diff::default());
+        }
+        // The made-up change: one file with one new line, cut like the real diff.
+        let whole = "--- /dev/null\n+++ b/workdir.txt\n+changed\n";
+        let (unified, cut) = cut_at_line(whole, cap);
+        Ok(Diff {
+            files: vec![FileStat {
+                path: PathBuf::from("workdir.txt"),
+                added: Some(1),
+                removed: Some(0),
+            }],
+            unified,
+            cut,
+        })
+    }
+
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError> {
         self.lock().calls.push(RestorePointCall::Diff {
             from: from.clone(),
             to: to.clone(),
+            cap,
         });
         Ok(Diff::default())
     }

@@ -98,8 +98,14 @@ pub trait RestorePoints {
     /// A `save_as` that exists keeps the point it has: a retry never overwrites the first save.
     fn restore(&self, point: &CommitSha, save_as: &RestorePointName)
     -> Result<CommitSha, GitError>;
-    /// Per-file stat and unified diff from `from` to `to`.
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError>;
+    /// Per-file stat and unified diff from `from` to `to`; the text is cut at `cap` bytes.
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError>;
+    /// Like [`Self::diff`], from `from` to the workdir as it is now, untracked files
+    /// included. Records nothing: no ref, and the user's index is not touched. It stages
+    /// the workdir in the restore points' private index, as [`Self::take`] does, so it
+    /// must not run at the same time as `take` or `restore` on the same workdir: one of
+    /// them would fail on the index lock.
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError>;
 }
 
 /// Changes between two restore points.
@@ -109,6 +115,8 @@ pub struct Diff {
     pub files: Vec<FileStat>,
     /// The changes as a unified diff; a binary file shows as "Binary files … differ".
     pub unified: String,
+    /// The unified text stopped at the cap; `files` is still complete.
+    pub cut: bool,
 }
 
 /// One file's change between two restore points; the counts are `None` for a binary file.
@@ -301,6 +309,22 @@ impl RestoreRepo {
 
     /// The commit of the workdir now, under no name; returns it and what it left out.
     fn commit_workdir(&self) -> Result<(CommitSha, Vec<Vec<u8>>), GitError> {
+        let (tree, left_out) = self.stage_workdir()?;
+        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
+        let head = self.head()?;
+        if let Some(head) = &head {
+            commit_tree.extend(["-p", head.as_str()]);
+        }
+        commit_tree.push(&tree);
+        let commit = CommitSha::new(self.workdir_line(&commit_tree)?);
+        Ok((commit, left_out))
+    }
+
+    /// The tree of the workdir now, written to the object store under no commit or name;
+    /// returns it and what it left out. Only the private index changes, and only in its
+    /// stat cache: the same files give the same tree, so a restore point taken after
+    /// this gets the commit it would have without it.
+    fn stage_workdir(&self) -> Result<(String, Vec<Vec<u8>>), GitError> {
         // Left-out paths leave the private index too, so the tree never holds a stale
         // copy and a restore, which removes what the index has, leaves them be.
         if !self.index.exists() {
@@ -325,15 +349,39 @@ impl RestoreRepo {
         forgotten.push(HANDOFFS.to_vec());
         self.forget(&self.index, &forgotten)?;
         let tree = self.write_tree()?;
+        Ok((tree, left_out))
+    }
 
-        let mut commit_tree = vec!["commit-tree", "--no-gpg-sign", "-m", "Restore point"];
-        let head = self.head()?;
-        if let Some(head) = &head {
-            commit_tree.extend(["-p", head.as_str()]);
-        }
-        commit_tree.push(&tree);
-        let commit = CommitSha::new(self.workdir_line(&commit_tree)?);
-        Ok((commit, left_out))
+    /// Per-file stats and the cut unified diff between two trees or commits in the repo.
+    fn diff_between(&self, from: &str, to: &str, cap: u64) -> Result<Diff, GitError> {
+        let numstat = self.repo_git(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--numstat",
+            "--no-renames",
+            "--end-of-options",
+            from,
+            to,
+        ])?;
+        let unified = self.repo_git(&[
+            "diff-tree",
+            "-r",
+            "-p",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            from,
+            to,
+        ])?;
+        let (unified, cut) = cut_at_line(&String::from_utf8_lossy(&unified), cap);
+        Ok(Diff {
+            files: nul_separated(&numstat).filter_map(file_stat).collect(),
+            unified,
+            cut,
+        })
     }
 
     /// The commit `name` points at, if the ref exists.
@@ -669,35 +717,51 @@ impl RestorePoints for RestoreRepo {
         Ok(saved)
     }
 
-    fn diff(&self, from: &CommitSha, to: &CommitSha) -> Result<Diff, GitError> {
-        let (from, to) = (full_sha(from)?, full_sha(to)?);
-        let numstat = self.repo_git(&[
-            "diff-tree",
-            "-r",
-            "-z",
-            "--numstat",
-            "--no-renames",
-            "--end-of-options",
-            from,
-            to,
-        ])?;
-        let unified = self.repo_git(&[
-            "diff-tree",
-            "-r",
-            "-p",
-            "--no-renames",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--end-of-options",
-            from,
-            to,
-        ])?;
-        Ok(Diff {
-            files: nul_separated(&numstat).filter_map(file_stat).collect(),
-            unified: String::from_utf8_lossy(&unified).into_owned(),
-        })
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        let sha = full_sha(from)?;
+        // Checked before staging, so an unknown point writes nothing and fails as
+        // `restore` does, not with whatever `diff-tree` says.
+        let known = run(
+            repo_git(&self.git_dir).args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{sha}^{{commit}}"),
+            ]),
+            &[],
+        )?;
+        if !known.status.success() {
+            return Err(GitError::RestorePointIncomplete {
+                commit: sha.to_owned(),
+                missing: "no such commit".to_owned(),
+            });
+        }
+        let (tree, _) = self.stage_workdir()?;
+        self.diff_between(sha, &tree, cap)
     }
+
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        self.diff_between(full_sha(from)?, full_sha(to)?, cap)
+    }
+}
+
+/// `text` kept to at most `cap` bytes, cut after a line end, never inside a character;
+/// when its first line alone is over the cap, at the last character boundary below it.
+/// Returns the text and whether it was cut.
+pub(crate) fn cut_at_line(text: &str, cap: u64) -> (String, bool) {
+    if text.len() as u64 <= cap {
+        return (text.to_owned(), false);
+    }
+    let mut end = usize::try_from(cap).unwrap_or(usize::MAX).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = &text[..end];
+    let kept = match kept.rfind('\n') {
+        Some(newline) => &kept[..=newline],
+        None => kept,
+    };
+    (kept.to_owned(), true)
 }
 
 /// `point` as a full hex sha: never a name like `HEAD` that git would resolve, nor an

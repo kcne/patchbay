@@ -9,6 +9,9 @@ use pb_git::{
 };
 use uuid::Uuid;
 
+/// A cap no test diff reaches.
+const BIG: u64 = 1 << 30;
+
 #[test]
 fn fake_records_created_worktrees() {
     let git = FakeGit::new();
@@ -104,7 +107,7 @@ fn fake_restore_points_record_calls() {
     points.change_workdir();
     let b = points.take(&end).unwrap();
     points.restore(&a, &replaced).unwrap();
-    let diff = points.diff(&a, &b).unwrap();
+    let diff = points.diff(&a, &b, BIG).unwrap();
 
     assert_eq!(diff, Diff::default());
     assert_eq!(
@@ -116,7 +119,11 @@ fn fake_restore_points_record_calls() {
                 point: a.clone(),
                 save_as: replaced,
             },
-            RestorePointCall::Diff { from: a, to: b },
+            RestorePointCall::Diff {
+                from: a,
+                to: b,
+                cap: BIG,
+            },
         ]
     );
 }
@@ -236,4 +243,40 @@ fn fake_create_again_at_its_own_path_returns_it() {
 
     assert_eq!(again, first);
     assert_eq!(git.created(), vec![first]);
+}
+
+#[test]
+fn fake_diff_to_the_workdir_is_empty_until_the_workdir_changes_and_records_the_call() {
+    let points = FakeRestorePoints::new();
+    let a = points
+        .take(&name(1, "p1/impl#1", RunBoundary::Start))
+        .unwrap();
+
+    let same = points.diff_to_workdir(&a, BIG).unwrap();
+    points.change_workdir();
+    let changed = points.diff_to_workdir(&a, BIG).unwrap();
+    let cut = points.diff_to_workdir(&a, 3).unwrap();
+
+    assert_eq!(same, Diff::default());
+    assert_eq!(changed.files.len(), 1);
+    assert!(!changed.cut);
+    assert!(cut.cut && cut.unified.len() <= 3, "{cut:?}");
+    assert_eq!(cut.files, changed.files);
+    assert!(
+        points
+            .calls()
+            .contains(&RestorePointCall::DiffToWorkdir { from: a, cap: BIG })
+    );
+}
+
+#[test]
+fn fake_diff_to_the_workdir_from_an_unknown_point_fails() {
+    let points = FakeRestorePoints::new();
+
+    let result = points.diff_to_workdir(&CommitSha::new("f".repeat(40)), BIG);
+
+    assert!(matches!(
+        result,
+        Err(GitError::RestorePointIncomplete { .. })
+    ));
 }
