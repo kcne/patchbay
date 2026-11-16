@@ -1,12 +1,14 @@
 //! The world `start` carries a patch in: the system clock, random IDs, the
 //! user's repo, and this terminal for the human lines and the answers.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use jiff::Timestamp;
-use pb_core::{AskId, ParseError, PatchEvent, PatchId, SessionId, TerminalId, Why};
-use pb_git::{GitError, RestorePoints, RestoreRepo};
+use pb_core::{AskId, CommitSha, ParseError, PatchEvent, PatchId, SessionId, TerminalId, Why};
+use pb_git::{Diff, GitError, RestorePointName, RestorePoints, RestoreRepo};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -62,7 +64,69 @@ impl RepoRestorePoints {
 
 impl OpenRestorePoints for RepoRestorePoints {
     fn open(&self, workdir: &Path) -> Result<Box<dyn RestorePoints>, GitError> {
-        Ok(Box::new(RestoreRepo::open(workdir, &self.private_git_dir)?))
+        let repo = RestoreRepo::open(workdir, &self.private_git_dir)?;
+        let turn = turn_of((repo.git_dir().to_path_buf(), workdir.to_path_buf()));
+        Ok(Box::new(Taking { repo, turn }))
+    }
+}
+
+/// One turn per repo and workdir: the private index they stage in.
+type Turn = Arc<Mutex<()>>;
+
+/// A restore points' git dir and the workdir they record.
+type TurnKey = (PathBuf, PathBuf);
+
+/// The turns of the workdirs some caller has open. The patch's actor takes
+/// and restores points while `patch.diff` stages the workdir off it, and git
+/// fails whichever finds the other's index lock (pb-git's `RestorePoints`).
+/// A lock around a file, not around domain state: the actor still owns that.
+static TURNS: LazyLock<Mutex<HashMap<TurnKey, Weak<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+/// The turn of `key`, shared with every caller that has it open now.
+fn turn_of(key: TurnKey) -> Turn {
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(&key).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Turn::default();
+    turns.insert(key, Arc::downgrade(&turn));
+    turn
+}
+
+/// A workdir's restore points, used one caller at a time.
+struct Taking {
+    repo: RestoreRepo,
+    turn: Turn,
+}
+
+impl Taking {
+    fn in_turn<T>(&self, work: impl FnOnce(&RestoreRepo) -> T) -> T {
+        // A panic in another caller's git work leaves nothing half done here.
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        work(&self.repo)
+    }
+}
+
+impl RestorePoints for Taking {
+    fn take(&self, name: &RestorePointName) -> Result<CommitSha, GitError> {
+        self.in_turn(|repo| repo.take(name))
+    }
+
+    fn restore(
+        &self,
+        point: &CommitSha,
+        save_as: &RestorePointName,
+    ) -> Result<CommitSha, GitError> {
+        self.in_turn(|repo| repo.restore(point, save_as))
+    }
+
+    fn diff(&self, from: &CommitSha, to: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        self.in_turn(|repo| repo.diff(from, to, cap))
+    }
+
+    fn diff_to_workdir(&self, from: &CommitSha, cap: u64) -> Result<Diff, GitError> {
+        self.in_turn(|repo| repo.diff_to_workdir(from, cap))
     }
 }
 
@@ -185,7 +249,7 @@ mod tests {
     use std::io::{self, BufReader, Read};
 
     use super::*;
-    use pb_git::{RestorePointName, RunBoundary};
+    use pb_git::RunBoundary;
 
     /// A stdin that fails on read, as a closed or broken terminal does.
     struct Broken;

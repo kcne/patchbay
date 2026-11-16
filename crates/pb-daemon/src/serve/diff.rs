@@ -4,11 +4,13 @@
 use std::path::PathBuf;
 
 use pb_core::{CommitSha, RunKey};
-use pb_git::{Diff, RestorePoints, RestoreRepo};
+use pb_git::Diff;
 use pb_proto::{DiffView, FileChange, RpcError};
 
 use super::asks::refused;
 use super::registry::internal;
+use crate::carry::OpenRestorePoints;
+use crate::foreground::RepoRestorePoints;
 
 /// The unified text a diff keeps at most, in bytes.
 const CAP: u64 = 1 << 20;
@@ -58,8 +60,13 @@ impl Plan {
         let Some(from) = self.from else {
             return Ok(DiffView::unrecorded());
         };
-        let points = RestoreRepo::open(&self.workdir, &self.private_git_dir)
-            .map_err(|error| failed(&error))?;
+        // Opened as the patch's actor opens them, so this read waits its turn
+        // with the actor's restore points instead of failing either.
+        let points = RepoRestorePoints {
+            private_git_dir: self.private_git_dir,
+        }
+        .open(&self.workdir)
+        .map_err(|error| failed(&error))?;
         let diff = match &self.to {
             Some(to) => points.diff(&from, to, CAP),
             None => points.diff_to_workdir(&from, CAP),
