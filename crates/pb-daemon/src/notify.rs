@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread;
 
 use pb_core::{AskKind, Why};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::foreground::why_text;
 
@@ -80,14 +80,13 @@ pub(crate) enum Chosen {
 
 /// `setting` is `PATCHBAY_NOTIFY`; `home_set` is whether `PATCHBAY_HOME` is.
 ///
-/// `0` turns it off until Settings exist, `1` turns it on. With no setting a
+/// `1` turns it on and any other value off, until Settings exist. With no setting a
 /// daemon notifies on macOS unless it was started in a home of its own, as
 /// every test does: a test run must never show a real notification.
 pub(crate) fn choose(setting: Option<&OsStr>, home_set: bool) -> Chosen {
-    let wanted = match setting.and_then(OsStr::to_str) {
-        Some("0") => false,
-        Some("1") => true,
-        _ => !home_set,
+    let wanted = match setting {
+        Some(setting) => setting == "1",
+        None => !home_set,
     };
     if wanted && cfg!(target_os = "macos") {
         Chosen::Real
@@ -101,8 +100,16 @@ pub(crate) fn from_environment() -> Arc<dyn Notify> {
     let setting = std::env::var_os("PATCHBAY_NOTIFY");
     let home_set = std::env::var_os("PATCHBAY_HOME").is_some();
     match choose(setting.as_deref(), home_set) {
-        Chosen::Real => Arc::new(Osascript),
-        Chosen::Silent => Arc::new(Silent),
+        Chosen::Real => {
+            info!(
+                "notifications on: an ask that opens shows one (PATCHBAY_NOTIFY=0 turns them off)"
+            );
+            Arc::new(Osascript)
+        }
+        Chosen::Silent => {
+            info!("notifications off (PATCHBAY_NOTIFY=1 turns them on, on macOS)");
+            Arc::new(Silent)
+        }
     }
 }
 
