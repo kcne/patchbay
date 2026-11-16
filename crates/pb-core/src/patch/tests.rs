@@ -7343,6 +7343,47 @@ fn a_run_view_carries_where_the_workdir_was_when_it_started() {
     assert_eq!(waiting.restore_point, None);
 }
 
+/// Where a run's own diff ends: a later Rerun from start starts the next
+/// run at this run's start again.
+#[test]
+fn a_run_view_carries_where_the_workdir_was_when_it_ended() {
+    let ended_at = |event: PatchEvent| match event {
+        PatchEvent::RunDone {
+            key,
+            outcome,
+            handoff,
+            at,
+            ..
+        } => PatchEvent::RunDone {
+            key,
+            outcome,
+            handoff,
+            restore_point: Some(base()),
+            at,
+        },
+        PatchEvent::RunExited { key, exit, at, .. } => PatchEvent::RunExited {
+            key,
+            exit,
+            restore_point: Some(base()),
+            at,
+        },
+        event => event,
+    };
+    let done = impl_run(vec![live_at(10), ended_at(done_at(20))]);
+    let exited = impl_run(vec![live_at(10), ended_at(exited_at(15))]);
+    let live = impl_run(vec![live_at(10)]);
+    let continued_run = impl_run(vec![
+        live_at(10),
+        ended_at(exited_at(15)),
+        continued("impl", 1, Some("go on")),
+    ]);
+
+    assert_eq!(done.end_restore_point, Some(base()));
+    assert_eq!(exited.end_restore_point, Some(base()));
+    assert_eq!(live.end_restore_point, None);
+    assert_eq!(continued_run.end_restore_point, None);
+}
+
 #[test]
 fn a_live_run_has_no_end() {
     let run = impl_run(vec![live_at(10)]);

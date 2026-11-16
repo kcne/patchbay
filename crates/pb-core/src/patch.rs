@@ -286,6 +286,9 @@ pub struct RunSummary {
     /// Where the workdir was when its first terminal started; None until
     /// then, and for a run with no restore point.
     pub restore_point: Option<CommitSha>,
+    /// Where the workdir was when it last ended (done, exited or waiting for
+    /// review); None while it runs, and for a run with no restore point.
+    pub end_restore_point: Option<CommitSha>,
 }
 
 /// What the daemon tells the Patch decider.
@@ -2426,6 +2429,7 @@ impl Run {
             started: self.started,
             ended: self.ended,
             restore_point: self.started_at.clone(),
+            end_restore_point: None,
         }
     }
 
