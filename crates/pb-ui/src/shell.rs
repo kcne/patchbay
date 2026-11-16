@@ -65,6 +65,8 @@ pub struct Shell {
     pub(crate) answers: Option<Sender<AskAnswer>>,
     /// Tells the daemon link which patch the page follows.
     watch: Option<Sender<PatchId>>,
+    /// Carries the session panes' watching, typing and resizing to the daemon link.
+    pub(crate) terminals: Option<Sender<crate::session::TerminalCall>>,
     /// The step the graph outlines: view state, cleared when the pick moves.
     pub(crate) picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
@@ -140,11 +142,25 @@ impl Shell {
             terminal_focus: cx.focus_handle(),
             answers: None,
             watch,
+            terminals: None,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
         }
     }
+
+    /// The terminal the session pane shows now.
+    pub(crate) fn session_terminal(&self, _cx: &App) -> Option<pb_proto::TerminalId> {
+        None
+    }
+
+    /// The session pane showing now.
+    pub(crate) fn session_pane(&self) -> Option<Entity<crate::session::SessionPane>> {
+        None
+    }
+
+    /// Shows the run's terminal, the picked run of the page.
+    pub(crate) fn pick_run(&mut self, _run: pb_proto::RunKey, _cx: &mut Context<'_, Self>) {}
 
     /// ⌘K: opens the ask queue over the view, or takes it down.
     fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

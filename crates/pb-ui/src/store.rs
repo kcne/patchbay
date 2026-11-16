@@ -28,6 +28,17 @@ pub enum Heard {
         ask: AskId,
         result: Result<(), Refusal>,
     },
+    /// A frame of a terminal the page follows, in order from the start of its recording.
+    Terminal {
+        terminal: pb_proto::TerminalId,
+        frame: pb_proto::Frame,
+    },
+    /// The daemon refused typing into a terminal: its error code and message.
+    Refused {
+        terminal: pb_proto::TerminalId,
+        code: i64,
+        why: String,
+    },
     Lost(String),
     Back,
 }
@@ -122,6 +133,8 @@ impl Store {
                     _ => Link::Reconnecting { why },
                 }
             }
+            // The shell feeds these to the session pane before the store hears.
+            Heard::Terminal { .. } | Heard::Refused { .. } => {}
             Heard::Back => self.link = Link::Connected,
         }
     }
