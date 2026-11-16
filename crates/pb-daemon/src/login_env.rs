@@ -76,6 +76,17 @@ impl StepEnvironment {
     }
 }
 
+/// Claude Code's own session variables (`CLAUDECODE`, `CLAUDE_CODE_*`) that
+/// the daemon has, with the value it has, dropped from `env`: a daemon started
+/// inside a Claude Code session must not hand that session to a step's agent.
+/// One the login shell sets itself (a different value, as in a profile) stays.
+fn without_claude_code_session(
+    env: Vec<(OsString, OsString)>,
+    daemon_env: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
+    todo!()
+}
+
 fn read_login_environment(ending: &Ending) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
     let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
     login_environment(&shell, TIMEOUT, ending)
@@ -210,6 +221,34 @@ mod tests {
             b"bye",
         ]
         .concat()
+    }
+
+    fn pair(name: &str, value: &str) -> (OsString, OsString) {
+        (OsString::from(name), OsString::from(value))
+    }
+
+    #[test]
+    fn a_claude_code_variable_the_daemon_has_never_reaches_a_step() {
+        let daemon = vec![pair("CLAUDECODE", "1"), pair("CLAUDE_CODE_ENTRYPOINT", "cli")];
+        let login = vec![
+            pair("PATH", "/bin"),
+            pair("CLAUDECODE", "1"),
+            pair("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ];
+
+        let env = without_claude_code_session(login, &daemon);
+
+        assert_eq!(env, vec![pair("PATH", "/bin")]);
+    }
+
+    #[test]
+    fn a_claude_code_variable_the_login_shell_sets_itself_stays() {
+        let daemon = vec![pair("CLAUDE_CODE_USE_BEDROCK", "0")];
+        let login = vec![pair("CLAUDE_CODE_USE_BEDROCK", "1")];
+
+        let env = without_claude_code_session(login.clone(), &daemon);
+
+        assert_eq!(env, login);
     }
 
     #[test]
