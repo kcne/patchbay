@@ -7520,6 +7520,22 @@ fn close_without_an_ask_ends_the_phase_and_the_patch() {
     assert_eq!(fold(&closed_log).status(), Some(PatchStatus::Closed));
 }
 
+/// Close ends an exited run with no restore point of its own; the run's
+/// diff still ends where its terminal exited.
+#[test]
+fn an_exited_run_keeps_its_end_point_after_the_patch_closes() {
+    let mut history = impl_exited_no_ask();
+    history.extend([
+        left_done("impl", 1),
+        phase_ended_bare(1),
+        closed(Resolution::Dropped, Cleanup::Keep),
+    ]);
+
+    let run = fold(&history).runs().remove(0);
+
+    assert_eq!(run.end_restore_point, Some(restore_point()));
+}
+
 #[test]
 fn a_close_on_a_landed_branch_records_that_it_landed() {
     let when = given::<Patch>(impl_exited_no_ask()).when(PatchCommand::Close {
