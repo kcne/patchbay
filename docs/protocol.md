@@ -49,7 +49,7 @@ Protocol version 0.7.0. JSON-RPC 2.0, one JSON object per line. Every connection
 | -32005 | `unknown_run` |
 | -32006 | `terminal_ended` |
 | -32007 | `unknown_terminal` |
-| -32008 | `no_pty` |
+| -32008 | `headless_terminal` |
 
 ## Types
 

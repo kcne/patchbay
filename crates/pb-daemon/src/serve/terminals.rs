@@ -6,47 +6,78 @@ use pb_core::TerminalId;
 use pb_proto::{ErrorData, RpcError, code};
 use pb_pty::{Error, TerminalHost, TerminalSize};
 
-/// Types `bytes_b64` (base64) into `terminal`. `of_a_run` says whether some
-/// run of a patch has this terminal: the host doesn't know a headless run's,
-/// which has no PTY, so a terminal it doesn't know but a run has is that.
+/// Which run of a patch has a terminal, as its patch's view says. The host
+/// knows only live interactive runs' terminals, so this tells what a terminal
+/// it doesn't know is: a headless run's, an ended run's, or none at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunOf {
+    /// No run has it.
+    None,
+    /// A run that has not ended has it.
+    Live,
+    /// A run that ended has it: the host forgot it, as after a restart.
+    Ended,
+}
+
+/// Types `bytes_b64` (base64) into `terminal`.
 pub(super) fn input(
     host: &dyn TerminalHost,
-    of_a_run: bool,
+    run: RunOf,
     terminal: TerminalId,
     bytes_b64: &str,
 ) -> Result<(), RpcError> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes_b64)
-        .map_err(|error| RpcError {
-            code: code::INVALID_PARAMS,
-            message: format!("`bytes` is not base64: {error}"),
-            data: None,
-        })?;
+        .map_err(|error| invalid(format!("`bytes` is not base64: {error}")))?;
     host.write(&terminal, &bytes)
-        .map_err(|error| refusal(error, of_a_run, terminal))
+        .map_err(|error| refusal(error, run, terminal))
 }
 
-/// Gives `terminal` `rows` × `columns`. The last resize wins, whoever sent it.
+/// Gives `terminal` `size`, at least one row and one column. The last
+/// resize wins, whoever sent it.
 pub(super) fn resize(
     host: &dyn TerminalHost,
-    of_a_run: bool,
+    run: RunOf,
     terminal: TerminalId,
     size: TerminalSize,
 ) -> Result<(), RpcError> {
+    if size.rows == 0 || size.columns == 0 {
+        return Err(invalid(format!(
+            "a terminal needs at least one row and one column, not {}x{}",
+            size.rows, size.columns
+        )));
+    }
     host.resize(&terminal, size)
-        .map_err(|error| refusal(error, of_a_run, terminal))
+        .map_err(|error| refusal(error, run, terminal))
+}
+
+fn invalid(message: String) -> RpcError {
+    RpcError {
+        code: code::INVALID_PARAMS,
+        message,
+        data: None,
+    }
 }
 
 /// What the client reads when the host can't take its call.
-fn refusal(error: Error, of_a_run: bool, terminal: TerminalId) -> RpcError {
-    let (code, data) = match error {
-        Error::Ended(_) => (code::TERMINAL_ENDED, ErrorData::TerminalEnded { terminal }),
-        Error::Unknown(_) if of_a_run => (code::HEADLESS_TERMINAL, ErrorData::HeadlessTerminal { terminal }),
-        Error::Unknown(_) => (
+fn refusal(error: Error, run: RunOf, terminal: TerminalId) -> RpcError {
+    let (code, data, message) = match (error, run) {
+        (Error::Ended(_), _) | (Error::Unknown(_), RunOf::Ended) => (
+            code::TERMINAL_ENDED,
+            ErrorData::TerminalEnded { terminal },
+            format!("terminal {terminal} has ended"),
+        ),
+        (Error::Unknown(_), RunOf::Live) => (
+            code::HEADLESS_TERMINAL,
+            ErrorData::HeadlessTerminal { terminal },
+            format!("terminal {terminal} is a headless run's: it takes no input"),
+        ),
+        (Error::Unknown(_), RunOf::None) => (
             code::UNKNOWN_TERMINAL,
             ErrorData::UnknownTerminal { terminal },
+            format!("no terminal {terminal}"),
         ),
-        other => {
+        (other, _) => {
             return RpcError {
                 code: code::INTERNAL_ERROR,
                 message: other.to_string(),
@@ -56,13 +87,7 @@ fn refusal(error: Error, of_a_run: bool, terminal: TerminalId) -> RpcError {
     };
     RpcError {
         code,
-        message: match data {
-            ErrorData::TerminalEnded { .. } => format!("terminal {terminal} has ended"),
-            ErrorData::HeadlessTerminal { .. } => {
-                format!("terminal {terminal} is a headless run's: it has no PTY")
-            }
-            _ => format!("no terminal {terminal}"),
-        },
+        message,
         data: Some(data),
     }
 }
@@ -134,7 +159,10 @@ mod tests {
         let error = input(&host, RunOf::Live, id(2), &typed("ls\r")).expect_err("refused");
 
         assert_eq!(error.code, code::HEADLESS_TERMINAL);
-        assert_eq!(data_of(&error), Some(ErrorData::HeadlessTerminal { terminal: id(2) }));
+        assert_eq!(
+            data_of(&error),
+            Some(ErrorData::HeadlessTerminal { terminal: id(2) })
+        );
     }
 
     #[test]
@@ -218,6 +246,11 @@ mod tests {
                 .expect_err("refused");
             assert_eq!(error.code, code::INVALID_PARAMS, "{rows}x{columns}");
         }
-        assert!(!host.calls().iter().any(|c| matches!(c, Call::Resize { .. })));
+        assert!(
+            !host
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::Resize { .. }))
+        );
     }
 }

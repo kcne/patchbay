@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::terminals::RunOf;
 use jiff::Timestamp;
 use pb_core::{
     Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, TerminalId,
@@ -43,19 +44,25 @@ pub(super) struct Shape {
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
 }
 
-/// The steps of the current phase's driver in order, each with the runs it
-/// had, and the edges the phase took. Only a workflow driver has a graph: a
-/// session's one `session` step is not a workflow the person drew.
 impl Shape {
-    /// Whether a run of the current phase has this terminal.
-    pub(super) fn has_terminal(&self, terminal: TerminalId) -> bool {
-        self.steps
+    /// Which run of the current phase has this terminal, and whether it ended.
+    pub(super) fn run_of(&self, terminal: TerminalId) -> RunOf {
+        let run = self
+            .steps
             .iter()
             .flat_map(|step| &step.runs)
-            .any(|run| run.terminal == Some(terminal))
+            .find(|run| run.terminal == Some(terminal));
+        match run {
+            None => RunOf::None,
+            Some(run) if run.ended.is_some() => RunOf::Ended,
+            Some(_) => RunOf::Live,
+        }
     }
 }
 
+/// The steps of the current phase's driver in order, each with the runs it
+/// had, and the edges the phase took. Only a workflow driver has a graph: a
+/// session's one `session` step is not a workflow the person drew.
 pub(super) fn shape(
     driver: &Driver,
     state: &PatchState,
@@ -205,7 +212,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::serve::terminals::RunOf;
 
     const AGENT: &str = r#"
 name = "agent"

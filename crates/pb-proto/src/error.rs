@@ -35,7 +35,7 @@ pub mod code {
     pub const TERMINAL_ENDED: i64 = -32006;
     /// No terminal has this id.
     pub const UNKNOWN_TERMINAL: i64 = -32007;
-    /// The terminal is a headless run's: it has no PTY to type into.
+    /// The terminal is a headless run's: it takes no input.
     pub const HEADLESS_TERMINAL: i64 = -32008;
 }
 
@@ -119,7 +119,7 @@ pub enum ErrorData {
     TerminalEnded { terminal: TerminalId },
     /// No terminal has this id.
     UnknownTerminal { terminal: TerminalId },
-    /// The terminal belongs to a headless run, which has no PTY.
+    /// The terminal is a headless run's: it takes no input.
     HeadlessTerminal { terminal: TerminalId },
     /// A name this build doesn't know, sent by a newer compatible peer; the
     /// code and message still tell the client what failed.

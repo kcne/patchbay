@@ -885,15 +885,17 @@
           "$ref": "#/$defs/TerminalId"
         },
         "rows": {
+          "description": "At least 1.",
           "type": "integer",
           "format": "uint16",
-          "minimum": 0,
+          "minimum": 1,
           "maximum": 65535
         },
         "columns": {
+          "description": "At least 1.",
           "type": "integer",
           "format": "uint16",
-          "minimum": 0,
+          "minimum": 1,
           "maximum": 65535
         }
       },
@@ -1931,7 +1933,7 @@
           ]
         },
         {
-          "description": "The terminal belongs to a headless run, which has no PTY.",
+          "description": "The terminal is a headless run's: it takes no input.",
           "type": "object",
           "properties": {
             "terminal": {
@@ -1939,7 +1941,7 @@
             },
             "name": {
               "type": "string",
-              "const": "no_pty"
+              "const": "headless_terminal"
             }
           },
           "required": [

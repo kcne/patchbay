@@ -124,7 +124,11 @@ impl TerminalInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalResize {
     pub terminal: TerminalId,
+    /// At least 1.
+    #[schemars(range(min = 1))]
     pub rows: u16,
+    /// At least 1.
+    #[schemars(range(min = 1))]
     pub columns: u16,
 }
 

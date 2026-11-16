@@ -28,6 +28,7 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
+use super::terminals::RunOf;
 use super::tokens::Tokens;
 use super::{opening, rows, terminals};
 use crate::carry::CarriedPatch;
@@ -919,13 +920,13 @@ impl Registry {
         }
     }
 
-    /// One patch in full: its row, steps, runs and open asks.
-    /// Whether a run of some patch has `terminal`: the host only knows the
-    /// interactive ones, so a run's terminal it doesn't know is headless.
-    fn of_a_run(&self, terminal: TerminalId) -> bool {
+    /// Which run has `terminal`: the host only knows live interactive ones.
+    fn run_of(&self, terminal: TerminalId) -> RunOf {
         self.shapes
             .values()
-            .any(|shape| shape.has_terminal(terminal))
+            .map(|shape| shape.run_of(terminal))
+            .find(|run| *run != RunOf::None)
+            .unwrap_or(RunOf::None)
     }
 
     /// Types into a terminal off this task: a write blocks while the program
@@ -935,31 +936,32 @@ impl Registry {
         params: TerminalInput,
         reply: oneshot::Sender<Result<Empty, RpcError>>,
     ) {
-        let (host, of_a_run) = (self.tools.terminals.clone(), self.of_a_run(params.terminal));
+        let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
         tokio::task::spawn_blocking(move || {
-            let typed = terminals::input(&*host, of_a_run, params.terminal, &params.bytes);
+            let typed = terminals::input(&*host, run, params.terminal, &params.bytes);
             let _ = reply.send(typed.map(|()| Empty {}));
         });
     }
 
+    /// Resizes a terminal off this task: a PTY's resize waits for its
+    /// terminal's lock, which a blocked write holds.
     fn terminal_resize(
         &self,
         params: TerminalResize,
         reply: oneshot::Sender<Result<Empty, RpcError>>,
     ) {
+        let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
         let size = pb_pty::TerminalSize {
             rows: params.rows,
             columns: params.columns,
         };
-        let sized = terminals::resize(
-            &*self.tools.terminals,
-            self.of_a_run(params.terminal),
-            params.terminal,
-            size,
-        );
-        let _ = reply.send(sized.map(|()| Empty {}));
+        tokio::task::spawn_blocking(move || {
+            let sized = terminals::resize(&*host, run, params.terminal, size);
+            let _ = reply.send(sized.map(|()| Empty {}));
+        });
     }
 
+    /// One patch in full: its row, steps, runs and open asks.
     fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
         let summary = self.row(patch)?;
         let asks = self.asks.get(&patch).cloned().unwrap_or_default();
@@ -1416,7 +1418,11 @@ mod tests {
             Err(pb_pty::Error::Unknown(*id))
         }
 
-        fn resize(&self, _id: &TerminalId, _size: pb_pty::TerminalSize) -> Result<(), pb_pty::Error> {
+        fn resize(
+            &self,
+            _id: &TerminalId,
+            _size: pb_pty::TerminalSize,
+        ) -> Result<(), pb_pty::Error> {
             let held = self.0.lock().expect("held");
             let _ = held.recv_timeout(Duration::from_secs(5));
             Ok(())
@@ -1448,7 +1454,10 @@ mod tests {
 
             registry.terminal_resize(TerminalResize::new(terminal, 30, 100), reply);
 
-            assert!(sized.try_recv().is_err(), "the resize ran on the registry task");
+            assert!(
+                sized.try_recv().is_err(),
+                "the resize ran on the registry task"
+            );
             release.send(()).expect("release");
             assert!(sized.await.expect("answered").is_ok());
         });
