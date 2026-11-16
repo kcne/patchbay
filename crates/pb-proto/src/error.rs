@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use pb_core::AskId;
+use pb_core::{AskId, TerminalId};
 
 use crate::subscribe::Topic;
 use crate::version::ProtocolVersion;
@@ -31,6 +31,12 @@ pub mod code {
     pub const VERSION_MISMATCH: i64 = -32004;
     /// A run token this daemon never issued, or a worker call with none.
     pub const UNKNOWN_RUN: i64 = -32005;
+    /// The terminal has ended: nothing can be typed into it.
+    pub const TERMINAL_ENDED: i64 = -32006;
+    /// No terminal has this id.
+    pub const UNKNOWN_TERMINAL: i64 = -32007;
+    /// The terminal is a headless run's: it takes no input.
+    pub const HEADLESS_TERMINAL: i64 = -32008;
 }
 
 /// Every code with its name, for the generated protocol doc.
@@ -46,6 +52,9 @@ pub fn error_codes() -> Vec<(&'static str, i64)> {
         ("resubscribe", code::RESUBSCRIBE),
         ("version_mismatch", code::VERSION_MISMATCH),
         ("unknown_run", code::UNKNOWN_RUN),
+        ("terminal_ended", code::TERMINAL_ENDED),
+        ("unknown_terminal", code::UNKNOWN_TERMINAL),
+        ("headless_terminal", code::HEADLESS_TERMINAL),
     ]
 }
 
@@ -106,6 +115,12 @@ pub enum ErrorData {
     },
     /// The run token is not one this daemon issued.
     UnknownRun,
+    /// The terminal has ended.
+    TerminalEnded { terminal: TerminalId },
+    /// No terminal has this id.
+    UnknownTerminal { terminal: TerminalId },
+    /// The terminal is a headless run's: it takes no input.
+    HeadlessTerminal { terminal: TerminalId },
     /// A name this build doesn't know, sent by a newer compatible peer; the
     /// code and message still tell the client what failed.
     #[serde(other)]

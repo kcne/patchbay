@@ -38,6 +38,7 @@ mod detach;
 mod opening;
 mod registry;
 mod rows;
+mod terminals;
 mod tokens;
 
 use actor::Actors;

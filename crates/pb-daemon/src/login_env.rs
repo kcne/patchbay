@@ -50,7 +50,7 @@ impl StepEnvironment {
     /// `PATCHBAY_*` variables win.
     pub(crate) fn get(&self) -> &[(OsString, OsString)] {
         self.login_env.get_or_init(|| {
-            let mut env = match read_login_environment(&self.ending) {
+            let env = match read_login_environment(&self.ending) {
                 Ok(env) => env,
                 // The step it was for is ended as it spawns.
                 Err(LoginEnvError::Ended) => env::vars_os().collect(),
@@ -59,8 +59,12 @@ impl StepEnvironment {
                     env::vars_os().collect()
                 }
             };
+            let daemon_env: Vec<_> = env::vars_os().collect();
+            let mut env = without_claude_code_session(env);
             env.extend(
-                env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
+                daemon_env
+                    .into_iter()
+                    .filter(|(name, _)| name.as_bytes().starts_with(b"PATCHBAY_")),
             );
             env
         })
@@ -74,6 +78,28 @@ impl StepEnvironment {
             ending: Ending::new(),
         }
     }
+}
+
+/// The variables Claude Code sets for the programs it runs, which mark its
+/// session rather than configure it. A daemon started inside a Claude Code
+/// session must not hand that session to a step's agent. Settings such as
+/// `CLAUDE_CODE_USE_BEDROCK` are the person's configuration and stay, even
+/// when the daemon has them with the same value (a profile sets both).
+const CLAUDE_CODE_SESSION_MARKERS: [&str; 3] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+];
+
+/// `env` without Claude Code's session markers.
+fn without_claude_code_session(env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    env.into_iter()
+        .filter(|(name, _)| {
+            !CLAUDE_CODE_SESSION_MARKERS
+                .iter()
+                .any(|marker| name.as_bytes() == marker.as_bytes())
+        })
+        .collect()
 }
 
 fn read_login_environment(ending: &Ending) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
@@ -210,6 +236,39 @@ mod tests {
             b"bye",
         ]
         .concat()
+    }
+
+    fn pair(name: &str, value: &str) -> (OsString, OsString) {
+        (OsString::from(name), OsString::from(value))
+    }
+
+    #[test]
+    fn a_claude_code_variable_the_daemon_has_never_reaches_a_step() {
+        // The daemon was started inside Claude Code; the login shell inherits.
+        let login = vec![
+            pair("PATH", "/bin"),
+            pair("CLAUDECODE", "1"),
+            pair("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            pair("CLAUDE_CODE_SSE_PORT", "51234"),
+        ];
+
+        let env = without_claude_code_session(login);
+
+        assert_eq!(env, vec![pair("PATH", "/bin")]);
+    }
+
+    #[test]
+    fn a_claude_code_setting_the_daemon_shares_stays() {
+        // A profile's setting reaches the daemon too, with the same value:
+        // it is the person's configuration, not a session to drop.
+        let login = vec![
+            pair("CLAUDE_CODE_USE_BEDROCK", "1"),
+            pair("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "8000"),
+        ];
+
+        let env = without_claude_code_session(login.clone());
+
+        assert_eq!(env, login);
     }
 
     #[test]

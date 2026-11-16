@@ -158,6 +158,7 @@ mod tests {
             args: vec![],
             workdir: PathBuf::from("/tmp"),
             env: vec![],
+            exact_env: false,
             size: TerminalSize {
                 rows: 24,
                 columns: 80,

@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::terminals::RunOf;
 use jiff::Timestamp;
 use pb_core::{
-    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, ValidWorkflow,
+    Driver, EdgeId, PatchId, PatchState, PatchStatus, RunKey, RunPhase, RunSummary, TerminalId,
+    ValidWorkflow,
 };
 use pb_proto::{
     AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
@@ -40,6 +42,22 @@ pub(super) struct Shape {
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
+}
+
+impl Shape {
+    /// Which run of the current phase has this terminal, and whether it ended.
+    pub(super) fn run_of(&self, terminal: TerminalId) -> RunOf {
+        let run = self
+            .steps
+            .iter()
+            .flat_map(|step| &step.runs)
+            .find(|run| run.terminal == Some(terminal));
+        match run {
+            None => RunOf::None,
+            Some(run) if run.ended.is_some() => RunOf::Ended,
+            Some(_) => RunOf::Live,
+        }
+    }
 }
 
 /// The steps of the current phase's driver in order, each with the runs it
@@ -432,5 +450,41 @@ harness = "claude-code"
 
         assert_eq!(state.edges_taken(), [EdgeId::new(7)]);
         assert!(taken_edges(&workflow, &state).is_empty());
+    }
+    fn agent_shape(extra: Vec<PatchEvent>) -> Shape {
+        let workflow = Workflow::from_toml(WorkflowId::new("test").unwrap(), AGENT)
+            .unwrap()
+            .validate()
+            .unwrap();
+        let state = history()
+            .into_iter()
+            .chain(extra)
+            .fold(PatchState::default(), |state, event| {
+                Patch::evolve(state, &event)
+            });
+        shape(
+            &Driver::Workflow(Box::new(workflow)),
+            &state,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn a_runs_terminal_is_live_until_the_run_ends() {
+        let terminal = TerminalId::from_uuid(Uuid::from_u128(3));
+        let done = PatchEvent::RunDone {
+            key: key(),
+            outcome: Some(Outcome::Success),
+            handoff: None,
+            restore_point: None,
+            at: at(30),
+        };
+
+        assert_eq!(agent_shape(vec![]).run_of(terminal), RunOf::Live);
+        assert_eq!(agent_shape(vec![done]).run_of(terminal), RunOf::Ended);
+        assert_eq!(
+            agent_shape(vec![]).run_of(TerminalId::from_uuid(Uuid::from_u128(9))),
+            RunOf::None
+        );
     }
 }

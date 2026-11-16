@@ -28,8 +28,8 @@ use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::stop::Ending;
 
-/// Runs agent and route steps in terminals, the login shell's environment on
-/// top of the daemon's own (a terminal can't clear it yet: #391).
+/// Runs agent and route steps in terminals, in exactly the login shell's
+/// environment, with the step env and token on top.
 pub(crate) struct TerminalClaude<'a> {
     host: &'a dyn TerminalHost,
     /// The daemon's runtime, which the terminal's output is awaited on.
@@ -188,6 +188,7 @@ impl TerminalClaude<'_> {
             args: spec.args.clone(),
             workdir: spec.cwd.clone(),
             env,
+            exact_env: true,
             size: START_SIZE,
         };
         self.ending.spawning();
@@ -844,6 +845,18 @@ mod tests {
         };
         assert_eq!(env("PATCHBAY_TOKEN"), Some("token-1"));
         assert_eq!(env("PATCHBAY_RUN"), Some("p1/work#1"));
+    }
+
+    #[test]
+    fn an_interactive_run_asks_for_the_exact_environment() {
+        let rig = Rig::new();
+
+        rig.drive(rig.run(&["--session-id", "s", "do it"]), |scene| {
+            scene.ends_cleanly("other")
+        });
+
+        let (_, spec) = spawned(&rig.host);
+        assert!(spec.exact_env);
     }
 
     #[test]
