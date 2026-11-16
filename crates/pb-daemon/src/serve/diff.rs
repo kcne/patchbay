@@ -9,6 +9,7 @@ use pb_proto::{DiffView, FileChange, RpcError};
 
 use super::asks::refused;
 use super::registry::internal;
+use super::rows::RunPoints;
 use crate::carry::OpenRestorePoints;
 use crate::foreground::RepoRestorePoints;
 
@@ -17,7 +18,7 @@ const CAP: u64 = 1 << 20;
 
 /// What to compare, worked out on the registry's task so the git work can
 /// run off it.
-pub(super) struct Plan {
+pub(super) struct Span {
     workdir: PathBuf,
     private_git_dir: PathBuf,
     /// None: the run has no restore point.
@@ -26,25 +27,25 @@ pub(super) struct Plan {
     to: Option<CommitSha>,
 }
 
-impl Plan {
+impl Span {
     /// A run's restore point to the next run's, or to the workdir for the
     /// newest; with no `run`, the phase's first run's point to the workdir.
     pub(super) fn new(
-        points: &[(RunKey, Option<CommitSha>)],
+        points: &[RunPoints],
         run: Option<&RunKey>,
         workdir: PathBuf,
         private_git_dir: PathBuf,
     ) -> Result<Self, RpcError> {
         let (from, to) = match run {
-            None => (points.first().and_then(|(_, point)| point.clone()), None),
+            None => (points.first().and_then(|run| run.start.clone()), None),
             Some(run) => {
-                let Some(at) = points.iter().position(|(key, _)| key == run) else {
+                let Some(at) = points.iter().position(|points| &points.key == run) else {
                     return Err(refused(format!(
                         "run {run} is not in the patch's current phase"
                     )));
                 };
-                let next = points[at + 1..].iter().find_map(|(_, point)| point.clone());
-                (points[at].1.clone(), next)
+                let next = points[at + 1..].iter().find_map(|run| run.start.clone());
+                (points[at].start.clone(), next)
             }
         };
         Ok(Self {

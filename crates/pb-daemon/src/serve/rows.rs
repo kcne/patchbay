@@ -42,9 +42,16 @@ pub(super) struct Shape {
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
-    /// The current phase's runs in spawn order, each with where the workdir
-    /// was when its first terminal started.
-    pub(super) restore_points: Vec<(RunKey, Option<CommitSha>)>,
+    /// The current phase's runs in spawn order, with their restore points.
+    pub(super) restore_points: Vec<RunPoints>,
+}
+
+/// Where the workdir was when a run started and when it last ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RunPoints {
+    pub(super) key: RunKey,
+    pub(super) start: Option<CommitSha>,
+    pub(super) end: Option<CommitSha>,
 }
 
 impl Shape {
@@ -102,7 +109,11 @@ pub(super) fn shape(
         handoffs: handoffs.clone(),
         restore_points: runs
             .iter()
-            .map(|run| (run.key.clone(), run.restore_point.clone()))
+            .map(|run| RunPoints {
+                key: run.key.clone(),
+                start: run.restore_point.clone(),
+                end: run.end_restore_point.clone(),
+            })
             .collect(),
     }
 }

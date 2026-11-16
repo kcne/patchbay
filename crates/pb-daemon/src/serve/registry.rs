@@ -998,21 +998,21 @@ impl Registry {
 
     /// A run's or the phase's diff, read off this task: git takes a while.
     fn diff(&self, params: PatchDiff, reply: oneshot::Sender<Result<DiffView, RpcError>>) {
-        let plan = self.row(params.patch).and_then(|row| {
+        let span = self.row(params.patch).and_then(|row| {
             let shape = self.shapes.get(&params.patch);
             let points = shape.map_or(&[][..], |shape| &shape.restore_points[..]);
             let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
-            diff::Plan::new(
+            diff::Span::new(
                 points,
                 params.run.as_ref(),
                 PathBuf::from(&row.workdir),
                 private.private_git_dir,
             )
         });
-        match plan {
-            Ok(plan) => {
+        match span {
+            Ok(span) => {
                 tokio::task::spawn_blocking(move || {
-                    let _ = reply.send(plan.read());
+                    let _ = reply.send(span.read());
                 });
             }
             Err(error) => {
