@@ -7,7 +7,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use common::{Fixture, eventually, or_panic};
+#[cfg(target_os = "macos")]
+use common::eventually;
+use common::{Fixture, or_panic};
 
 /// One shell step that fails with no edges: the patch waits on its `next` ask.
 const FAILS: &str = r#"name = "Check"
