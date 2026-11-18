@@ -262,7 +262,7 @@ mod tests {
     fn test_attribute_line_counts_as_test() {
         let members = members();
 
-        for marker in ["#[test]", "    #[tokio::test]", "proptest! {"] {
+        for marker in ["#[test]", "    #[tokio::test]", "    #[gpui::test]", "proptest! {"] {
             let changed = [
                 code_change("crates/pb-git/src/lib.rs"),
                 file("crates/pb-git/src/branch.rs", &[marker]),
