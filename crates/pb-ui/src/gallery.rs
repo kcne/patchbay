@@ -905,10 +905,11 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
     stack.into_any_element()
 }
 
-/// The second the `patch` state's clock stands at: 2026-11-10T10:02:05Z.
+/// The second the layer's clock stands at: 2026-11-18T10:01:30Z.
 /// Ninety seconds after the gallery's asks opened, so the layer's rows read `1m`.
 const LAYER_NOW: i64 = 1_794_996_000 + 90;
 
+/// The second the `patch` state's clock stands at: 2026-11-10T10:02:05Z.
 const RAIL_NOW: i64 = 1_794_304_800 + 125;
 
 /// Patch 1 with a live run, an ended one, a pending one and one closed before it started.
