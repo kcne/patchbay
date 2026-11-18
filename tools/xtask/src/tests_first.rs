@@ -16,7 +16,7 @@ pub struct ChangedFile {
 
 /// Text on a changed line that marks it as test code. The attributes are
 /// prefixes so argument forms such as `#[tokio::test(start_paused = true)]` count.
-const TEST_MARKERS: &[&str] = &["#[test", "#[tokio::test", "proptest!"];
+const TEST_MARKERS: &[&str] = &["#[test", "#[tokio::test", "#[gpui::test", "proptest!"];
 
 /// Names of members whose `src/` changed without any test change in the same member.
 pub fn untested_crates<'a>(members: &'a [Member], changed: &[ChangedFile]) -> Vec<&'a str> {
