@@ -30,7 +30,7 @@ pub use pb_core::{
 pub use schema::protocol_schema;
 pub use subscribe::{
     Event, EventBody, Frame, FrameKind, RecordingLine, RunDoneSummary, RunEnded, Subscribe, Topic,
-    TopicError, recording_schema,
+    TopicError, Unsubscribe, recording_schema,
 };
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, build, check_version};
 pub use view::{
