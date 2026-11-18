@@ -134,8 +134,10 @@ async fn live_frame(
                 continue;
             };
             match live.frames.poll_recv(cx) {
-                Poll::Ready(Some(frame)) => {
+                Poll::Ready(Some(mut frame)) => {
                     *last = Some(terminal);
+                    // It came after the subscribe, not from the file: a viewer may answer it.
+                    frame.live = true;
                     return Poll::Ready(Pushed::Event(frame_event(terminal, frame)));
                 }
                 Poll::Ready(None) => {

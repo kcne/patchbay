@@ -234,6 +234,7 @@ impl Recording {
             t: u64::try_from(millis).unwrap_or_default(),
             bytes_b64: base64::engine::general_purpose::STANDARD.encode(text),
             kind,
+            live: false,
         };
         let line = RecordingLine {
             v: LINE_VERSION,
@@ -368,6 +369,7 @@ mod tests {
             t: 0,
             bytes_b64: String::new(),
             kind: None,
+            live: false,
         };
         format!(
             "{}\n",
