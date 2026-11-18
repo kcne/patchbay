@@ -234,6 +234,12 @@ impl Client {
         Ok(())
     }
 
+    /// Unsubscribes and forgets the topics, so `reconnect` leaves them out.
+    pub fn unsubscribe(&mut self, topics: Vec<Topic>) -> Result<(), CallError> {
+        let _ = topics;
+        todo!()
+    }
+
     /// The next `event` notification within `wait`; Ok(None) when none came.
     /// A topic the daemon dropped for falling behind is subscribed again, a
     /// terminal from its last frame.

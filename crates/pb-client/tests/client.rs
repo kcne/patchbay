@@ -368,3 +368,105 @@ fn a_drop_heard_during_a_call_does_not_fail_the_call() {
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
 }
+
+// #402: unsubscribe.
+
+fn requests(rx: &Receiver<Seen>, method: &str) -> Vec<Seen> {
+    rx.try_iter()
+        .filter(|seen| method_of(seen) == method)
+        .collect()
+}
+
+#[test]
+fn reconnect_skips_unsubscribed_topics() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "11111111-1111-1111-1111-111111111111";
+    let text = format!("terminal:{terminal}");
+    let server = thread::spawn({
+        let seen_tx = seen_tx.clone();
+        move || {
+            let (first, _) = or_panic(listener.accept(), "accept 1");
+            serve(first, seen_tx.clone(), "unsubscribe", vec![], true);
+            let (second, _) = or_panic(listener.accept(), "accept 2");
+            serve(second, seen_tx, "never", vec![], false);
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(
+        client.subscribe(vec![topic("asks"), topic(&text)]),
+        "subscribe",
+    );
+
+    or_panic(client.unsubscribe(vec![topic(&text)]), "unsubscribe");
+
+    let sent = requests(&seen_rx, "unsubscribe");
+    assert_eq!(sent[0]["params"], json!({"topics": [text]}));
+    assert!(client.next_event(WAIT).is_err(), "the break is reported");
+    while seen_rx.try_recv().is_ok() {}
+    or_panic(client.reconnect(), "reconnect");
+    let again = subscribes(&seen_rx, 1);
+    assert_eq!(again[0]["params"], json!({"topics": ["asks"]}));
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+#[test]
+fn a_terminal_subscribed_again_replays_from_the_start() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "11111111-1111-1111-1111-111111111111";
+    let text = format!("terminal:{terminal}");
+    let server = thread::spawn(move || {
+        let (stream, _) = or_panic(listener.accept(), "accept");
+        serve(
+            stream,
+            seen_tx,
+            "subscribe",
+            vec![frame_event(terminal, 5)],
+            false,
+        );
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(client.subscribe(vec![topic(&text)]), "subscribe");
+    let frame = or_panic(client.next_event(WAIT), "frame");
+    assert!(frame.is_some(), "frame 5 came");
+    or_panic(client.unsubscribe(vec![topic(&text)]), "unsubscribe");
+
+    or_panic(client.subscribe(vec![topic(&text)]), "subscribe again");
+
+    let sent = requests(&seen_rx, "subscribe");
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["params"], json!({"topics": [text]}));
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+#[test]
+fn a_drop_notice_for_an_unsubscribed_topic_is_ignored() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "11111111-1111-1111-1111-111111111111";
+    let text = format!("terminal:{terminal}");
+    let server = thread::spawn({
+        let text = text.clone();
+        move || {
+            let (stream, _) = or_panic(listener.accept(), "accept");
+            serve(stream, seen_tx, "unsubscribe", vec![dropped(&text)], false);
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(client.subscribe(vec![topic(&text)]), "subscribe");
+    or_panic(client.unsubscribe(vec![topic(&text)]), "unsubscribe");
+
+    let after = client.next_event(Duration::from_millis(500));
+
+    assert!(after.is_ok(), "a drop notice is not a broken connection");
+    let sent = requests(&seen_rx, "subscribe");
+    assert_eq!(sent.len(), 1, "no second subscribe: {sent:?}");
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
