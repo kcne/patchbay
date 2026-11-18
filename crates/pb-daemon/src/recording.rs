@@ -510,6 +510,21 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_never_stores_live() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(1_000));
+        let _followed = recordings.follow(terminal, 0).unwrap();
+
+        recording.output(at(1_010), b"claude> ");
+
+        let file = std::fs::read_to_string(recordings.path(terminal)).unwrap();
+        assert!(file.contains("\"seq\":1"), "{file}");
+        assert!(!file.contains("live"), "{file}");
+    }
+
+    #[test]
     fn a_subscriber_from_the_start_replays_the_whole_session() {
         let data = tempfile::tempdir().unwrap();
         let recordings = Recordings::new(data.path());

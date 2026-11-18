@@ -399,6 +399,35 @@ mod tests {
         .expect("a frame")
     }
 
+    /// A frame the daemon sent as it happened, not replayed.
+    fn live_frame(seq: u64, text: &str) -> Frame {
+        serde_json::from_value(json!({
+            "seq": seq, "t": seq * 10, "live": true,
+            "bytes_b64": base64::engine::general_purpose::STANDARD.encode(text),
+        }))
+        .expect("a frame")
+    }
+
+    fn live_run() -> PatchView {
+        view(
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![],
+        )
+    }
+
+    fn tell_frame(rig: &Rig, frame: Frame, cx: &mut VisualTestContext) {
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame,
+        });
+        settle(cx);
+    }
+
     struct Rig {
         shell: Entity<Shell>,
         tell: Sender<Heard>,
@@ -587,6 +616,52 @@ mod tests {
             .filter(|call| matches!(call, TerminalCall::Watch(_)))
             .count();
         assert_eq!(watches, 1, "watched once, from the start");
+    }
+
+    #[gpui::test]
+    fn a_live_cursor_query_is_answered_once(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, live_frame(1, "ab\x1b[6n"), cx);
+
+        assert_eq!(typed(&rig), b"\x1b[1;3R");
+    }
+
+    #[gpui::test]
+    fn a_replayed_query_is_not_answered(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, frame(1, "ab\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "a replay is never answered");
+    }
+
+    #[gpui::test]
+    fn an_unfocused_pane_does_not_answer(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+        focus_pane(&rig, cx);
+
+        assert!(typed(&rig).is_empty(), "dropped, not queued for later");
+    }
+
+    #[gpui::test]
+    fn a_read_only_pane_does_not_answer(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let _ = rig.tell.send(Heard::Refused {
+            terminal: term(1),
+            code: pb_proto::code::HEADLESS_TERMINAL,
+            why: "headless".into(),
+        });
+        settle(cx);
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "a headless run takes no input");
     }
 
     #[gpui::test]

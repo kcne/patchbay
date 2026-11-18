@@ -4032,6 +4032,44 @@ fn terminal_subscription_replays_then_follows() {
 }
 
 #[test]
+fn live_frames_are_marked_and_replayed_ones_are_not() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_printing_around(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "go")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    eventually("frames 1 and 2 are recorded", || {
+        (recording(&fixture, terminal).len() == 2).then_some(())
+    });
+
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal)], Some(0)),
+        "subscribe",
+    );
+    or_panic(fs::write(&release, ""), "release");
+
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        let EventBody::Terminal(frame) = watcher.event().body else {
+            panic!("not a terminal frame");
+        };
+        // On the wire the field is there when live and absent otherwise.
+        let wire = or_panic(serde_json::to_value(&frame), "a frame as json");
+        seen.push((
+            frame.seq,
+            wire.get("live") == Some(&serde_json::json!(true)),
+        ));
+    }
+    assert_eq!(seen, [(1, false), (2, false), (3, true)]);
+}
+
+#[test]
 fn a_run_without_a_result_line_ends_with_a_done_frame() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
