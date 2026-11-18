@@ -616,7 +616,7 @@ impl CarriedPatch {
                     Vec::new()
                 },
                 choices: ask.choices.clone(),
-                opened: todo!("when the ask opened"),
+                opened: ask.opened,
             })
             .collect()
     }
