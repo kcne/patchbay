@@ -1,5 +1,7 @@
 //! The ask queue over any view (⌘K): every open ask, and the selected one's card.
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
@@ -11,7 +13,7 @@ use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost, CardView, card};
 use crate::components::{Led, Tone, identity_color};
-use crate::rail::{Did, Form, Press, key_press, pressed};
+use crate::rail::{Did, epoch_second, Form, Press, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -53,6 +55,11 @@ pub(crate) struct AskLayer {
     pub(crate) back_to: Option<FocusHandle>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
     pub(crate) theme: Option<Theme>,
+    /// The time the rows' ages read, in epoch seconds: `clock` read at the last tick.
+    now: i64,
+    /// Where `now` comes from: the wall clock, a fixed time in the gallery,
+    /// the test executor's clock in tests.
+    clock: Rc<dyn Fn() -> i64>,
 }
 
 impl EventEmitter<LayerEvent> for AskLayer {}
@@ -93,6 +100,11 @@ fn rows_by_patch(queue: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
     groups
 }
 
+/// How long an ask opened at `opened` has waited at `now`, both epoch seconds.
+fn age_text(_now: i64, _opened: i64) -> String {
+    todo!("the age of an ask")
+}
+
 impl AskLayer {
     pub(crate) fn new(
         store: Entity<Store>,
@@ -118,6 +130,8 @@ impl AskLayer {
             draft_focus: cx.focus_handle(),
             back_to,
             theme: None,
+            now: epoch_second(),
+            clock: Rc::new(epoch_second),
         };
         layer.sync(cx);
         layer
@@ -246,6 +260,19 @@ impl AskLayer {
         if let Some(at) = at {
             self.place = at;
         }
+    }
+
+    /// Swaps where the rows' ages read the time, and reads it at once.
+    pub(crate) fn set_clock(&mut self, clock: Rc<dyn Fn() -> i64>, cx: &mut Context<'_, Self>) {
+        self.now = clock();
+        self.clock = clock;
+        cx.notify();
+    }
+
+    /// The age text of each row, in the order the list draws them.
+    #[cfg(test)]
+    fn row_ages(&self, _cx: &App) -> Vec<String> {
+        todo!("the rows' ages")
     }
 
     /// Selects `ask`, as a click on its row does.
@@ -1014,6 +1041,70 @@ mod tests {
             rig.answers.try_recv().is_err(),
             "the click did not reach the rail's Allow"
         );
+    }
+
+    /// Sets the layer's clock to `second`, moving on with the test executor's clock.
+    fn set_now(rig: &Rig, second: i64, cx: &mut VisualTestContext) {
+        let layer = layer(rig, cx);
+        layer.update(cx, |layer, cx| {
+            let executor = cx.background_executor().clone();
+            let start = executor.now();
+            let clock = move || {
+                let gone = executor.now().duration_since(start).as_secs();
+                second + i64::try_from(gone).expect("a test's seconds fit")
+            };
+            layer.set_clock(Rc::new(clock), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn ages(rig: &Rig, cx: &mut VisualTestContext) -> Vec<String> {
+        let layer = layer(rig, cx);
+        cx.update(|_, cx| layer.read(cx).row_ages(cx))
+    }
+
+    /// An ask opened at epoch second `at`.
+    fn ask_opened(n: u8, at: i64) -> pb_proto::AskView {
+        let opened = jiff::Timestamp::from_second(at).expect("a time");
+        crate::store::tests::ask_with(
+            n,
+            1,
+            "permission",
+            serde_json::json!({ "opened": opened.to_string() }),
+        )
+    }
+
+    #[test]
+    fn an_age_never_reads_below_zero() {
+        assert_eq!(age_text(100, 160), "0s");
+        assert_eq!(age_text(160, 100), "1m");
+    }
+
+    #[gpui::test]
+    fn each_layer_row_shows_its_age(cx: &mut TestAppContext) {
+        let t = 1_800_000_000;
+        let (rig, cx) = two_patches(cx, vec![ask_opened(1, t)]);
+        cx.simulate_keystrokes("cmd-k");
+
+        set_now(&rig, t + 90, cx);
+
+        assert!(cx.debug_bounds("layer-row-0-age").is_some());
+        assert_eq!(ages(&rig, cx), ["1m"]);
+    }
+
+    #[gpui::test]
+    fn a_layer_row_age_follows_the_clock(cx: &mut TestAppContext) {
+        let t = 1_800_000_000;
+        let (rig, cx) = two_patches(cx, vec![ask_opened(1, t)]);
+        cx.simulate_keystrokes("cmd-k");
+        set_now(&rig, t + 30, cx);
+        assert_eq!(ages(&rig, cx), ["30s"]);
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(120));
+        cx.run_until_parked();
+
+        assert_eq!(ages(&rig, cx), ["2m"]);
     }
 
     #[gpui::test]
