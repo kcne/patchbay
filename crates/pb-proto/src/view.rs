@@ -154,5 +154,5 @@ pub struct AskView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
     /// When the ask opened.
-    pub opened: jiff::Timestamp,
+    pub opened: Timestamp,
 }
