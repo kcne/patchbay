@@ -113,6 +113,8 @@ pub(crate) struct SessionPane {
     /// The daemon refused the last call for a passing reason; typing stays on.
     refused: Option<String>,
     appearance: Option<Appearance>,
+    /// Whether focus was in the terminal when the pane last drew. `feed` has no window to ask.
+    focused: bool,
 }
 
 impl SessionPane {
@@ -147,6 +149,7 @@ impl SessionPane {
             closed: None,
             refused: None,
             appearance: None,
+            focused: false,
         };
         this.hide_cursor_if_read_only(cx);
         this
@@ -175,9 +178,15 @@ impl SessionPane {
             terminal.tick(Instant::now());
             cx.notify();
         });
-        // What the screen answered to the output was answered by the person's terminal
-        // when the program asked; a replay must not answer it again.
-        self.output.try_iter().for_each(drop);
+        // What the screen answered was asked of a terminal. A replay's questions were
+        // answered (or timed out) long ago, so only a live frame's reply goes back, and
+        // only from the pane the person is looking at: another view's reply would be late,
+        // and two viewers would answer twice.
+        if frame.live && self.focused {
+            self.send_typing(cx);
+        } else {
+            self.output.try_iter().for_each(drop);
+        }
         cx.notify();
     }
 
@@ -299,6 +308,8 @@ impl Focusable for SessionPane {
 impl Render for SessionPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = tokens(cx);
+        // Focus moves redraw the window; no event reaches `feed`, which has no window to ask.
+        self.focused = self.focus_handle(cx).contains_focused(window, cx);
         let appearance = appearance_of(window.appearance());
         if self.appearance != Some(appearance) {
             self.appearance = Some(appearance);
