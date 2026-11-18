@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use pb_proto::{
     ErrorData, ErrorResponse, Event, EventBody, InitializeParams, InitializeResult, Line, Method,
-    Notification, PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic,
+    Notification, PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic, Unsubscribe,
 };
 use serde::de::DeserializeOwned;
 
@@ -236,8 +236,16 @@ impl Client {
 
     /// Unsubscribes and forgets the topics, so `reconnect` leaves them out.
     pub fn unsubscribe(&mut self, topics: Vec<Topic>) -> Result<(), CallError> {
-        let _ = topics;
-        todo!()
+        self.connection
+            .call::<serde_json::Value>(Method::Unsubscribe(Unsubscribe {
+                topics: topics.clone(),
+            }))?;
+        for topic in &topics {
+            self.topics.retain(|held| held != topic);
+            // Subscribing it again starts from the first frame.
+            self.last_seq.remove(&topic.to_string());
+        }
+        Ok(())
     }
 
     /// The next `event` notification within `wait`; Ok(None) when none came.
@@ -271,7 +279,11 @@ impl Client {
     }
 
     /// Subscribes `topic` again after the daemon dropped it; a terminal from its last frame.
+    /// A topic the client has unsubscribed is not subscribed again.
     fn subscribe_again(&mut self, topic: Topic) -> Result<(), CallError> {
+        if !self.topics.contains(&topic) {
+            return Ok(());
+        }
         let since = self.last_seq.get(&topic.to_string()).copied();
         self.connection
             .call::<serde_json::Value>(Method::Subscribe(Subscribe {
