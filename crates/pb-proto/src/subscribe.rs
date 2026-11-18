@@ -137,6 +137,10 @@ pub struct Frame {
     /// What the frame is beyond output: none for plain output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<FrameKind>,
+    /// Sent as it happened, not replayed from the recording: a viewer may answer
+    /// what it asks. Never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 /// A frame that isn't plain output.

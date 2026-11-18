@@ -329,6 +329,7 @@ fn events_round_trip_for_every_body() {
         t: 1500,
         bytes_b64: "aGk=".into(),
         kind: None,
+        live: false,
     };
     let done = Frame {
         seq: 4,
@@ -340,6 +341,7 @@ fn events_round_trip_for_every_body() {
             turns: Some(41),
             ..RunDoneSummary::default()
         })),
+        live: false,
     };
     let events = vec![
         Event {
