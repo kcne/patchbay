@@ -245,6 +245,13 @@ impl Client {
             // Subscribing it again starts from the first frame.
             self.last_seq.remove(&topic.to_string());
         }
+        // What came for them before the answer is no longer wanted, and a
+        // stale drop notice must not subscribe one again.
+        let connection = &mut self.connection;
+        connection
+            .queued
+            .retain(|event| !topics.contains(&event.topic));
+        connection.dropped.retain(|topic| !topics.contains(topic));
         Ok(())
     }
 

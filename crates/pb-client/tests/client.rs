@@ -580,7 +580,11 @@ fn nothing_heard_of_a_topic_during_its_unsubscribe_comes_after() {
         "the frame queued during the unsubscribe is gone"
     );
     let sent = requests(&seen_rx, "subscribe");
-    assert_eq!(sent.len(), 2, "the stale drop notice subscribes nothing: {sent:?}");
+    assert_eq!(
+        sent.len(),
+        2,
+        "the stale drop notice subscribes nothing: {sent:?}"
+    );
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
 }
