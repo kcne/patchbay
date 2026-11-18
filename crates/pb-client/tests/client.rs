@@ -26,7 +26,9 @@ fn or_panic<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> T {
 
 /// Serves one connection: answers every request with `{}` (or the
 /// initialize result), sends each request to `seen`, and writes `push` after
-/// the answer to the request whose method is `after`.
+/// the answer to the first request whose method is `after`. Only the first:
+/// a client that resubscribes must not get the push again, or the write
+/// races the test dropping it.
 fn serve(
     stream: UnixStream,
     seen: mpsc::Sender<Seen>,
@@ -35,6 +37,7 @@ fn serve(
     hang_up_after_push: bool,
 ) {
     let mut writer = or_panic(stream.try_clone(), "clone");
+    let mut pushed = false;
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
         let request: Value = or_panic(serde_json::from_str(&line), "request json");
@@ -47,7 +50,8 @@ fn serve(
         let _ = seen.send(request.clone());
         let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
         or_panic(writeln!(writer, "{answer}"), "answer");
-        if method == after {
+        if method == after && !pushed {
+            pushed = true;
             for line in &push {
                 or_panic(writeln!(writer, "{line}"), "push");
             }
@@ -281,6 +285,86 @@ fn an_error_answer_fails_only_its_call() {
         "{failed:?}"
     );
     assert!(next.is_ok(), "the connection still works: {next:?}");
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+/// The daemon's id-less notice that `topic` fell behind and was dropped.
+fn dropped(topic: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": null, "error": {
+        "code": pb_proto::code::RESUBSCRIBE,
+        "message": format!("`{topic}` fell behind; subscribe again"),
+        "data": {"name": "resubscribe", "topic": topic}}})
+}
+
+#[test]
+fn a_dropped_terminal_is_subscribed_again_from_its_cursor() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "11111111-1111-1111-1111-111111111111";
+    let text = format!("terminal:{terminal}");
+    let server = thread::spawn({
+        let text = text.clone();
+        move || {
+            let (stream, _) = or_panic(listener.accept(), "accept");
+            serve(
+                stream,
+                seen_tx,
+                "subscribe",
+                vec![frame_event(terminal, 7), dropped(&text)],
+                false,
+            );
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(client.subscribe(vec![topic(&text)]), "subscribe");
+    let event = or_panic(client.next_event(WAIT), "frame");
+    assert!(event.is_some(), "the frame comes first");
+
+    let after = client.next_event(Duration::from_millis(500));
+
+    assert!(after.is_ok(), "a dropped topic is not a broken connection");
+    let again = subscribes(&seen_rx, 2);
+    assert_eq!(
+        again[1]["params"],
+        json!({"topics": [text], "since": 7}),
+        "subscribed again from the last frame"
+    );
+    drop(client);
+    or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+#[test]
+fn a_drop_heard_during_a_call_does_not_fail_the_call() {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let terminal = "11111111-1111-1111-1111-111111111111";
+    let text = format!("terminal:{terminal}");
+    let server = thread::spawn({
+        let text = text.clone();
+        move || {
+            let (stream, _) = or_panic(listener.accept(), "accept");
+            serve(stream, seen_tx, "subscribe", vec![dropped(&text)], false);
+        }
+    });
+    let mut client = or_panic(Client::connect_to(&socket, "test"), "connect");
+    or_panic(client.subscribe(vec![topic(&text)]), "subscribe");
+
+    let called = client.call::<Value>(Method::PatchList);
+
+    assert!(
+        called.is_ok(),
+        "the drop is not the call's answer: {called:?}"
+    );
+    let _ = or_panic(client.next_event(Duration::from_millis(500)), "next");
+    let again = subscribes(&seen_rx, 2);
+    assert_eq!(
+        again[1]["params"],
+        json!({"topics": [text]}),
+        "from the start: no frame came"
+    );
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
 }

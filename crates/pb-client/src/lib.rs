@@ -15,8 +15,8 @@ use std::thread;
 use std::time::Duration;
 
 use pb_proto::{
-    Event, EventBody, InitializeParams, InitializeResult, Line, Method, Notification,
-    PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic,
+    ErrorData, ErrorResponse, Event, EventBody, InitializeParams, InitializeResult, Line, Method,
+    Notification, PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic,
 };
 use serde::de::DeserializeOwned;
 
@@ -77,6 +77,8 @@ struct Connection {
     next: i64,
     /// Events that arrived while a call waited for its answer.
     queued: VecDeque<Event>,
+    /// Topics the daemon dropped for falling behind while a call waited.
+    dropped: VecDeque<Topic>,
 }
 
 impl Connection {
@@ -89,6 +91,7 @@ impl Connection {
             heard,
             next: 1,
             queued: VecDeque::new(),
+            dropped: VecDeque::new(),
         })
     }
 
@@ -106,6 +109,9 @@ impl Connection {
         writeln!(self.writer, "{line}").map_err(|error| broken("couldn't send", &error))?;
         loop {
             match self.heard.recv() {
+                Ok(Heard::Line(Line::Error(error))) if dropped_topic(&error).is_some() => {
+                    self.dropped.extend(dropped_topic(&error));
+                }
                 Ok(Heard::Line(Line::Response(response))) if response.id == id => {
                     return response
                         .result_as()
@@ -229,11 +235,22 @@ impl Client {
     }
 
     /// The next `event` notification within `wait`; Ok(None) when none came.
+    /// A topic the daemon dropped for falling behind is subscribed again, a
+    /// terminal from its last frame.
     pub fn next_event(&mut self, wait: Duration) -> Result<Option<Event>, CallError> {
+        while let Some(topic) = self.connection.dropped.pop_front() {
+            self.subscribe_again(topic)?;
+        }
         let event = match self.connection.queued.pop_front() {
             Some(event) => event,
             None => match self.connection.heard.recv_timeout(wait) {
                 Ok(Heard::Line(Line::Notification(Notification::Event(event)))) => event,
+                Ok(Heard::Line(Line::Error(error))) if dropped_topic(&error).is_some() => {
+                    if let Some(topic) = dropped_topic(&error) {
+                        self.subscribe_again(topic)?;
+                    }
+                    return Ok(None);
+                }
                 Ok(Heard::Line(_)) | Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Ok(Heard::Broke(message)) => return Err(CallError::Broken(message)),
                 Err(RecvTimeoutError::Disconnected) => {
@@ -245,6 +262,17 @@ impl Client {
             self.last_seq.insert(event.topic.to_string(), frame.seq);
         }
         Ok(Some(event))
+    }
+
+    /// Subscribes `topic` again after the daemon dropped it; a terminal from its last frame.
+    fn subscribe_again(&mut self, topic: Topic) -> Result<(), CallError> {
+        let since = self.last_seq.get(&topic.to_string()).copied();
+        self.connection
+            .call::<serde_json::Value>(Method::Subscribe(Subscribe {
+                topics: vec![topic],
+                since,
+            }))
+            .map(drop)
     }
 
     /// Reaches the daemon again the same way, re-initializes, resubscribes:
@@ -270,6 +298,14 @@ impl Client {
         self.connection = connection;
         self.hello = hello;
         Ok(())
+    }
+}
+
+/// The topic an id-less `RESUBSCRIBE` error says the daemon dropped.
+fn dropped_topic(error: &ErrorResponse) -> Option<Topic> {
+    match &error.error.data {
+        Some(ErrorData::Resubscribe { topic }) if error.id.is_none() => Some(topic.clone()),
+        _ => None,
     }
 }
 

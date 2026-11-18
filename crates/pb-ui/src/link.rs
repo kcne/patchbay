@@ -1,14 +1,17 @@
 //! The daemon link: one thread owns the `pb-client` connection and tells the store what it hears.
 
+use base64::Engine as _;
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
-    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, Topic, code,
+    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, TerminalId,
+    TerminalInput, TerminalResize, Topic, code,
 };
 
+use crate::session::TerminalCall;
 use crate::store::{Heard, Refusal};
 
 /// How long one wait for an event lasts before the thread looks again.
@@ -20,11 +23,21 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// Starts the link thread. It ends when `tell` has no listener left. `watch`
 /// carries the patches the page wants to follow; each is subscribed once.
 /// `answers` carries the ask card's answers; each is sent as `ask.answer`
-/// and its result comes back as `Heard::Answered`.
-pub fn spawn(tell: Sender<Heard>, watch: Receiver<PatchId>, answers: Receiver<AskAnswer>) {
+/// and its result comes back as `Heard::Answered`. `terminals` carries the
+/// session pane's watching, typing and resizing; frames come back as `Heard::Terminal`.
+pub fn spawn(
+    tell: Sender<Heard>,
+    watch: Receiver<PatchId>,
+    answers: Receiver<AskAnswer>,
+    terminals: Receiver<TerminalCall>,
+) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell, &watch, &answers, || Client::connect("patchbay-app")))
+        .spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect("patchbay-app")
+            })
+        })
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
@@ -34,6 +47,7 @@ fn run(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
     answers: &Receiver<AskAnswer>,
+    terminals: &Receiver<TerminalCall>,
     mut connect: impl FnMut() -> Result<Client, ConnectError>,
 ) {
     let mut wait = SHORTEST;
@@ -58,6 +72,7 @@ fn run(
             tell,
             watch,
             answers,
+            terminals,
             &mut subscribed,
             &mut follow,
         ) {
@@ -80,6 +95,10 @@ fn run(
 struct Follow {
     followed: HashSet<PatchId>,
     pending: Vec<PatchId>,
+    /// The terminals subscribed, each once: the daemon replays its recording from the start.
+    watched: HashSet<TerminalId>,
+    /// Terminals still to subscribe, kept when a subscribe breaks so the next connection tries again.
+    unwatched: Vec<TerminalId>,
 }
 
 /// Lists and subscribes, then forwards events. False when nobody listens any more;
@@ -89,6 +108,7 @@ fn listen(
     tell: &Sender<Heard>,
     watch: &Receiver<PatchId>,
     answers: &Receiver<AskAnswer>,
+    terminals: &Receiver<TerminalCall>,
     subscribed: &mut bool,
     follow: &mut Follow,
 ) -> bool {
@@ -138,6 +158,46 @@ fn listen(
                 return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
             }
         }
+        while let Ok(call) = terminals.try_recv() {
+            let broke = match call {
+                TerminalCall::Watch(terminal) => {
+                    if !follow.watched.contains(&terminal) && !follow.unwatched.contains(&terminal)
+                    {
+                        follow.unwatched.push(terminal);
+                    }
+                    None
+                }
+                TerminalCall::Input { terminal, bytes } => {
+                    let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    let call = Method::TerminalInput(TerminalInput::new(terminal, bytes));
+                    refused(client.call::<Empty>(call).err(), terminal, tell)
+                }
+                TerminalCall::Resize {
+                    terminal,
+                    rows,
+                    columns,
+                } => {
+                    let call = Method::TerminalResize(TerminalResize::new(terminal, rows, columns));
+                    refused(client.call::<Empty>(call).err(), terminal, tell)
+                }
+            };
+            if let Some(error) = broke {
+                return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+        }
+        // The daemon replays a terminal's recording right after its subscribe. A refusal
+        // goes to the pane and leaves it unwatched, so a later watch asks again.
+        while let Some(&terminal) = follow.unwatched.first() {
+            let result = client.subscribe(vec![Topic::Terminal(terminal)]);
+            let subscribed = result.is_ok();
+            if let Some(error) = refused(result.err(), terminal, tell) {
+                return tell.send(Heard::Lost(error.to_string())).is_ok();
+            }
+            follow.unwatched.remove(0);
+            if subscribed {
+                follow.watched.insert(terminal);
+            }
+        }
         match client.next_event(WAIT) {
             Ok(Some(Event {
                 body: EventBody::Patches(patches),
@@ -163,9 +223,37 @@ fn listen(
                     return false;
                 }
             }
+            Ok(Some(Event {
+                topic: Topic::Terminal(terminal),
+                body: EventBody::Terminal(frame),
+            })) => {
+                if tell.send(Heard::Terminal { terminal, frame }).is_err() {
+                    return false;
+                }
+            }
             Ok(_) => {}
             Err(error) => return tell.send(Heard::Lost(error.to_string())).is_ok(),
         }
+    }
+}
+
+/// Tells the pane why the daemon refused its call; a broken connection comes back
+/// to the caller instead.
+fn refused(
+    error: Option<CallError>,
+    terminal: TerminalId,
+    tell: &Sender<Heard>,
+) -> Option<CallError> {
+    match error? {
+        CallError::Rpc(error) => {
+            let _ = tell.send(Heard::Refused {
+                terminal,
+                code: error.code,
+                why: error.message,
+            });
+            None
+        }
+        broken => Some(broken),
     }
 }
 
@@ -268,7 +356,7 @@ mod tests {
         let (_follow, watch) = mpsc::channel();
         let (_answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -316,7 +404,7 @@ mod tests {
         // has dealt with both asks for patch 1.
         follow.send(id(2)).expect("watch another");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -361,7 +449,7 @@ mod tests {
             })
             .expect("send");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -482,7 +570,7 @@ mod tests {
             .expect("a patch id");
         follow.send(patch).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, || {
+            run(&tell, &watch, &answers, &mpsc::channel().1, || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -498,6 +586,163 @@ mod tests {
                 .unwrap_or_else(|_| panic!("the second connection subscribes {topic}: {lines:#?}"));
             second |= line.starts_with("---");
             let done = second && line.contains(&topic);
+            lines.push(line);
+            if done {
+                break;
+            }
+        }
+        drop(heard);
+    }
+
+    /// A fake daemon connection that answers each request with what `answer`
+    /// makes of it, a result or an error; `None` hangs up without answering.
+    fn serve_by(
+        stream: UnixStream,
+        seen: &mpsc::Sender<String>,
+        answer: impl Fn(&Value) -> Option<Value>,
+    ) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let _ = seen.send(line.clone());
+            let Some(reply) = answer(&request) else {
+                return;
+            };
+            let mut reply = reply;
+            reply["jsonrpc"] = json!("2.0");
+            reply["id"] = request["id"].clone();
+            if writeln!(writer, "{reply}").is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The usual answers: hello, an empty list, `{}` for anything else.
+    fn usual(request: &Value) -> Value {
+        match request["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}})
+            }
+            "patch.list" => json!({"result": {"patches": []}}),
+            _ => json!({"result": {}}),
+        }
+    }
+
+    fn terminal() -> TerminalId {
+        serde_json::from_value(json!("00000000-0000-0000-0001-000000000001")).expect("a terminal")
+    }
+
+    fn subscribes_terminal(request: &Value) -> bool {
+        request["method"] == "subscribe"
+            && request["params"]["topics"]
+                .as_array()
+                .is_some_and(|topics| {
+                    topics
+                        .iter()
+                        .any(|t| t.as_str().is_some_and(|t| t.starts_with("terminal:")))
+                })
+    }
+
+    #[test]
+    fn a_refused_terminal_subscribe_tells_the_pane_and_keeps_the_link() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(if subscribes_terminal(request) {
+                    json!({"error": {"code": code::UNKNOWN_TERMINAL, "message": "no such terminal"}})
+                } else {
+                    usual(request)
+                })
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        call.send(TerminalCall::Watch(terminal())).expect("watch");
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let mut told = Vec::new();
+        loop {
+            let item = heard.recv_timeout(LONG).expect("the link tells the pane");
+            if let Heard::Refused {
+                terminal: refused,
+                code: got,
+                ..
+            } = &item
+            {
+                assert_eq!((*refused, *got), (terminal(), code::UNKNOWN_TERMINAL));
+                break;
+            }
+            told.push(item);
+        }
+        assert!(
+            !told.iter().any(|item| matches!(item, Heard::Lost(_))),
+            "a refusal is not a lost connection"
+        );
+
+        // Not marked watched: a later watch asks again.
+        call.send(TerminalCall::Watch(terminal()))
+            .expect("watch again");
+        let mut asked = 0;
+        while asked < 2 {
+            let line = seen.recv_timeout(LONG).expect("the link subscribes again");
+            let request: Value = serde_json::from_str(&line).expect("json");
+            if subscribes_terminal(&request) {
+                asked += 1;
+            }
+        }
+        drop(heard);
+    }
+
+    #[test]
+    fn a_terminal_subscribe_cut_by_a_break_is_tried_after_the_reconnect() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve_by(first, &seen_tx, |request| {
+                (!subscribes_terminal(request)).then(|| usual(request))
+            });
+            let _ = seen_tx.send("--- second connection ---".into());
+            let (second, _) = listener.accept().expect("accept 2");
+            serve_by(second, &seen_tx, |request| Some(usual(request)));
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        call.send(TerminalCall::Watch(terminal())).expect("watch");
+        std::thread::spawn(move || {
+            run(&tell, &watch, &answers, &terminals, || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut second = false;
+        loop {
+            let line = seen.recv_timeout(LONG).unwrap_or_else(|_| {
+                panic!("the second connection subscribes the terminal: {lines:#?}")
+            });
+            second |= line.starts_with("---");
+            let request: Value = serde_json::from_str(&line).unwrap_or_default();
+            let done = second && subscribes_terminal(&request);
             lines.push(line);
             if done {
                 break;
