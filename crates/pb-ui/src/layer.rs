@@ -1154,6 +1154,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_layer_clock_stops_when_the_queue_empties(cx: &mut TestAppContext) {
+        let (rig, cx) = two_patches(cx, vec![ask(1, 1, "permission")]);
+        cx.simulate_keystrokes("cmd-k");
+        let layer = layer(&rig, cx);
+        assert!(
+            cx.update(|_, cx| layer.read(cx).ticker.is_some()),
+            "an open ask runs the clock"
+        );
+
+        let _ = rig.tell.send(Heard::Asks(Vec::new()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert!(is_open(&rig, cx), "the empty layer stays open");
+        assert!(
+            cx.update(|_, cx| layer.read(cx).ticker.is_none()),
+            "an empty queue stops it"
+        );
+    }
+
+    #[gpui::test]
     fn each_row_has_a_light_for_its_kind(cx: &mut TestAppContext) {
         let (_rig, cx) = two_patches(cx, vec![ask(1, 1, "permission"), ask(2, 2, "timeout")]);
 
