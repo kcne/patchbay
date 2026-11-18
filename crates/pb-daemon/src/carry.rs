@@ -616,6 +616,7 @@ impl CarriedPatch {
                     Vec::new()
                 },
                 choices: ask.choices.clone(),
+                opened: todo!("when the ask opened"),
             })
             .collect()
     }
@@ -1270,6 +1271,35 @@ fn temp_beside(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_ask_carries_when_it_opened() {
+        let at = jiff::Timestamp::from_second(1_800_000_000).expect("time");
+        let mut carried = CarriedPatch::default();
+        carried.patch = Some(PatchId::from_uuid(uuid::Uuid::from_u128(7)));
+        carried.workflow = Some(
+            Driver::Session {
+                harness: pb_core::HarnessId::ClaudeCode,
+                model: None,
+                effort: None,
+            }
+            .graph(),
+        );
+        carried.apply(&PatchEvent::AskOpened {
+            ask: AskId::from_uuid(uuid::Uuid::from_u128(1)),
+            kind: pb_core::AskKind::Next,
+            run: None,
+            why: None,
+            text: "what next?".to_string(),
+            choices: Vec::new(),
+            at,
+        });
+
+        let listed = carried.open_asks();
+
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].opened, at);
+    }
 
     #[test]
     fn an_answer_with_no_ask_closes_no_ask() {

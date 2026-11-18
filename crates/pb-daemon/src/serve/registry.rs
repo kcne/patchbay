@@ -1410,6 +1410,7 @@ mod tests {
                 text: None,
                 steps: Vec::new(),
                 choices: Vec::new(),
+                opened: jiff::Timestamp::UNIX_EPOCH,
             }],
         );
         let (commands, _gone) = mpsc::unbounded_channel();

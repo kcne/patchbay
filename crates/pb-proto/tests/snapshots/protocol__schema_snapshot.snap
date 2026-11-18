@@ -1291,19 +1291,13 @@ expression: protocol_schema()
           "items": {
             "type": "string"
           }
-        },
-        "opened": {
-          "description": "When the ask opened.",
-          "type": "string",
-          "format": "date-time"
         }
       },
       "required": [
         "id",
         "patch",
         "kind",
-        "steps",
-        "opened"
+        "steps"
       ]
     },
     "AskKind": {
