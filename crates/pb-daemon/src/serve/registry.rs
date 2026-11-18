@@ -1493,6 +1493,7 @@ mod tests {
                 endings: crate::stop::Endings::default(),
                 handle: tokio::runtime::Handle::current(),
                 terminals,
+                notify: Arc::new(crate::notify::Silent),
             },
             tokens: Tokens::default(),
             stopping: false,

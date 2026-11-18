@@ -70,6 +70,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")

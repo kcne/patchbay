@@ -53,6 +53,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", &self.login)
             .env("SHELL", "/bin/sh")
@@ -1083,6 +1085,8 @@ fn a_socket_path_too_long_is_a_clear_error() {
         fixture
             .command(&["serve"])
             .env("PATCHBAY_HOME", &home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .stdin(Stdio::null())
             .output(),

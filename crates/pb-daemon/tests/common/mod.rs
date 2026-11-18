@@ -32,6 +32,9 @@ pub struct Fixture {
     /// The patch `begin` started, for `reply`.
     patch: OnceCell<PatchId>,
     shell: PathBuf,
+    /// Set on the daemon after the fixture's own variables, so they win.
+    /// `None` removes the variable.
+    env: Vec<(String, Option<String>)>,
     _tmp: TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
@@ -65,11 +68,30 @@ impl Fixture {
             daemon: OnceCell::new(),
             patch: OnceCell::new(),
             shell: shell.to_path_buf(),
+            env: Vec::new(),
             _tmp: tmp,
             root,
             repo,
             home,
         }
+    }
+
+    /// The fixture, with `key=value` in the daemon's environment.
+    pub fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.env.push((key.to_owned(), Some(value.to_owned())));
+        self
+    }
+
+    /// The fixture, with `key` left out of the daemon's environment.
+    pub fn without_env(mut self, key: &str) -> Self {
+        self.env.push((key.to_owned(), None));
+        self
+    }
+
+    /// Ends the daemon and starts another on the same home: a restart.
+    pub fn restart(&mut self) {
+        drop(self.daemon.take());
+        self.serve();
     }
 
     /// Sends `patch.start` for `workflow` (written to `check.toml`) and `brief`;
@@ -231,29 +253,35 @@ impl Fixture {
         if self.daemon.get().is_some() {
             return;
         }
-        let child = or_panic(
-            Command::new(env!("CARGO_BIN_EXE_patchbayd"))
-                .arg("serve")
-                .current_dir(&self.root)
-                .env("PATCHBAY_HOME", &self.home)
-                .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
-                .env("HOME", self.root.join("login"))
-                // As on a machine without `claude`.
-                .env("PATCHBAY_CLAUDE", self.root.join("no-such-claude"))
-                // `/bin/sh` as the login shell by default, so steps don't run
-                // the developer's own shell startup files.
-                .env("SHELL", &self.shell)
-                .env("PATCHBAY_TERM_AFTER_MS", "300")
-                .env("PATCHBAY_KILL_AFTER_MS", "300")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(or_panic(
-                    File::create(self.root.join("serve.err")),
-                    "serve.err",
-                ))
-                .spawn(),
-            "serve did not run",
-        );
+        let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
+        command
+            .arg("serve")
+            .current_dir(&self.root)
+            .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
+            .env("HOME", self.root.join("login"))
+            // As on a machine without `claude`.
+            .env("PATCHBAY_CLAUDE", self.root.join("no-such-claude"))
+            // `/bin/sh` as the login shell by default, so steps don't run
+            // the developer's own shell startup files.
+            .env("SHELL", &self.shell)
+            .env("PATCHBAY_TERM_AFTER_MS", "300")
+            .env("PATCHBAY_KILL_AFTER_MS", "300")
+            // A test never shows a real notification, whatever the shell exported.
+            .env("PATCHBAY_NOTIFY", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(or_panic(
+                File::create(self.root.join("serve.err")),
+                "serve.err",
+            ));
+        for (key, value) in &self.env {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let child = or_panic(command.spawn(), "serve did not run");
         let mut daemon = Daemon { child };
         let socket = self.home.join("patchbayd.sock");
         eventually("the socket answers", || {

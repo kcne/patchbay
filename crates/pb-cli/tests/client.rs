@@ -85,6 +85,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("PATCHBAY_HOME", &self.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")
@@ -1115,6 +1117,8 @@ fn without_patchbayd_the_cli_says_it_couldnt_start_it() {
         Command::new(&patchbay)
             .arg("status")
             .env("PATCHBAY_HOME", &fixture.home)
+            // A test never shows a real notification.
+            .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("PATH", &alone)
             .stdin(Stdio::null())

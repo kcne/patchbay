@@ -142,6 +142,7 @@ async fn daemon(
         endings,
         handle: tokio::runtime::Handle::current(),
         terminals: Arc::new(PtyHost::new(HostSettings::default())),
+        notify: crate::notify::from_environment(),
     };
     let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
