@@ -660,6 +660,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pane_hidden_while_focused_does_not_answer(cx: &mut TestAppContext) {
+        let view = view(
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![run(
+                "p1/qa#1",
+                "done",
+                Some(2),
+                Some("2026-11-16T09:30:00Z"),
+            )],
+        );
+        let (rig, cx) = open(cx, view);
+        focus_pane(&rig, cx);
+
+        rig.shell.update_in(cx, |shell, _, cx| {
+            shell.pick_step(StepId::new("qa").expect("a step id"), cx)
+        });
+        settle(cx);
+        assert_eq!(shown(&rig, cx), Some(term(2)), "another run is shown");
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "nobody looks at the hidden pane");
+    }
+
+    #[gpui::test]
     fn a_read_only_pane_does_not_answer(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
         let _ = rig.tell.send(Heard::Refused {
