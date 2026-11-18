@@ -1275,16 +1275,18 @@ mod tests {
     #[test]
     fn an_open_ask_carries_when_it_opened() {
         let at = jiff::Timestamp::from_second(1_800_000_000).expect("time");
-        let mut carried = CarriedPatch::default();
-        carried.patch = Some(PatchId::from_uuid(uuid::Uuid::from_u128(7)));
-        carried.workflow = Some(
-            Driver::Session {
-                harness: pb_core::HarnessId::ClaudeCode,
-                model: None,
-                effort: None,
-            }
-            .graph(),
-        );
+        let mut carried = CarriedPatch {
+            patch: Some(PatchId::from_uuid(uuid::Uuid::from_u128(7))),
+            workflow: Some(
+                Driver::Session {
+                    harness: pb_core::HarnessId::ClaudeCode,
+                    model: None,
+                    effort: None,
+                }
+                .graph(),
+            ),
+            ..CarriedPatch::default()
+        };
         carried.apply(&PatchEvent::AskOpened {
             ask: AskId::from_uuid(uuid::Uuid::from_u128(1)),
             kind: pb_core::AskKind::Next,

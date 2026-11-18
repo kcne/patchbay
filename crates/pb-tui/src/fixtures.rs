@@ -21,7 +21,8 @@ pub(crate) fn patch(n: u32, name: &str, status: &str) -> Value {
 pub(crate) fn ask(n: u32, patch_n: u32, kind: &str) -> AskView {
     from(json!({
         "id": uuid(100 + n), "patch": uuid(patch_n), "kind": kind,
-        "why": null, "run": null, "text": null, "steps": []
+        "why": null, "run": null, "text": null, "steps": [],
+        "opened": "2026-11-02T10:00:00Z"
     }))
 }
 
@@ -41,7 +42,8 @@ pub(crate) fn event(topic: &str, kind: &str, data: Value) -> Event {
 pub(crate) fn next_ask(n: u32, patch_n: u32, steps: &[&str]) -> AskView {
     from(json!({
         "id": uuid(100 + n), "patch": uuid(patch_n), "kind": "next",
-        "why": null, "run": null, "text": null, "steps": steps
+        "why": null, "run": null, "text": null, "steps": steps,
+        "opened": "2026-11-02T10:00:00Z"
     }))
 }
 
@@ -50,6 +52,7 @@ pub(crate) fn choice_ask(n: u32, patch_n: u32, kind: &str, choices: &[&str]) -> 
     from(json!({
         "id": uuid(100 + n), "patch": uuid(patch_n), "kind": kind,
         "why": null, "run": null, "text": "Which one?", "steps": [],
+        "opened": "2026-11-02T10:00:00Z",
         "choices": choices
     }))
 }

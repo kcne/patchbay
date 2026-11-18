@@ -560,7 +560,8 @@ pub(crate) mod tests {
         json!({
             "id": "00000000-0000-0000-0000-0000000000a1",
             "patch": "00000000-0000-0000-0000-000000000001",
-            "kind": "next", "why": why, "run": run, "text": null, "steps": []
+            "kind": "next", "why": why, "run": run, "text": null, "steps": [],
+            "opened": "2026-11-18T10:00:00Z"
         })
     }
 

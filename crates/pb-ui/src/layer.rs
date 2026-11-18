@@ -1,19 +1,21 @@
 //! The ask queue over any view (⌘K): every open ask, and the selected one's card.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, relative,
 };
 use pb_proto::{AskAnswer, AskId, AskView, PatchId};
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost, CardView, card};
 use crate::components::{Led, Tone, identity_color};
-use crate::rail::{Did, epoch_second, Form, Press, key_press, pressed};
+use crate::page::duration_text;
+use crate::rail::{Did, Form, Press, epoch_second, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -60,6 +62,8 @@ pub(crate) struct AskLayer {
     /// Where `now` comes from: the wall clock, a fixed time in the gallery,
     /// the test executor's clock in tests.
     clock: Rc<dyn Fn() -> i64>,
+    /// The timer that rereads `clock` each second; present only while there are rows.
+    ticker: Option<Task<()>>,
 }
 
 impl EventEmitter<LayerEvent> for AskLayer {}
@@ -101,8 +105,8 @@ fn rows_by_patch(queue: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
 }
 
 /// How long an ask opened at `opened` has waited at `now`, both epoch seconds.
-fn age_text(_now: i64, _opened: i64) -> String {
-    todo!("the age of an ask")
+fn age_text(now: i64, opened: i64) -> String {
+    duration_text(now - opened)
 }
 
 impl AskLayer {
@@ -132,6 +136,7 @@ impl AskLayer {
             theme: None,
             now: epoch_second(),
             clock: Rc::new(epoch_second),
+            ticker: None,
         };
         layer.sync(cx);
         layer
@@ -192,6 +197,7 @@ impl AskLayer {
             .iter()
             .map(|ask| ask.id)
             .collect();
+        self.keep_clock(!open.is_empty(), cx);
         let kept = self.selected();
         let store = self.store.clone();
         let seen = self.seen;
@@ -271,8 +277,40 @@ impl AskLayer {
 
     /// The age text of each row, in the order the list draws them.
     #[cfg(test)]
-    fn row_ages(&self, _cx: &App) -> Vec<String> {
-        todo!("the rows' ages")
+    fn row_ages(&self, cx: &App) -> Vec<String> {
+        rows_by_patch(&self.queue(cx))
+            .iter()
+            .flat_map(|(_, asks)| asks.iter().map(|ask| self.age(ask)))
+            .collect()
+    }
+
+    /// How long `ask` has waited, at the layer's clock; never negative.
+    fn age(&self, ask: &AskView) -> String {
+        age_text(self.now, ask.opened.as_second())
+    }
+
+    /// Rereads the clock each second while there are rows, and stops when
+    /// there are none. Each tick reads the clock rather than counting, so
+    /// ticks a throttled or sleeping app missed don't leave the time behind.
+    /// The layer's life is the ticker's: closing it drops the task.
+    fn keep_clock(&mut self, has_rows: bool, cx: &mut Context<'_, Self>) {
+        if !has_rows {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.now = (self.clock)();
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let ticked = this.update(cx, |layer, cx| {
+                        layer.now = (layer.clock)();
+                        cx.notify();
+                    });
+                    if ticked.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
     }
 
     /// Selects `ask`, as a click on its row does.
@@ -623,9 +661,17 @@ impl AskLayer {
                         .child(
                             typeset(div(), pb_theme::SMALL)
                                 .min_w_0()
+                                .flex_1()
                                 .overflow_hidden()
                                 .text_color(theme.text_2)
                                 .child(line),
+                        )
+                        .child(
+                            typeset(div(), pb_theme::SMALL)
+                                .debug_selector(|| format!("layer-row-{row_at}-age"))
+                                .flex_none()
+                                .text_color(theme.text_3)
+                                .child(self.age(&ask)),
                         )
                         .on_click(
                             cx.listener(move |layer, _: &ClickEvent, _, cx| layer.select(id, cx)),
