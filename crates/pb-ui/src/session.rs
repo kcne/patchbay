@@ -114,6 +114,7 @@ pub(crate) struct SessionPane {
     refused: Option<String>,
     appearance: Option<Appearance>,
     /// Whether focus was in the terminal when the pane last drew. `feed` has no window to ask.
+    /// A hidden pane never draws, so the shell clears it on hiding (`hidden`).
     focused: bool,
 }
 
@@ -162,6 +163,12 @@ impl SessionPane {
             self.hide_cursor_if_read_only(cx);
             cx.notify();
         }
+    }
+
+    /// The page stopped showing this pane: it no longer draws, so it can't learn
+    /// that focus left it, and must not answer its program's queries.
+    pub(crate) fn hidden(&mut self) {
+        self.focused = false;
     }
 
     /// A frame of the terminal's output, in `seq` order.

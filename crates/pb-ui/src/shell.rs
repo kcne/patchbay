@@ -211,6 +211,16 @@ impl Shell {
 
     /// The page shows the terminal of the picked run, step or patch, with a pane of its own.
     fn sync_pane(&mut self, cx: &mut Context<'_, Self>) {
+        let before = self.shown;
+        self.show_picked_pane(cx);
+        if before != self.shown
+            && let Some(pane) = before.and_then(|terminal| self.panes.get(&terminal))
+        {
+            pane.update(cx, |pane, _| pane.hidden());
+        }
+    }
+
+    fn show_picked_pane(&mut self, cx: &mut Context<'_, Self>) {
         let picked =
             self.store.read(cx).page().and_then(|view| {
                 picked_run(view, self.picked_step.as_ref(), self.picked_run.as_ref())
