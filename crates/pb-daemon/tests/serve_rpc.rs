@@ -8158,6 +8158,38 @@ fn an_unsubscribed_topic_gets_no_more_events() {
 }
 
 #[test]
+fn an_unsubscribed_patches_topic_gets_no_more_snapshots() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patches, Topic::Asks]),
+        "subscribe",
+    );
+    let (reply, _) = watcher.unsubscribe(vec![Topic::Patches]);
+    or_panic(reply, "unsubscribe");
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "later")),
+        "patch.start",
+    );
+
+    // The patch was listed before it asked; only the asks topic tells.
+    let mut topics = Vec::new();
+    loop {
+        let event = watcher.event();
+        topics.push(event.topic.clone());
+        if let EventBody::Asks(asks) = event.body
+            && asks.iter().any(|ask| ask.patch.to_string() == patch)
+        {
+            break;
+        }
+    }
+    assert!(!topics.contains(&Topic::Patches), "{topics:?}");
+}
+
+#[test]
 fn unsubscribing_an_unknown_topic_is_a_no_op() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
