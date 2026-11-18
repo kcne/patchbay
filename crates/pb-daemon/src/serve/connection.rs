@@ -9,7 +9,7 @@ use pb_proto::{
     AnswerAction, AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame,
     Handoff, InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList,
     PatchStarted, PatchSummary, PatchView, Request, RequestId, Response, RpcError, RunHookResult,
-    Subscribe, Topic, check_version, code,
+    Subscribe, Topic, Unsubscribe, check_version, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -485,6 +485,10 @@ async fn call(
             subscribe(params, (inbox, recordings), session).await?;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
+        Method::Unsubscribe(params) => {
+            unsubscribe(params, inbox, session).await?;
+            Response::new(id, &Empty {}).map_err(|_| internal())
+        }
         other => Err(RpcError {
             code: code::METHOD_NOT_FOUND,
             message: format!("`{}` isn't served yet", method_name(&other)),
@@ -615,6 +619,37 @@ async fn subscribe(
         }
     }
     Ok(())
+}
+
+/// Stops sending the topics: what is queued for them goes with them, so
+/// nothing of theirs is written after the reply. A topic never subscribed is
+/// left alone.
+async fn unsubscribe(
+    params: Unsubscribe,
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    session: &mut Session,
+) -> Result<(), RpcError> {
+    let subscriptions = &mut session.subscriptions;
+    for topic in &params.topics {
+        match topic {
+            Topic::Patches => subscriptions.patches = None,
+            Topic::Asks => subscriptions.asks = None,
+            Topic::Patch(patch) => {
+                subscriptions.sent.remove(patch);
+            }
+            Topic::Terminal(terminal) => {
+                subscriptions.terminals.remove(terminal);
+            }
+            _ => {}
+        }
+    }
+    // The registry stops pushing, and its reply says the views of the topics
+    // left are the ones in the connection's map.
+    let (send, receive) = oneshot::channel();
+    inbox
+        .send(Inbox::Unsubscribe(session.id, params.topics, send))
+        .map_err(|_| internal())?;
+    receive.await.map_err(|_| internal())
 }
 
 /// A recording that can't be followed: no such terminal is the client's
