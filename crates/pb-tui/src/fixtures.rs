@@ -189,3 +189,15 @@ pub(crate) fn on_the_first_row(view: &mut crate::view::View) {
         view.key(crate::view::Key::Up);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fixture_ask_carries_when_it_opened() {
+        let opened = ask(1, 1, "permission").opened;
+
+        assert_eq!(opened.to_string(), "2026-11-02T10:00:00Z");
+    }
+}
