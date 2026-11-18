@@ -7333,6 +7333,57 @@ fn a_run_view_carries_its_start_and_end() {
     assert_eq!(run.ended, Some(at(20)));
 }
 
+/// The restore point a Review page diffs from.
+#[test]
+fn a_run_view_carries_where_the_workdir_was_when_it_started() {
+    let started = impl_run(vec![live_at(10), done_at(20)]);
+    let waiting = impl_run(vec![]);
+
+    assert_eq!(started.restore_point, Some(restore_point()));
+    assert_eq!(waiting.restore_point, None);
+}
+
+/// Where a run's own diff ends: a later Rerun from start starts the next
+/// run at this run's start again.
+#[test]
+fn a_run_view_carries_where_the_workdir_was_when_it_ended() {
+    let ended_at = |event: PatchEvent| match event {
+        PatchEvent::RunDone {
+            key,
+            outcome,
+            handoff,
+            at,
+            ..
+        } => PatchEvent::RunDone {
+            key,
+            outcome,
+            handoff,
+            restore_point: Some(base()),
+            at,
+        },
+        PatchEvent::RunExited { key, exit, at, .. } => PatchEvent::RunExited {
+            key,
+            exit,
+            restore_point: Some(base()),
+            at,
+        },
+        event => event,
+    };
+    let done = impl_run(vec![live_at(10), ended_at(done_at(20))]);
+    let exited = impl_run(vec![live_at(10), ended_at(exited_at(15))]);
+    let live = impl_run(vec![live_at(10)]);
+    let continued_run = impl_run(vec![
+        live_at(10),
+        ended_at(exited_at(15)),
+        continued("impl", 1, Some("go on")),
+    ]);
+
+    assert_eq!(done.end_restore_point, Some(base()));
+    assert_eq!(exited.end_restore_point, Some(base()));
+    assert_eq!(live.end_restore_point, None);
+    assert_eq!(continued_run.end_restore_point, None);
+}
+
 #[test]
 fn a_live_run_has_no_end() {
     let run = impl_run(vec![live_at(10)]);
@@ -7467,6 +7518,22 @@ fn close_without_an_ask_ends_the_phase_and_the_patch() {
         closed(Resolution::Dropped, Cleanup::Keep),
     ]);
     assert_eq!(fold(&closed_log).status(), Some(PatchStatus::Closed));
+}
+
+/// Close ends an exited run with no restore point of its own; the run's
+/// diff still ends where its terminal exited.
+#[test]
+fn an_exited_run_keeps_its_end_point_after_the_patch_closes() {
+    let mut history = impl_exited_no_ask();
+    history.extend([
+        left_done("impl", 1),
+        phase_ended_bare(1),
+        closed(Resolution::Dropped, Cleanup::Keep),
+    ]);
+
+    let run = fold(&history).runs().remove(0);
+
+    assert_eq!(run.end_restore_point, Some(restore_point()));
 }
 
 #[test]

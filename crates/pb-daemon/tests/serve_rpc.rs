@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId};
 use pb_proto::{
-    AnswerAction, AskAnswer, AskList, AskView, Cleanup, ErrorData, Event, EventBody, Handoff,
-    InitializeParams, Line, Method, PROTOCOL_VERSION, PatchList, PatchStart, PatchStarted,
-    PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
+    AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
+    Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchList, PatchStart,
+    PatchStarted, PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
     RunHookParams, RunHookResult, RunState, Subscribe, Topic, WorkflowSource, code,
 };
 use serde_json::Value;
@@ -609,6 +609,16 @@ impl Client {
             Line::Response(response) => Ok(or_panic(response.result_as::<Handoff>(), "Handoff")),
             Line::Error(error) => Err(error.error),
             other => panic!("patch.handoff: {other:?}"),
+        }
+    }
+
+    /// `patch.diff` of `run`, else of the whole phase.
+    fn diff(&mut self, patch: &str, run: Option<&str>) -> Result<DiffView, RpcError> {
+        let run = run.map(|run| or_panic(run.parse::<RunKey>(), "a run key"));
+        match self.call(Method::PatchDiff(PatchDiff::new(patch_id(patch), run))) {
+            Line::Response(response) => Ok(or_panic(response.result_as::<DiffView>(), "DiffView")),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.diff: {other:?}"),
         }
     }
 
@@ -7904,4 +7914,193 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
             .then_some(())
     });
     or_panic(fs::write(&release, ""), "release");
+}
+
+// #306: `patch.diff`.
+
+/// `first` writes a.txt, `second` writes b.txt and fails, so a `next` ask opens.
+fn writing_steps() -> String {
+    "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"shell\"\ncommand = \"echo one > a.txt\"\n\n[[step]]\nid = \"second\"\nkind = \"shell\"\ncommand = \"echo two > b.txt; exit 1\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n".to_string()
+}
+
+fn changed(diff: &DiffView) -> Vec<&str> {
+    diff.files.iter().map(|file| file.path.as_str()).collect()
+}
+
+#[test]
+fn a_runs_diff_is_its_restore_point_to_the_next() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&writing_steps(), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.diff(&patch, Some("p1/first#1")), "patch.diff");
+
+    assert!(diff.recorded);
+    assert_eq!(changed(&diff), ["a.txt"]);
+    assert_eq!(diff.files[0].added, Some(1));
+    assert!(diff.unified.contains("+one"), "{}", diff.unified);
+    assert!(!diff.cut);
+}
+
+#[test]
+fn the_newest_runs_diff_is_against_the_workdir() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&writing_steps(), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.diff(&patch, Some("p1/second#1")), "patch.diff");
+
+    assert_eq!(changed(&diff), ["b.txt"]);
+    assert!(diff.unified.contains("+two"), "{}", diff.unified);
+}
+
+#[test]
+fn the_phases_diff_spans_all_its_runs() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&writing_steps(), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.diff(&patch, None), "patch.diff");
+
+    assert_eq!(changed(&diff), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn a_diff_past_the_cap_says_it_was_cut() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &shell_flow("yes 'a line of text' | head -c 3000000 > big.txt"),
+            "check",
+        )),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.diff(&patch, None), "patch.diff");
+
+    assert!(diff.cut);
+    assert_eq!(changed(&diff), ["big.txt"]);
+    assert!(diff.unified.len() < 3_000_000, "{}", diff.unified.len());
+}
+
+/// The next open ask of `patch` other than `seen`.
+fn next_ask(client: &mut Client, patch: &str, seen: AskId) -> AskView {
+    eventually("the patch has a new ask", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|ask| ask.patch.to_string() == patch && ask.id != seen)
+    })
+}
+
+#[test]
+fn a_run_rerun_from_start_keeps_its_own_diff() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    let first = client.ask_of(&patch);
+    or_panic(
+        client.answer(first.id, AnswerAction::Rerun { from_start: true }),
+        "ask.answer",
+    );
+    next_ask(&mut client, &patch, first.id);
+
+    let diff = or_panic(client.diff(&patch, Some("p1/work#1")), "patch.diff");
+
+    assert_eq!(changed(&diff), ["a.txt"]);
+}
+
+#[test]
+fn a_run_with_no_restore_point_says_so() {
+    let fixture = Fixture::new();
+    // A file where the restore points' folder of refs goes: no point is taken.
+    or_panic(
+        fs::write(fixture.repo.join(".git/refs/patchbay"), ""),
+        "refs stand-in",
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let run = or_panic(client.diff(&patch, Some("p1/work#1")), "patch.diff");
+    let phase = or_panic(client.diff(&patch, None), "patch.diff");
+
+    for diff in [run, phase] {
+        assert!(!diff.recorded);
+        assert!(diff.files.is_empty(), "{:?}", diff.files);
+        assert!(diff.unified.is_empty());
+    }
+}
+
+#[test]
+fn a_diff_of_an_unknown_patch_or_run_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let run = client
+        .diff(&patch, Some("p1/elsewhere#1"))
+        .expect_err("an unknown run");
+    let other = client
+        .diff("00000000-0000-4000-8000-000000000000", None)
+        .expect_err("an unknown patch");
+
+    assert_eq!(run.code, code::INVALID_PARAMS, "{run:?}");
+    assert_eq!(other.code, code::INVALID_PARAMS, "{other:?}");
+}
+
+#[test]
+fn a_diff_of_a_patch_whose_workdir_is_gone_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo one > a.txt"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+
+    let error = client.diff(&patch, None).expect_err("no workdir");
+
+    assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("workdir is gone"), "{error:?}");
 }

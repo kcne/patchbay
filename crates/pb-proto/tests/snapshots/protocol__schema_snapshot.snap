@@ -188,6 +188,23 @@ expression: protocol_schema()
           ]
         },
         {
+          "description": "What a run changed, or with no run what the whole phase did, from the\nrestore points: a read (D47). Result: `DiffView`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "patch.diff"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchDiff"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Anyone may pause a patch. Result: `PatchSummary`.",
           "type": "object",
           "properties": {
@@ -563,6 +580,29 @@ expression: protocol_schema()
     "RunKey": {
       "type": "string",
       "pattern": "^s[1-9][0-9]*(/[a-z0-9_-]+(\\.[0-9]+)?#[1-9][0-9]*)*$"
+    },
+    "PatchDiff": {
+      "description": "`patch.diff` params.",
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "run": {
+          "description": "A run of the current phase: its restore point to where it last ended,\nelse to the next run's, else to the workdir. Else the phase's whole diff.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "patch"
+      ]
     },
     "PatchClose": {
       "description": "`patch.close` params.",

@@ -10,11 +10,12 @@ use pb_core::{
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
     Event, EventBody, Frame, FrameKind, GraphView, InitializeParams, InitializeResult, Line,
-    Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchFollowUp, PatchList,
-    PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request, RequestId,
-    Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams, RunHookResult,
-    RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput, TerminalResize, Topic,
-    WorkflowSource, check_version, code, error_codes, from_line, protocol_schema, to_line,
+    Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchDiff, PatchFollowUp,
+    PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request,
+    RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams,
+    RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput,
+    TerminalResize, Topic, WorkflowSource, check_version, code, error_codes, from_line,
+    protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -226,6 +227,13 @@ fn every_method_round_trips() {
                 patch: patch_id(),
                 run: "p1/work#1".parse().unwrap(),
             },
+        ),
+        (
+            "patch.diff",
+            Method::PatchDiff(PatchDiff::new(
+                patch_id(),
+                Some("p1/work#1".parse().unwrap()),
+            )),
         ),
         ("patch.pause", Method::PatchPause { patch: patch_id() }),
         ("patch.resume", Method::PatchResume { patch: patch_id() }),

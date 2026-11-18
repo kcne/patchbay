@@ -169,6 +169,8 @@ struct Run {
     left: Vec<TerminalId>,
     /// Where the workdir was when its first terminal started.
     started_at: Option<CommitSha>,
+    /// Where the workdir was when it last ended; cleared when it continues.
+    ended_at: Option<CommitSha>,
     /// Where the workdir goes back to before its first terminal (Rerun from start).
     restore_to: Option<CommitSha>,
     /// The stops the handoff gate refused, across its terminals (D23).
@@ -283,6 +285,12 @@ pub struct RunSummary {
     /// waiting after a Continue. A run a phase close ended before it started
     /// has an end and no start.
     pub ended: Option<Timestamp>,
+    /// Where the workdir was when its first terminal started; None until
+    /// then, and for a run with no restore point.
+    pub restore_point: Option<CommitSha>,
+    /// Where the workdir was when it last ended (done, exited or waiting for
+    /// review); None while it runs, and for a run with no restore point.
+    pub end_restore_point: Option<CommitSha>,
 }
 
 /// What the daemon tells the Patch decider.
@@ -2180,10 +2188,15 @@ impl PatchState {
                 key,
                 outcome,
                 handoff,
+                restore_point,
                 at,
-                ..
             } => {
                 if let Some(run) = self.runs.get_mut(key) {
+                    // Close ends an exited or review-waiting run with no
+                    // point of its own; it keeps the one it recorded.
+                    if let Some(point) = restore_point {
+                        run.ended_at = Some(point.clone());
+                    }
                     run.leave_terminal();
                     run.state = RunState::Done;
                     run.handed_off = handoff.is_some();
@@ -2230,6 +2243,7 @@ impl PatchState {
                 ..
             } => {
                 if let Some(run) = self.runs.get_mut(key) {
+                    run.ended_at = restore_point.clone();
                     run.review = Some(PendingReview {
                         outcome: outcome.clone(),
                         handoff: handoff.clone(),
@@ -2266,8 +2280,14 @@ impl PatchState {
             }
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
-            PatchEvent::RunExited { key, at, .. } => {
+            PatchEvent::RunExited {
+                key,
+                restore_point,
+                at,
+                ..
+            } => {
                 if let Some(run) = self.runs.get_mut(key) {
+                    run.ended_at = restore_point.clone();
                     run.leave_terminal();
                     run.state = RunState::Exited;
                     run.ended = Some(*at);
@@ -2316,6 +2336,7 @@ impl PatchState {
                 resumes: resumes.clone(),
                 left: Vec::new(),
                 started_at: None,
+                ended_at: None,
                 restore_to: answering.restore_to,
                 blocks: 0,
                 reported: None,
@@ -2422,6 +2443,8 @@ impl Run {
             handed_off: self.handed_off,
             started: self.started,
             ended: self.ended,
+            restore_point: self.started_at.clone(),
+            end_restore_point: self.ended_at.clone(),
         }
     }
 
@@ -2463,6 +2486,7 @@ impl Run {
     /// from a review uses one of its rounds.
     fn continued(&mut self, text: &Option<String>, by: By) {
         self.ended = None;
+        self.ended_at = None;
         if self.review.take().is_some() {
             self.rounds = self.rounds.saturating_add(1);
             if by != By::Person {

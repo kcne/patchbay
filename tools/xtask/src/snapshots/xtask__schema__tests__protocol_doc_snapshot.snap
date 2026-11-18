@@ -17,6 +17,7 @@ Protocol version 0.7.0. JSON-RPC 2.0, one JSON object per line. Every connection
 | `patch.list` | none | Every patch. Result: `PatchList`. |
 | `patch.get` | `{patch}` | One patch with its steps, runs and asks. Result: `PatchView`. |
 | `patch.handoff` | `{patch, run}` | A run's handoff text, read by the daemon (D48): a read, so operators and observers may call it (D47). Result: `Handoff`. |
+| `patch.diff` | `PatchDiff` | What a run changed, or with no run what the whole phase did, from the restore points: a read (D47). Result: `DiffView`. |
 | `patch.pause` | `{patch}` | Anyone may pause a patch. Result: `PatchSummary`. |
 | `patch.resume` | `{patch}` | Restores a paused patch's wants. Result: `PatchSummary`. |
 | `patch.close` | `PatchClose` | Closes a patch: the answer to its open `next` ask, else a close with no ask (D39). Result: `PatchSummary`. |
@@ -68,6 +69,7 @@ The full definitions are in `schema/protocol.json`.
 - `Autonomy`: How much a patch may do without asking, chosen when it starts.
 - `PatchId`: A string (uuid).
 - `RunKey`: A string matching `^s[1-9][0-9]*(/[a-z0-9_-]+(\.[0-9]+)?#[1-9][0-9]*)*$`.
+- `PatchDiff`: `patch.diff` params.
 - `PatchClose`: `patch.close` params.
 - `Resolution`: How a closed patch ended (D39).
 - `Cleanup`: What closing does with the workdir (D39).
