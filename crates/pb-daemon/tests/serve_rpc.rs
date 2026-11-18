@@ -2,6 +2,7 @@
 //! `patch.pause` and `patch.resume` (#225). The real binary on a temp
 //! `PATCHBAY_HOME` with a fake `claude` (`PATCHBAY_CLAUDE`).
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -8225,8 +8226,11 @@ fn an_unsubscribed_patch_topic_gets_no_more_views() {
         watcher.subscribe(vec![Topic::Patch(a), Topic::Patch(b)]),
         "subscribe",
     );
-    watcher.view_until(|view| view.summary.id == a);
-    watcher.view_until(|view| view.summary.id == b);
+    // The two snapshots come in either order.
+    let mut snapshots = HashSet::new();
+    while snapshots.len() < 2 {
+        snapshots.insert(watcher.view_until(|_| true).summary.id);
+    }
     let (reply, _) = watcher.unsubscribe(vec![Topic::Patch(a)]);
     or_panic(reply, "unsubscribe");
 
