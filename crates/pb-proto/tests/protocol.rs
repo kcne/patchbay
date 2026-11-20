@@ -14,8 +14,8 @@ use pb_proto::{
     PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request,
     RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams,
     RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput,
-    TerminalResize, Topic, WorkflowSource, check_version, code, error_codes, from_line,
-    protocol_schema, to_line,
+    TerminalResize, Topic, Unsubscribe, WorkflowSource, check_version, code, error_codes,
+    from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -283,6 +283,12 @@ fn every_method_round_trips() {
                     Topic::Terminal(TerminalId::from_uuid(uuid(4))),
                 ],
                 since: Some(7),
+            }),
+        ),
+        (
+            "unsubscribe",
+            Method::Unsubscribe(Unsubscribe {
+                topics: vec![Topic::Terminal(TerminalId::from_uuid(uuid(4)))],
             }),
         ),
         (

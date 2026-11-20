@@ -17,7 +17,7 @@ use pb_core::{
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
     AskView, Cleanup, DiffView, Empty, PatchClose, PatchDiff, PatchStart, PatchSummary, PatchView,
-    RpcError, Stuck, TerminalInput, TerminalResize, code,
+    RpcError, Stuck, TerminalInput, TerminalResize, Topic, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -90,6 +90,9 @@ pub(super) enum Inbox {
         Subscriber,
         oneshot::Sender<Result<(), RpcError>>,
     ),
+    /// A client stops its subscription to topics; answered once the
+    /// connection's views hold only the topics it has left.
+    Unsubscribe(ConnectionId, Vec<Topic>, oneshot::Sender<()>),
     /// A client pauses a patch.
     Pause(PatchId, Reply),
     /// A client resumes a patch.
@@ -514,6 +517,10 @@ pub(super) async fn keep(
                     registry.subscribe(connection, subscriber);
                 }
                 let _ = reply.send(known);
+            }
+            Inbox::Unsubscribe(connection, topics, reply) => {
+                registry.unsubscribe(connection, &topics);
+                let _ = reply.send(());
             }
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
@@ -1064,6 +1071,33 @@ impl Registry {
             .and_then(|slot| slot.patch_views.as_ref())
         {
             // A fresh snapshot of every patch topic, also of one it already had.
+            views.send_replace(current);
+        }
+    }
+
+    /// Stops pushing `topics` to `connection`. A topic it never had is left alone.
+    fn unsubscribe(&mut self, connection: ConnectionId, topics: &[Topic]) {
+        let Some(slot) = self.subscribers.get_mut(&connection) else {
+            return;
+        };
+        for topic in topics {
+            match topic {
+                Topic::Patches => slot.patches = None,
+                Topic::Asks => slot.asks = None,
+                Topic::Patch(patch) => {
+                    slot.patch_ids.remove(patch);
+                }
+                _ => {}
+            }
+        }
+        let ids = slot.patch_ids.clone();
+        let current = self.views_of(&ids);
+        if let Some(views) = self
+            .subscribers
+            .get(&connection)
+            .and_then(|slot| slot.patch_views.as_ref())
+        {
+            // The views of the topics left replace the ones sent before.
             views.send_replace(current);
         }
     }

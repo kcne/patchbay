@@ -107,6 +107,12 @@ pub struct Subscribe {
     pub since: Option<u64>,
 }
 
+/// `unsubscribe` params: the daemon stops sending these topics to this connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unsubscribe {
+    pub topics: Vec<Topic>,
+}
+
 /// The params of an `event` notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Event {

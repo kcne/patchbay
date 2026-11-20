@@ -4,12 +4,12 @@ use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId, TerminalId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::subscribe::Subscribe;
+use crate::subscribe::{Subscribe, Unsubscribe};
 use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 19] = [
+pub(crate) const METHOD_NAMES: [&str; 20] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -26,6 +26,7 @@ pub(crate) const METHOD_NAMES: [&str; 19] = [
     "ask.list",
     "ask.answer",
     "subscribe",
+    "unsubscribe",
     "terminal.input",
     "terminal.resize",
     "run.hook",
@@ -93,6 +94,9 @@ pub enum Method {
     /// Starts pushing `event` notifications. Result: `Empty`.
     #[serde(rename = "subscribe")]
     Subscribe(Subscribe),
+    /// Stops pushing the topics to this connection. Result: `Empty`.
+    #[serde(rename = "unsubscribe")]
+    Unsubscribe(Unsubscribe),
     /// Types into a live interactive run's terminal. Result: `Empty`.
     #[serde(rename = "terminal.input")]
     TerminalInput(TerminalInput),

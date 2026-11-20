@@ -2,6 +2,7 @@
 //! `patch.pause` and `patch.resume` (#225). The real binary on a temp
 //! `PATCHBAY_HOME` with a fake `claude` (`PATCHBAY_CLAUDE`).
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +18,7 @@ use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
     Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchList, PatchStart,
     PatchStarted, PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
-    RunHookParams, RunHookResult, RunState, Subscribe, Topic, WorkflowSource, code,
+    RunHookParams, RunHookResult, RunState, Subscribe, Topic, Unsubscribe, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -539,6 +540,19 @@ impl Client {
             }
             Line::Error(error) => Err(error.error),
             other => panic!("subscribe: {other:?}"),
+        }
+    }
+
+    /// `unsubscribe` from `topics`, with the events that arrived before the reply.
+    fn unsubscribe(&mut self, topics: Vec<Topic>) -> (Result<(), RpcError>, Vec<Event>) {
+        let (line, events) = self.call_with_events(Method::Unsubscribe(Unsubscribe { topics }));
+        match line {
+            Line::Response(response) => {
+                assert_eq!(response.result, serde_json::json!({}), "{response:?}");
+                (Ok(()), events)
+            }
+            Line::Error(error) => (Err(error.error), events),
+            other => panic!("unsubscribe: {other:?}"),
         }
     }
 
@@ -8103,4 +8117,138 @@ fn a_diff_of_a_patch_whose_workdir_is_gone_is_refused() {
 
     assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
     assert!(error.message.contains("workdir is gone"), "{error:?}");
+}
+
+// #402: unsubscribe.
+
+#[test]
+fn an_unsubscribed_topic_gets_no_more_events() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_printing_around(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "go")),
+        "patch.start",
+    );
+    let terminal = terminal_of(&mut client, &patch);
+    or_panic(
+        watcher.subscribe_since(vec![Topic::Terminal(terminal), Topic::Asks], Some(0)),
+        "subscribe",
+    );
+    let (reply, _) = watcher.unsubscribe(vec![Topic::Terminal(terminal)]);
+    or_panic(reply, "unsubscribe");
+
+    or_panic(fs::write(&release, ""), "release");
+    client.ask_of(&patch);
+
+    // The run wrote c and ended; the asks topic still flows, the terminal's is quiet.
+    let mut topics = Vec::new();
+    loop {
+        let event = watcher.event();
+        topics.push(event.topic.clone());
+        if let EventBody::Asks(asks) = event.body
+            && !asks.is_empty()
+        {
+            break;
+        }
+    }
+    assert!(!topics.contains(&Topic::Terminal(terminal)), "{topics:?}");
+}
+
+#[test]
+fn an_unsubscribed_patches_topic_gets_no_more_snapshots() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(
+        watcher.subscribe(vec![Topic::Patches, Topic::Asks]),
+        "subscribe",
+    );
+    let (reply, _) = watcher.unsubscribe(vec![Topic::Patches]);
+    or_panic(reply, "unsubscribe");
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "later")),
+        "patch.start",
+    );
+
+    // The patch was listed before it asked; only the asks topic tells.
+    let mut topics = Vec::new();
+    loop {
+        let event = watcher.event();
+        topics.push(event.topic.clone());
+        if let EventBody::Asks(asks) = event.body
+            && asks.iter().any(|ask| ask.patch.to_string() == patch)
+        {
+            break;
+        }
+    }
+    assert!(!topics.contains(&Topic::Patches), "{topics:?}");
+}
+
+#[test]
+fn unsubscribing_an_unknown_topic_is_a_no_op() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Asks]), "subscribe");
+    watcher.asks_until(|_| true);
+
+    let (reply, _) = watcher.unsubscribe(vec![
+        Topic::Terminal(TerminalId::from_uuid(Uuid::new_v4())),
+        Topic::Patch(PatchId::from_uuid(Uuid::new_v4())),
+        Topic::Patches,
+    ]);
+
+    or_panic(reply, "unsubscribe");
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "later")),
+        "patch.start",
+    );
+    let asks = watcher.asks_until(|asks| !asks.is_empty());
+    assert_eq!(asks[0].patch.to_string(), patch);
+}
+
+#[test]
+fn an_unsubscribed_patch_topic_gets_no_more_views() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patches = start_waiting(&fixture, &mut client, 2);
+    let mut watcher = fixture.connect();
+    let (a, b) = (patch_id(&patches[0]), patch_id(&patches[1]));
+    or_panic(
+        watcher.subscribe(vec![Topic::Patch(a), Topic::Patch(b)]),
+        "subscribe",
+    );
+    // The two snapshots come in either order.
+    let mut snapshots = HashSet::new();
+    while snapshots.len() < 2 {
+        snapshots.insert(watcher.view_until(|_| true).summary.id);
+    }
+    let (reply, _) = watcher.unsubscribe(vec![Topic::Patch(a)]);
+    or_panic(reply, "unsubscribe");
+
+    for patch in &patches {
+        let ask = client.ask_of(patch);
+        or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+    }
+
+    let mut seen = Vec::new();
+    loop {
+        let Event { topic, body } = watcher.event();
+        seen.push(topic);
+        if let EventBody::Patch(view) = body
+            && view.summary.id == b
+            && view.steps[0].runs.len() == 2
+        {
+            break;
+        }
+    }
+    assert!(!seen.contains(&Topic::Patch(a)), "{seen:?}");
 }

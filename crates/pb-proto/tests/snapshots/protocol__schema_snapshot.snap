@@ -403,6 +403,23 @@ expression: protocol_schema()
           ]
         },
         {
+          "description": "Stops pushing the topics to this connection. Result: `Empty`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "unsubscribe"
+            },
+            "params": {
+              "$ref": "#/$defs/Unsubscribe"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Types into a live interactive run's terminal. Result: `Empty`.",
           "type": "object",
           "properties": {
@@ -899,6 +916,21 @@ expression: protocol_schema()
       "description": "What a client subscribes to: `patches`, `asks`, `patch:<id>` or `terminal:<id>`.",
       "type": "string",
       "pattern": "^(patches|asks|patch:[0-9a-f-]{36}|terminal:[0-9a-f-]{36})$"
+    },
+    "Unsubscribe": {
+      "description": "`unsubscribe` params: the daemon stops sending these topics to this connection.",
+      "type": "object",
+      "properties": {
+        "topics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Topic"
+          }
+        }
+      },
+      "required": [
+        "topics"
+      ]
     },
     "TerminalInput": {
       "description": "`terminal.input` params.",
