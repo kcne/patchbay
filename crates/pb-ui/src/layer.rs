@@ -1,17 +1,21 @@
 //! The ask queue over any view (⌘K): every open ask, and the selected one's card.
 
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, relative,
 };
 use pb_proto::{AskAnswer, AskId, AskView, PatchId};
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost, CardView, card};
 use crate::components::{Led, Tone, identity_color};
-use crate::rail::{Did, Form, Press, key_press, pressed};
+use crate::page::duration_text;
+use crate::rail::{Did, Form, Press, epoch_second, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -53,6 +57,13 @@ pub(crate) struct AskLayer {
     pub(crate) back_to: Option<FocusHandle>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
     pub(crate) theme: Option<Theme>,
+    /// The time the rows' ages read, in epoch seconds: `clock` read at the last tick.
+    now: i64,
+    /// Where `now` comes from: the wall clock, a fixed time in the gallery,
+    /// the test executor's clock in tests.
+    clock: Rc<dyn Fn() -> i64>,
+    /// The timer that rereads `clock` each second; present only while there are rows.
+    ticker: Option<Task<()>>,
 }
 
 impl EventEmitter<LayerEvent> for AskLayer {}
@@ -93,6 +104,11 @@ fn rows_by_patch(queue: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
     groups
 }
 
+/// How long an ask opened at `opened` has waited at `now`, both epoch seconds.
+fn age_text(now: i64, opened: i64) -> String {
+    duration_text(now - opened)
+}
+
 impl AskLayer {
     pub(crate) fn new(
         store: Entity<Store>,
@@ -118,6 +134,9 @@ impl AskLayer {
             draft_focus: cx.focus_handle(),
             back_to,
             theme: None,
+            now: epoch_second(),
+            clock: Rc::new(epoch_second),
+            ticker: None,
         };
         layer.sync(cx);
         layer
@@ -178,6 +197,7 @@ impl AskLayer {
             .iter()
             .map(|ask| ask.id)
             .collect();
+        self.keep_clock(!open.is_empty(), cx);
         let kept = self.selected();
         let store = self.store.clone();
         let seen = self.seen;
@@ -245,6 +265,51 @@ impl AskLayer {
         self.shown = at.and_then(|at| queue.get(at).cloned());
         if let Some(at) = at {
             self.place = at;
+        }
+    }
+
+    /// Swaps where the rows' ages read the time, and reads it at once.
+    pub(crate) fn set_clock(&mut self, clock: Rc<dyn Fn() -> i64>, cx: &mut Context<'_, Self>) {
+        self.now = clock();
+        self.clock = clock;
+        cx.notify();
+    }
+
+    /// The age text of each row, in the order the list draws them.
+    #[cfg(test)]
+    fn row_ages(&self, cx: &App) -> Vec<String> {
+        rows_by_patch(&self.queue(cx))
+            .iter()
+            .flat_map(|(_, asks)| asks.iter().map(|ask| self.age(ask)))
+            .collect()
+    }
+
+    /// How long `ask` has waited, at the layer's clock; never negative.
+    fn age(&self, ask: &AskView) -> String {
+        age_text(self.now, ask.opened.as_second())
+    }
+
+    /// Rereads the clock each second while there are rows, and stops when
+    /// there are none. Each tick reads the clock rather than counting, so
+    /// ticks a throttled or sleeping app missed don't leave the time behind.
+    /// The layer's life is the ticker's: closing it drops the task.
+    fn keep_clock(&mut self, has_rows: bool, cx: &mut Context<'_, Self>) {
+        if !has_rows {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.now = (self.clock)();
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let ticked = this.update(cx, |layer, cx| {
+                        layer.now = (layer.clock)();
+                        cx.notify();
+                    });
+                    if ticked.is_err() {
+                        return;
+                    }
+                }
+            }));
         }
     }
 
@@ -596,9 +661,17 @@ impl AskLayer {
                         .child(
                             typeset(div(), pb_theme::SMALL)
                                 .min_w_0()
+                                .flex_1()
                                 .overflow_hidden()
                                 .text_color(theme.text_2)
                                 .child(line),
+                        )
+                        .child(
+                            typeset(div(), pb_theme::SMALL)
+                                .debug_selector(|| format!("layer-row-{row_at}-age"))
+                                .flex_none()
+                                .text_color(theme.text_3)
+                                .child(self.age(&ask)),
                         )
                         .on_click(
                             cx.listener(move |layer, _: &ClickEvent, _, cx| layer.select(id, cx)),
@@ -1013,6 +1086,92 @@ mod tests {
         assert!(
             rig.answers.try_recv().is_err(),
             "the click did not reach the rail's Allow"
+        );
+    }
+
+    /// Sets the layer's clock to `second`, moving on with the test executor's clock.
+    fn set_now(rig: &Rig, second: i64, cx: &mut VisualTestContext) {
+        let layer = layer(rig, cx);
+        layer.update(cx, |layer, cx| {
+            let executor = cx.background_executor().clone();
+            let start = executor.now();
+            let clock = move || {
+                let gone = executor.now().duration_since(start).as_secs();
+                second + i64::try_from(gone).expect("a test's seconds fit")
+            };
+            layer.set_clock(Rc::new(clock), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn ages(rig: &Rig, cx: &mut VisualTestContext) -> Vec<String> {
+        let layer = layer(rig, cx);
+        cx.update(|_, cx| layer.read(cx).row_ages(cx))
+    }
+
+    /// An ask opened at epoch second `at`.
+    fn ask_opened(n: u8, at: i64) -> pb_proto::AskView {
+        let opened = jiff::Timestamp::from_second(at).expect("a time");
+        crate::store::tests::ask_with(
+            n,
+            1,
+            "permission",
+            serde_json::json!({ "opened": opened.to_string() }),
+        )
+    }
+
+    #[test]
+    fn an_age_never_reads_below_zero() {
+        assert_eq!(age_text(100, 160), "0s");
+        assert_eq!(age_text(160, 100), "1m");
+    }
+
+    #[gpui::test]
+    fn each_layer_row_shows_its_age(cx: &mut TestAppContext) {
+        let t = 1_800_000_000;
+        let (rig, cx) = two_patches(cx, vec![ask_opened(1, t)]);
+        cx.simulate_keystrokes("cmd-k");
+
+        set_now(&rig, t + 90, cx);
+
+        assert!(cx.debug_bounds("layer-row-0-age").is_some());
+        assert_eq!(ages(&rig, cx), ["1m"]);
+    }
+
+    #[gpui::test]
+    fn a_layer_row_age_follows_the_clock(cx: &mut TestAppContext) {
+        let t = 1_800_000_000;
+        let (rig, cx) = two_patches(cx, vec![ask_opened(1, t)]);
+        cx.simulate_keystrokes("cmd-k");
+        set_now(&rig, t + 30, cx);
+        assert_eq!(ages(&rig, cx), ["30s"]);
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(120));
+        cx.run_until_parked();
+
+        assert_eq!(ages(&rig, cx), ["2m"]);
+    }
+
+    #[gpui::test]
+    fn the_layer_clock_stops_when_the_queue_empties(cx: &mut TestAppContext) {
+        let (rig, cx) = two_patches(cx, vec![ask(1, 1, "permission")]);
+        cx.simulate_keystrokes("cmd-k");
+        let layer = layer(&rig, cx);
+        assert!(
+            cx.update(|_, cx| layer.read(cx).ticker.is_some()),
+            "an open ask runs the clock"
+        );
+
+        let _ = rig.tell.send(Heard::Asks(Vec::new()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+
+        assert!(is_open(&rig, cx), "the empty layer stays open");
+        assert!(
+            cx.update(|_, cx| layer.read(cx).ticker.is_none()),
+            "an empty queue stops it"
         );
     }
 

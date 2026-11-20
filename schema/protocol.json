@@ -1319,13 +1319,19 @@
           "items": {
             "type": "string"
           }
+        },
+        "opened": {
+          "description": "When the ask opened.",
+          "type": "string",
+          "format": "date-time"
         }
       },
       "required": [
         "id",
         "patch",
         "kind",
-        "steps"
+        "steps",
+        "opened"
       ]
     },
     "AskKind": {

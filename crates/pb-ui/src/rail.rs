@@ -370,7 +370,7 @@ pub struct AskRail {
     ticker: Option<Task<()>>,
 }
 
-fn epoch_second() -> i64 {
+pub(crate) fn epoch_second() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

@@ -326,6 +326,7 @@ pub(crate) mod tests {
             "run": null,
             "text": format!("ask {n}"),
             "steps": [],
+            "opened": "2026-11-18T10:00:00Z",
         });
         if let (Some(base), Some(extra)) = (ask.as_object_mut(), extra.as_object()) {
             base.extend(extra.clone());

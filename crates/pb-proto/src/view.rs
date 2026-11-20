@@ -153,4 +153,6 @@ pub struct AskView {
     /// The agent's choices for a `question` ask.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// When the ask opened.
+    pub opened: Timestamp,
 }
