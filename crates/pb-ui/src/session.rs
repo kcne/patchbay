@@ -113,6 +113,9 @@ pub(crate) struct SessionPane {
     /// The daemon refused the last call for a passing reason; typing stays on.
     refused: Option<String>,
     appearance: Option<Appearance>,
+    /// Whether focus was in the terminal when the pane last drew. `feed` has no window to ask.
+    /// A hidden pane never draws, so the shell clears it on hiding (`hidden`).
+    focused: bool,
 }
 
 impl SessionPane {
@@ -147,6 +150,7 @@ impl SessionPane {
             closed: None,
             refused: None,
             appearance: None,
+            focused: false,
         };
         this.hide_cursor_if_read_only(cx);
         this
@@ -159,6 +163,12 @@ impl SessionPane {
             self.hide_cursor_if_read_only(cx);
             cx.notify();
         }
+    }
+
+    /// The page stopped showing this pane: it no longer draws, so it can't learn
+    /// that focus left it, and must not answer its program's queries.
+    pub(crate) fn hidden(&mut self) {
+        self.focused = false;
     }
 
     /// A frame of the terminal's output, in `seq` order.
@@ -175,9 +185,15 @@ impl SessionPane {
             terminal.tick(Instant::now());
             cx.notify();
         });
-        // What the screen answered to the output was answered by the person's terminal
-        // when the program asked; a replay must not answer it again.
-        self.output.try_iter().for_each(drop);
+        // What the screen answered was asked of a terminal. A replay's questions were
+        // answered (or timed out) long ago, so only a live frame's reply goes back, and
+        // only from the pane the person is looking at: another view's reply would be late,
+        // and two viewers would answer twice.
+        if frame.live && self.focused {
+            self.send_typing(cx);
+        } else {
+            self.output.try_iter().for_each(drop);
+        }
         cx.notify();
     }
 
@@ -299,6 +315,8 @@ impl Focusable for SessionPane {
 impl Render for SessionPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = tokens(cx);
+        // Focus moves redraw the window; no event reaches `feed`, which has no window to ask.
+        self.focused = self.focus_handle(cx).contains_focused(window, cx);
         let appearance = appearance_of(window.appearance());
         if self.appearance != Some(appearance) {
             self.appearance = Some(appearance);
@@ -397,6 +415,35 @@ mod tests {
             "bytes_b64": base64::engine::general_purpose::STANDARD.encode(text),
         }))
         .expect("a frame")
+    }
+
+    /// A frame the daemon sent as it happened, not replayed.
+    fn live_frame(seq: u64, text: &str) -> Frame {
+        serde_json::from_value(json!({
+            "seq": seq, "t": seq * 10, "live": true,
+            "bytes_b64": base64::engine::general_purpose::STANDARD.encode(text),
+        }))
+        .expect("a frame")
+    }
+
+    fn live_run() -> PatchView {
+        view(
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![],
+        )
+    }
+
+    fn tell_frame(rig: &Rig, frame: Frame, cx: &mut VisualTestContext) {
+        let _ = rig.tell.send(Heard::Terminal {
+            terminal: term(1),
+            frame,
+        });
+        settle(cx);
     }
 
     struct Rig {
@@ -587,6 +634,81 @@ mod tests {
             .filter(|call| matches!(call, TerminalCall::Watch(_)))
             .count();
         assert_eq!(watches, 1, "watched once, from the start");
+    }
+
+    #[gpui::test]
+    fn a_live_cursor_query_is_answered_once(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, live_frame(1, "ab\x1b[6n"), cx);
+
+        assert_eq!(typed(&rig), b"\x1b[1;3R");
+    }
+
+    #[gpui::test]
+    fn a_replayed_query_is_not_answered(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, frame(1, "ab\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "a replay is never answered");
+    }
+
+    #[gpui::test]
+    fn an_unfocused_pane_does_not_answer(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+        focus_pane(&rig, cx);
+
+        assert!(typed(&rig).is_empty(), "dropped, not queued for later");
+    }
+
+    #[gpui::test]
+    fn a_pane_hidden_while_focused_does_not_answer(cx: &mut TestAppContext) {
+        let view = view(
+            vec![run(
+                "p1/impl#1",
+                "live",
+                Some(1),
+                Some("2026-11-16T10:00:00Z"),
+            )],
+            vec![run(
+                "p1/qa#1",
+                "done",
+                Some(2),
+                Some("2026-11-16T09:30:00Z"),
+            )],
+        );
+        let (rig, cx) = open(cx, view);
+        focus_pane(&rig, cx);
+
+        rig.shell.update_in(cx, |shell, _, cx| {
+            shell.pick_step(StepId::new("qa").expect("a step id"), cx)
+        });
+        settle(cx);
+        assert_eq!(shown(&rig, cx), Some(term(2)), "another run is shown");
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "nobody looks at the hidden pane");
+    }
+
+    #[gpui::test]
+    fn a_read_only_pane_does_not_answer(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let _ = rig.tell.send(Heard::Refused {
+            terminal: term(1),
+            code: pb_proto::code::HEADLESS_TERMINAL,
+            why: "headless".into(),
+        });
+        settle(cx);
+        focus_pane(&rig, cx);
+
+        tell_frame(&rig, live_frame(1, "\x1b[6n"), cx);
+
+        assert!(typed(&rig).is_empty(), "a headless run takes no input");
     }
 
     #[gpui::test]

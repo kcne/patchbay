@@ -234,6 +234,7 @@ impl Recording {
             t: u64::try_from(millis).unwrap_or_default(),
             bytes_b64: base64::engine::general_purpose::STANDARD.encode(text),
             kind,
+            live: false,
         };
         let line = RecordingLine {
             v: LINE_VERSION,
@@ -368,6 +369,7 @@ mod tests {
             t: 0,
             bytes_b64: String::new(),
             kind: None,
+            live: false,
         };
         format!(
             "{}\n",
@@ -507,6 +509,21 @@ mod tests {
 
     fn terminal() -> TerminalId {
         TerminalId::from_uuid(uuid::Uuid::new_v4())
+    }
+
+    #[test]
+    fn a_recording_never_stores_live() {
+        let data = tempfile::tempdir().unwrap();
+        let recordings = Recordings::new(data.path());
+        let terminal = terminal();
+        let recording = recordings.begin(terminal, at(1_000));
+        let _followed = recordings.follow(terminal, 0).unwrap();
+
+        recording.output(at(1_010), b"claude> ");
+
+        let file = std::fs::read_to_string(recordings.path(terminal)).unwrap();
+        assert!(file.contains("\"seq\":1"), "{file}");
+        assert!(!file.contains("live"), "{file}");
     }
 
     #[test]

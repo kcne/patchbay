@@ -336,6 +336,7 @@ fn events_round_trip_for_every_body() {
         t: 1500,
         bytes_b64: "aGk=".into(),
         kind: None,
+        live: false,
     };
     let done = Frame {
         seq: 4,
@@ -347,6 +348,7 @@ fn events_round_trip_for_every_body() {
             turns: Some(41),
             ..RunDoneSummary::default()
         })),
+        live: false,
     };
     let events = vec![
         Event {
@@ -737,4 +739,20 @@ fn a_run_without_times_leaves_them_off_the_wire() {
     let wire = serde_json::to_value(&run).unwrap();
 
     assert!(wire.get("started").is_none() && wire.get("ended").is_none());
+}
+
+#[test]
+fn a_frame_says_live_only_when_it_was_sent_live() {
+    let live: Frame = serde_json::from_value(
+        serde_json::json!({"seq": 1, "t": 0, "bytes_b64": "", "live": true}),
+    )
+    .unwrap();
+    let replayed: Frame =
+        serde_json::from_value(serde_json::json!({"seq": 1, "t": 0, "bytes_b64": ""})).unwrap();
+
+    let live = serde_json::to_value(&live).unwrap();
+    let replayed = serde_json::to_value(&replayed).unwrap();
+
+    assert_eq!(live["live"], serde_json::json!(true));
+    assert!(replayed.get("live").is_none(), "{replayed}");
 }

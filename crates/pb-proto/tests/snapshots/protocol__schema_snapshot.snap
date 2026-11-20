@@ -1687,6 +1687,10 @@ expression: protocol_schema()
               "type": "null"
             }
           ]
+        },
+        "live": {
+          "description": "Sent as it happened, not replayed from the recording: a viewer may answer\nwhat it asks. Never stored.",
+          "type": "boolean"
         }
       },
       "required": [
