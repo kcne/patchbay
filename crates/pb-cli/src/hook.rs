@@ -18,6 +18,12 @@ pub enum HookEvent {
     Stop,
     /// Claude asks permission for a tool; the person answers in the queue.
     PermissionRequest,
+    /// Claude asks the person a question; the answer comes from the queue.
+    Question,
+    /// A tool ran: a permission answered Yes in the terminal is closed.
+    PostToolUse,
+    /// A tool failed: the same, for one that was allowed and then failed.
+    PostToolUseFailure,
     /// The session ended; an interactive run's terminal that ends without it crashed.
     SessionEnd,
 }
@@ -29,6 +35,9 @@ impl HookEvent {
             Self::Stop => "stop",
             Self::PermissionRequest => "permission-request",
             Self::SessionEnd => "session-end",
+            Self::Question | Self::PostToolUse | Self::PostToolUseFailure => {
+                todo!("name the tool hooks (#409)")
+            }
         }
     }
 }

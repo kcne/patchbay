@@ -8496,3 +8496,340 @@ fn a_workflow_file_that_cannot_be_read_is_listed_with_its_error() {
     let error = entry.error.as_deref().unwrap_or_default();
     assert!(error.starts_with("couldn't read "), "{error}");
 }
+
+// Question asks, and a permission answered in the terminal (#409).
+
+const QUESTION: &str = include_str!(
+    "../../pb-harness/tests/fixtures/claude-code/2.1.296/hook-pre-tool-use-ask-user-question.json"
+);
+const QUESTION_REPLY: &str = include_str!(
+    "../../pb-harness/tests/fixtures/claude-code/2.1.296/reply-pre-tool-use-ask-user-question-answers.json"
+);
+const COLOR: &str = "Which color do you prefer?";
+
+fn question_request() -> Value {
+    or_panic(serde_json::from_str(QUESTION), "the question fixture")
+}
+
+/// Two questions in one call, the second a multi-select.
+fn two_questions() -> Value {
+    let mut request = question_request();
+    let mut second = request["tool_input"]["questions"][0].clone();
+    second["question"] = Value::from("Which sizes?");
+    second["header"] = Value::from("Size");
+    second["multiSelect"] = Value::from(true);
+    second["options"] = serde_json::json!([{"label": "S"}, {"label": "M"}]);
+    or_panic(
+        request["tool_input"]["questions"]
+            .as_array_mut()
+            .ok_or("no questions"),
+        "the fixture",
+    )
+    .push(second);
+    request
+}
+
+/// `event` on `hook`'s connection, waiting on a thread.
+fn waiting_hook(
+    mut hook: Client,
+    event: &'static str,
+    payload: Value,
+) -> thread::JoinHandle<HookReply> {
+    thread::spawn(move || hook.hook_with(event, payload))
+}
+
+/// A live gated run with `payload`'s first question waiting.
+fn waiting_for_answer(
+    fixture: &Fixture,
+    release: &Path,
+    payload: Value,
+) -> (Client, String, thread::JoinHandle<HookReply>, AskView) {
+    fake_gated(fixture, release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let hook = waiting_hook(worker(fixture, 1), "question", payload);
+    let ask = client.ask_of(&patch);
+    (client, patch, hook, ask)
+}
+
+fn answer_question(
+    client: &mut Client,
+    ask: AskId,
+    choice: Option<&str>,
+    text: Option<&str>,
+) -> Result<(), RpcError> {
+    client.answer_with(AskAnswer {
+        ask,
+        choice: choice.map(str::to_string),
+        text: text.map(str::to_string),
+        action: None,
+        review: None,
+        confirm: false,
+    })
+}
+
+fn answers_of(reply: Option<Value>) -> Value {
+    let reply = reply.expect("a reply");
+    reply["hookSpecificOutput"]["updatedInput"]["answers"].clone()
+}
+
+/// The next ask in the queue that isn't `before`.
+fn ask_after(client: &mut Client, before: AskId) -> AskView {
+    eventually("the next ask", || {
+        client.asks().into_iter().find(|open| open.id != before)
+    })
+}
+
+#[test]
+fn a_question_opens_a_question_ask_with_its_choices() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+
+    let (_client, _patch, hook, ask) = waiting_for_answer(&fixture, &release, question_request());
+
+    assert_eq!(ask.kind, pb_core::AskKind::Question);
+    assert_eq!(
+        ask.text.as_deref(),
+        Some(
+            "Color: Which color do you prefer?\n\
+             Red: Save Red as your answer in color.txt\n\
+             Blue: Save Blue as your answer in color.txt"
+        )
+    );
+    assert_eq!(ask.choices, ["Red", "Blue"]);
+    assert!(!hook.is_finished(), "the hook replied before an answer");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn answering_a_question_ask_replies_with_the_answers() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, ask) =
+        waiting_for_answer(&fixture, &release, question_request());
+
+    or_panic(
+        answer_question(&mut client, ask.id, Some("Blue"), None),
+        "ask.answer",
+    );
+
+    let expected: Value = or_panic(serde_json::from_str(QUESTION_REPLY), "the reply fixture");
+    assert_eq!(hook_reply(hook), Some(expected));
+    assert!(client.asks().is_empty());
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_text_answer_to_a_question_goes_in_as_its_text() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, ask) =
+        waiting_for_answer(&fixture, &release, question_request());
+
+    or_panic(
+        answer_question(&mut client, ask.id, None, Some("Green, please")),
+        "ask.answer",
+    );
+
+    assert_eq!(
+        answers_of(hook_reply(hook)),
+        serde_json::json!({COLOR: "Green, please"})
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_choice_with_a_note_reaches_claude_whole() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, ask) =
+        waiting_for_answer(&fixture, &release, question_request());
+
+    or_panic(
+        answer_question(&mut client, ask.id, Some("Blue"), Some("a dark one")),
+        "ask.answer",
+    );
+
+    assert_eq!(
+        answers_of(hook_reply(hook)),
+        serde_json::json!({COLOR: "Blue\na dark one"})
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn several_questions_open_one_ask_after_another() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, hook, first) = waiting_for_answer(&fixture, &release, two_questions());
+    assert_eq!(client.asks().len(), 1);
+
+    or_panic(
+        answer_question(&mut client, first.id, Some("Red"), None),
+        "ask.answer",
+    );
+    let second = ask_after(&mut client, first.id);
+    assert_eq!(second.choices, ["S", "M"]);
+    assert!(!hook.is_finished(), "one question is still open");
+    or_panic(
+        answer_question(&mut client, second.id, Some("M"), None),
+        "ask.answer",
+    );
+
+    assert_eq!(
+        answers_of(hook_reply(hook)),
+        serde_json::json!({COLOR: "Red", "Which sizes?": "M"})
+    );
+    assert!(client.asks().is_empty());
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_multi_select_question_takes_its_text() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut request = two_questions();
+    or_panic(
+        request["tool_input"]["questions"]
+            .as_array_mut()
+            .ok_or("no questions"),
+        "the fixture",
+    )
+    .remove(0);
+    let (mut client, _patch, hook, ask) = waiting_for_answer(&fixture, &release, request);
+    assert_eq!(ask.choices, ["S", "M"]);
+
+    or_panic(
+        answer_question(&mut client, ask.id, None, Some("S, M")),
+        "ask.answer",
+    );
+
+    assert_eq!(
+        answers_of(hook_reply(hook)),
+        serde_json::json!({"Which sizes?": "S, M"})
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_question_hook_that_goes_away_closes_its_ask() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let hook = worker(&fixture, 1);
+    let stream = or_panic(hook.stream.try_clone(), "clone");
+    let _waiting = waiting_hook(hook, "question", question_request());
+    client.ask_of(&patch);
+
+    or_panic(
+        stream.shutdown(std::net::Shutdown::Both),
+        "the hook goes away",
+    );
+
+    eventually("the ask leaves the queue", || {
+        client.asks().is_empty().then_some(())
+    });
+    let answered = answered_events(&fixture, &patch);
+    assert_eq!(answered.len(), 1, "{answered:#?}");
+    assert!(answered[0]["choice"].is_null(), "{answered:#?}");
+    assert!(answered[0]["text"].is_null(), "{answered:#?}");
+    assert_eq!(answered[0]["by"]["kind"], "patchbay");
+    assert_eq!(answered[0]["via"], "harness");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+/// `PostToolUse` of the `cargo publish` that `publish_request` asks about.
+fn publish_ran() -> Value {
+    serde_json::json!({
+        "session_id": SESSION,
+        "tool_name": "Bash",
+        "tool_input": {"command": "cargo publish"},
+        "tool_response": {"stdout": ""},
+    })
+}
+
+/// A permission ask held, then `event` saying its tool ran.
+fn yes_in_the_terminal(event: &str) {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, _ask) = waiting_for_permission(&fixture, &release);
+
+    let ran = worker(&fixture, 1).hook_with(event, publish_ran());
+
+    assert_eq!(or_panic(ran, "the tool hook"), None);
+    assert_eq!(hook_reply(hook), None, "the held hook prints nothing");
+    assert!(client.asks().is_empty());
+    let answered = answered_events(&fixture, &patch);
+    assert_eq!(answered.len(), 1, "{answered:#?}");
+    assert_eq!(answered[0]["choice"], "allow");
+    assert_eq!(answered[0]["by"]["kind"], "person");
+    assert_eq!(answered[0]["via"], "terminal");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_yes_in_the_terminal_closes_the_permission_ask() {
+    yes_in_the_terminal("post-tool-use");
+}
+
+#[test]
+fn a_failed_tool_after_a_terminal_yes_closes_the_permission_ask_too() {
+    yes_in_the_terminal("post-tool-use-failure");
+}
+
+#[test]
+fn a_queue_answer_after_a_terminal_yes_is_rejected() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, _patch, _hook, ask) = waiting_for_permission(&fixture, &release);
+    or_panic(
+        worker(&fixture, 1).hook_with("post-tool-use", publish_ran()),
+        "post-tool-use",
+    );
+
+    let late = answer_permission(&mut client, ask.id, "deny", None);
+
+    assert_eq!(late.expect_err("closed").code, code::ASK_CLOSED);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_post_tool_use_for_another_tool_leaves_the_permission_ask_open() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, ask) = waiting_for_permission(&fixture, &release);
+    let mut other_input = publish_ran();
+    other_input["tool_input"] = serde_json::json!({"command": "ls"});
+    let mut other_tool = publish_ran();
+    other_tool["tool_name"] = Value::from("Read");
+
+    for payload in [other_input, other_tool] {
+        or_panic(
+            worker(&fixture, 1).hook_with("post-tool-use", payload),
+            "post-tool-use",
+        );
+    }
+
+    assert_eq!(client.ask_of(&patch).id, ask.id);
+    assert!(!hook.is_finished());
+    assert!(answered_events(&fixture, &patch).is_empty());
+    or_panic(fs::write(&release, ""), "release");
+}

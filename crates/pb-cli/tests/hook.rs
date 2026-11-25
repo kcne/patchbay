@@ -206,6 +206,32 @@ fn hook_permission_request_prints_nothing_when_the_daemon_is_unreachable() {
 }
 
 #[test]
+fn the_question_hook_without_a_daemon_lets_claude_ask() {
+    let (_keep, socket) = nothing_listens();
+    let payload = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+        "tool_input": {"questions": []}});
+
+    let out = hook("question", &payload.to_string(), Some(&socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+}
+
+#[test]
+fn the_tool_hooks_reach_the_daemon_by_name() {
+    for name in ["question", "post-tool-use", "post-tool-use-failure"] {
+        let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+
+        let out = hook(name, "{}", Some(&daemon.socket), Some(TOKEN));
+
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+        let requests = or_panic(daemon.seen.join().map_err(|_| "panicked"), "daemon");
+        assert_eq!(requests[1]["params"]["event"], name);
+    }
+}
+
+#[test]
 fn hook_without_patchbay_socket_is_a_usage_error() {
     let out = hook("stop", "{}", None, Some(TOKEN));
 

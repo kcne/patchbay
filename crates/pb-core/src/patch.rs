@@ -443,6 +443,17 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
+    /// Run `key`'s harness asks the person a question with these choices
+    /// (`AskUserQuestion`); `ask` is the `question` ask it opens. A terminal
+    /// the run left changes nothing.
+    QuestionAsked {
+        key: RunKey,
+        terminal: TerminalId,
+        text: String,
+        choices: Vec<String>,
+        ask: AskId,
+        now: Timestamp,
+    },
     /// Run `key`'s permission hook went away in `terminal` before anyone
     /// answered: Patchbay records the close as a deny.
     PermissionReleased {
@@ -887,9 +898,10 @@ pub enum PatchError {
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
-    /// Run's permission ask `0` is still open; the harness asks one at a time.
-    #[error("permission ask `{0}` is still open")]
-    PermissionAskOpen(AskId),
+    /// Run's `permission` or `question` ask `0` is still open; the harness
+    /// asks one at a time.
+    #[error("the run's ask `{0}` is still open")]
+    HarnessAskOpen(AskId),
     /// No ask with this id is open.
     #[error("no ask `{0}` is open")]
     AskNotOpen(AskId),
@@ -1149,6 +1161,7 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.permission_requested(key, *terminal, text, *ask, *now),
+            PatchCommand::QuestionAsked { .. } => todo!("open a question ask (#409)"),
             PatchCommand::PermissionReleased { key, terminal, now } => {
                 state.permission_released(key, *terminal, *now)
             }
@@ -1845,7 +1858,7 @@ impl PatchState {
             return Ok(vec![]);
         }
         if let Some(open) = self.permission_ask_of(key) {
-            return Err(PatchError::PermissionAskOpen(open.ask));
+            return Err(PatchError::HarnessAskOpen(open.ask));
         }
         Ok(vec![PatchEvent::AskOpened {
             ask,
