@@ -418,7 +418,7 @@ impl CarriedPatch {
 
     /// The run's `settings.json`, beside its plugin folder and written fresh
     /// for each launch. It holds the step's rules and, where a daemon listens
-    /// and `patchbay` is beside it, the `Stop` and `PermissionRequest` hooks
+    /// and `patchbay` is beside it, the `Stop`, permission and question hooks
     /// (#218): a hook command that can't reach a daemon blocks every stop.
     fn write_settings(
         &self,
