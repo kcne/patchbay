@@ -8813,6 +8813,42 @@ fn a_queue_answer_after_a_terminal_yes_is_rejected() {
 }
 
 #[test]
+fn a_terminal_yes_after_the_stop_closed_the_ask_leaves_the_run_whole() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (_client, patch, hook, _ask) = waiting_for_permission(&fixture, &release);
+    let blocked = or_panic(worker(&fixture, 1).hook("stop"), "run.hook stop");
+    assert_eq!(blocked.expect("a block")["decision"], "block");
+
+    let ran = worker(&fixture, 1).hook_with("post-tool-use", publish_ran());
+
+    assert_eq!(or_panic(ran, "the tool hook"), None);
+    assert_eq!(hook_reply(hook), None, "the held hook goes");
+    let answered = answered_events(&fixture, &patch);
+    assert!(
+        answered
+            .iter()
+            .all(|answered| answered["via"] != "terminal"),
+        "{answered:#?}"
+    );
+    or_panic(fs::write(&release, ""), "release");
+    let ended = eventually("the run ends", || {
+        let log = fixture.log(&patch);
+        log.iter()
+            .any(|event| event["type"] == "RunDone")
+            .then_some(log)
+    });
+    assert!(
+        ended
+            .iter()
+            .filter(|event| event["type"] == "AskOpened")
+            .all(|ask| ask["why"]["kind"] != "failed"),
+        "the run failed: {ended:#?}"
+    );
+}
+
+#[test]
 fn a_post_tool_use_for_another_tool_leaves_the_permission_ask_open() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
