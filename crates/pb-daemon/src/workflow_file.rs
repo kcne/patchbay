@@ -43,9 +43,15 @@ pub(crate) fn list(repo: &Path) -> io::Result<Vec<WorkflowEntry>> {
     let mut listed = Vec::new();
     for file in files {
         let path = file?.path();
-        if path.extension().is_some_and(|ext| ext == "toml") && !path.is_dir() {
-            listed.push(entry(&path));
+        if path.extension().is_none_or(|ext| ext != "toml") {
+            continue;
         }
+        // Only regular files, symlinks followed: a FIFO would block the read,
+        // and the connection with it. A dangling link is listed with its error.
+        if fs::metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+            continue;
+        }
+        listed.push(entry(&path));
     }
     listed.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(listed)
