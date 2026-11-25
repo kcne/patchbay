@@ -8434,6 +8434,12 @@ fn only_toml_files_are_listed() {
         or_panic(fs::create_dir(folder.join(subfolder)), "subfolder");
     }
     or_panic(fs::write(folder.join("old/b.toml"), AGENT), "nested file");
+    // A FIFO would block the read, and the connection with it.
+    let fifo = or_panic(
+        Command::new("mkfifo").arg(folder.join("pipe.toml")).status(),
+        "mkfifo",
+    );
+    assert!(fifo.success(), "mkfifo: {fifo}");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
 
@@ -8441,6 +8447,28 @@ fn only_toml_files_are_listed() {
 
     let ids: Vec<&str> = workflows.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(ids, ["a"]);
+}
+
+#[test]
+fn a_listed_workflow_starts_through_patch_start() {
+    let fixture = Fixture::new();
+    workflow_in(&fixture.repo, "two.toml", &two_steps());
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+    let [entry] = workflows.as_slice() else {
+        panic!("one entry: {workflows:?}");
+    };
+
+    let start = PatchStart {
+        workflow: Some(entry.source.clone()),
+        ..fixture.start_params("", "check")
+    };
+    let patch = or_panic(client.start(start), "patch.start");
+
+    let view = or_panic(client.get(&patch), "patch.get");
+    let steps: Vec<&str> = view.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
 }
 
 #[test]
