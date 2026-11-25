@@ -2,7 +2,7 @@
 //! `PostToolUse` say, and the reply that answers a question.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// `PreToolUse` input for `AskUserQuestion`: the tool's `tool_input`. Fields
 /// Patchbay doesn't read are kept, since the reply hands them all back.
@@ -46,18 +46,43 @@ pub struct QuestionOption {
 
 /// The questions of a `PreToolUse` hook's payload.
 pub fn question_input(payload: &Value) -> Result<QuestionInput, serde_json::Error> {
-    todo!("read the questions of {payload} (#409)")
+    QuestionInput::deserialize(&payload["tool_input"])
 }
 
 /// The `PreToolUse` reply: allow with the questions and their answers, one
 /// answer per question in order.
 pub fn question_reply(input: &QuestionInput, answers: &[String]) -> Value {
-    todo!("reply {answers:?} to {input:?} (#409)")
+    let answers: Map<String, Value> = input
+        .questions
+        .iter()
+        .zip(answers)
+        .map(|(question, answer)| (question.question.clone(), json!(answer)))
+        .collect();
+    let mut updated = json!(input);
+    updated["answers"] = Value::Object(answers);
+    json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "updatedInput": updated,
+    }})
 }
 
-/// The ask's text for one question.
+/// The ask's text for one question: its header and question, then a line per
+/// option with what it means.
 pub fn question_text(question: &Question) -> String {
-    todo!("the text of {question:?} (#409)")
+    let mut text = match &question.header {
+        Some(header) => format!("{header}: {}", question.question),
+        None => question.question.clone(),
+    };
+    for option in &question.options {
+        text.push('\n');
+        text.push_str(&option.label);
+        if let Some(description) = &option.description {
+            text.push_str(": ");
+            text.push_str(description);
+        }
+    }
+    text
 }
 
 /// `PostToolUse` / `PostToolUseFailure` input: the tool and its input.

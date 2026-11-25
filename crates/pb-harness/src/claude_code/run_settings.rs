@@ -28,10 +28,16 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
     if let Some(patchbay) = input.patchbay {
         let pb = shell_quoted(&patchbay.to_string_lossy());
         let mut hooks = json!({
+            // `AskUserQuestion` isn't available headless, so there it never runs.
+            "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook question"),
+                "timeout": ASK_TIMEOUT_SECONDS,
+            }]}],
             "PermissionRequest": [{"hooks": [{
                 "type": "command",
                 "command": format!("{pb} hook permission-request"),
-                "timeout": PERMISSION_TIMEOUT_SECONDS,
+                "timeout": ASK_TIMEOUT_SECONDS,
             }]}],
             "Stop": [{"hooks": [{
                 "type": "command",
@@ -44,6 +50,18 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
                 "type": "command",
                 "command": format!("{pb} hook session-end"),
             }]}]);
+            // Only a terminal has Claude's own permission dialog: a tool that
+            // ran there closes the ask. Async, so no tool waits for it.
+            for (event, name) in [
+                ("PostToolUse", "post-tool-use"),
+                ("PostToolUseFailure", "post-tool-use-failure"),
+            ] {
+                hooks[event] = json!([{"hooks": [{
+                    "type": "command",
+                    "command": format!("{pb} hook {name}"),
+                    "async": true,
+                }]}]);
+            }
             file.insert(
                 "statusLine".to_string(),
                 json!({"type": "command", "command": format!("{pb} statusline --then-user")}),
@@ -91,8 +109,8 @@ fn shell_quoted(path: &str) -> String {
     }
 }
 
-/// A permission ask waits for the queue for up to a day (D15).
-const PERMISSION_TIMEOUT_SECONDS: u64 = 86_400;
+/// A permission or question ask waits for the queue for up to a day (D15).
+const ASK_TIMEOUT_SECONDS: u64 = 86_400;
 
 /// The run plugin's `report` tool, always allowed: without the rule it raises
 /// a `PermissionRequest` in `default` mode.

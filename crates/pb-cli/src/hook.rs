@@ -35,9 +35,9 @@ impl HookEvent {
             Self::Stop => "stop",
             Self::PermissionRequest => "permission-request",
             Self::SessionEnd => "session-end",
-            Self::Question | Self::PostToolUse | Self::PostToolUseFailure => {
-                todo!("name the tool hooks (#409)")
-            }
+            Self::Question => "question",
+            Self::PostToolUse => "post-tool-use",
+            Self::PostToolUseFailure => "post-tool-use-failure",
         }
     }
 }
