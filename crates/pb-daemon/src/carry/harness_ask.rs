@@ -198,7 +198,16 @@ impl CarriedPatch {
             via: Via::Terminal,
             now: hook_world.clock.now(),
         };
-        self.record_if_new(log, hook_world.events, &cmd)?;
+        // The core may have closed the ask already, at a blocked stop or a
+        // review: then there is nothing to record, but the hook still goes.
+        let decided = match self.decide(&cmd) {
+            Ok(decided) => decided,
+            Err(PatchError::AskNotOpen(_)) => Vec::new(),
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!("rejected {cmd:?}")));
+            }
+        };
+        self.append_to(log, &mut *hook_world.events, &decided)?;
         if let Some(held) = held.take() {
             let _ = held.reply.send(Ok(RunHookResult::new(None)));
         }
