@@ -37,6 +37,12 @@ use crate::stop::Ending;
 use crate::workflow_file::runs_claude;
 
 mod agent;
+mod harness_ask;
+
+/// A harness holds an ask of this kind open only while its run waits.
+fn waits_in_harness(kind: AskKind) -> bool {
+    matches!(kind, AskKind::Permission | AskKind::Question)
+}
 
 /// The time, which comes in through commands (D21).
 pub(crate) trait Clock {
@@ -152,20 +158,20 @@ pub(crate) enum Refused {
 }
 
 /// A client's answer while a run is live: only a choice and its words reach
-/// the held `permission` ask.
+/// the held `permission` or `question` ask.
 #[derive(Debug)]
 pub(crate) struct LiveAnswer {
     pub(crate) ask: AskId,
     pub(crate) choice: Option<String>,
     pub(crate) text: Option<String>,
-    /// The answer carries an action or a review, which a `permission` ask
-    /// does not take.
+    /// The answer carries an action or a review, which a `permission` or
+    /// `question` ask does not take.
     pub(crate) acts: bool,
     pub(crate) via: pb_core::Via,
 }
 
 /// The commands clients send a patch while its run is live (#219). Only the
-/// answer to the run's open `permission` ask is taken; every other command
+/// answer to the run's open `permission` or `question` ask is taken; every other command
 /// stays queued for after the run.
 pub(crate) trait LiveCommands {
     /// Takes the answers waiting: `record` is called with each one, and the
@@ -974,11 +980,11 @@ impl CarriedPatch {
         }
     }
 
-    /// A run that ended no longer waits: its `permission` ask leaves the
-    /// queue with no event (D38), as in the core's own state.
-    fn close_permission_ask(&mut self, key: &RunKey) {
+    /// A run that ended no longer waits: its `permission` or `question` ask
+    /// leaves the queue with no event (D38), as in the core's own state.
+    fn close_harness_ask(&mut self, key: &RunKey) {
         self.asks
-            .retain(|_, ask| !(ask.kind == AskKind::Permission && ask.run.as_ref() == Some(key)));
+            .retain(|_, ask| !(waits_in_harness(ask.kind) && ask.run.as_ref() == Some(key)));
     }
 
     /// Folds one event into the decider's state and the daemon's view.
@@ -1039,17 +1045,17 @@ impl CarriedPatch {
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
                 self.paused.remove(key);
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
             }
             // A pause kills the live run, so no harness waits any more.
             PatchEvent::PatchPaused { .. } => {
-                self.asks.retain(|_, ask| ask.kind != AskKind::Permission);
+                self.asks.retain(|_, ask| !waits_in_harness(ask.kind));
                 self.paused.extend(self.live.keys().cloned());
             }
             PatchEvent::RunDone { key, handoff, .. } => {
                 self.live.remove(key);
                 self.paused.remove(key);
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
                 if let Some(handoff) = handoff {
                     self.handoffs
                         .insert(key.clone(), Some(handoff.path.clone()));

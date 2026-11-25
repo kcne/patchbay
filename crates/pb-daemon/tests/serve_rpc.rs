@@ -8572,7 +8572,9 @@ fn answer_question(
 }
 
 fn answers_of(reply: Option<Value>) -> Value {
-    let reply = reply.expect("a reply");
+    let Some(reply) = reply else {
+        panic!("a reply");
+    };
     reply["hookSpecificOutput"]["updatedInput"]["answers"].clone()
 }
 
