@@ -9,13 +9,14 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 20] = [
+pub(crate) const METHOD_NAMES: [&str; 21] = [
     "initialize",
     "patch.start",
     "patch.list",
     "patch.get",
     "patch.handoff",
     "patch.diff",
+    "workflow.list",
     "patch.pause",
     "patch.resume",
     "patch.close",
@@ -225,8 +226,8 @@ pub struct WorkflowList {
 }
 
 impl WorkflowList {
-    pub fn new(_workflows: Vec<WorkflowEntry>) -> Self {
-        todo!()
+    pub fn new(workflows: Vec<WorkflowEntry>) -> Self {
+        Self { workflows }
     }
 }
 
@@ -251,8 +252,14 @@ pub struct WorkflowEntry {
 
 impl WorkflowEntry {
     /// An entry with no name, warnings or error yet.
-    pub fn new(_id: impl Into<String>, _source: WorkflowSource) -> Self {
-        todo!()
+    pub fn new(id: impl Into<String>, source: WorkflowSource) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+            source,
+            warnings: Vec::new(),
+            error: None,
+        }
     }
 }
 

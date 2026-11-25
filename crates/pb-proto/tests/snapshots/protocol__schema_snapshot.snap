@@ -41,6 +41,9 @@ expression: protocol_schema()
     "ask_list": {
       "$ref": "#/$defs/AskList"
     },
+    "workflow_list": {
+      "$ref": "#/$defs/WorkflowList"
+    },
     "empty": {
       "$ref": "#/$defs/Empty"
     }
@@ -57,6 +60,7 @@ expression: protocol_schema()
     "patch_view",
     "patch_summary",
     "ask_list",
+    "workflow_list",
     "empty"
   ],
   "$defs": {
@@ -197,6 +201,31 @@ expression: protocol_schema()
             },
             "params": {
               "$ref": "#/$defs/PatchDiff"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "The repo's workflows, as `patch.start` would read them: a read (D47).\nResult: `WorkflowList`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "workflow.list"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo"
+              ]
             }
           },
           "required": [
@@ -2107,6 +2136,60 @@ expression: protocol_schema()
       },
       "required": [
         "asks"
+      ]
+    },
+    "WorkflowList": {
+      "description": "`workflow.list` result: the repo's workflows by id.",
+      "type": "object",
+      "properties": {
+        "workflows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkflowEntry"
+          }
+        }
+      },
+      "required": [
+        "workflows"
+      ]
+    },
+    "WorkflowEntry": {
+      "description": "One workflow file of a repo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The file stem.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The workflow's display label; absent when the file has an error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "What `patch.start` takes back as its `workflow`.",
+          "$ref": "#/$defs/WorkflowSource"
+        },
+        "warnings": {
+          "description": "Validation warnings, one line each, as the CLI prints them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "description": "Why it can't be used: it doesn't read, parse or validate.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source"
       ]
     },
     "Empty": {
