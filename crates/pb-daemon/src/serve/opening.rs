@@ -9,7 +9,7 @@ use pb_core::{
     PatchState, WorkdirSpec,
 };
 use pb_git::default_worktree_path;
-use pb_proto::{PatchStart, PatchSummary, RpcError, code};
+use pb_proto::{PatchStart, PatchSummary, RpcError, WorkflowList, code};
 use tracing::warn;
 
 use super::registry::internal;
@@ -21,7 +21,7 @@ use crate::login_env::StepEnvironment;
 use crate::name;
 use crate::start::{self, StartError, Taken, branch, free_branch, free_name};
 use crate::stop::Ending;
-use crate::workflow_file::{WorkflowFileError, parse, warnings};
+use crate::workflow_file::{self, WorkflowFileError, parse, warnings};
 
 /// A `patch.start` that was checked and waits for its name.
 pub(super) struct Checked {
@@ -62,14 +62,7 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
         }
         None => name::slug(&params.brief),
     };
-    // The daemon's own cwd means nothing to a client (D48).
-    let repo = Path::new(&params.repo);
-    if !repo.is_absolute() {
-        return Err(invalid(format!(
-            "repo {}: must be an absolute path on the daemon's machine",
-            params.repo
-        )));
-    }
+    let repo = absolute(&params.repo)?;
     // Not tied to the patch's own run: it only reads the login shell.
     let environment = StepEnvironment::new(stopping);
     let checked = start::check(driver.graph(), repo, (&environment, stopping)).map_err(refusal)?;
@@ -79,6 +72,31 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
         driver,
         checked,
     })
+}
+
+/// `workflow.list`: the workflows of the repo `repo` is in, resolved as
+/// `patch.start` resolves it. Runs git and reads files: call it off the
+/// runtime.
+pub(super) fn workflows(repo: &str) -> Result<WorkflowList, RpcError> {
+    let repo = start::repo_top_level(absolute(repo)?).map_err(refusal)?;
+    let workflows = workflow_file::list(&repo).map_err(|error| {
+        internal(format!(
+            "repo {}: couldn't list its workflows: {error}",
+            repo.display()
+        ))
+    })?;
+    Ok(WorkflowList::new(workflows))
+}
+
+/// A client's `repo`. The daemon's own cwd means nothing to a client (D48).
+fn absolute(repo: &str) -> Result<&Path, RpcError> {
+    let path = Path::new(repo);
+    if !path.is_absolute() {
+        return Err(invalid(format!(
+            "repo {repo}: must be an absolute path on the daemon's machine"
+        )));
+    }
+    Ok(path)
 }
 
 /// Names a checked start and opens it; the row and shape of the opened patch,

@@ -140,20 +140,7 @@ pub(crate) fn check(
     repo: &Path,
     (environment, ending): (&StepEnvironment, &Ending),
 ) -> Result<Checked, StartError> {
-    // A repo that isn't there is a bad argument, like one outside git.
-    let repo = repo.canonicalize().map_err(|error| {
-        StartError::Invalid(format!(
-            "repo {}: couldn't find the repo: {error}",
-            repo.display()
-        ))
-    })?;
-    // Started from a subfolder, the patch is still of the whole repo, `.claude/skills` and all.
-    let repo = top_level(&repo).map_err(|error| match error {
-        GitError::NotARepo { .. } => {
-            StartError::Invalid(format!("repo {}: {error}", repo.display()))
-        }
-        _ => StartError::Other(error.into()),
-    })?;
+    let repo = repo_top_level(repo)?;
     let home = user_home();
     skills_present(&workflow, None, &repo, home.as_deref())?;
     // Found now, so a workflow that can't run is refused before it opens; after
@@ -170,6 +157,25 @@ pub(crate) fn check(
         repo,
         program,
         home,
+    })
+}
+
+/// The top level of the repo `repo` is in; a folder that isn't there or isn't
+/// in git is a bad argument.
+pub(crate) fn repo_top_level(repo: &Path) -> Result<PathBuf, StartError> {
+    // A repo that isn't there is a bad argument, like one outside git.
+    let repo = repo.canonicalize().map_err(|error| {
+        StartError::Invalid(format!(
+            "repo {}: couldn't find the repo: {error}",
+            repo.display()
+        ))
+    })?;
+    // Started from a subfolder, the patch is still of the whole repo, `.claude/skills` and all.
+    top_level(&repo).map_err(|error| match error {
+        GitError::NotARepo { .. } => {
+            StartError::Invalid(format!("repo {}: {error}", repo.display()))
+        }
+        _ => StartError::Other(error.into()),
     })
 }
 

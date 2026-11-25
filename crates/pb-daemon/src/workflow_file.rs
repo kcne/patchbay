@@ -1,11 +1,12 @@
-//! Workflow files as `start` and a `go to workflow` answer read them:
-//! parsed and validated.
+//! Workflow files as `start`, a `go to workflow` answer and `workflow.list`
+//! read them: parsed and validated.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use pb_core::{Diagnostic, Severity, StepKind, ValidWorkflow, Workflow, WorkflowId};
+use pb_proto::{WorkflowEntry, WorkflowSource};
 use thiserror::Error;
 
 /// Why a workflow file can't be used.
@@ -21,11 +22,59 @@ pub(crate) enum WorkflowFileError {
 
 /// Reads and validates the workflow file; its id is the file stem.
 pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, WorkflowFileError> {
-    let text = fs::read_to_string(path).map_err(|source| WorkflowFileError::Unreadable {
+    parse(&read(path)?, &path.display().to_string())
+}
+
+fn read(path: &Path) -> Result<String, WorkflowFileError> {
+    fs::read_to_string(path).map_err(|source| WorkflowFileError::Unreadable {
         path: path.to_path_buf(),
         source,
-    })?;
-    parse(&text, &path.display().to_string())
+    })
+}
+
+/// The repo's workflows by id: each `*.toml` right in `.patchbay/workflows/`,
+/// a broken one with why. A repo without the folder has none.
+pub(crate) fn list(repo: &Path) -> io::Result<Vec<WorkflowEntry>> {
+    let files = match fs::read_dir(repo.join(".patchbay").join("workflows")) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut listed = Vec::new();
+    for file in files {
+        let path = file?.path();
+        if path.extension().is_some_and(|ext| ext == "toml") && !path.is_dir() {
+            listed.push(entry(&path));
+        }
+    }
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(listed)
+}
+
+/// One workflow file as listed: its text, and its name and warnings or why
+/// it can't be used.
+fn entry(path: &Path) -> WorkflowEntry {
+    let id = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let source = WorkflowSource {
+        text: String::new(),
+        path: path.display().to_string(),
+    };
+    let mut entry = WorkflowEntry::new(id, source);
+    let parsed = read(path).and_then(|text| {
+        entry.source.text = text;
+        parse(&entry.source.text, &entry.source.path)
+    });
+    match parsed {
+        Ok(workflow) => {
+            entry.name = Some(workflow.workflow().name.clone());
+            entry.warnings = warnings(&workflow);
+        }
+        Err(error) => entry.error = Some(error.to_string()),
+    }
+    entry
 }
 
 /// Checks a workflow sent as text, as `load` checks a file; `path` only
