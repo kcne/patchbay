@@ -8436,7 +8436,9 @@ fn only_toml_files_are_listed() {
     or_panic(fs::write(folder.join("old/b.toml"), AGENT), "nested file");
     // A FIFO would block the read, and the connection with it.
     let fifo = or_panic(
-        Command::new("mkfifo").arg(folder.join("pipe.toml")).status(),
+        Command::new("mkfifo")
+            .arg(folder.join("pipe.toml"))
+            .status(),
         "mkfifo",
     );
     assert!(fifo.success(), "mkfifo: {fifo}");
