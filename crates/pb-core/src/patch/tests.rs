@@ -8472,7 +8472,7 @@ fn replay_of_a_permission_ask_equals_live_state() {
 // The hook went away (#219).
 
 fn permission_released_in(terminal: TerminalId) -> PatchCommand {
-    PatchCommand::PermissionReleased {
+    PatchCommand::HarnessAskReleased {
         key: key("impl", 1),
         terminal,
         now: at(6),

@@ -147,7 +147,7 @@ impl CarriedPatch {
             return Ok(false);
         }
         *held = None;
-        let cmd = PatchCommand::PermissionReleased {
+        let cmd = PatchCommand::HarnessAskReleased {
             key: key.clone(),
             terminal,
             now: clock.now(),

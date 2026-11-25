@@ -457,7 +457,7 @@ pub enum PatchCommand {
     /// The hook holding run `key`'s open ask went away in `terminal` before
     /// anyone answered: Patchbay records the close, as a deny for a
     /// `permission` ask and with no answer for a `question` ask.
-    PermissionReleased {
+    HarnessAskReleased {
         key: RunKey,
         terminal: TerminalId,
         now: Timestamp,
@@ -1170,7 +1170,7 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.question_asked(key, *terminal, (text, choices), *ask, *now),
-            PatchCommand::PermissionReleased { key, terminal, now } => {
+            PatchCommand::HarnessAskReleased { key, terminal, now } => {
                 state.permission_released(key, *terminal, *now)
             }
             PatchCommand::TurnEnded {
@@ -1363,7 +1363,7 @@ impl PatchState {
             | PatchCommand::TurnEnded { key, terminal, .. }
             | PatchCommand::PermissionRequested { key, terminal, .. }
             | PatchCommand::QuestionAsked { key, terminal, .. }
-            | PatchCommand::PermissionReleased { key, terminal, .. }
+            | PatchCommand::HarnessAskReleased { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
