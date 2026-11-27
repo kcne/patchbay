@@ -8260,7 +8260,7 @@ fn permission_request_in_a_stale_terminal_changes_nothing() {
 fn second_permission_request_while_one_is_open_is_rejected() {
     given::<Patch>(permission_open())
         .when(permission_request_in(terminal_id()))
-        .then_err(PatchError::PermissionAskOpen(ask_id()));
+        .then_err(PatchError::HarnessAskOpen(ask_id()));
 }
 
 #[test]
@@ -8472,7 +8472,7 @@ fn replay_of_a_permission_ask_equals_live_state() {
 // The hook went away (#219).
 
 fn permission_released_in(terminal: TerminalId) -> PatchCommand {
-    PatchCommand::PermissionReleased {
+    PatchCommand::HarnessAskReleased {
         key: key("impl", 1),
         terminal,
         now: at(6),
@@ -8555,4 +8555,93 @@ fn the_next_request_after_a_closed_ask_opens_a_new_one() {
             ],
             at: at(7),
         }]);
+}
+
+// Question asks (#409).
+
+fn question_asked_in(terminal: TerminalId, ask: AskId) -> PatchCommand {
+    PatchCommand::QuestionAsked {
+        key: key("impl", 1),
+        terminal,
+        text: "Which color do you prefer?".to_string(),
+        choices: vec!["Red".to_string(), "Blue".to_string()],
+        ask,
+        now: at(3),
+    }
+}
+
+fn color_question() -> PatchEvent {
+    PatchEvent::AskOpened {
+        ask: ask_id(),
+        kind: AskKind::Question,
+        run: Some(key("impl", 1)),
+        why: None,
+        text: "Which color do you prefer?".to_string(),
+        choices: vec!["Red".to_string(), "Blue".to_string()],
+        at: at(3),
+    }
+}
+
+/// impl#1 live with its question ask open.
+fn question_open() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    history.push(color_question());
+    history
+}
+
+#[test]
+fn question_asked_opens_a_question_ask() {
+    let when =
+        given::<Patch>(start_live(AGENT, "impl")).when(question_asked_in(terminal_id(), ask_id()));
+
+    let then = when.then([color_question()]);
+
+    then.then_wants([run_want("impl", 1), PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(fold(&question_open()).status(), Some(PatchStatus::NeedsYou));
+}
+
+#[test]
+fn a_second_harness_ask_on_a_run_is_refused() {
+    given::<Patch>(question_open())
+        .when(question_asked_in(terminal_id(), other_ask_id()))
+        .then_err(PatchError::HarnessAskOpen(ask_id()));
+    given::<Patch>(question_open())
+        .when(permission_request_in(terminal_id()))
+        .then_err(PatchError::HarnessAskOpen(ask_id()));
+    given::<Patch>(permission_open())
+        .when(question_asked_in(terminal_id(), other_ask_id()))
+        .then_err(PatchError::HarnessAskOpen(ask_id()));
+}
+
+#[test]
+fn a_gone_question_hook_closes_its_ask_with_no_answer() {
+    given::<Patch>(question_open())
+        .when(permission_released_in(terminal_id()))
+        .then([PatchEvent::Answered {
+            ask: Some(ask_id()),
+            choice: None,
+            text: None,
+            action: None,
+            review: None,
+            by: By::Patchbay,
+            via: Via::Harness,
+            at: at(6),
+        }]);
+}
+
+#[test]
+fn a_run_that_exits_takes_its_question_ask_with_it() {
+    let mut history = question_open();
+    history.push(run_exited("impl", 1));
+
+    given::<Patch>(history)
+        .when(permission_answer(Some("Blue"), None))
+        .then_err(PatchError::AskNotOpen(ask_id()));
+}
+
+#[test]
+fn a_late_question_from_a_stale_terminal_changes_nothing() {
+    given::<Patch>(impl_exited_no_ask())
+        .when(question_asked_in(terminal_id(), ask_id()))
+        .then([]);
 }

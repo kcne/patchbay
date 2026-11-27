@@ -896,6 +896,11 @@ fn settings_hold_the_stop_and_permission_hooks() {
     assert_eq!(
         value["hooks"],
         json!({
+            "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{
+                "type": "command",
+                "command": "/opt/patchbay/patchbay hook question",
+                "timeout": 86400,
+            }]}],
             "PermissionRequest": [{"hooks": [{
                 "type": "command",
                 "command": "/opt/patchbay/patchbay hook permission-request",
@@ -1376,4 +1381,101 @@ fn interactive_settings_add_session_end_and_the_statusline() {
     );
     assert!(headless["hooks"].get("SessionEnd").is_none());
     assert!(headless.get("statusLine").is_none());
+}
+
+// Question asks and terminal answers (#409).
+
+const QUESTION: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-pre-tool-use-ask-user-question.json");
+const QUESTION_REPLY: &str =
+    include_str!("fixtures/claude-code/2.1.296/reply-pre-tool-use-ask-user-question-answers.json");
+const RAN_BASH: &str = include_str!("fixtures/claude-code/2.1.296/hook-post-tool-use-bash.json");
+const FAILED_BASH: &str =
+    include_str!("fixtures/claude-code/2.1.296/hook-post-tool-use-failure-bash.json");
+
+#[test]
+fn the_question_reply_holds_the_questions_and_their_answers() {
+    let input = ok(claude_code::question_input(&ok(serde_json::from_str(
+        QUESTION,
+    ))));
+
+    let reply = claude_code::question_reply(&input, &["Blue".to_string()]);
+
+    assert_eq!(reply, ok(serde_json::from_str::<Value>(QUESTION_REPLY)));
+}
+
+#[test]
+fn the_question_reply_keeps_what_patchbay_does_not_read() {
+    let questions = json!({"questions": [{
+        "question": "Which?", "multiSelect": true, "new": 1,
+        "options": [{"label": "A", "preview": "a()"}],
+    }], "metadata": {"source": "x"}});
+    let input = ok(claude_code::question_input(
+        &json!({"tool_input": questions.clone()}),
+    ));
+
+    let reply = claude_code::question_reply(&input, &["A".to_string()]);
+
+    let mut expected = questions;
+    expected["answers"] = json!({"Which?": "A"});
+    assert_eq!(reply["hookSpecificOutput"]["updatedInput"], expected);
+}
+
+#[test]
+fn a_question_text_has_its_header_and_option_descriptions() {
+    let input = ok(claude_code::question_input(&ok(serde_json::from_str(
+        QUESTION,
+    ))));
+
+    let text = claude_code::question_text(&input.questions[0]);
+
+    assert_eq!(
+        text,
+        "Color: Which color do you prefer?\n\
+         Red: Save Red as your answer in color.txt\n\
+         Blue: Save Blue as your answer in color.txt"
+    );
+}
+
+#[test]
+fn a_tool_that_ran_or_failed_names_its_tool_and_input() {
+    for payload in [RAN_BASH, FAILED_BASH] {
+        let ran: claude_code::ToolRanInput = ok(serde_json::from_str(payload));
+
+        assert_eq!(ran.tool_name, "Bash");
+        assert!(ran.tool_input["command"].is_string(), "{ran:?}");
+    }
+}
+
+#[test]
+fn every_run_asks_questions_and_only_interactive_runs_report_tools() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+    let hooks = |mode| {
+        claude_code::settings(&RunSettings {
+            patchbay: Some(&pb),
+            permissions: None,
+            mode,
+        })["hooks"]
+            .clone()
+    };
+
+    let interactive = hooks(pb_core::StepMode::Interactive);
+    let headless = hooks(pb_core::StepMode::Headless);
+
+    assert_eq!(interactive["PreToolUse"], headless["PreToolUse"]);
+    assert_eq!(headless["PreToolUse"][0]["matcher"], "AskUserQuestion");
+    for (event, name) in [
+        ("PostToolUse", "post-tool-use"),
+        ("PostToolUseFailure", "post-tool-use-failure"),
+    ] {
+        assert_eq!(
+            interactive[event],
+            json!([{"hooks": [{
+                "type": "command",
+                "command": format!("/opt/patchbay/patchbay hook {name}"),
+                "async": true,
+            }]}])
+        );
+        assert!(headless.get(event).is_none(), "{headless}");
+    }
 }

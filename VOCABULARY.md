@@ -291,7 +291,7 @@ Code: `AskKind`. _Avoid:_ attention kind.
 - `overlap`: two open patches changed the same file. An early warning, raised as soon as it happens; lanes never raise it.
 
 **Answer**
-What answers an ask: a choice, text, or both, and on a `next` ask an action, with who gave it (`by`) and through which client (`via`, `terminal` when the person typed into the run's terminal, `harness` when a `permission` ask closed because the harness gave up waiting: its hook timed out or was killed). Text alone on a `next` ask means Continue.
+What answers an ask: a choice, text, or both, and on a `next` ask an action, with who gave it (`by`) and through which client (`via`, `terminal` when the person typed into the run's terminal, `harness` when a `permission` or `question` ask closed because the harness gave up waiting: its hook timed out or was killed). Text alone on a `next` ask means Continue.
 Code: `ask.answer {ask, choice?, text?, action?}`, `Answered`. _Avoid:_ resolve, respond.
 
 **Autonomy**

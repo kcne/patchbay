@@ -443,9 +443,21 @@ pub enum PatchCommand {
         ask: AskId,
         now: Timestamp,
     },
-    /// Run `key`'s permission hook went away in `terminal` before anyone
-    /// answered: Patchbay records the close as a deny.
-    PermissionReleased {
+    /// Run `key`'s harness asks the person a question with these choices
+    /// (`AskUserQuestion`); `ask` is the `question` ask it opens. A terminal
+    /// the run left changes nothing.
+    QuestionAsked {
+        key: RunKey,
+        terminal: TerminalId,
+        text: String,
+        choices: Vec<String>,
+        ask: AskId,
+        now: Timestamp,
+    },
+    /// The hook holding run `key`'s open ask went away in `terminal` before
+    /// anyone answered: Patchbay records the close, as a deny for a
+    /// `permission` ask and with no answer for a `question` ask.
+    HarnessAskReleased {
         key: RunKey,
         terminal: TerminalId,
         now: Timestamp,
@@ -887,9 +899,10 @@ pub enum PatchError {
     /// A step of this kind can't end with this outcome.
     #[error("{} step can't end with `{outcome}`", .kind.with_article())]
     OutcomeNotForKind { kind: StepKind, outcome: Outcome },
-    /// Run's permission ask `0` is still open; the harness asks one at a time.
-    #[error("permission ask `{0}` is still open")]
-    PermissionAskOpen(AskId),
+    /// Run's `permission` or `question` ask `0` is still open; the harness
+    /// asks one at a time.
+    #[error("the run's ask `{0}` is still open")]
+    HarnessAskOpen(AskId),
     /// No ask with this id is open.
     #[error("no ask `{0}` is open")]
     AskNotOpen(AskId),
@@ -1149,7 +1162,15 @@ impl Decider for Patch {
                 ask,
                 now,
             } => state.permission_requested(key, *terminal, text, *ask, *now),
-            PatchCommand::PermissionReleased { key, terminal, now } => {
+            PatchCommand::QuestionAsked {
+                key,
+                terminal,
+                text,
+                choices,
+                ask,
+                now,
+            } => state.question_asked(key, *terminal, (text, choices), *ask, *now),
+            PatchCommand::HarnessAskReleased { key, terminal, now } => {
                 state.permission_released(key, *terminal, *now)
             }
             PatchCommand::TurnEnded {
@@ -1341,7 +1362,8 @@ impl PatchState {
             | PatchCommand::LimitReached { key, terminal, .. }
             | PatchCommand::TurnEnded { key, terminal, .. }
             | PatchCommand::PermissionRequested { key, terminal, .. }
-            | PatchCommand::PermissionReleased { key, terminal, .. }
+            | PatchCommand::QuestionAsked { key, terminal, .. }
+            | PatchCommand::HarnessAskReleased { key, terminal, .. }
                 if self
                     .runs
                     .get(key)
@@ -1829,9 +1851,7 @@ impl PatchState {
     }
 
     /// Run `key`'s harness asks in `terminal` to use a tool no rule decides:
-    /// a `permission` ask opens and the run waits, live. It is no decision
-    /// point: no phase end, no cap spent. A terminal the run left changes
-    /// nothing; a run asks one at a time.
+    /// a `permission` ask opens and the run waits, live.
     fn permission_requested(
         &self,
         key: &RunKey,
@@ -1840,26 +1860,56 @@ impl PatchState {
         ask: AskId,
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
+        let choices = answer::PERMISSION_CHOICES.map(str::to_string).to_vec();
+        let kind = AskKind::Permission;
+        self.harness_asked(key, terminal, (kind, text, choices), ask, now)
+    }
+
+    /// Run `key`'s harness asks the person a question in `terminal`: a
+    /// `question` ask opens and the run waits, live.
+    fn question_asked(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        (text, choices): (&str, &[String]),
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        let kind = AskKind::Question;
+        self.harness_asked(key, terminal, (kind, text, choices.to_vec()), ask, now)
+    }
+
+    /// A harness's ask is no decision point: no phase end, no cap spent. A
+    /// terminal the run left changes nothing; a run asks one at a time.
+    fn harness_asked(
+        &self,
+        key: &RunKey,
+        terminal: TerminalId,
+        (kind, text, choices): (AskKind, &str, Vec<String>),
+        ask: AskId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
         let run = self.run(key)?;
         if !self.in_current_terminal(key, run, terminal)? {
             return Ok(vec![]);
         }
-        if let Some(open) = self.permission_ask_of(key) {
-            return Err(PatchError::PermissionAskOpen(open.ask));
+        if let Some(open) = self.harness_ask_of(key) {
+            return Err(PatchError::HarnessAskOpen(open.ask));
         }
         Ok(vec![PatchEvent::AskOpened {
             ask,
-            kind: AskKind::Permission,
+            kind,
             run: Some(key.clone()),
             why: None,
             text: text.to_string(),
-            choices: answer::PERMISSION_CHOICES.map(str::to_string).to_vec(),
+            choices,
             at: now,
         }])
     }
 
     /// Run `key`'s hook went away: its open `permission` ask closes as a deny
-    /// by Patchbay. A stale terminal or no open ask changes nothing.
+    /// by Patchbay, its `question` ask with no answer. A stale terminal or no
+    /// open ask changes nothing.
     fn permission_released(
         &self,
         key: &RunKey,
@@ -1870,12 +1920,12 @@ impl PatchState {
         if !self.in_current_terminal(key, run, terminal)? {
             return Ok(vec![]);
         }
-        let Some(open) = self.permission_ask_of(key) else {
+        let Some(open) = self.harness_ask_of(key) else {
             return Ok(vec![]);
         };
         Ok(vec![PatchEvent::Answered {
             ask: Some(open.ask),
-            choice: Some("deny".to_string()),
+            choice: (open.kind == AskKind::Permission).then(|| "deny".to_string()),
             text: None,
             action: None,
             review: None,
@@ -1885,18 +1935,19 @@ impl PatchState {
         }])
     }
 
-    /// Run `key`'s open `permission` ask, if it has one.
-    fn permission_ask_of(&self, key: &RunKey) -> Option<&OpenAsk> {
+    /// Run `key`'s open `permission` or `question` ask, if it has one.
+    fn harness_ask_of(&self, key: &RunKey) -> Option<&OpenAsk> {
         self.asks
             .iter()
-            .find(|open| open.kind == AskKind::Permission && open.run.as_ref() == Some(key))
+            .find(|open| waits_in_harness(open.kind) && open.run.as_ref() == Some(key))
     }
 
     /// Run `key` ended or reached a decision point: the harness is no longer
-    /// waiting, so its `permission` ask leaves the queue with no event.
-    fn close_permission_ask(&mut self, key: &RunKey) {
+    /// waiting, so its `permission` or `question` ask leaves the queue with
+    /// no event.
+    fn close_harness_ask(&mut self, key: &RunKey) {
         self.asks
-            .retain(|open| !(open.kind == AskKind::Permission && open.run.as_ref() == Some(key)));
+            .retain(|open| !(waits_in_harness(open.kind) && open.run.as_ref() == Some(key)));
     }
 
     /// Whether `terminal` is live run `key`'s own: false for one it had
@@ -2151,7 +2202,7 @@ impl PatchState {
             PatchEvent::PatchPaused { .. } => {
                 // A pause kills the live run: no harness waits any more.
                 self.paused = true;
-                self.asks.retain(|open| open.kind != AskKind::Permission);
+                self.asks.retain(|open| !waits_in_harness(open.kind));
             }
             PatchEvent::PatchResumed { .. } => self.paused = false,
             PatchEvent::WorkdirRemoved { .. } => self.workdir_removed = true,
@@ -2205,7 +2256,7 @@ impl PatchState {
                     run.review = None;
                     run.logged = None;
                 }
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
             }
             PatchEvent::AskOpened {
                 ask,
@@ -2252,7 +2303,7 @@ impl PatchState {
                     // A passed stop ends the turn; the next one logs afresh.
                     run.logged = None;
                 }
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
             }
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2263,7 +2314,7 @@ impl PatchState {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.blocks = run.blocks.saturating_add(1);
                 }
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
             }
             PatchEvent::HandoffWritten { key, path, sha, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2292,7 +2343,7 @@ impl PatchState {
                     run.state = RunState::Exited;
                     run.ended = Some(*at);
                 }
-                self.close_permission_ask(key);
+                self.close_harness_ask(key);
             }
             PatchEvent::RunContinued { key, text, by, .. } => {
                 self.answering = None;
@@ -2565,6 +2616,11 @@ impl OpenPhase {
             .get(step)
             .map_or(RunNumber::FIRST, |latest| latest.next())
     }
+}
+
+/// A harness holds an ask of this kind open only while its run waits.
+fn waits_in_harness(kind: AskKind) -> bool {
+    matches!(kind, AskKind::Permission | AskKind::Question)
 }
 
 /// An exit code as the ask shows it: `143, SIGTERM`. The shell reports a
