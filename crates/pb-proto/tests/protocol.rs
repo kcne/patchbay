@@ -14,8 +14,8 @@ use pb_proto::{
     PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request,
     RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams,
     RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput,
-    TerminalResize, Topic, Unsubscribe, WorkflowSource, check_version, code, error_codes,
-    from_line, protocol_schema, to_line,
+    TerminalResize, Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version,
+    code, error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -194,8 +194,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.8.0"));
-    assert!(check_version(&version("0.8.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.9.0"));
+    assert!(check_version(&version("0.9.7")).is_ok());
 }
 
 #[test]
@@ -235,6 +235,12 @@ fn every_method_round_trips() {
                 patch_id(),
                 Some("p1/work#1".parse().unwrap()),
             )),
+        ),
+        (
+            "workflow.list",
+            Method::WorkflowList {
+                repo: "/Users/me/dev/app".into(),
+            },
         ),
         ("patch.pause", Method::PatchPause { patch: patch_id() }),
         ("patch.resume", Method::PatchResume { patch: patch_id() }),
@@ -601,7 +607,28 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.8.0");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.9.0");
+}
+
+#[test]
+fn a_workflow_list_round_trips() {
+    let source = WorkflowSource {
+        text: "name = \"Ship\"\n".into(),
+        path: "/Users/me/dev/app/.patchbay/workflows/ship.toml".into(),
+    };
+    let mut listed = WorkflowEntry::new("ship", source.clone());
+    listed.name = Some("Ship".into());
+    listed.warnings = vec!["warning Unreachable (a): no path".into()];
+    let mut broken = WorkflowEntry::new("bad", source);
+    broken.error = Some("bad.toml: expected `=`".into());
+    let list = WorkflowList::new(vec![broken, listed]);
+
+    let json = serde_json::to_value(&list).unwrap();
+    let back: WorkflowList = serde_json::from_value(json.clone()).unwrap();
+
+    assert_eq!(back, list);
+    assert_eq!(json["workflows"][0].get("name"), None);
+    assert_eq!(json["workflows"][1].get("error"), None);
 }
 
 #[test]

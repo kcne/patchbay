@@ -18,7 +18,8 @@ use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
     Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchList, PatchStart,
     PatchStarted, PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
-    RunHookParams, RunHookResult, RunState, Subscribe, Topic, Unsubscribe, WorkflowSource, code,
+    RunHookParams, RunHookResult, RunState, Subscribe, Topic, Unsubscribe, WorkflowEntry,
+    WorkflowList, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -636,6 +637,18 @@ impl Client {
         }
     }
 
+    /// `workflow.list` of the repo at `repo`.
+    fn workflows(&mut self, repo: &Path) -> Result<Vec<WorkflowEntry>, RpcError> {
+        let repo = repo.display().to_string();
+        match self.call(Method::WorkflowList { repo }) {
+            Line::Response(response) => {
+                Ok(or_panic(response.result_as::<WorkflowList>(), "WorkflowList").workflows)
+            }
+            Line::Error(error) => Err(error.error),
+            other => panic!("workflow.list: {other:?}"),
+        }
+    }
+
     fn get(&mut self, patch: &str) -> Result<PatchView, RpcError> {
         match self.call(Method::PatchGet {
             patch: patch_id(patch),
@@ -665,6 +678,15 @@ impl Client {
             .find(|summary| summary.id.to_string() == patch)
             .unwrap_or_else(|| panic!("patch {patch} not listed"))
     }
+}
+
+/// Writes `text` as `file` in the repo's workflow folder; the file's path.
+fn workflow_in(repo: &Path, file: &str, text: &str) -> PathBuf {
+    let folder = repo.join(".patchbay/workflows");
+    or_panic(fs::create_dir_all(&folder), "workflow folder");
+    let path = folder.join(file);
+    or_panic(fs::write(&path, text), "workflow file");
+    path
 }
 
 /// Polls `check` until it gives a value; a hang fails the test.
@@ -8289,4 +8311,188 @@ fn an_unsubscribed_patch_topic_gets_no_more_views() {
         }
     }
     assert!(!seen.contains(&Topic::Patch(a)), "{seen:?}");
+}
+
+/// A shell step that pushes with no review: valid, with one warning.
+const PUSHES: &str = "name = \"Push\"\nstart = \"push\"\n\n[[step]]\nid = \"push\"\nkind = \"shell\"\ncommand = \"git push\"\n";
+
+#[test]
+fn workflow_list_returns_the_repos_workflows() {
+    let fixture = Fixture::new();
+    // Written out of order: the list is by id.
+    let b = workflow_in(&fixture.repo, "b.toml", PUSHES);
+    let a = workflow_in(&fixture.repo, "a.toml", AGENT);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+
+    let ids: Vec<&str> = workflows.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    for (entry, (path, text, name)) in workflows
+        .iter()
+        .zip([(a, AGENT, "Work"), (b, PUSHES, "Push")])
+    {
+        assert_eq!(entry.source.path, path.display().to_string());
+        assert_eq!(entry.source.text, text);
+        assert_eq!(entry.name.as_deref(), Some(name));
+        assert_eq!(entry.error, None);
+    }
+    assert_eq!(workflows[0].warnings, Vec::<String>::new());
+    let [warning] = workflows[1].warnings.as_slice() else {
+        panic!("one warning: {:?}", workflows[1].warnings);
+    };
+    assert!(
+        warning.starts_with("warning ShipWithoutReview (push): "),
+        "{warning}"
+    );
+}
+
+#[test]
+fn a_workflow_that_does_not_parse_is_listed_with_its_error() {
+    let fixture = Fixture::new();
+    let garbled = "name = ";
+    let startless = "name = \"Startless\"\nstart = \"gone\"\n";
+    workflow_in(&fixture.repo, "bad.toml", garbled);
+    workflow_in(&fixture.repo, "invalid.toml", startless);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+
+    let ids: Vec<&str> = workflows.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["bad", "invalid"]);
+    for (entry, text) in workflows.iter().zip([garbled, startless]) {
+        assert_eq!(entry.name, None);
+        assert_eq!(entry.source.text, text);
+        let error = entry.error.as_deref().unwrap_or_default();
+        assert!(error.contains(&format!("{}.toml: ", entry.id)), "{error}");
+    }
+    let invalid = workflows[1].error.as_deref().unwrap_or_default();
+    assert!(invalid.contains("error MissingStart"), "{invalid}");
+}
+
+#[test]
+fn an_unknown_repo_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let file = fixture.repo.join("file");
+    let plain = fixture.root.join("plain");
+    or_panic(fs::write(&file, ""), "a file");
+    or_panic(fs::create_dir(&plain), "plain dir");
+
+    // The daemon runs in the repo, so `.` would be found there: it must not be.
+    let paths = [
+        fixture.root.join("nowhere"),
+        file,
+        plain,
+        PathBuf::from("."),
+    ];
+
+    for path in paths {
+        let error = client.workflows(&path).expect_err("not a repo");
+
+        assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+        assert!(error.message.starts_with("repo "), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_repo_without_workflows_lists_none() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+
+    assert_eq!(workflows, []);
+}
+
+#[test]
+fn a_subfolder_lists_the_repos_workflows() {
+    let fixture = Fixture::new();
+    let path = workflow_in(&fixture.repo, "a.toml", AGENT);
+    let subfolder = fixture.repo.join("src/deep");
+    or_panic(fs::create_dir_all(&subfolder), "subfolder");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&subfolder), "workflow.list");
+
+    let paths: Vec<&str> = workflows.iter().map(|e| e.source.path.as_str()).collect();
+    assert_eq!(paths, [path.display().to_string()]);
+}
+
+#[test]
+fn only_toml_files_are_listed() {
+    let fixture = Fixture::new();
+    workflow_in(&fixture.repo, "a.toml", AGENT);
+    workflow_in(&fixture.repo, "README.md", "# Workflows\n");
+    let folder = fixture.repo.join(".patchbay/workflows");
+    for subfolder in ["old", "folder.toml"] {
+        or_panic(fs::create_dir(folder.join(subfolder)), "subfolder");
+    }
+    or_panic(fs::write(folder.join("old/b.toml"), AGENT), "nested file");
+    // A FIFO would block the read, and the connection with it.
+    let fifo = or_panic(
+        Command::new("mkfifo")
+            .arg(folder.join("pipe.toml"))
+            .status(),
+        "mkfifo",
+    );
+    assert!(fifo.success(), "mkfifo: {fifo}");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+
+    let ids: Vec<&str> = workflows.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+}
+
+#[test]
+fn a_listed_workflow_starts_through_patch_start() {
+    let fixture = Fixture::new();
+    workflow_in(&fixture.repo, "two.toml", &two_steps());
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+    let [entry] = workflows.as_slice() else {
+        panic!("one entry: {workflows:?}");
+    };
+
+    let start = PatchStart {
+        workflow: Some(entry.source.clone()),
+        ..fixture.start_params("", "check")
+    };
+    let patch = or_panic(client.start(start), "patch.start");
+
+    let view = or_panic(client.get(&patch), "patch.get");
+    let steps: Vec<&str> = view.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
+}
+
+#[test]
+fn a_workflow_file_that_cannot_be_read_is_listed_with_its_error() {
+    let fixture = Fixture::new();
+    let path = workflow_in(&fixture.repo, "locked.toml", AGENT);
+    or_panic(
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)),
+        "chmod",
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let workflows = or_panic(client.workflows(&fixture.repo), "workflow.list");
+
+    let [entry] = workflows.as_slice() else {
+        panic!("one entry: {workflows:?}");
+    };
+    assert_eq!(
+        (entry.id.as_str(), entry.source.text.as_str()),
+        ("locked", "")
+    );
+    let error = entry.error.as_deref().unwrap_or_default();
+    assert!(error.starts_with("couldn't read "), "{error}");
 }

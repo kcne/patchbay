@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     AskList, Empty, ErrorResponse, InitializeResult, Notification, PatchList, PatchStarted,
-    PatchSummary, PatchView, Request, RequestId, RpcError,
+    PatchSummary, PatchView, Request, RequestId, RpcError, WorkflowList,
 };
 
 /// Every type that crosses the wire, one property each.
@@ -23,6 +23,7 @@ struct Protocol {
     patch_view: PatchView,
     patch_summary: PatchSummary,
     ask_list: AskList,
+    workflow_list: WorkflowList,
     empty: Empty,
 }
 

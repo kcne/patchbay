@@ -16,6 +16,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::asks::{Answer, Proceeding, refused, via};
+use super::opening;
 use super::registry::{ConnectionId, Inbox, Subscriber};
 use super::tokens::unknown_run;
 use crate::hooks::RunToken;
@@ -380,6 +381,12 @@ async fn call(
                 .map_err(|_| internal())?;
             let diff = receive.await.map_err(|_| internal())??;
             Response::new(id, &diff).map_err(|_| internal())
+        }
+        Method::WorkflowList { repo } => {
+            let list = tokio::task::spawn_blocking(move || opening::workflows(&repo))
+                .await
+                .map_err(|_| internal())??;
+            Response::new(id, &list).map_err(|_| internal())
         }
         Method::AskList => {
             let (send, receive) = oneshot::channel();

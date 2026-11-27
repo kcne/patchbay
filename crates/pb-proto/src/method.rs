@@ -9,13 +9,14 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 20] = [
+pub(crate) const METHOD_NAMES: [&str; 21] = [
     "initialize",
     "patch.start",
     "patch.list",
     "patch.get",
     "patch.handoff",
     "patch.diff",
+    "workflow.list",
     "patch.pause",
     "patch.resume",
     "patch.close",
@@ -60,6 +61,10 @@ pub enum Method {
     /// restore points: a read (D47). Result: `DiffView`.
     #[serde(rename = "patch.diff")]
     PatchDiff(PatchDiff),
+    /// The repo's workflows, as `patch.start` would read them: a read (D47).
+    /// Result: `WorkflowList`.
+    #[serde(rename = "workflow.list")]
+    WorkflowList { repo: String },
     /// Anyone may pause a patch. Result: `PatchSummary`.
     #[serde(rename = "patch.pause")]
     PatchPause { patch: PatchId },
@@ -211,6 +216,51 @@ pub struct InitializeResult {
 pub struct WorkflowSource {
     pub text: String,
     pub path: String,
+}
+
+/// `workflow.list` result: the repo's workflows by id.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowList {
+    pub workflows: Vec<WorkflowEntry>,
+}
+
+impl WorkflowList {
+    pub fn new(workflows: Vec<WorkflowEntry>) -> Self {
+        Self { workflows }
+    }
+}
+
+/// One workflow file of a repo.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowEntry {
+    /// The file stem.
+    pub id: String,
+    /// The workflow's display label; absent when the file has an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What `patch.start` takes back as its `workflow`.
+    pub source: WorkflowSource,
+    /// Validation warnings, one line each, as the CLI prints them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Why it can't be used: it doesn't read, parse or validate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl WorkflowEntry {
+    /// An entry with no name, warnings or error yet.
+    pub fn new(id: impl Into<String>, source: WorkflowSource) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+            source,
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
 }
 
 /// `patch.handoff` result.
