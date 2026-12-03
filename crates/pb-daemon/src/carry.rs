@@ -39,6 +39,9 @@ use crate::workflow_file::runs_claude;
 
 mod agent;
 mod harness_ask;
+mod interrupt;
+
+pub(crate) use interrupt::run_not_live;
 
 /// A harness holds an ask of this kind open only while its run waits.
 fn waits_in_harness(kind: AskKind) -> bool {
@@ -122,12 +125,12 @@ pub(crate) struct InterruptAsked(Arc<AtomicBool>);
 
 impl InterruptAsked {
     pub(crate) fn ask(&self) {
-        todo!("ask for an interrupt: {self:?}")
+        self.0.store(true, Ordering::SeqCst);
     }
 
-    /// True once for each time it was asked.
+    /// True once, if it was asked since the last take.
     pub(crate) fn take(&self) -> bool {
-        todo!("take the asked interrupt: {self:?}")
+        self.0.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -420,6 +423,18 @@ pub(crate) struct AskView {
     pub(crate) opened: Timestamp,
 }
 
+/// What a restart needs to read the interrupts a run's transcript holds.
+#[derive(Debug, Clone, Default)]
+struct RunTranscript {
+    session: Option<SessionId>,
+    /// Where `SessionBound` says it ran; a resumed run's is the workdir.
+    cwd: Option<PathBuf>,
+    /// When its latest terminal started.
+    started: Option<Timestamp>,
+    /// When its latest `Interrupted` was recorded.
+    interrupted: Option<Timestamp>,
+}
+
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
 #[derive(Default)]
 pub(crate) struct CarriedPatch {
@@ -450,6 +465,8 @@ pub(crate) struct CarriedPatch {
     paused: BTreeSet<RunKey>,
     /// The runs that have a harness session to continue: bound, or resumed.
     sessions: BTreeSet<RunKey>,
+    /// What finds each run's transcript again, and what it was told since.
+    transcripts: BTreeMap<RunKey, RunTranscript>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
     /// The runs an edge, or a Continue past the cap an edge hit, spawned on
@@ -773,6 +790,8 @@ impl CarriedPatch {
         };
         let (key, terminal) = (key.clone(), *terminal);
         let paused = self.paused.contains(&key);
+        // Before the exit: only a live run records an interrupt.
+        self.record_missed_interrupts(log, world, &key)?;
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             exit: None,
@@ -1076,6 +1095,7 @@ impl CarriedPatch {
                 self.seqs.insert(key.clone(), *seq);
                 self.handoffs.insert(key.clone(), None);
                 if session.is_some() {
+                    self.transcripts.entry(key.clone()).or_default().session = session.clone();
                     self.sessions.insert(key.clone());
                     let past_cap = matches!(by, SpawnedBy::Answer { ask: Some(ask) } if self.cap_asks.contains(ask));
                     if *by == SpawnedBy::Graph || past_cap {
@@ -1083,11 +1103,22 @@ impl CarriedPatch {
                     }
                 }
             }
-            PatchEvent::SessionBound { key, .. } => {
+            PatchEvent::SessionBound {
+                key, session, cwd, ..
+            } => {
                 self.sessions.insert(key.clone());
+                let run = self.transcripts.entry(key.clone()).or_default();
+                run.session = Some(session.clone());
+                run.cwd = Some(cwd.clone());
             }
-            PatchEvent::TerminalStarted { key, terminal, .. } => {
+            PatchEvent::TerminalStarted {
+                key, terminal, at, ..
+            } => {
                 self.live.insert(key.clone(), *terminal);
+                self.transcripts.entry(key.clone()).or_default().started = Some(*at);
+            }
+            PatchEvent::Interrupted { key, at, .. } => {
+                self.transcripts.entry(key.clone()).or_default().interrupted = Some(*at);
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);

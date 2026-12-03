@@ -16,7 +16,9 @@ use pb_harness::claude_code::{LaunchSpec, StreamError, claude_program, signal};
 use serde_json::Value;
 use tracing::warn;
 
-use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
+use crate::carry::{
+    AgentDone, AgentRun, AgentRuns, AgentSignal, InterruptAsked, NotSent, ResultLine, ShellEnd,
+};
 use crate::hooks::{HookCall, Hooks};
 use crate::login_env::StepEnvironment;
 use crate::shell::{Stream, forward, lined, show};
@@ -105,7 +107,7 @@ impl AgentRuns for ForegroundClaude<'_> {
             spec.env
                 .push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
         }
-        let done = self.spawn_and_wait(spec, &hook_calls, on);
+        let done = self.spawn_and_wait(spec, &run.interrupt, &hook_calls, on);
         if let (Some(hooks), Some(token)) = (&self.hooks, &token) {
             hooks.tokens.retire(token);
         }
@@ -123,6 +125,7 @@ impl ForegroundClaude<'_> {
     fn spawn_and_wait(
         &mut self,
         spec: LaunchSpec,
+        interrupt: &InterruptAsked,
         hook_calls: &mpsc::Receiver<HookCall>,
         on: &mut dyn FnMut(AgentSignal),
     ) -> AgentDone {
@@ -175,6 +178,7 @@ impl ForegroundClaude<'_> {
                     on(AgentSignal::Hook(call));
                 }
                 on(AgentSignal::Tick);
+                self.send_interrupt(interrupt, on);
                 match received.recv_timeout(HOOK_POLL) {
                     Ok((Stream::Err, line)) => {
                         show(Stream::Err, &line);
@@ -193,6 +197,7 @@ impl ForegroundClaude<'_> {
                 on(AgentSignal::Hook(call));
             }
             on(AgentSignal::Tick);
+            self.send_interrupt(interrupt, on);
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) => match hook_calls.recv_timeout(HOOK_POLL) {
@@ -219,6 +224,16 @@ impl ForegroundClaude<'_> {
             Err(error) => ShellEnd::Unread(format!("couldn't wait for it: {error}")),
         };
         AgentDone { end }
+    }
+
+    /// Sends the interrupt a client asked for, if one did.
+    fn send_interrupt(&self, interrupt: &InterruptAsked, on: &mut dyn FnMut(AgentSignal)) {
+        if interrupt.take() {
+            let sent = self.ending.interrupt();
+            on(AgentSignal::InterruptSent(
+                sent.then_some(()).ok_or(NotSent::Ended),
+            ));
+        }
     }
 }
 

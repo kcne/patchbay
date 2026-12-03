@@ -25,10 +25,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
+use super::interrupt::Interrupts;
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, InterruptAsked, RunEnd,
-    RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
-    write_handoff,
+    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, RunEnd, RunRecording, ShellEnd,
+    World, exit_code, symlink_under, take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -123,6 +123,8 @@ impl CarriedPatch {
         let ending = world.ending;
         let mut held: Option<HeldAsk> = None;
         let gate = GatePassed::default();
+        let mut interrupts = Interrupts::default();
+        let terminal_run = mode == StepMode::Interactive;
         let done = world.agents.run(
             AgentRun {
                 spec,
@@ -130,7 +132,7 @@ impl CarriedPatch {
                 terminal,
                 session,
                 gate: gate.clone(),
-                interrupt: InterruptAsked::default(),
+                interrupt: interrupts.asked.clone(),
             },
             &mut |signal| {
                 let now = clock.now();
@@ -138,7 +140,11 @@ impl CarriedPatch {
                     AgentSignal::Hook(call) => {
                         let asks = asks_the_person(&call.params.event);
                         if asks {
-                            // A new request can come before a tick saw the old hook go.
+                            // A new request can come before a tick saw the old hook go,
+                            // and settles it: no reason is waited for any more.
+                            if let Some(held) = held.as_mut() {
+                                held.reason_may_follow = false;
+                            }
                             match self.release_gone_hook(
                                 log,
                                 (&mut *events, clock),
@@ -179,6 +185,8 @@ impl CarriedPatch {
                                         ask,
                                         waits,
                                         reply: call.reply,
+                                        reason_may_follow: terminal_run,
+                                        gone: None,
                                     });
                                     if let Some(live) = live.as_mut() {
                                         live.asks_changed(self.open_asks());
@@ -253,6 +261,46 @@ impl CarriedPatch {
                         );
                         if let Err(error) = result {
                             failure = Some(error);
+                        } else if let Some(live) = live.as_mut() {
+                            interrupts.take_from(key, &mut **live);
+                        }
+                        return;
+                    }
+                    AgentSignal::InterruptSent(_) | AgentSignal::TranscriptInterrupted(_) => {
+                        if failure.is_some() {
+                            return;
+                        }
+                        let hook_world = HookWorld {
+                            clock,
+                            ids: &mut *ids,
+                            events: &mut *events,
+                        };
+                        let changed = match signal {
+                            AgentSignal::InterruptSent(sent) => self.interrupt_sent(
+                                log,
+                                hook_world,
+                                key,
+                                (&mut interrupts, &mut held, !terminal_run),
+                                sent,
+                            ),
+                            AgentSignal::TranscriptInterrupted(line) => self
+                                .transcript_interrupted(
+                                    log,
+                                    hook_world,
+                                    key,
+                                    (&mut interrupts, &mut held),
+                                    line,
+                                ),
+                            _ => Ok(false),
+                        };
+                        match changed {
+                            Ok(true) => {
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => failure = Some(error),
                         }
                         return;
                     }
@@ -318,6 +366,7 @@ impl CarriedPatch {
                 }
             },
         );
+        interrupts.refuse_waiting();
         if let Some(run) = &mut world.run {
             run.end = Some(done.end.clone());
         }
@@ -911,7 +960,13 @@ mod tests {
         }))
         .expect("a request");
         let waits = Waits::Permission(input);
-        let mut held = held.map(|ask| HeldAsk { ask, waits, reply });
+        let mut held = held.map(|ask| HeldAsk {
+            ask,
+            waits,
+            reply,
+            reason_may_follow: false,
+            gone: None,
+        });
         let mut live = Answers {
             waiting,
             told: Vec::new(),

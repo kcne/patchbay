@@ -1,0 +1,254 @@
+//! `patch.interrupt` and an interrupt typed in the terminal (#410). A client's
+//! is sent first and recorded after; a person's is read from the session's
+//! transcript. Each is one `Interrupted`, whoever tells of it, and the run
+//! stays live (D37).
+
+use std::fs::File;
+use std::io::{self, BufReader};
+use std::mem;
+
+use jiff::{SignedDuration, Timestamp};
+use pb_core::{By, PatchCommand, RunKey, StepMode, Via};
+use pb_harness::claude_code::{TranscriptInterrupt, transcript_interrupts};
+use pb_proto::{ErrorData, RpcError, code};
+
+use super::agent::step_mode;
+use super::harness_ask::{HeldAsk, HookWorld};
+use super::{CarriedPatch, InterruptAsked, LiveCommands, LiveInterrupt, NotSent, World};
+use crate::log::PatchLog;
+use crate::terminal_claude::transcript_path;
+
+/// How long after a recorded `Interrupted` a transcript line is still that
+/// interrupt: Claude Code writes its line once it got the Esc.
+const SAME_AFTER: SignedDuration = SignedDuration::from_secs(5);
+
+/// How long before it: the line may be stamped as the record is made.
+const SAME_BEFORE: SignedDuration = SignedDuration::from_secs(1);
+
+/// Whether the line stamped `line` is the interrupt recorded at `recorded`.
+fn same_interrupt(recorded: Timestamp, line: Timestamp) -> bool {
+    let after = line.duration_since(recorded);
+    -SAME_BEFORE <= after && after <= SAME_AFTER
+}
+
+/// There is no live run to interrupt: `run` as the client named it, or none.
+pub(crate) fn run_not_live(run: Option<RunKey>) -> RpcError {
+    let message = match &run {
+        Some(run) => format!("run {run} isn't live"),
+        None => "the patch has no live run".to_string(),
+    };
+    RpcError {
+        code: code::RUN_NOT_LIVE,
+        message,
+        data: Some(ErrorData::RunNotLive { run }),
+    }
+}
+
+/// Why a client's interrupt of `run` wasn't sent, as it reads it.
+fn not_sent(why: &NotSent, run: Option<RunKey>) -> RpcError {
+    match why {
+        NotSent::Ended => run_not_live(run),
+        NotSent::Because(why) => RpcError {
+            code: code::INTERNAL_ERROR,
+            message: format!("couldn't interrupt the run: {why}"),
+            data: None,
+        },
+    }
+}
+
+/// The latest `Interrupted` recorded of the live run.
+#[derive(Clone, Copy)]
+struct Recorded {
+    at: Timestamp,
+    /// The surface of the client that asked for it; none for a person's own.
+    client: Option<Via>,
+}
+
+/// What a live run knows of its interrupts.
+#[derive(Default)]
+pub(super) struct Interrupts {
+    /// What runs the process takes this and sends the interrupt.
+    pub(super) asked: InterruptAsked,
+    /// The clients waiting for it to be sent.
+    waiting: Vec<LiveInterrupt>,
+    last: Option<Recorded>,
+}
+
+impl Interrupts {
+    /// Takes the clients' interrupts of run `key` and asks for one to be sent.
+    pub(super) fn take_from(&mut self, key: &RunKey, live: &mut (dyn LiveCommands + '_)) {
+        for interrupt in live.interrupts() {
+            if interrupt.run.as_ref().is_some_and(|run| run != key) {
+                let _ = interrupt.reply.send(Err(run_not_live(interrupt.run)));
+                continue;
+            }
+            self.waiting.push(interrupt);
+            self.asked.ask();
+        }
+    }
+
+    /// The run's process ended before these were sent.
+    pub(super) fn refuse_waiting(&mut self) {
+        for interrupt in self.waiting.drain(..) {
+            let _ = interrupt.reply.send(Err(run_not_live(interrupt.run)));
+        }
+    }
+}
+
+impl CarriedPatch {
+    /// The interrupt was sent to run `key`'s process, or couldn't be: it is
+    /// recorded, then each waiting client hears. A headless run has no
+    /// transcript to tell of its permission prompt, so its ask closes here.
+    /// True if the asks changed.
+    pub(super) fn interrupt_sent(
+        &mut self,
+        log: &mut PatchLog,
+        hook_world: HookWorld<'_>,
+        key: &RunKey,
+        (interrupts, held, headless): (&mut Interrupts, &mut Option<HeldAsk>, bool),
+        sent: Result<(), NotSent>,
+    ) -> anyhow::Result<bool> {
+        let waiting = mem::take(&mut interrupts.waiting);
+        let Some(via) = waiting.first().map(|interrupt| interrupt.via) else {
+            return Ok(false);
+        };
+        let refuse = |waiting: Vec<LiveInterrupt>, error: &dyn Fn(Option<RunKey>) -> RpcError| {
+            for interrupt in waiting {
+                let _ = interrupt.reply.send(Err(error(interrupt.run.clone())));
+            }
+        };
+        if let Err(why) = sent {
+            refuse(waiting, &|run| not_sent(&why, run));
+            return Ok(false);
+        }
+        let at = hook_world.clock.now();
+        let cmd = PatchCommand::Interrupted {
+            key: key.clone(),
+            by: By::Person,
+            now: at,
+        };
+        let decided = match self.decide(&cmd) {
+            Ok(decided) => decided,
+            Err(error) => {
+                hook_world
+                    .events
+                    .warning(&format!("{key}: interrupt not recorded: {error}"));
+                refuse(waiting, &run_not_live);
+                return Ok(false);
+            }
+        };
+        self.append_to(log, &mut *hook_world.events, &decided)?;
+        interrupts.last = Some(Recorded {
+            at,
+            client: Some(via),
+        });
+        let closed = headless && self.close_held(log, hook_world, held, ("deny", via))?;
+        for interrupt in waiting {
+            let _ = interrupt.reply.send(Ok(()));
+        }
+        Ok(closed)
+    }
+
+    /// Run `key`'s transcript tells of an interrupt: recorded, unless it is
+    /// the one recorded just now. One that cut a tool use off is the No to the
+    /// held permission request. True if the asks changed.
+    pub(super) fn transcript_interrupted(
+        &mut self,
+        log: &mut PatchLog,
+        hook_world: HookWorld<'_>,
+        key: &RunKey,
+        (interrupts, held): (&mut Interrupts, &mut Option<HeldAsk>),
+        line: TranscriptInterrupt,
+    ) -> anyhow::Result<bool> {
+        let same = interrupts
+            .last
+            .filter(|recorded| same_interrupt(recorded.at, line.at));
+        if same.is_none() {
+            let at = hook_world.clock.now();
+            let cmd = PatchCommand::Interrupted {
+                key: key.clone(),
+                by: By::Person,
+                now: at,
+            };
+            self.record_if_new(log, &mut *hook_world.events, &cmd)?;
+            interrupts.last = Some(Recorded { at, client: None });
+        }
+        if !line.for_tool_use {
+            return Ok(false);
+        }
+        let via = same.and_then(|recorded| recorded.client);
+        self.close_held(
+            log,
+            hook_world,
+            held,
+            ("deny", via.unwrap_or(Via::Terminal)),
+        )
+    }
+
+    /// Records the interrupts a person typed into run `key`'s terminal while
+    /// no daemon read its transcript, before the run's exit is recorded: the
+    /// lines stamped since the terminal started and past the last one recorded.
+    pub(super) fn record_missed_interrupts(
+        &mut self,
+        log: &mut PatchLog,
+        world: &mut World<'_>,
+        key: &RunKey,
+    ) -> anyhow::Result<()> {
+        if step_mode(&self.step(key)?) != StepMode::Interactive {
+            return Ok(());
+        }
+        let Some(run) = self.transcripts.get(key).cloned() else {
+            return Ok(());
+        };
+        let cwd = run.cwd.or_else(|| self.workdir.clone());
+        let (Some(home), Some(cwd), Some(session), Some(started)) =
+            (world.home, cwd, run.session, run.started)
+        else {
+            return Ok(());
+        };
+        let path = transcript_path(home, &cwd, session.as_str());
+        let lines = match File::open(&path) {
+            Ok(file) => transcript_interrupts(BufReader::new(file)),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    world.warn(&format!(
+                        "{key}: couldn't read the transcript {}: {error}",
+                        path.display()
+                    ));
+                }
+                return Ok(());
+            }
+        };
+        let mut last = run.interrupted;
+        for line in lines {
+            let recorded = last.is_some_and(|last| line.at.duration_since(last) <= SAME_AFTER);
+            if line.at <= started || recorded {
+                continue;
+            }
+            let cmd = PatchCommand::Interrupted {
+                key: key.clone(),
+                by: By::Person,
+                now: world.clock.now(),
+            };
+            self.record(log, world, cmd)?;
+            last = Some(line.at);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_the_recorded_interrupt_only_close_to_it() {
+        let recorded: Timestamp = "2026-10-10T22:00:10Z".parse().expect("a timestamp");
+        let line = |millis| recorded + SignedDuration::from_millis(millis);
+
+        assert!(same_interrupt(recorded, line(-1000)));
+        assert!(same_interrupt(recorded, line(5000)));
+        assert!(!same_interrupt(recorded, line(-1001)));
+        assert!(!same_interrupt(recorded, line(5001)));
+    }
+}

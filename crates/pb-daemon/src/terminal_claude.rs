@@ -5,10 +5,11 @@
 //! the terminal. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from. Its version comes from `claude --version`, run once
-//! before the terminal starts.
+//! before the terminal starts. A client's interrupt is Esc typed into it;
+//! the person's own is read from the transcript as it is written (#410).
 
 use std::fs;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -17,12 +18,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pb_core::StepMode;
-use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_usage};
+use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_interrupts, transcript_usage};
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
 use tokio::runtime::Handle;
 
-use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, ResultLine, ShellEnd};
+use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, NotSent, ResultLine, ShellEnd};
 use crate::headless::ForegroundClaude;
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
@@ -95,6 +96,65 @@ const START_SIZE: TerminalSize = TerminalSize {
     columns: 160,
 };
 
+/// How often a run's transcript is read for an interrupt.
+const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
+
+/// The key a person presses to interrupt Claude Code's turn.
+const ESC: u8 = 0x1b;
+
+/// Reads the interrupts Claude Code appends to the run's transcript.
+struct Tail {
+    /// Where the next read starts: past the last whole line read, and at
+    /// first where the file ended when the run launched.
+    offset: u64,
+    read: Instant,
+    /// An unreadable file is warned about once.
+    warned: bool,
+}
+
+impl Tail {
+    fn from(offset: u64) -> Self {
+        Self {
+            offset,
+            read: Instant::now(),
+            warned: false,
+        }
+    }
+
+    fn due(&self) -> bool {
+        self.read.elapsed() >= TRANSCRIPT_POLL
+    }
+
+    /// Tells `on` of each interrupt appended to `path` since the last read.
+    fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
+        self.read = Instant::now();
+        let mut appended = Vec::new();
+        let read = fs::File::open(path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_to_end(&mut appended)
+        });
+        if let Err(error) = read {
+            // Claude Code writes the file at the first message.
+            if error.kind() != io::ErrorKind::NotFound && !self.warned {
+                self.warned = true;
+                on(AgentSignal::Warned(format!(
+                    "couldn't read the transcript {}: {error}",
+                    path.display()
+                )));
+            }
+            return;
+        }
+        let whole = appended
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |end| end + 1);
+        for line in transcript_interrupts(&appended[..whole]) {
+            on(AgentSignal::TranscriptInterrupted(line));
+        }
+        self.offset += u64::try_from(whole).unwrap_or(0);
+    }
+}
+
 /// What a run's hooks have told so far.
 #[derive(Default)]
 struct Told {
@@ -157,6 +217,7 @@ impl TerminalClaude<'_> {
             terminal,
             session,
             gate,
+            interrupt,
             ..
         } = run;
         let launch_offset = self.transcript_of(&spec.cwd, session.as_str(), None);
@@ -213,6 +274,7 @@ impl TerminalClaude<'_> {
             version,
         }));
         let mut told = Told::default();
+        let mut tail = Tail::from(launch_offset);
         let mut killed = false;
         let report = loop {
             while let Ok(call) = hook_calls.try_recv() {
@@ -220,7 +282,17 @@ impl TerminalClaude<'_> {
                     on(AgentSignal::Hook(call));
                 }
             }
+            if tail.due()
+                && let Some(path) =
+                    self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+            {
+                tail.read(&path, on);
+            }
             on(AgentSignal::Tick);
+            if interrupt.take() {
+                let sent = self.host.write(&terminal, &[ESC]);
+                on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+            }
             if (self.ending.asked() || gate.passed()) && !killed {
                 killed = true;
                 // A terminal that already ended is the goal.
@@ -245,6 +317,12 @@ impl TerminalClaude<'_> {
             if let Some(call) = told.hear(call) {
                 on(AgentSignal::Hook(call));
             }
+        }
+        // Before the exit is recorded: only a live run records an interrupt.
+        if let Some(path) =
+            self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+        {
+            tail.read(&path, on);
         }
         let usage = self.usage(&spec.cwd, session.as_str(), &told, launch_offset, on);
         on(AgentSignal::Result(ResultLine {
@@ -301,6 +379,14 @@ impl TerminalClaude<'_> {
             )));
             TranscriptUsage::default()
         })
+    }
+}
+
+/// Why a terminal didn't take the Esc.
+fn not_sent(error: pb_pty::Error) -> NotSent {
+    match error {
+        pb_pty::Error::Ended(_) | pb_pty::Error::Unknown(_) => NotSent::Ended,
+        error => NotSent::Because(error.to_string()),
     }
 }
 

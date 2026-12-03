@@ -406,6 +406,15 @@ async fn call(
             receive.await.map_err(|_| internal())??;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
+        Method::PatchInterrupt(params) => {
+            let (send, receive) = oneshot::channel();
+            let via = via(session.client.as_deref());
+            inbox
+                .send(Inbox::Interrupt(params, via, send))
+                .map_err(|_| internal())?;
+            receive.await.map_err(|_| internal())??;
+            Response::new(id, &Empty {}).map_err(|_| internal())
+        }
         Method::PatchPause { patch } => {
             let (send, receive) = oneshot::channel();
             inbox

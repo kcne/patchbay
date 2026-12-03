@@ -26,7 +26,10 @@ use super::registry::Inbox;
 use super::rows;
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
-use crate::carry::{Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, Refused, World};
+use crate::carry::{
+    Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, LiveInterrupt, Refused, World,
+    run_not_live,
+};
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
@@ -70,6 +73,9 @@ pub(super) enum Command {
     /// no ask. Answer with the patch's row and end; another actor carries a
     /// deleted patch's cleanup, or a refused close's patch.
     Close(PatchClose, Via, Reply),
+    /// Interrupt the live run: the carry takes it while the run is live,
+    /// and between runs there is none to interrupt.
+    Interrupt(LiveInterrupt),
     /// Record the reopen, answer, and wait on the `next` ask it opens.
     Reopen(Reply),
     /// Record the next message of a finished phase, answer, and carry on.
@@ -173,6 +179,18 @@ impl LiveCommands for Live<'_> {
         Ok(())
     }
 
+    fn interrupts(&mut self) -> Vec<LiveInterrupt> {
+        let mut taken = Vec::new();
+        let mut queue = self.queue.borrow_mut();
+        for command in queue.take() {
+            match command {
+                Command::Interrupt(interrupt) => taken.push(interrupt),
+                other => queue.asked.push(other),
+            }
+        }
+        taken
+    }
+
     fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
         let _ = self.inbox.send(Inbox::Asks(self.patch, asks));
     }
@@ -229,6 +247,9 @@ fn fail(command: Command, error: &str) {
         }
         Command::Close(_, _, reply) => {
             let _ = reply.send(Err(failed(error)));
+        }
+        Command::Interrupt(interrupt) => {
+            let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Stop => {}
     }
@@ -431,10 +452,26 @@ fn answer_late(
     inbox: &mpsc::UnboundedSender<Inbox>,
     late: Vec<Command>,
 ) -> anyhow::Result<bool> {
+    // No run is live any more, and an interrupt is no reason for another actor.
+    let late: Vec<Command> = late
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Interrupt(interrupt) => {
+                not_live(interrupt);
+                None
+            }
+            other => Some(other),
+        })
+        .collect();
     if late.is_empty() {
         return Ok(false);
     }
     Ok(answer(patch, carried, log, world, inbox, late)? != Next::End)
+}
+
+/// Refuses an interrupt that found no run live.
+fn not_live(interrupt: LiveInterrupt) {
+    let _ = interrupt.reply.send(Err(run_not_live(interrupt.run)));
 }
 
 /// Whether the actor goes on after answering.
@@ -541,6 +578,10 @@ fn answer(
             Command::Proceed(proceeding, reply) => {
                 let proceeded = record_proceed(carried, log, world, proceeding);
                 settle(patch, carried, inbox, proceeded, reply, &mut commands)?;
+                continue;
+            }
+            Command::Interrupt(interrupt) => {
+                not_live(interrupt);
                 continue;
             }
             Command::Stop => {

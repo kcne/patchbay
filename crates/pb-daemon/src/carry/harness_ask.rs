@@ -2,6 +2,7 @@
 //! #409). One hook is held at a time; the queue's answer is its reply, and a
 //! tool that ran after a Yes in the terminal closes its `permission` ask.
 
+use jiff::{SignedDuration, Timestamp};
 use pb_core::{AskId, By, PatchCommand, PatchError, PatchEvent, RunKey, TerminalId, Via};
 use pb_harness::claude_code::{
     PermissionReply, PermissionRequestInput, QuestionInput, ToolRanInput, ask_text, question_input,
@@ -19,7 +20,16 @@ pub(super) struct HeldAsk {
     pub(super) ask: AskId,
     pub(super) waits: Waits,
     pub(super) reply: oneshot::Sender<Result<RunHookResult, RpcError>>,
+    /// In a terminal a hook that goes away may be the person's No or Esc,
+    /// which the transcript tells of a moment later: wait for it.
+    pub(super) reason_may_follow: bool,
+    /// When the hook was first seen gone, while its reason is waited for.
+    pub(super) gone: Option<Timestamp>,
 }
+
+/// How long a permission hook gone from a terminal run waits for its reason:
+/// the transcript's line, or the program's end.
+const REASON_WAIT: SignedDuration = SignedDuration::from_secs(2);
 
 /// What the held hook asked, so its reply can be built.
 pub(super) enum Waits {
@@ -131,7 +141,8 @@ impl CarriedPatch {
     /// A held hook that went away closes its ask by Patchbay, a permission
     /// as a deny; true if it did. While the run is `ending` (a pause, stop or
     /// close), a hook gone with claude's process group is no answer: the
-    /// run's end closes the ask, with no event.
+    /// run's end closes the ask, with no event. So does a claude that exits
+    /// while a terminal run's permission waits for its reason.
     pub(super) fn release_gone_hook(
         &mut self,
         log: &mut PatchLog,
@@ -139,12 +150,17 @@ impl CarriedPatch {
         (key, terminal): (&RunKey, TerminalId),
         (held, ending): (&mut Option<HeldAsk>, bool),
     ) -> anyhow::Result<bool> {
-        if ending
-            || !held
-                .as_ref()
-                .is_some_and(|waiting| waiting.reply.is_closed())
-        {
+        if ending {
             return Ok(false);
+        }
+        let Some(waiting) = held.as_mut().filter(|waiting| waiting.reply.is_closed()) else {
+            return Ok(false);
+        };
+        if waiting.reason_may_follow && matches!(waiting.waits, Waits::Permission(_)) {
+            let now = clock.now();
+            if now.duration_since(*waiting.gone.get_or_insert(now)) < REASON_WAIT {
+                return Ok(false);
+            }
         }
         *held = None;
         let cmd = PatchCommand::HarnessAskReleased {
@@ -167,7 +183,6 @@ impl CarriedPatch {
         held: &mut Option<HeldAsk>,
     ) -> anyhow::Result<bool> {
         let Some(HeldAsk {
-            ask,
             waits: Waits::Permission(asked),
             ..
         }) = held.as_ref()
@@ -187,15 +202,36 @@ impl CarriedPatch {
         if ran.tool_name != asked.tool_name || ran.tool_input != asked.tool_input {
             return Ok(false);
         }
+        self.close_held(log, hook_world, held, ("allow", Via::Terminal))
+    }
+
+    /// The person answered the held permission request somewhere its hook
+    /// doesn't hear of: the ask closes with `choice`, by the person, and the
+    /// hook, if still there, prints nothing. True if there was one.
+    pub(super) fn close_held(
+        &mut self,
+        log: &mut PatchLog,
+        hook_world: HookWorld<'_>,
+        held: &mut Option<HeldAsk>,
+        (choice, via): (&str, Via),
+    ) -> anyhow::Result<bool> {
+        let Some(HeldAsk {
+            ask,
+            waits: Waits::Permission(_),
+            ..
+        }) = held.as_ref()
+        else {
+            return Ok(false);
+        };
         let cmd = PatchCommand::Answer {
             ask: *ask,
-            choice: Some("allow".to_string()),
+            choice: Some(choice.to_string()),
             text: None,
             action: None,
             review: None,
             next: hook_world.ids.ask(),
             by: By::Person,
-            via: Via::Terminal,
+            via,
             now: hook_world.clock.now(),
         };
         // The core may have closed the ask already, at a blocked stop or a
@@ -258,6 +294,11 @@ impl CarriedPatch {
                 Refused::Closed(answer.ask)
             }));
         };
+        if waiting.gone.is_some() {
+            return Ok(Err(Refused::Because(
+                "claude no longer waits on that ask: it is closing".to_string(),
+            )));
+        }
         if answer.acts {
             let takes = match waiting.waits {
                 Waits::Permission(_) => "allow, always or deny",
