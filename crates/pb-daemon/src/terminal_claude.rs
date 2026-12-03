@@ -1183,10 +1183,24 @@ mod tests {
         carry_rounds_at(dir, None, rounds, live)
     }
 
+    const INTERACTIVE: &str = "kind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"";
+    const HEADLESS: &str = "kind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"";
+
     /// `carry_rounds` for a person whose home folder is `home`.
     fn carry_rounds_at(
         dir: &Path,
         home: Option<&Path>,
+        rounds: Vec<(&mut dyn AgentRuns, Before)>,
+        live: Option<&mut dyn LiveCommands>,
+    ) -> (Vec<PatchEvent>, PathBuf) {
+        carry_step_rounds(dir, home, (INTERACTIVE, &mut Passes), rounds, live)
+    }
+
+    /// `carry_rounds_at` for the one step `step` (TOML), its shell runs played by `shells`.
+    fn carry_step_rounds(
+        dir: &Path,
+        home: Option<&Path>,
+        (step, shells): (&str, &mut dyn ShellRuns),
         rounds: Vec<(&mut dyn AgentRuns, Before)>,
         mut live: Option<&mut dyn LiveCommands>,
     ) -> (Vec<PatchEvent>, PathBuf) {
@@ -1217,7 +1231,7 @@ mod tests {
         let file = dir.join("one.toml");
         fs::write(
             &file,
-            "name = \"One\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"\n",
+            format!("name = \"One\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\n{step}\n"),
         )
         .expect("workflow");
         let workflow = load(&file).expect("valid workflow");
@@ -1252,7 +1266,7 @@ mod tests {
                 git: &git,
                 restore_points: &restore_points,
                 ending: &ending,
-                shells: &mut Passes,
+                shells: &mut *shells,
                 agents,
                 claude: Path::new("claude"),
                 events: &mut sink,
@@ -2233,35 +2247,32 @@ mod tests {
 
     #[test]
     fn a_new_sessions_transcript_is_read_from_its_start() {
-        let rig = Rig::new();
-        let first = transcript_path(rig.home.path(), &rig.cwd(), rig.session.as_str());
-        append(&first, &format!("{}\n", "x".repeat(10_000)));
-        let cleared = first.with_file_name("cleared.jsonl");
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let first = tmp.path().join("first.jsonl");
+        let cleared = tmp.path().join("cleared.jsonl");
+        let before = format!("{}\n", "x".repeat(10_000));
+        append(&first, &before);
         // As `/resume` into an older session: its interrupts aren't this run's.
         let old = Timestamp::now() - Duration::from_secs(60);
         append(&cleared, &interrupt_line(INTERRUPTED, Some(old)));
+        let mut tail = Tail::from(Some(&first), before.len() as u64);
+        let now = Some(Timestamp::now());
+        append(&first, &interrupt_line(INTERRUPTED, now));
+        append(&cleared, &interrupt_line(INTERRUPTED_FOR_TOOL_USE, now));
 
-        let (_, seen) = rig.drive(rig.run(&["--resume"]), |scene| {
-            let line = |fixture| interrupt_line(fixture, Some(Timestamp::now()));
-            let names = |path: &Path| {
-                let _ = wait_for(scene.hook("statusline", json!({"transcript_path": path})));
-                // Long enough for a read of the file now named.
-                thread::sleep(TRANSCRIPT_POLL * 2);
-            };
-            append(&first, &line(INTERRUPTED));
-            names(&first);
-            append(&cleared, &line(INTERRUPTED_FOR_TOOL_USE));
-            names(&cleared);
-            // Back in the first session: what was told isn't told again.
-            names(&first);
-            scene.ends_cleanly("other");
-        });
+        let mut told = |path: &Path| {
+            let mut for_tool_use = Vec::new();
+            tail.read(path, &mut |signal| match signal {
+                AgentSignal::TranscriptInterrupted(line) => for_tool_use.push(line.for_tool_use),
+                _ => panic!("only interrupts are told"),
+            });
+            for_tool_use
+        };
 
-        let typed: Vec<&Seen> = seen
-            .iter()
-            .filter(|seen| matches!(seen, Seen::Typed(_)))
-            .collect();
-        assert_eq!(typed, [&Seen::Typed(false), &Seen::Typed(true)]);
+        assert_eq!(told(&first), [false]);
+        assert_eq!(told(&cleared), [true]);
+        // Back in the first session: what was told isn't told again.
+        assert_eq!(told(&first), [false; 0]);
     }
 
     /// An agent whose client interrupts it after its last tick.
@@ -2332,6 +2343,106 @@ mod tests {
         assert!(!agent.asked, "a fresh run was interrupted");
         assert_eq!(refused_now(&mut answer), pb_proto::code::RUN_NOT_LIVE);
         assert_eq!(interrupts(&events), []);
+    }
+
+    /// A shell step that looks, as it starts, at what its client's interrupt got.
+    struct SeesRefusal {
+        answer: oneshot::Receiver<Result<(), pb_proto::RpcError>>,
+        code: Option<i64>,
+    }
+
+    impl ShellRuns for SeesRefusal {
+        fn run(&mut self, _run: ShellRun<'_>) -> ShellDone {
+            self.code = Some(refused_now(&mut self.answer));
+            ShellDone {
+                end: ShellEnd::Exit(0),
+                tail: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn an_interrupt_from_before_a_shell_run_is_refused_as_it_starts() {
+        let (_tmp, dir) = carried_dir();
+        let mut desk = Desk::default();
+        let mut shells = SeesRefusal {
+            answer: desk.interrupt(None, Via::Cli),
+            code: None,
+        };
+
+        carry_step_rounds(
+            &dir,
+            None,
+            ("kind = \"shell\"\ncommand = \"true\"", &mut shells),
+            vec![(&mut Never, Before::Nothing)],
+            Some(&mut desk),
+        );
+
+        assert_eq!(shells.code, Some(pb_proto::code::RUN_NOT_LIVE));
+    }
+
+    /// A headless run sent a client's interrupt; the daemon goes before its exit.
+    struct InterruptedThenGone(Desk);
+
+    impl AgentRuns for InterruptedThenGone {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            let interrupt = run.interrupt.clone();
+            let done = Stopped::default().run(run, &mut *on);
+            let _client = self.0.interrupt(None, Via::Cli);
+            on(AgentSignal::Tick);
+            assert!(interrupt.take(), "the run was asked to send it");
+            on(AgentSignal::InterruptSent(Ok(())));
+            done
+        }
+    }
+
+    /// The log after a headless run was interrupted, the daemon went before
+    /// the run's exit, and `rounds` followed.
+    fn interrupted_then(rounds: Vec<(&mut dyn AgentRuns, Before)>) -> Vec<PatchEvent> {
+        let (_tmp, dir) = carried_dir();
+        let mut desk = Desk::default();
+        let mut gone = InterruptedThenGone(desk.clone());
+        let mut all: Vec<(&mut dyn AgentRuns, Before)> = vec![(&mut gone, Before::Nothing)];
+        for (agents, before) in rounds {
+            all.push((agents, before));
+        }
+        let step = (HEADLESS, &mut Passes as &mut dyn ShellRuns);
+        carry_step_rounds(&dir, None, step, all, Some(&mut desk)).0
+    }
+
+    #[test]
+    fn a_restart_never_carries_an_interrupted_headless_run_on() {
+        let events = interrupted_then(vec![(&mut Never, Before::Nothing)]);
+
+        assert_eq!(interrupts(&events), [By::Person]);
+        assert_eq!(answers(&events), [], "the person decides");
+        assert!(
+            matches!(events.last(), Some(PatchEvent::AskOpened { .. })),
+            "{events:#?}"
+        );
+    }
+
+    #[test]
+    fn a_restart_carries_on_a_run_continued_since_its_interrupt() {
+        let (mut continued, mut after) = (Stopped::default(), Stopped::default());
+
+        interrupted_then(vec![
+            (&mut Never, Before::Nothing),
+            (&mut continued, Before::Continue),
+            (&mut after, Before::Nothing),
+        ]);
+
+        assert_eq!(continued.launched.len(), 1);
+        assert_eq!(after.launched.len(), 1);
+    }
+
+    #[test]
+    fn resume_carries_on_an_interrupted_run_a_person_paused() {
+        let mut resumed = Stopped::default();
+
+        interrupted_then(vec![(&mut resumed, Before::PauseResume)]);
+
+        assert_eq!(resumed.launched.len(), 1);
     }
 
     /// A run that was live when the daemon went, its transcript holding only
