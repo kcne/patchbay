@@ -1432,6 +1432,49 @@ mod tests {
         assert!(carried.asks.is_empty());
     }
 
+    /// Whether run `work` counts as interrupted in its terminal after a
+    /// terminal started (`s`) or an interrupt was recorded (`i`), in order,
+    /// each at its second.
+    fn interrupted_after(events: &[(char, i64)]) -> bool {
+        let key: RunKey = "p1/work#1".parse().expect("a run key");
+        let mut carried = CarriedPatch::default();
+        for (what, second) in events {
+            let at = Timestamp::from_second(1_800_000_000 + second).expect("time");
+            carried.apply(&match what {
+                's' => PatchEvent::TerminalStarted {
+                    key: key.clone(),
+                    terminal: TerminalId::from_uuid(uuid::Uuid::from_u128(1)),
+                    restore_point: None,
+                    at,
+                },
+                _ => PatchEvent::Interrupted {
+                    key: key.clone(),
+                    by: By::Person,
+                    at,
+                },
+            });
+        }
+        carried.interrupted_in_terminal(&key)
+    }
+
+    #[test]
+    fn an_interrupt_counts_for_the_terminal_it_was_recorded_in() {
+        assert!(!interrupted_after(&[('s', 0)]));
+        assert!(interrupted_after(&[('s', 0), ('i', 1)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 1), ('s', 2)]));
+        assert!(interrupted_after(&[('s', 0), ('i', 1), ('s', 2), ('i', 3)]));
+    }
+
+    #[test]
+    fn an_interrupt_is_told_from_a_terminals_start_by_the_logs_order_not_the_clock() {
+        // The same instant.
+        assert!(interrupted_after(&[('s', 0), ('i', 0)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 0), ('s', 0)]));
+        // The clock was set back in between.
+        assert!(interrupted_after(&[('s', 9), ('i', 1)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 9), ('s', 1)]));
+    }
+
     #[test]
     fn handoff_is_not_written_through_a_link_at_its_temp_name() {
         let dir = tempfile::tempdir().expect("temp dir");
