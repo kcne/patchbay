@@ -385,6 +385,23 @@ expression: protocol_schema()
           ]
         },
         {
+          "description": "Sends the harness's own interrupt to a patch's live agent runs (D37):\nthe turn ends and the run stays live; a headless run's process ends.\nResult: `Empty`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "patch.interrupt"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchInterrupt"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "The open asks. Result: `AskList`.",
           "type": "object",
           "properties": {
@@ -732,6 +749,28 @@ expression: protocol_schema()
       "required": [
         "patch",
         "text"
+      ]
+    },
+    "PatchInterrupt": {
+      "description": "Interrupts one live run of a patch, or every live one.",
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "patch"
       ]
     },
     "AskAnswer": {
@@ -2062,6 +2101,29 @@ expression: protocol_schema()
           "required": [
             "name",
             "terminal"
+          ]
+        },
+        {
+          "description": "No live run to interrupt: `run` as asked, or none of the patch's.",
+          "type": "object",
+          "properties": {
+            "run": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string",
+              "const": "run_not_live"
+            }
+          },
+          "required": [
+            "name"
           ]
         },
         {

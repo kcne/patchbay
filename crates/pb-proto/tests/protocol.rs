@@ -11,11 +11,11 @@ use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
     Event, EventBody, Frame, FrameKind, GraphView, InitializeParams, InitializeResult, Line,
     Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchDiff, PatchFollowUp,
-    PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion, Request,
-    RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary, RunHookParams,
-    RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge, TerminalInput,
-    TerminalResize, Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version,
-    code, error_codes, from_line, protocol_schema, to_line,
+    PatchInterrupt, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion,
+    Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary,
+    RunHookParams, RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge,
+    TerminalInput, TerminalResize, Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource,
+    check_version, code, error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -195,7 +195,7 @@ fn initialize_rejects_another_major_version() {
         );
     }
     assert_eq!(PROTOCOL_VERSION, version("0.10.0"));
-    assert!(check_version(&version("0.9.7")).is_ok());
+    assert!(check_version(&version("0.10.7")).is_ok());
 }
 
 #[test]
@@ -243,6 +243,10 @@ fn every_method_round_trips() {
             },
         ),
         ("patch.pause", Method::PatchPause { patch: patch_id() }),
+        (
+            "patch.interrupt",
+            Method::PatchInterrupt(PatchInterrupt::new(patch_id(), None)),
+        ),
         ("patch.resume", Method::PatchResume { patch: patch_id() }),
         (
             "patch.close",

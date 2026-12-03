@@ -132,7 +132,7 @@ pub struct PatchInterrupt {
 
 impl PatchInterrupt {
     pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
-        todo!("patch.interrupt params for {patch} {run:?}")
+        Self { patch, run }
     }
 }
 

@@ -1,4 +1,5 @@
-//! What a session's transcript says it used (#382).
+//! What a session's transcript says: what it used (#382) and where a person
+//! or Patchbay interrupted it (#410).
 
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -76,8 +77,41 @@ pub struct TranscriptInterrupt {
 }
 
 /// The interrupts in the whole lines of `reader`, oldest first.
-pub fn transcript_interrupts(reader: impl BufRead) -> Vec<TranscriptInterrupt> {
-    todo!("the interrupt lines of {}", std::mem::size_of_val(&reader))
+pub fn transcript_interrupts(mut reader: impl BufRead) -> Vec<TranscriptInterrupt> {
+    let mut found = Vec::new();
+    let mut line = Vec::new();
+    // A line with no newline yet is still being written.
+    while reader
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+        && line.ends_with(b"\n")
+    {
+        found.extend(interrupt_of(&line));
+        line.clear();
+    }
+    found
+}
+
+/// The interrupt a transcript line tells of: a `user` line whose one text
+/// block is Claude Code's own phrase. A prompt a person typed is a string,
+/// and a sidechain's interrupt is not the run's turn.
+fn interrupt_of(line: &[u8]) -> Option<TranscriptInterrupt> {
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    if entry["type"] != "user" || entry["isSidechain"] == true {
+        return None;
+    }
+    let [block] = entry["message"]["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    let for_tool_use = match block["text"].as_str()? {
+        "[Request interrupted by user]" => false,
+        "[Request interrupted by user for tool use]" => true,
+        _ => return None,
+    };
+    Some(TranscriptInterrupt {
+        at: entry["timestamp"].as_str()?.parse().ok()?,
+        for_tool_use,
+    })
 }
 
 #[cfg(test)]

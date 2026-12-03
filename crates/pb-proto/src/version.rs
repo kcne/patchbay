@@ -21,7 +21,7 @@ pub fn build() -> &'static str {
 }
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 9, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 10, 0);
 
 /// A semver `major.minor.patch`, written as `"0.1.0"` on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
