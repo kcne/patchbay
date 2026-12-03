@@ -1980,7 +1980,10 @@ mod tests {
         let rig = Rig::new();
 
         let events = carry_live(&dir, &rig, |run| {
-            append(&run.transcript, &interrupt_line(INTERRUPTED, None));
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
+            );
 
             until("Interrupted mid-run", || run.logged("Interrupted") == 1);
             assert_eq!(run.logged("RunExited") + run.logged("RunDone"), 0);
@@ -2004,7 +2007,7 @@ mod tests {
             run.a_moment();
             append(
                 &run.transcript,
-                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, None),
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now())),
             );
 
             until("the ask closes mid-run", || !run.desk.has_permission_ask());
@@ -2108,7 +2111,10 @@ mod tests {
         let rig = Rig::new();
 
         let events = carry_live(&dir, &rig, |run| {
-            append(&run.transcript, &interrupt_line(INTERRUPTED, None));
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
+            );
             run.scene.exit(1);
         });
 
@@ -2126,7 +2132,10 @@ mod tests {
         fs::create_dir_all(rig.cwd()).expect("cwd");
 
         let (_, seen) = rig.drive(rig.run(&["--resume"]), |scene| {
-            append(&transcript, &interrupt_line(INTERRUPTED_FOR_TOOL_USE, None));
+            append(
+                &transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now())),
+            );
             scene.ends_cleanly("other");
         });
 
@@ -2175,5 +2184,171 @@ mod tests {
                 < at(|e| matches!(e, PatchEvent::RunExited { .. })),
             "{events:#?}"
         );
+    }
+
+    #[test]
+    fn a_tool_use_line_from_before_the_ask_does_not_close_it() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let before = Timestamp::now();
+            let _hook = run.ask_permission();
+
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(before)),
+            );
+
+            until("Interrupted", || run.logged("Interrupted") == 1);
+            run.a_moment();
+            assert!(run.desk.has_permission_ask(), "claude still waits on it");
+            run.scene.ends_cleanly("other");
+        });
+
+        assert_eq!(answers(&events), []);
+        assert_eq!(interrupts(&events), [By::Person]);
+    }
+
+    #[test]
+    fn a_new_sessions_transcript_is_read_from_its_start() {
+        let rig = Rig::new();
+        let first = transcript_path(rig.home.path(), &rig.cwd(), rig.session.as_str());
+        append(&first, &format!("{}\n", "x".repeat(10_000)));
+        let cleared = first.with_file_name("cleared.jsonl");
+        // As `/resume` into an older session: its interrupts aren't this run's.
+        let old = Timestamp::now() - Duration::from_secs(60);
+        append(&cleared, &interrupt_line(INTERRUPTED, Some(old)));
+
+        let (_, seen) = rig.drive(rig.run(&["--resume"]), |scene| {
+            let line = |fixture| interrupt_line(fixture, Some(Timestamp::now()));
+            let names = |path: &Path| {
+                let _ = wait_for(scene.hook("statusline", json!({"transcript_path": path})));
+                // Long enough for a read of the file now named.
+                thread::sleep(TRANSCRIPT_POLL * 2);
+            };
+            append(&first, &line(INTERRUPTED));
+            names(&first);
+            append(&cleared, &line(INTERRUPTED_FOR_TOOL_USE));
+            names(&cleared);
+            // Back in the first session: what was told isn't told again.
+            names(&first);
+            scene.ends_cleanly("other");
+        });
+
+        let typed: Vec<&Seen> = seen
+            .iter()
+            .filter(|seen| matches!(seen, Seen::Typed(_)))
+            .collect();
+        assert_eq!(typed, [&Seen::Typed(false), &Seen::Typed(true)]);
+    }
+
+    /// An agent whose client interrupts it after its last tick.
+    struct InterruptedLate {
+        desk: Desk,
+        answer: Option<oneshot::Receiver<Result<(), pb_proto::RpcError>>>,
+    }
+
+    impl AgentRuns for InterruptedLate {
+        fn run(&mut self, _run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            on(AgentSignal::Spawned);
+            on(AgentSignal::Tick);
+            self.answer = Some(self.desk.interrupt(None, Via::Cli));
+            AgentDone {
+                end: ShellEnd::Exit(1),
+            }
+        }
+    }
+
+    /// The code `answer` was refused with, now.
+    fn refused_now(answer: &mut oneshot::Receiver<Result<(), pb_proto::RpcError>>) -> i64 {
+        let answer = answer.try_recv().expect("answered by now");
+        answer.expect_err("refused").code
+    }
+
+    #[test]
+    fn an_interrupt_after_the_runs_last_tick_is_refused() {
+        let (_tmp, dir) = carried_dir();
+        let mut desk = Desk::default();
+        let mut agent = InterruptedLate {
+            desk: desk.clone(),
+            answer: None,
+        };
+
+        let (events, _) = carry_rounds(&dir, vec![(&mut agent, Before::Nothing)], Some(&mut desk));
+
+        let mut answer = agent.answer.expect("the run was interrupted");
+        assert_eq!(refused_now(&mut answer), pb_proto::code::RUN_NOT_LIVE);
+        assert_eq!(interrupts(&events), []);
+    }
+
+    /// An agent that has one tick; whether it was asked to send an interrupt.
+    #[derive(Default)]
+    struct OneTick {
+        asked: bool,
+    }
+
+    impl AgentRuns for OneTick {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            on(AgentSignal::Spawned);
+            on(AgentSignal::Tick);
+            self.asked = run.interrupt.take();
+            AgentDone {
+                end: ShellEnd::Exit(1),
+            }
+        }
+    }
+
+    #[test]
+    fn an_interrupt_from_before_the_run_began_never_reaches_it() {
+        let (_tmp, dir) = carried_dir();
+        let mut desk = Desk::default();
+        let mut answer = desk.interrupt(None, Via::Cli);
+        let mut agent = OneTick::default();
+
+        let (events, _) = carry_rounds(&dir, vec![(&mut agent, Before::Nothing)], Some(&mut desk));
+
+        assert!(!agent.asked, "a fresh run was interrupted");
+        assert_eq!(refused_now(&mut answer), pb_proto::code::RUN_NOT_LIVE);
+        assert_eq!(interrupts(&events), []);
+    }
+
+    /// A run that was live when the daemon went, its transcript holding a
+    /// line from before its terminal started and one recorded already.
+    struct ToldThenGone(PathBuf);
+
+    impl AgentRuns for ToldThenGone {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            let transcript = transcript_path(&self.0, &run.spec.cwd, run.session.as_str());
+            let old = Timestamp::now() - Duration::from_secs(60);
+            append(&transcript, &interrupt_line(INTERRUPTED, Some(old)));
+            let done = Stopped::default().run(run, &mut *on);
+            let at = Timestamp::now() + Duration::from_millis(5);
+            let line = interrupt_line(INTERRUPTED, Some(at));
+            append(&transcript, &line);
+            for told in transcript_interrupts(line.as_bytes()) {
+                on(AgentSignal::TranscriptInterrupted(told));
+            }
+            done
+        }
+    }
+
+    #[test]
+    fn a_restart_skips_old_lines_and_those_recorded_already() {
+        let (_tmp, dir) = carried_dir();
+        let home = tempfile::tempdir().expect("home");
+        let mut before = ToldThenGone(home.path().to_path_buf());
+
+        let (events, _) = carry_rounds_at(
+            &dir,
+            Some(home.path()),
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+            ],
+            None,
+        );
+
+        assert_eq!(interrupts(&events), [By::Person], "{events:#?}");
     }
 }

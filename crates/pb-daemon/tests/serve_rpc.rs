@@ -8911,33 +8911,94 @@ fn an_interrupt_on_a_run_that_is_not_live_is_refused() {
     assert_eq!(fixture.log_types(&patch), log, "nothing is recorded");
 }
 
-#[test]
-fn a_headless_run_is_interrupted_with_sigint() {
-    let fixture = Fixture::new();
+/// A fake `claude` that runs `first`, then waits for a signal and notes it.
+/// As `claude -p` 2.1.335 does, it exits 0 on SIGINT.
+fn fake_until_interrupted(fixture: &Fixture, first: &str) {
     let calls = fixture.root.join("calls");
     let never = fixture.root.join("never");
     fixture.fake(&format!(
-        "{}\ntrap 'echo INT > {calls}/signal-1; exit 130' INT\ntrap 'echo TERM > {calls}/signal-1; exit 1' TERM\ntouch {calls}/ready\n{}",
+        "{}\n{first}\ntrap 'echo INT > {calls}/signal-$n; exit 0' INT\ntrap 'echo TERM > {calls}/signal-$n; exit 1' TERM\ntouch {calls}/ready\n{}",
         Fixture::init_line(),
         until_exists(&never),
         calls = calls.display()
     ));
+}
+
+/// Interrupts the patch `start` opens once its `claude` waits. Its run must be
+/// exited, with the `exited` ask, and no other run spawned.
+fn interrupted_run_is_exited(fixture: &Fixture, start: PatchStart) {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
-    let patch = or_panic(
-        client.start(fixture.start_params(AGENT, "gate")),
-        "patch.start",
-    );
-    eventually("claude runs", || calls.join("ready").exists().then_some(()));
+    let patch = or_panic(client.start(start), "patch.start");
+    let ready = fixture.root.join("calls/ready");
+    eventually("claude waits", || ready.exists().then_some(()));
 
     or_panic(client.interrupt(&patch, None), "patch.interrupt");
 
-    assert_eq!(noted(&fixture, "signal", 1), "INT");
+    assert_eq!(noted(fixture, "signal", 1), "INT");
+    eventually("the run ends", || {
+        let types = fixture.log_types(&patch);
+        types
+            .iter()
+            .any(|t| t == "RunExited" || t == "RunDone")
+            .then_some(())
+    });
     client.ask_of(&patch);
     let types = fixture.log_types(&patch);
     let interrupted = types.iter().position(|t| t == "Interrupted");
     let exited = types.iter().position(|t| t == "RunExited");
     assert!(interrupted.is_some() && interrupted < exited, "{types:?}");
+    assert!(!types.contains(&"RunDone".to_string()), "{types:?}");
+    assert_eq!(types.iter().filter(|t| *t == "RunSpawned").count(), 1);
+    assert_eq!(fixture.ask_kinds(&patch), ["exited"]);
+}
+
+#[test]
+fn a_headless_run_is_interrupted_with_sigint() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+
+    interrupted_run_is_exited(&fixture, fixture.start_params(AGENT, "gate"));
+}
+
+#[test]
+fn an_interrupted_headless_run_with_a_handoff_never_routes() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(
+        &fixture,
+        "mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"",
+    );
+    let two = format!(
+        "{AGENT}\n[[step]]\nid = \"next\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"work\"\nto = \"next\"\non = \"success\"\n"
+    );
+
+    interrupted_run_is_exited(&fixture, fixture.start_params(&two, "two"));
+}
+
+#[test]
+fn an_interrupted_headless_session_is_exited_not_done() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+
+    interrupted_run_is_exited(&fixture, fixture.start_session("talk"));
+}
+
+#[test]
+fn an_interrupt_closes_a_headless_runs_permission_ask_via_the_client() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, _ask) = waiting_for_permission(&fixture, &release);
+
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    assert_eq!(hook_reply(hook), None, "the hook prints nothing");
+    let log = fixture.log(&patch);
+    let answered: Vec<&Value> = log.iter().filter(|e| e["type"] == "Answered").collect();
+    assert_eq!(answered.len(), 1, "{log:?}");
+    assert_eq!(answered[0]["choice"], "deny");
+    assert_eq!(answered[0]["by"]["kind"], "person");
+    assert_eq!(answered[0]["via"], "cli");
 }
 
 #[test]
