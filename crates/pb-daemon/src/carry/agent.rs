@@ -25,7 +25,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
-use super::interrupt::Interrupts;
+use super::interrupt::{Interrupts, refuse_late};
 use super::{
     AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, RunEnd, RunRecording, ShellEnd,
     World, exit_code, symlink_under, take_restore_point, within, write_handoff,
@@ -111,6 +111,7 @@ impl CarriedPatch {
         let terminal = world.ids.terminal();
         let mode = step_mode(step);
 
+        refuse_late(world.live.as_deref_mut());
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
         let mut limit: Option<Timestamp> = None;
@@ -367,6 +368,7 @@ impl CarriedPatch {
             },
         );
         interrupts.refuse_waiting();
+        refuse_late(world.live.as_deref_mut());
         if let Some(run) = &mut world.run {
             run.end = Some(done.end.clone());
         }
@@ -409,7 +411,10 @@ impl CarriedPatch {
             world.warn(&format!("{key}: {reason}"));
         }
         let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
-        if done.end == ShellEnd::Exit(0) {
+        // `claude -p` exits 0 on SIGINT too: an interrupted turn was cut off,
+        // never finished, so nothing routes on it.
+        let cut_off = !terminal_run && interrupts.sent();
+        if done.end == ShellEnd::Exit(0) && !cut_off {
             self.turn_ended(log, world, key, terminal, &handoff, end_point)?;
             return Ok(RunEnd::Ended);
         }

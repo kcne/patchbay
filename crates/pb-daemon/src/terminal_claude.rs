@@ -8,6 +8,8 @@
 //! before the terminal starts. A client's interrupt is Esc typed into it;
 //! the person's own is read from the transcript as it is written (#410).
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use pb_core::StepMode;
 use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_interrupts, transcript_usage};
 use pb_proto::RunHookResult;
@@ -102,20 +105,31 @@ const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
 /// The key a person presses to interrupt Claude Code's turn.
 const ESC: u8 = 0x1b;
 
-/// Reads the interrupts Claude Code appends to the run's transcript.
+/// Reads the interrupts Claude Code appends to the run's transcript. The
+/// session can change under a run (`/clear`, `/resume`), and its file with it.
 struct Tail {
-    /// Where the next read starts: past the last whole line read, and at
-    /// first where the file ended when the run launched.
-    offset: u64,
+    /// Where the next read of each transcript starts, by file name, which is
+    /// its session: past the last whole line read. The one the run launched
+    /// on starts where it ended then, any other at 0. Not by path: a hook may
+    /// spell the folder in another way than we guess it.
+    offsets: HashMap<OsString, u64>,
+    /// When the run launched: an older line, say of a session resumed into,
+    /// is not this run's.
+    launched: Timestamp,
     read: Instant,
     /// An unreadable file is warned about once.
     warned: bool,
 }
 
 impl Tail {
-    fn from(offset: u64) -> Self {
+    /// Of a run that launches now, on `transcript` with `offset` bytes in it.
+    fn from(transcript: Option<&Path>, offset: u64) -> Self {
         Self {
-            offset,
+            offsets: transcript
+                .map(|path| (session_file(path), offset))
+                .into_iter()
+                .collect(),
+            launched: Timestamp::now(),
             read: Instant::now(),
             warned: false,
         }
@@ -128,9 +142,10 @@ impl Tail {
     /// Tells `on` of each interrupt appended to `path` since the last read.
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
         self.read = Instant::now();
+        let offset = self.offsets.entry(session_file(path)).or_default();
         let mut appended = Vec::new();
         let read = fs::File::open(path).and_then(|mut file| {
-            file.seek(SeekFrom::Start(self.offset))?;
+            file.seek(SeekFrom::Start(*offset))?;
             file.read_to_end(&mut appended)
         });
         if let Err(error) = read {
@@ -149,10 +164,17 @@ impl Tail {
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |end| end + 1);
         for line in transcript_interrupts(&appended[..whole]) {
-            on(AgentSignal::TranscriptInterrupted(line));
+            if line.at >= self.launched {
+                on(AgentSignal::TranscriptInterrupted(line));
+            }
         }
-        self.offset += u64::try_from(whole).unwrap_or(0);
+        *offset += u64::try_from(whole).unwrap_or(0);
     }
+}
+
+/// The file name of a transcript: its session's id, and `.jsonl`.
+fn session_file(transcript: &Path) -> OsString {
+    transcript.file_name().unwrap_or_default().to_os_string()
 }
 
 /// What a run's hooks have told so far.
@@ -220,10 +242,11 @@ impl TerminalClaude<'_> {
             interrupt,
             ..
         } = run;
-        let launch_offset = self.transcript_of(&spec.cwd, session.as_str(), None);
-        let launch_offset = launch_offset
+        let launched_on = self.transcript_of(&spec.cwd, session.as_str(), None);
+        let launch_offset = launched_on
             .as_deref()
             .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
+        let mut tail = Tail::from(launched_on.as_deref(), launch_offset);
         let mut env: Vec<(String, String)> = self
             .environment
             .get()
@@ -274,7 +297,6 @@ impl TerminalClaude<'_> {
             version,
         }));
         let mut told = Told::default();
-        let mut tail = Tail::from(launch_offset);
         let mut killed = false;
         let report = loop {
             while let Ok(call) = hook_calls.try_recv() {
@@ -493,7 +515,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use base64::Engine;
-    use jiff::Timestamp;
     use pb_core::{
         Action, Autonomy, Brief, By, Driver, PatchCommand, PatchEvent, PatchName, SessionId,
         StepMode, TerminalId, Via, WorkdirSpec,

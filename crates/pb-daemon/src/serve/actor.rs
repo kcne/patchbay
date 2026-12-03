@@ -73,8 +73,8 @@ pub(super) enum Command {
     /// no ask. Answer with the patch's row and end; another actor carries a
     /// deleted patch's cleanup, or a refused close's patch.
     Close(PatchClose, Via, Reply),
-    /// Interrupt the live run: the carry takes it while the run is live,
-    /// and between runs there is none to interrupt.
+    /// Interrupt the live run: the carry takes it while the run is live, and
+    /// refuses one that came too late for it before the next run starts.
     Interrupt(LiveInterrupt),
     /// Record the reopen, answer, and wait on the `next` ask it opens.
     Reopen(Reply),

@@ -65,6 +65,14 @@ fn refuse(waiting: Vec<LiveInterrupt>, why: &NotSent) {
     }
 }
 
+/// Refuses the interrupts no run has taken: those sent to a run that has
+/// ended since, so the next run never gets them.
+pub(super) fn refuse_late(live: Option<&mut (dyn LiveCommands + '_)>) {
+    if let Some(live) = live {
+        refuse(live.interrupts(), &NotSent::Ended);
+    }
+}
+
 /// A person interrupted run `key`'s turn.
 fn interrupted(key: &RunKey, now: Timestamp) -> PatchCommand {
     PatchCommand::Interrupted {
@@ -89,6 +97,8 @@ pub(super) struct Interrupts {
     pub(super) asked: InterruptAsked,
     /// The clients waiting for it to be sent.
     waiting: Vec<LiveInterrupt>,
+    /// One was sent to the process.
+    sent: bool,
     last: Option<Recorded>,
 }
 
@@ -103,6 +113,11 @@ impl Interrupts {
             self.waiting.push(interrupt);
             self.asked.ask();
         }
+    }
+
+    /// Whether the process was sent an interrupt.
+    pub(super) fn sent(&self) -> bool {
+        self.sent
     }
 
     /// The run's process ended before these were sent.
@@ -132,6 +147,7 @@ impl CarriedPatch {
             refuse(waiting, &why);
             return Ok(false);
         }
+        interrupts.sent = true;
         let at = hook_world.clock.now();
         if !self.record_interrupted(log, &mut *hook_world.events, key, at)? {
             refuse(waiting, &NotSent::Ended);
@@ -150,7 +166,8 @@ impl CarriedPatch {
 
     /// Run `key`'s transcript tells of an interrupt: recorded, unless it is
     /// the one recorded just now. One that cut a tool use off is the No to the
-    /// held permission request. True if the asks changed.
+    /// held permission request, unless the request came after the line: the
+    /// hooks are heard before the transcript is read. True if the asks changed.
     pub(super) fn transcript_interrupted(
         &mut self,
         log: &mut PatchLog,
@@ -168,7 +185,11 @@ impl CarriedPatch {
                 interrupts.last = Some(Recorded { at, client: None });
             }
         }
-        if !line.for_tool_use {
+        let asked_later = held
+            .as_ref()
+            .and_then(|held| self.asks.get(&held.ask))
+            .is_some_and(|ask| line.at < ask.opened);
+        if !line.for_tool_use || asked_later {
             return Ok(false);
         }
         let via = same.and_then(|recorded| recorded.client);
@@ -241,7 +262,10 @@ impl CarriedPatch {
             if line.at <= started || recorded {
                 continue;
             }
-            self.record(log, world, interrupted(key, world.clock.now()))?;
+            let at = world.clock.now();
+            if !self.record_interrupted(log, &mut *world.events, key, at)? {
+                return Ok(());
+            }
             last = Some(line.at);
         }
         Ok(())

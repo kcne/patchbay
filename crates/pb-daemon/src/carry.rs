@@ -977,6 +977,7 @@ impl CarriedPatch {
             },
         )?;
         let recording = world.run.as_ref().map(|run| run.recording.clone());
+        interrupt::refuse_late(world.live.as_deref_mut());
         let clock = world.clock;
         let done = world.shells.run(ShellRun {
             command: &step.command,
