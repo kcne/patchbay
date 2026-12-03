@@ -809,10 +809,13 @@ impl CarriedPatch {
         // shell step's command isn't run again unasked, and neither is an
         // interactive session a restart cut: a person's terminal doesn't
         // reopen on its own, so the run waits on its ask until someone answers
-        // Continue. One a person paused, Resume carries on.
+        // Continue. Nor is a headless turn a person interrupted, whose exit
+        // the daemon missed. One a person paused, Resume carries on.
         let step = self.step(&key)?;
         let agent = matches!(step, Step::Agent(_) | Step::Route(_))
-            && (paused || agent::step_mode(&step) == StepMode::Headless);
+            && (paused
+                || (agent::step_mode(&step) == StepMode::Headless
+                    && !self.interrupted_in_terminal(&key)));
         if agent
             && self
                 .asks
@@ -822,6 +825,14 @@ impl CarriedPatch {
             self.carry_on(log, world, &key, ask)?;
         }
         Ok(true)
+    }
+
+    /// Whether run `key` was interrupted since its latest terminal started; a
+    /// continued run keeps the interrupt of the terminal before.
+    fn interrupted_in_terminal(&self, key: &RunKey) -> bool {
+        self.transcripts
+            .get(key)
+            .is_some_and(|run| run.interrupted.is_some() && run.interrupted >= run.started)
     }
 
     /// Answers the `exited` ask `ask` of run `key` with Continue, as Patchbay.
