@@ -2334,15 +2334,25 @@ mod tests {
         assert_eq!(interrupts(&events), []);
     }
 
-    /// A run that was live when the daemon went, its transcript holding a
-    /// line from before its terminal started and one recorded already.
+    /// A run that was live when the daemon went, its transcript holding only
+    /// a line from before its terminal started.
+    struct OldThenGone(PathBuf);
+
+    impl AgentRuns for OldThenGone {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            let transcript = transcript_path(&self.0, &run.spec.cwd, run.session.as_str());
+            let old = Timestamp::now() - Duration::from_secs(60);
+            append(&transcript, &interrupt_line(INTERRUPTED, Some(old)));
+            Stopped::default().run(run, on)
+        }
+    }
+
+    /// One whose transcript holds only a line recorded already.
     struct ToldThenGone(PathBuf);
 
     impl AgentRuns for ToldThenGone {
         fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
             let transcript = transcript_path(&self.0, &run.spec.cwd, run.session.as_str());
-            let old = Timestamp::now() - Duration::from_secs(60);
-            append(&transcript, &interrupt_line(INTERRUPTED, Some(old)));
             let done = Stopped::default().run(run, &mut *on);
             let at = Timestamp::now() + Duration::from_millis(5);
             let line = interrupt_line(INTERRUPTED, Some(at));
@@ -2354,21 +2364,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_restart_skips_old_lines_and_those_recorded_already() {
+    /// The log after `before` ran and a restart ended its run.
+    fn restarted_after(home: &Path, before: &mut (impl AgentRuns + 'static)) -> Vec<PatchEvent> {
         let (_tmp, dir) = carried_dir();
+        carry_rounds_at(
+            &dir,
+            Some(home),
+            vec![(before, Before::Nothing), (&mut Never, Before::Nothing)],
+            None,
+        )
+        .0
+    }
+
+    #[test]
+    fn a_restart_skips_a_line_from_before_the_terminal_started() {
+        let home = tempfile::tempdir().expect("home");
+        let mut before = OldThenGone(home.path().to_path_buf());
+
+        let events = restarted_after(home.path(), &mut before);
+
+        assert_eq!(interrupts(&events), [], "{events:#?}");
+    }
+
+    #[test]
+    fn a_restart_skips_a_line_recorded_already() {
         let home = tempfile::tempdir().expect("home");
         let mut before = ToldThenGone(home.path().to_path_buf());
 
-        let (events, _) = carry_rounds_at(
-            &dir,
-            Some(home.path()),
-            vec![
-                (&mut before, Before::Nothing),
-                (&mut Never, Before::Nothing),
-            ],
-            None,
-        );
+        let events = restarted_after(home.path(), &mut before);
 
         assert_eq!(interrupts(&events), [By::Person], "{events:#?}");
     }
