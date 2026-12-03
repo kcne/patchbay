@@ -431,7 +431,8 @@ struct RunTranscript {
     cwd: Option<PathBuf>,
     /// When its latest terminal started.
     started: Option<Timestamp>,
-    /// When its latest `Interrupted` was recorded.
+    /// When its latest terminal's last `Interrupted` was recorded; the log's
+    /// order says whose it is, since the clock may stand still or be set back.
     interrupted: Option<Timestamp>,
 }
 
@@ -827,12 +828,11 @@ impl CarriedPatch {
         Ok(true)
     }
 
-    /// Whether run `key` was interrupted since its latest terminal started; a
-    /// continued run keeps the interrupt of the terminal before.
+    /// Whether run `key` was interrupted since its latest terminal started.
     fn interrupted_in_terminal(&self, key: &RunKey) -> bool {
         self.transcripts
             .get(key)
-            .is_some_and(|run| run.interrupted.is_some() && run.interrupted >= run.started)
+            .is_some_and(|run| run.interrupted.is_some())
     }
 
     /// Answers the `exited` ask `ask` of run `key` with Continue, as Patchbay.
@@ -1127,7 +1127,9 @@ impl CarriedPatch {
                 key, terminal, at, ..
             } => {
                 self.live.insert(key.clone(), *terminal);
-                self.transcripts.entry(key.clone()).or_default().started = Some(*at);
+                let run = self.transcripts.entry(key.clone()).or_default();
+                run.started = Some(*at);
+                run.interrupted = None;
             }
             PatchEvent::Interrupted { key, at, .. } => {
                 self.transcripts.entry(key.clone()).or_default().interrupted = Some(*at);
