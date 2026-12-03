@@ -20,8 +20,9 @@ pub use line::{
 pub use method::{
     AnswerAction, AskAnswer, AskList, Cleanup, DiffView, Empty, FileChange, Handoff,
     InitializeParams, InitializeResult, Method, PatchClose, PatchContinue, PatchDiff,
-    PatchFollowUp, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer, RunHookParams,
-    RunHookResult, TerminalInput, TerminalResize, WorkflowEntry, WorkflowList, WorkflowSource,
+    PatchFollowUp, PatchInterrupt, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer,
+    RunHookParams, RunHookResult, TerminalInput, TerminalResize, WorkflowEntry, WorkflowList,
+    WorkflowSource,
 };
 pub use pb_core::{
     AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,

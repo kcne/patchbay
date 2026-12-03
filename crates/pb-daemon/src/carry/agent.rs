@@ -26,8 +26,9 @@ use sha2::{Digest, Sha256};
 
 use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, RunEnd, RunRecording, ShellEnd,
-    World, exit_code, symlink_under, take_restore_point, within, write_handoff,
+    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, InterruptAsked, RunEnd,
+    RunRecording, ShellEnd, World, exit_code, symlink_under, take_restore_point, within,
+    write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -129,6 +130,7 @@ impl CarriedPatch {
                 terminal,
                 session,
                 gate: gate.clone(),
+                interrupt: InterruptAsked::default(),
             },
             &mut |signal| {
                 let now = clock.now();

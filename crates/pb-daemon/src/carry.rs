@@ -25,9 +25,10 @@ use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
     common_dir, remove_restore_points,
 };
-use pb_harness::claude_code::{LaunchSpec, Signal};
-use pb_proto::{RunDoneSummary, RunEnded};
+use pb_harness::claude_code::{LaunchSpec, Signal, TranscriptInterrupt};
+use pb_proto::{RpcError, RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::hooks::HookCall;
@@ -110,6 +111,43 @@ pub(crate) struct AgentRun {
     /// Set once the run's `Stop` passed the handoff gate with a valid
     /// handoff: an interactive run's terminal then ends (D14).
     pub(crate) gate: GatePassed,
+    /// Set while a client's interrupt waits for the run's process to be sent it.
+    pub(crate) interrupt: InterruptAsked,
+}
+
+/// A client asked to interrupt the live run. The carry sets it; what runs the
+/// process takes it, sends the harness's interrupt and says how that went.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InterruptAsked(Arc<AtomicBool>);
+
+impl InterruptAsked {
+    pub(crate) fn ask(&self) {
+        todo!("ask for an interrupt: {self:?}")
+    }
+
+    /// True once for each time it was asked.
+    pub(crate) fn take(&self) -> bool {
+        todo!("take the asked interrupt: {self:?}")
+    }
+}
+
+/// Why the run's process wasn't sent an interrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotSent {
+    /// It has ended.
+    Ended,
+    /// Another reason, in words for the person.
+    Because(String),
+}
+
+/// A client's `patch.interrupt` of the live run.
+#[derive(Debug)]
+pub(crate) struct LiveInterrupt {
+    /// The one run it names; none for every live run.
+    pub(crate) run: Option<RunKey>,
+    pub(crate) via: pb_core::Via,
+    /// Answered once the interrupt is recorded, or with why it isn't.
+    pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
 }
 
 /// A workflow step's agent was let stop with a valid handoff. The carry sets
@@ -143,6 +181,10 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
+    /// The interrupt asked for was sent to the process, or why not.
+    InterruptSent(Result<(), NotSent>),
+    /// The session's transcript tells of an interrupt.
+    TranscriptInterrupted(TranscriptInterrupt),
     /// A moment passed with the run live (every 20 ms): what it waits on can
     /// be answered, and a hook that went away noticed.
     Tick,
@@ -183,6 +225,11 @@ pub(crate) trait LiveCommands {
             LiveAnswer,
         ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
     ) -> anyhow::Result<()>;
+
+    /// Takes the interrupts waiting; each is answered once the run is sent it.
+    fn interrupts(&mut self) -> Vec<LiveInterrupt> {
+        Vec::new()
+    }
 
     /// The patch's open asks changed while the run is live: tell the queue.
     fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>);

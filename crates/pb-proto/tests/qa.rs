@@ -222,7 +222,7 @@ fn version_mismatch_names_both_versions_on_the_wire() {
 
 #[test]
 fn check_version_takes_any_patch_of_its_minor_only() {
-    assert!(check_version(&version("0.9.0")).is_ok());
+    assert!(check_version(&version("0.10.0")).is_ok());
     assert!(check_version(&version("0.9.42")).is_ok());
     for client in [
         "0.0.1", "0.0.0", "0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.7.0", "0.8.0", "1.1.0",
