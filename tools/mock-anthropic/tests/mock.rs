@@ -1,10 +1,10 @@
 //! The mock served in-process, spoken to with plain HTTP/1.1 over TCP.
 
-use mock_anthropic::{Report, Script, serve};
+use mock_anthropic::{Report, Script, serve, serve_telling};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// Two turns: a tool use whose result must say `written`, then an end.
@@ -260,6 +260,33 @@ async fn mock_records_an_unreadable_request_as_refused() {
     assert_eq!(status, 400);
     let report = mock.report().await;
     assert_eq!(report.refused.len(), 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn mock_tells_a_refusal_while_it_still_serves() {
+    let listener = ok(TcpListener::bind("127.0.0.1:0").await);
+    let address = ok(listener.local_addr());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (told, mut refusals) = watch::channel(Vec::new());
+    let served = tokio::spawn(serve_telling(
+        listener,
+        script(),
+        async {
+            let _ = stopped.await;
+        },
+        told,
+    ));
+    let mut client = Client {
+        stream: BufReader::new(ok(TcpStream::connect(address).await)),
+    };
+
+    client.post("/v1/complete", &json!({})).await;
+
+    ok(refusals.wait_for(|refused| !refused.is_empty()).await);
+    let refused = refusals.borrow().clone();
+    assert!(refused[0].contains("/v1/complete"), "{refused:?}");
+    let _ = stop.send(());
+    assert_eq!(ok(served.await).refused, refused);
 }
 
 #[tokio::test]
