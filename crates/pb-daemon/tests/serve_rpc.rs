@@ -28,7 +28,7 @@ use uuid::Uuid;
 const SESSION: &str = "44444444-4444-4444-8444-444444444444";
 
 /// One agent step `work`, no edges.
-const AGENT: &str = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
+const AGENT: &str = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n";
 
 /// Shell that writes a handoff with a filled section to `$PATCHBAY_HANDOFF`
 /// and reports `fail`: a success end only finishes the phase, and these tests
@@ -83,15 +83,20 @@ impl Fixture {
     }
 
     /// Writes the fake `claude`. Before `body` runs it records call `$n`'s argv
-    /// (NUL-separated) in `calls/argv-$n`.
+    /// (NUL-separated) in `calls/argv-$n`. In a run's terminal `session_ends
+    /// <reply>` plays the hooks a session ends with, and `--version` is
+    /// answered without counting as a call.
     fn fake(&self, body: &str) {
         let calls = self.root.join("calls");
+        let ending = self.write_session_ending();
         let text = format!(
             "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+             {ending}\n\
              n=1\n\
              while [ -e {calls}/argv-$n ]; do n=$((n+1)); done\n\
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/argv-$n\n\
-             cat > /dev/null\n\
+             [ -t 0 ] || cat > /dev/null\n\
              {body}\n",
             calls = calls.display()
         );
@@ -100,6 +105,43 @@ impl Fixture {
             fs::set_permissions(&self.claude, fs::Permissions::from_mode(0o755)),
             "chmod",
         );
+    }
+
+    /// Writes the lines a session's last `Stop` and its `SessionEnd` send, and
+    /// returns the shell function `session_ends <reply>` that sends them.
+    fn write_session_ending(&self) -> String {
+        let hook = |event: &str, payload: Value| {
+            Method::RunHook(RunHookParams::new(HarnessId::ClaudeCode, event, payload))
+        };
+        let methods = [
+            Method::Initialize(InitializeParams {
+                client: "patchbay-hook".to_string(),
+                protocol_version: PROTOCOL_VERSION,
+                token: Some("@TOKEN@".to_string()),
+            }),
+            hook(
+                "stop",
+                serde_json::json!({"last_assistant_message": "@REPLY@"}),
+            ),
+            hook("session-end", serde_json::json!({})),
+        ];
+        let lines: String = (1..)
+            .zip(methods)
+            .map(|(id, method)| {
+                let id = RequestId::Number(id);
+                let request = Line::Request(Request { id, method });
+                or_panic(pb_proto::to_line(&request), "request line") + "\n"
+            })
+            .collect();
+        let ending = self.root.join("session-ending");
+        or_panic(fs::write(&ending, lines), "the ending lines");
+        // Each line waits for its answer, so the daemon has heard `SessionEnd`
+        // before the program exits.
+        let send = "use IO::Socket::UNIX; $s = IO::Socket::UNIX->new(Peer => $ENV{PATCHBAY_SOCKET}) or die; while (<STDIN>) { print $s $_; defined(<$s>) or die }";
+        format!(
+            "session_ends() {{ sed \"s/@TOKEN@/$PATCHBAY_TOKEN/; s/@REPLY@/$1/\" {} | perl -e '{send}'; }}",
+            ending.display()
+        )
     }
 
     /// The init line a fake `claude` prints, binding `SESSION`.
@@ -208,12 +250,9 @@ impl Fixture {
         }
     }
 
-    /// A fake `claude` that binds `SESSION` and answers `reply`, as a session's run does.
+    /// A fake `claude` whose session answers `reply` and ends.
     fn fake_session(&self, reply: &str) {
-        self.fake(&format!(
-            "{}\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"{reply}\",\"num_turns\":1}}'",
-            Fixture::init_line()
-        ));
+        self.fake(&format!("session_ends '{reply}'"));
     }
 
     /// What the daemon wrote to `patchbayd.log`: its warnings and errors.
@@ -6002,8 +6041,12 @@ fn continue_on_a_finished_patch_resumes_its_session() {
 
     assert_ne!(summary.status, PatchStatus::Closed);
     wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    // A terminal session's id is the one its first launch was given.
+    let first = fixture.argv(1);
+    let id = first.iter().position(|arg| arg == "--session-id");
+    let session = id.and_then(|at| first.get(at + 1)).expect("a session id");
     let argv = fixture.argv(2);
-    assert_eq!(argv[..3], ["-p", "--resume", SESSION], "{argv:?}");
+    assert_eq!(argv[..2], ["--resume", session.as_str()], "{argv:?}");
     assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
     assert!(
         argv.iter().any(|arg| arg.contains("and the docs")),
@@ -6120,7 +6163,7 @@ fn a_session_reply_never_goes_through_a_linked_handoff() {
     let secret = fixture.root.join("secret");
     or_panic(fs::write(&secret, "keep me\n"), "secret");
     fixture.fake(&format!(
-        "{}\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$PATCHBAY_HANDOFF\"\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}}'",
+        "{}\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$PATCHBAY_HANDOFF\"\nsession_ends 'Added the flag.'",
         Fixture::init_line(),
         secret.display()
     ));
@@ -6142,7 +6185,7 @@ fn a_session_reply_never_goes_through_a_linked_handoffs_folder() {
     let outside = fixture.root.join("outside");
     or_panic(fs::create_dir(&outside), "outside dir");
     fixture.fake(&format!(
-        "{}\nmkdir -p \"$(dirname \"$(dirname \"$PATCHBAY_HANDOFF\")\")\"\nrm -rf \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}}'",
+        "{}\nmkdir -p \"$(dirname \"$(dirname \"$PATCHBAY_HANDOFF\")\")\"\nrm -rf \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nsession_ends 'Added the flag.'",
         Fixture::init_line(),
         outside.display()
     ));
@@ -6204,9 +6247,7 @@ impl Fixture {
              git add landed.txt\n\
              git -c user.name=t -c user.email=t@t.invalid commit -q -m landed\n\
              {landing}\n\
-             {}\n\
-             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"num_turns\":1}}'",
-            Fixture::init_line()
+             session_ends done"
         ));
     }
 
@@ -7264,7 +7305,7 @@ fn the_exit_after_an_allowed_stop_records_the_gate_once() {
 // qa (#218): the handoff gate over `run.hook`, attacked.
 
 /// A route step `triage` that goes to the shell step `small` or `big`.
-const QA_ROUTE: &str = "name = \"Triage\"\nstart = \"triage\"\n\n[[step]]\nid = \"triage\"\nkind = \"route\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"small\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"big\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"small\"\non = \"small\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"big\"\non = \"big\"\n";
+const QA_ROUTE: &str = "name = \"Triage\"\nstart = \"triage\"\n\n[[step]]\nid = \"triage\"\nkind = \"route\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[step]]\nid = \"small\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"big\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"small\"\non = \"small\"\n\n[[edge]]\nfrom = \"triage\"\nto = \"big\"\non = \"big\"\n";
 
 /// A fake `claude` that records its token, runs `before` (with
 /// `$PATCHBAY_HANDOFF` and `$PATCHBAY_RUN` set), notes `calls/ready-$n`, and
@@ -8969,18 +9010,36 @@ fn an_interrupted_headless_run_with_a_handoff_never_routes() {
         "mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"",
     );
     let two = format!(
-        "{AGENT}\n[[step]]\nid = \"next\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"work\"\nto = \"next\"\non = \"success\"\n"
+        "{AGENT}\n[[step]]\nid = \"next\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"work\"\nto = \"next\"\non = \"success\"\n"
     );
 
     interrupted_run_is_exited(&fixture, fixture.start_params(&two, "two"));
 }
 
 #[test]
-fn an_interrupted_headless_session_is_exited_not_done() {
+fn an_interrupted_session_gets_esc_and_is_not_done() {
     let fixture = Fixture::new();
-    fake_until_interrupted(&fixture, "");
+    let calls = fixture.root.join("calls");
+    let release = fixture.root.join("release");
+    fixture.fake(&format!(
+        "stty raw -echo\ntouch {calls}/ready\necho \"$(dd bs=1 count=1 2>/dev/null | od -An -tx1)\" > {calls}/key-$n\n{}",
+        until_exists(&release),
+        calls = calls.display()
+    ));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("talk")), "patch.start");
+    eventually("claude waits", || {
+        calls.join("ready").exists().then_some(())
+    });
 
-    interrupted_run_is_exited(&fixture, fixture.start_session("talk"));
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    assert_eq!(noted(&fixture, "key", 1).trim(), "1b");
+    let types = fixture.log_types(&patch);
+    assert!(!types.contains(&"RunDone".to_string()), "{types:?}");
+    assert!(!types.contains(&"RunExited".to_string()), "{types:?}");
+    or_panic(fs::write(&release, ""), "release");
 }
 
 #[test]
