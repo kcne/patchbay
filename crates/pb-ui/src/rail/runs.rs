@@ -157,7 +157,6 @@ pub(super) fn patch_section(facts: &PatchFacts, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The Runs section: every run, newest first; a click picks its step.
 /// The key on a done run's row; the row itself still picks the step.
 fn review_key(
     patch: PatchId,
@@ -178,6 +177,7 @@ fn review_key(
         .into_any_element()
 }
 
+/// The Runs section: every run, newest first; a click picks its step.
 pub(super) fn runs_section(
     patch: Option<PatchId>,
     lines: &[RunLine],
