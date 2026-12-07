@@ -263,6 +263,54 @@ async fn mock_records_an_unreadable_request_as_refused() {
 }
 
 #[tokio::test]
+async fn mock_refuses_a_body_too_big_to_read() {
+    let mock = Mock::start(script()).await;
+    let (mut whole, mut chunked) = (mock.connect().await, mock.connect().await);
+
+    let (whole_status, _) = whole
+        .send(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 99999999999999\r\n\r\n")
+        .await;
+    // Each chunk is small enough alone; together they are not.
+    let (chunked_status, _) = chunked
+        .send(
+            b"POST /v1/messages HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\
+              3\r\nabc\r\n4000000\r\n",
+        )
+        .await;
+
+    assert_eq!((whole_status, chunked_status), (400, 400));
+    let report = mock.report().await;
+    assert_eq!(report.refused.len(), 2, "{report:?}");
+}
+
+#[test]
+fn mock_bin_fails_when_the_script_is_not_finished() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/headless.json");
+    let mut mock = ok(Command::new(env!("CARGO_BIN_EXE_mock-anthropic"))
+        .arg("--script")
+        .arg(&script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn());
+    // The address is told once the mock listens for signals.
+    let mut address = String::new();
+    let stdout = mock.stdout.take();
+    ok(std::io::BufReader::new(ok(stdout.ok_or("no stdout"))).read_line(&mut address));
+
+    let killed = ok(Command::new("kill")
+        .args(["-TERM", &mock.id().to_string()])
+        .status());
+    let done = ok(mock.wait_with_output());
+
+    assert!(killed.success());
+    assert!(!done.status.success(), "{done:?}");
+    let stderr = ok(String::from_utf8(done.stderr));
+    assert!(stderr.contains("served 0 of"), "{stderr}");
+}
+
+#[tokio::test]
 async fn mock_answers_side_calls_without_using_a_turn() {
     let mock = Mock::start(script()).await;
     let mut client = mock.connect().await;
