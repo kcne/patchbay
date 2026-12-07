@@ -1154,6 +1154,16 @@ impl CarriedPatch {
                     self.last_handoff = Some(handoff.clone());
                 }
             }
+            // A run under review holds its handoff until Approve, and the
+            // review page reads it before then.
+            PatchEvent::ReviewRequested {
+                key,
+                handoff: Some(handoff),
+                ..
+            } => {
+                self.handoffs
+                    .insert(key.clone(), Some(handoff.path.clone()));
+            }
             PatchEvent::AskOpened {
                 ask,
                 kind,
