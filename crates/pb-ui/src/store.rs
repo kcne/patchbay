@@ -178,6 +178,11 @@ impl Store {
         std::mem::take(&mut self.confirmed)
     }
 
+    /// The latest view of `patch`, if the page ever asked for it.
+    pub fn view(&self, patch: PatchId) -> Option<&PatchView> {
+        self.views.get(&patch)
+    }
+
     /// The picked patch's view, once the daemon has sent it.
     pub fn page(&self) -> Option<&PatchView> {
         self.views.get(&self.pick?)

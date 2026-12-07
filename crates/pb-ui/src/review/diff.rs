@@ -11,8 +11,78 @@ pub(crate) struct FileSection {
 }
 
 /// The unified text as one section per file, in the order it has them.
-pub(crate) fn file_sections(_unified: &str) -> Vec<FileSection> {
-    todo!()
+pub(crate) fn file_sections(unified: &str) -> Vec<FileSection> {
+    let mut files: Vec<FileSection> = Vec::new();
+    for line in unified.split_inclusive('\n') {
+        // Content lines start with a space, + or -, so this is always a header.
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            let path = header_path(names.trim_end_matches('\n'));
+            // A change of type is two sections for one path.
+            if files.last().is_none_or(|file| file.path != path) {
+                files.push(FileSection {
+                    path,
+                    text: String::new(),
+                });
+            }
+        }
+        if let Some(file) = files.last_mut() {
+            file.text.push_str(line);
+        }
+    }
+    files
+}
+
+/// The path of `a/<path> b/<path>`. The daemon diffs with no renames, so both
+/// names are the same, which is how a path with spaces is read.
+fn header_path(names: &str) -> String {
+    if let Some(quoted) = names.strip_prefix('"') {
+        let name = unquoted(quoted);
+        return name.strip_prefix("a/").unwrap_or(&name).to_string();
+    }
+    let length = names.len().saturating_sub("a/ b/".len()) / 2;
+    names.get(2..2 + length).unwrap_or(names).to_string()
+}
+
+/// A name git quoted, up to its closing quote: C escapes, and octal for the
+/// bytes outside ASCII.
+fn unquoted(quoted: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = quoted.bytes();
+    while let Some(byte) = rest.next() {
+        match byte {
+            b'"' => break,
+            b'\\' => match rest.next() {
+                Some(b't') => bytes.push(b'\t'),
+                Some(b'n') => bytes.push(b'\n'),
+                Some(first @ b'0'..=b'7') => {
+                    let digits = [Some(first), rest.next(), rest.next()];
+                    let value = digits.into_iter().flatten().fold(0_u32, |sum, digit| {
+                        sum * 8 + u32::from(digit.wrapping_sub(b'0'))
+                    });
+                    bytes.extend(u8::try_from(value));
+                }
+                Some(other) => bytes.push(other),
+                None => break,
+            },
+            byte => bytes.push(byte),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// How a file changed, from its section's header lines.
+pub(crate) fn change_kind(text: &str) -> &'static str {
+    let header = text.lines().take_while(|line| !line.starts_with("@@"));
+    let (mut new, mut deleted) = (false, false);
+    for line in header {
+        new |= line.starts_with("new file mode");
+        deleted |= line.starts_with("deleted file mode");
+    }
+    match (new, deleted) {
+        (true, false) => "added",
+        (false, true) => "deleted",
+        _ => "modified",
+    }
 }
 
 /// What a line of a file's section is, for its colour.
@@ -26,8 +96,29 @@ pub(crate) enum LineKind {
 }
 
 /// Each line of a section with its kind.
-pub(crate) fn lines(_text: &str) -> Vec<(LineKind, &str)> {
-    todo!()
+pub(crate) fn lines(text: &str) -> Vec<(LineKind, &str)> {
+    let mut in_hunk = false;
+    text.lines()
+        .map(|line| {
+            let kind = if line.starts_with("@@") {
+                in_hunk = true;
+                LineKind::Hunk
+            } else if line.starts_with("diff --git ") {
+                in_hunk = false;
+                LineKind::Meta
+            } else if !in_hunk {
+                // `---` and `+++` name the file; they are no change.
+                LineKind::Meta
+            } else if line.starts_with('+') {
+                LineKind::Added
+            } else if line.starts_with('-') {
+                LineKind::Removed
+            } else {
+                LineKind::Context
+            };
+            (kind, line)
+        })
+        .collect()
 }
 
 #[cfg(test)]

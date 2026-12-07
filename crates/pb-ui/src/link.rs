@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
-    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, TerminalId,
-    TerminalInput, TerminalResize, Topic, code,
+    AskAnswer, DiffView, Empty, ErrorData, Event, EventBody, Handoff, Method, PatchDiff, PatchId,
+    PatchList, TerminalId, TerminalInput, TerminalResize, Topic, code,
 };
 
 use crate::review::ReviewCall;
@@ -147,6 +147,15 @@ fn listen(
                 return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
             }
         }
+        while let Ok(call) = calls.reviews.try_recv() {
+            let (heard, broke) = review_read(client, call);
+            if tell.send(heard).is_err() {
+                return false;
+            }
+            if let Some(why) = broke {
+                return tell.send(Heard::Lost(why)).is_ok();
+            }
+        }
         while let Ok(call) = calls.terminals.try_recv() {
             let broke = match call {
                 TerminalCall::Watch(terminal) => {
@@ -244,6 +253,35 @@ fn refused(
         }
         broken => Some(broken),
     }
+}
+
+/// Makes the review page's read: what to tell it, and why the connection broke if it did.
+fn review_read(client: &mut Client, call: ReviewCall) -> (Heard, Option<String>) {
+    let mut broke = None;
+    let mut why = |error: CallError| match error {
+        CallError::Rpc(error) => error.message,
+        error => {
+            broke = Some(error.to_string());
+            error.to_string()
+        }
+    };
+    let heard = match call {
+        ReviewCall::Diff { patch, run } => {
+            let call = Method::PatchDiff(PatchDiff::new(patch, run.clone()));
+            let result = client.call::<DiffView>(call).map_err(&mut why);
+            Heard::Diff { patch, run, result }
+        }
+        ReviewCall::Handoff { patch, run } => {
+            let call = Method::PatchHandoff {
+                patch,
+                run: run.clone(),
+            };
+            let result = client.call::<Handoff>(call).map(|handoff| handoff.text);
+            let result = result.map_err(&mut why);
+            Heard::Handoff { patch, run, result }
+        }
+    };
+    (heard, broke)
 }
 
 fn longer(wait: Duration) -> Duration {

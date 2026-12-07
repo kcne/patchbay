@@ -10,7 +10,7 @@ use gpui::{
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
-    StepId,
+    RunKey, StepId,
 };
 use pb_theme::Theme;
 
@@ -31,6 +31,8 @@ pub enum RailEvent {
     Home,
     /// Pick this step on the graph.
     PickStep(StepId),
+    /// Open the review page on this run.
+    Review(PatchId, RunKey),
 }
 
 /// The modes of the right side. Only the ask card now; no tab bar until a second mode.
@@ -71,6 +73,8 @@ pub(crate) enum Press {
 pub(crate) enum Did {
     Send(AskAnswer),
     Open(Form),
+    /// Open the review page on the ask's run.
+    Review,
     /// The card stays and says why.
     Say(String),
     Nothing,
@@ -167,6 +171,7 @@ pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> 
                 })
             })
         }
+        (AskKind::Review, Form::Main, Press::Letter('o')) if ask.run.is_some() => Did::Review,
         (AskKind::Review, Form::Main, Press::Enter) => Did::Send(AskAnswer {
             review: Some(ReviewAnswer::Approve),
             ..answer(ask)
@@ -272,6 +277,7 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
             button("Approve", "⏎", Press::Enter),
             button("Changes", "c", Press::Letter('c')),
             button("Changes, fresh session", "f", Press::Letter('f')),
+            button("Open review", "o", Press::Letter('o')),
         ],
         (AskKind::Next, Form::Main) => vec![
             button("Continue", "⏎", Press::Enter),
@@ -760,6 +766,11 @@ impl AskRail {
                 self.form = form;
                 self.error = None;
             }
+            Did::Review => {
+                if let Some(run) = ask.run {
+                    cx.emit(RailEvent::Review(ask.patch, run));
+                }
+            }
             Did::Say(hint) => self.error = Some(hint),
             Did::Nothing => {}
         }
@@ -876,7 +887,7 @@ impl AskRail {
                 .border_t_1()
                 .border_color(theme.line)
                 .child(runs::patch_section(&facts, theme))
-                .child(runs::runs_section(&lines, theme, cx))
+                .child(runs::runs_section(self.filter(cx), &lines, theme, cx))
                 .into_any_element(),
         )
     }

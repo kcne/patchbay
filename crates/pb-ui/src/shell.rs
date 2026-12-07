@@ -20,7 +20,7 @@ use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, RailEvent};
-use crate::review::{ReviewCall, ReviewPage};
+use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::session::{SessionPane, TerminalCall, picked_run};
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
@@ -76,6 +76,8 @@ pub struct Shell {
     watch: Option<Sender<PatchId>>,
     /// The review page, in the patch page's place while it is open.
     pub(crate) review: Option<Entity<ReviewPage>>,
+    /// A run the rail asked to review, opened at the next frame, which has the window.
+    opening: Option<(PatchId, RunKey)>,
     /// Carries the review page's reads to the daemon link.
     pub(crate) reviews: Option<Sender<ReviewCall>>,
     /// Carries the session panes' watching, typing and resizing to the daemon link.
@@ -120,14 +122,15 @@ impl Shell {
         let store = cx.new(|_| Store::default());
         let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        // `with_tree` has no window; the rail's events are handled with its own.
         cx.subscribe(&rail, |shell, _, event: &RailEvent, cx| match event {
-            RailEvent::Answer(answer) => {
-                if let Some(answers) = &shell.answers {
-                    let _ = answers.send(answer.clone());
-                }
-            }
+            RailEvent::Answer(answer) => shell.send(answer),
             RailEvent::Home => shell.go_home(cx),
             RailEvent::PickStep(step) => shell.pick_step(step.clone(), cx),
+            RailEvent::Review(patch, run) => {
+                shell.opening = Some((*patch, run.clone()));
+                cx.notify();
+            }
         })
         .detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
@@ -152,8 +155,28 @@ impl Shell {
                                 }
                                 return;
                             }
+                            Heard::Diff { patch, run, result } => {
+                                if let Some(page) = &shell.review {
+                                    page.update(cx, |page, cx| {
+                                        page.heard_diff(patch, run, result, cx);
+                                    });
+                                }
+                                return;
+                            }
+                            Heard::Handoff { patch, run, result } => {
+                                if let Some(page) = &shell.review {
+                                    page.update(cx, |page, cx| {
+                                        page.heard_handoff(patch, run, result, cx);
+                                    });
+                                }
+                                return;
+                            }
                             item => item,
                         };
+                        // Reads made while the daemon was away are lost.
+                        if let (Heard::Back, Some(page)) = (&item, &shell.review) {
+                            page.update(cx, |page, cx| page.refetch(cx));
+                        }
                         let moved = shell.store.update(cx, |store, cx| {
                             let before = store.pick;
                             store.hear(item);
@@ -188,6 +211,7 @@ impl Shell {
             terminals: None,
             review: None,
             reviews: None,
+            opening: None,
             panes: HashMap::new(),
             shown: None,
             picked_run: None,
@@ -254,7 +278,8 @@ impl Shell {
 
     /// ⏎ with nothing else taking it: into the terminal, if there is one.
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        match self.session_pane() {
+        // The review page hides the terminal.
+        match self.session_pane().filter(|_| self.review.is_none()) {
             Some(pane) => {
                 let focus = pane.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
@@ -266,6 +291,64 @@ impl Shell {
     /// ⌘⇧E: focus goes back to the shell, and keys are the app's again.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         window.focus(&self.focus, cx);
+    }
+
+    fn send(&self, answer: &AskAnswer) {
+        if let Some(answers) = &self.answers {
+            let _ = answers.send(answer.clone());
+        }
+    }
+
+    /// Opens the review page on `run`, in the patch page's place, and gives it
+    /// the keys.
+    fn open_review(
+        &mut self,
+        patch: PatchId,
+        run: RunKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.store.read(cx).pick != Some(patch) {
+            self.pick(patch, cx);
+        }
+        self.close_review(cx);
+        let store = self.store.clone();
+        let answering = self.rail.read(cx).answering();
+        let calls = self.reviews.clone();
+        let page = cx.new(|cx| ReviewPage::new(store, answering, calls, patch, run, window, cx));
+        cx.subscribe_in(
+            &page,
+            window,
+            |shell, _, event: &ReviewEvent, window, cx| match event {
+                ReviewEvent::Answer(answer) => shell.send(answer),
+                ReviewEvent::Close => {
+                    shell.close_review(cx);
+                    window.focus(&shell.focus, cx);
+                }
+            },
+        )
+        .detach();
+        if let Some(pane) = self.session_pane() {
+            pane.update(cx, |pane, _| pane.hidden());
+        }
+        let focus = page.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.review = Some(page);
+        cx.notify();
+    }
+
+    /// The patch page comes back.
+    fn close_review(&mut self, cx: &mut Context<'_, Self>) {
+        if self.review.take().is_none() {
+            return;
+        }
+        // A draft only the page kept can go.
+        let answering = self.rail.read(cx).answering();
+        answering.update(cx, |answering, cx| {
+            answering.hold("review", None);
+            cx.notify();
+        });
+        cx.notify();
     }
 
     /// ⌘K: opens the ask queue over the view, or takes it down.
@@ -282,12 +365,12 @@ impl Shell {
             &layer,
             window,
             |shell, _, event: &LayerEvent, window, cx| match event {
-                LayerEvent::Answer(answer) => {
-                    if let Some(answers) = &shell.answers {
-                        let _ = answers.send(answer.clone());
-                    }
-                }
+                LayerEvent::Answer(answer) => shell.send(answer),
                 LayerEvent::Close => shell.close_queue(window, cx),
+                LayerEvent::Review(patch, run) => {
+                    shell.close_queue(window, cx);
+                    shell.open_review(*patch, run.clone(), window, cx);
+                }
             },
         )
         .detach();
@@ -341,6 +424,7 @@ impl Shell {
         });
         self.picked_step = None;
         self.picked_run = None;
+        self.close_review(cx);
         self.sync_pane(cx);
     }
 
@@ -353,12 +437,14 @@ impl Shell {
         }
         self.picked_step = Some(step);
         self.picked_run = None;
+        self.close_review(cx);
         self.sync_pane(cx);
     }
 
     /// The page follows the picked patch: the link subscribes to it, the
     /// step outline starts over, and its graph opens fitted from its start.
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
+        self.close_review(cx);
         self.picked_step = None;
         self.picked_run = None;
         self.graph_fitted = true;
@@ -575,6 +661,9 @@ impl Shell {
     /// The picked patch's page: header, workflow graph, and an empty state
     /// where the terminal goes.
     fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        if let Some(review) = &self.review {
+            return review.clone().into_any_element();
+        }
         let store = self.store.read(cx);
         let Some(summary) = store
             .pick
@@ -648,6 +737,11 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if let Some((patch, run)) = self.opening.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.open_review(patch, run, window, cx);
+            });
+        }
         let theme = tokens(cx);
         let tree = self.tree.clone();
         // A terminal with focus gets every key, ⏎ included.

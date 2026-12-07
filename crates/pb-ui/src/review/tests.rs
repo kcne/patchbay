@@ -90,14 +90,14 @@ fn calls(rig: &Rig) -> Vec<ReviewCall> {
 
 fn diff_call(run: Option<&str>) -> ReviewCall {
     ReviewCall::Diff {
-        patch: patch(1, "").id,
+        patch: patch(1, "running").id,
         run: run.map(key),
     }
 }
 
 fn heard_diff(run: Option<&str>, view: DiffView) -> Heard {
     Heard::Diff {
-        patch: patch(1, "").id,
+        patch: patch(1, "running").id,
         run: run.map(key),
         result: Ok(view),
     }
@@ -262,7 +262,7 @@ fn the_handoffs_tab_shows_every_handoff_of_the_phase(cx: &mut TestAppContext) {
     let sent = calls(&rig);
     for run in ["p1/build#1", "p1/plan#1", "p1/check#1"] {
         let handoff = Heard::Handoff {
-            patch: patch(1, "").id,
+            patch: patch(1, "running").id,
             run: key(run),
             result: Ok(format!("handoff of {run}")),
         };
@@ -286,7 +286,7 @@ fn the_handoffs_tab_shows_every_handoff_of_the_phase(cx: &mut TestAppContext) {
     assert_eq!(rows[1].text.as_deref(), Some("handoff of p1/plan#1"));
     for run in keys {
         let wanted = ReviewCall::Handoff {
-            patch: patch(1, "").id,
+            patch: patch(1, "running").id,
             run,
         };
         assert!(sent.contains(&wanted), "{sent:?}");
@@ -299,7 +299,7 @@ fn a_run_without_a_valid_handoff_is_listed_and_says_so(cx: &mut TestAppContext) 
     let (rig, cx) = reviewing(cx, "its diff");
 
     let refused = Heard::Handoff {
-        patch: patch(1, "").id,
+        patch: patch(1, "running").id,
         run: key("p1/plan#1"),
         result: Err("run p1/plan#1 has no handoff".into()),
     };
