@@ -18,7 +18,7 @@ use std::io;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 mod http;
@@ -51,6 +51,18 @@ pub async fn serve(
     script: Script,
     stop: impl Future<Output = ()>,
 ) -> Report {
+    serve_telling(listener, script, stop, watch::channel(Vec::new()).0).await
+}
+
+/// [`serve`], also telling `refusals` the refusals so far each time one
+/// happens, so a caller waiting on something else can stop at the first
+/// instead of at its deadline.
+pub async fn serve_telling(
+    listener: TcpListener,
+    script: Script,
+    stop: impl Future<Output = ()>,
+    refusals: watch::Sender<Vec<String>>,
+) -> Report {
     let mut report = Report::default();
     // Connections only read and write: this loop alone owns the script's place.
     let (calls, mut received) = mpsc::channel::<Call>(16);
@@ -72,6 +84,9 @@ pub async fn serve(
                 };
                 let _ = reply.send(response);
             }
+        }
+        if report.refused.len() > refusals.borrow().len() {
+            refusals.send_replace(report.refused.clone());
         }
     }
     report

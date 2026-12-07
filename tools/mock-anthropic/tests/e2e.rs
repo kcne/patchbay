@@ -13,11 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use mock_anthropic::{Report, Script, serve};
+use mock_anthropic::{Report, Script, serve_telling};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// Never a real key: the mock takes any, and Claude Code shows nothing for it
@@ -122,6 +122,8 @@ struct Mock {
     runtime: Runtime,
     stop: Option<oneshot::Sender<()>>,
     served: Option<JoinHandle<Report>>,
+    /// What the mock refused so far, so a wait stops at the first.
+    refusals: watch::Receiver<Vec<String>>,
 }
 
 impl E2e {
@@ -150,13 +152,20 @@ impl E2e {
         let listener = ok(runtime.block_on(TcpListener::bind("127.0.0.1:0")));
         let base_url = format!("http://{}", ok(listener.local_addr()));
         let (stop, stopped) = oneshot::channel::<()>();
-        let served = runtime.spawn(serve(listener, script, async {
-            let _ = stopped.await;
-        }));
+        let (told, refusals) = watch::channel(Vec::new());
+        let served = runtime.spawn(serve_telling(
+            listener,
+            script,
+            async {
+                let _ = stopped.await;
+            },
+            told,
+        ));
         let mock = Mock {
             runtime,
             stop: Some(stop),
             served: Some(served),
+            refusals,
         };
 
         let claude_dir = some(claude.parent(), "claude's folder")
@@ -258,6 +267,12 @@ impl E2e {
     fn wait_until(&self, what: &str, mut done: impl FnMut() -> bool) {
         let until = Instant::now() + PATIENCE;
         while !done() {
+            let refused = self.mock.refusals.borrow().clone();
+            if !refused.is_empty() {
+                self.fail(&format!(
+                    "the mock refused, waiting until {what}: {refused:?}"
+                ));
+            }
             if Instant::now() > until {
                 self.fail(&format!("gave up waiting until {what}"));
             }
