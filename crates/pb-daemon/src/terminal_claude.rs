@@ -184,6 +184,8 @@ struct Told {
     session_ended: bool,
     /// The session's cost, from the latest statusline.
     cost_usd: Option<f64>,
+    /// The agent's last reply, from the latest `Stop`.
+    reply: Option<String>,
     /// The transcript, as a hook's payload named it.
     transcript: Option<PathBuf>,
 }
@@ -196,6 +198,13 @@ impl Told {
             self.transcript = Some(PathBuf::from(path));
         }
         match call.params.event.as_str() {
+            // The carry answers a `Stop`; its reply is only noted here.
+            "stop" => {
+                if let Some(reply) = call.params.payload["last_assistant_message"].as_str() {
+                    self.reply = Some(reply.to_string());
+                }
+                return Some(call);
+            }
             "statusline" => {
                 if let Some(cost) = call.params.payload["cost"]["total_cost_usd"].as_f64() {
                     self.cost_usd = Some(cost);
@@ -353,7 +362,7 @@ impl TerminalClaude<'_> {
             turns: Some(usage.turns),
             input_tokens: Some(usage.input_tokens),
             output_tokens: Some(usage.output_tokens),
-            reply: None,
+            reply: told.reply.take(),
         }));
         let stopped = self.ending.ended();
         if !stopped && gate.passed() {
