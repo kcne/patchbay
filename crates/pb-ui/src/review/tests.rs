@@ -384,3 +384,57 @@ fn an_ask_closed_elsewhere_takes_the_answer_bar_away_and_a_new_one_refetches(
     assert!(cx.debug_bounds("review-bar").is_some());
     assert!(calls(&rig).contains(&diff_call(Some("p1/build#1"))));
 }
+
+#[gpui::test]
+fn a_refused_answer_brings_the_bar_back_with_why(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+
+    cx.simulate_keystrokes("enter");
+    let refused = Heard::Answered {
+        ask: review_ask("its diff").id,
+        result: Err(crate::store::Refusal {
+            why: "the terminal is gone".into(),
+            unfinished: false,
+        }),
+    };
+    tell(&rig, refused, cx);
+
+    assert!(cx.debug_bounds("review-bar").is_some());
+    assert!(cx.debug_bounds("review-said").is_some());
+}
+
+#[gpui::test]
+fn the_gallery_renders_every_state_of_the_review_page(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::skin::set(cx, pb_theme::Appearance::Dark);
+    });
+    let dir = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+    for (state, shows) in [
+        ("files", "review-files"),
+        ("handoffs", "review-handoff-p1/build#1"),
+        ("cut", "review-cut"),
+        ("unrecorded", "review-bar"),
+    ] {
+        let named = format!("review-page/{state}").parse().expect("an entry");
+        let file = dir.path().join(state);
+
+        let (_gallery, window) =
+            cx.add_window_view(|_, cx| crate::gallery::Gallery::new(Some(named), file, cx));
+        window.run_until_parked();
+
+        assert!(window.debug_bounds(shows).is_some(), "{state}");
+    }
+}
+
+#[gpui::test]
+fn an_ask_closing_under_the_text_field_leaves_the_page_its_keys(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+
+    cx.simulate_keystrokes("tab");
+    tell(&rig, Heard::Asks(vec![]), cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    assert!(page(&rig, cx).is_none());
+}

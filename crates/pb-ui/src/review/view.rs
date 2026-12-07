@@ -369,6 +369,7 @@ impl ReviewPage {
                 .bg(theme.bg_panel)
                 .children(said.map(|said| {
                     typeset(div(), pb_theme::SMALL)
+                        .debug_selector(|| "review-said".into())
                         .text_color(theme.failed)
                         .child(said)
                 }))

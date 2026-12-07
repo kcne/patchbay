@@ -18,6 +18,7 @@ use crate::store::{Step, Store};
 use diff::{FileSection, LineKind, change_kind, file_sections};
 
 pub(crate) mod diff;
+pub(crate) mod specimen;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -154,8 +155,10 @@ impl ReviewPage {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let watching = [
-            cx.observe(&store, |page, _, cx| page.sync(cx)),
-            cx.observe(&answering, |page, _, cx| page.sync(cx)),
+            cx.observe_in(&store, window, |page, _, window, cx| page.sync(window, cx)),
+            cx.observe_in(&answering, window, |page, _, window, cx| {
+                page.sync(window, cx);
+            }),
             // A later stop can refresh an ask and change nothing the app is
             // told, so coming back to the window reads again.
             cx.observe_window_activation(window, |page: &mut Self, window, cx| {
@@ -245,7 +248,7 @@ impl ReviewPage {
     }
 
     /// Takes in what changed: the ask opening or closing, and the patch moving on.
-    fn sync(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let ask = self.open_ask(cx);
         let opened = ask.is_some() && ask != self.ask;
         if ask.as_ref().map(|ask| ask.id) != self.ask.as_ref().map(|ask| ask.id) {
@@ -257,6 +260,10 @@ impl ReviewPage {
         self.seen = view;
         if opened {
             self.hold(cx);
+        }
+        // The text field goes with the bar; keys typed at it would be lost.
+        if self.ask.is_none() && self.draft_focus.is_focused(window) {
+            window.focus(&self.focus, cx);
         }
         if opened || moved {
             self.refetch(cx);

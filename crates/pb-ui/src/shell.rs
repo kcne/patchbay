@@ -122,7 +122,8 @@ impl Shell {
         let store = cx.new(|_| Store::default());
         let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
-        // `with_tree` has no window; the rail's events are handled with its own.
+        // Opening the review page needs a window, which there is none of here:
+        // the next frame does it.
         cx.subscribe(&rail, |shell, _, event: &RailEvent, cx| match event {
             RailEvent::Answer(answer) => shell.send(answer),
             RailEvent::Home => shell.go_home(cx),
