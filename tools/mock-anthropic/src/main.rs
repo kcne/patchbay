@@ -1,6 +1,7 @@
 //! `mock-anthropic --script <file> [--port 0]`: serves one script on
 //! 127.0.0.1 until SIGINT or SIGTERM. Its address is the first line of stdout;
-//! refusals go to stderr, and any makes the exit code non-zero.
+//! refusals and the turns served go to stderr, and a refusal or a turn left
+//! unserved makes the exit code non-zero.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ const USAGE: &str = "usage: mock-anthropic --script <file> [--port <port>]";
 fn main() -> anyhow::Result<ExitCode> {
     let (script, port) = arguments()?;
     let script = Script::load(&script)?;
+    let turns = script.turns.len();
     // Listened for before the address is told, so a signal is never missed.
     let mut signals = Signals::new([SIGINT, SIGTERM]).context("couldn't listen for signals")?;
     let (stop, stopped) = oneshot::channel::<()>();
@@ -40,7 +42,10 @@ fn main() -> anyhow::Result<ExitCode> {
         anyhow::Ok(report)
     })?;
 
-    Ok(if report.refused.is_empty() {
+    let served = report.served;
+    eprintln!("mock-anthropic: served {served} of {turns} turns");
+    // A client that stopped early is a run cut short, not a pass.
+    Ok(if report.refused.is_empty() && served == turns {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
