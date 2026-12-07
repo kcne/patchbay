@@ -1,0 +1,389 @@
+//! The pinned real `claude` against the mock, through a `patchbayd` on a temp
+//! data dir and a temp `HOME` (#399). `just e2e` installs the pinned CLI,
+//! builds `patchbayd` and `patchbay`, and runs these.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use mock_anthropic::{Report, Script, serve};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+/// Never a real key: the mock takes any, and Claude Code shows nothing for it
+/// once its last 20 characters are approved in `.claude.json`.
+const CANARY_KEY: &str = "sk-ant-e2e-canary-00000000000000000000";
+
+/// How long a whole patch gets. A first-run screen would stall the
+/// interactive step until then.
+const PATIENCE: Duration = Duration::from_secs(180);
+
+const HEADLESS_STEP: &str = r#"
+[[step]]
+id = "write"
+kind = "agent"
+harness = "claude-code"
+mode = "headless"
+model = "sonnet"
+prompt = "Write your handoff with `## What I did` and `## For the next step` sections."
+"#;
+
+const INTERACTIVE_STEP: &str = r#"
+[[step]]
+id = "review"
+kind = "agent"
+harness = "claude-code"
+mode = "interactive"
+model = "sonnet"
+prompt = "Write your handoff with `## What I did` and `## For the next step` sections."
+"#;
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_headless_step_passes_the_handoff_gate() {
+    let workflow = format!(
+        r#"name = "E2e"
+start = "write"
+max_runs = 1
+{HEADLESS_STEP}
+[[step]]
+id = "check"
+kind = "shell"
+command = "grep -q 'headless step' .patchbay/handoffs/01-write-r1.md"
+
+[[edge]]
+from = "write"
+to = "check"
+"#
+    );
+    let e2e = E2e::start("headless.json");
+
+    e2e.finish_patch(&workflow);
+
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (2, Vec::new()));
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_interactive_step_ends_on_a_valid_stop() {
+    let workflow = format!(
+        r#"name = "E2e"
+start = "write"
+max_runs = 1
+{HEADLESS_STEP}{INTERACTIVE_STEP}
+[[step]]
+id = "check"
+kind = "shell"
+command = "grep -q 'headless step' .patchbay/handoffs/01-write-r1.md && grep -q 'interactive step' .patchbay/handoffs/02-review-r1.md"
+
+[[edge]]
+from = "write"
+to = "review"
+
+[[edge]]
+from = "review"
+to = "check"
+"#
+    );
+    let e2e = E2e::start("three-steps.json");
+
+    // An interactive `claude` never exits on its own: the patch finishes only
+    // if its Stop ended the run.
+    e2e.finish_patch(&workflow);
+
+    e2e.assert_no_claude_left();
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (4, Vec::new()));
+}
+
+/// One mock, one daemon, and the temp dir they and the repo live in.
+struct E2e {
+    mock: Mock,
+    daemon: Child,
+    root: PathBuf,
+    repo: PathBuf,
+    env: Vec<(&'static str, String)>,
+    // Last, so the daemon ends while its directory still exists.
+    _tmp: TempDir,
+}
+
+struct Mock {
+    runtime: Runtime,
+    stop: Option<oneshot::Sender<()>>,
+    served: Option<JoinHandle<Report>>,
+}
+
+impl E2e {
+    fn start(script: &str) -> Self {
+        let claude = PathBuf::from(some(
+            std::env::var_os("PATCHBAY_E2E_CLAUDE"),
+            "PATCHBAY_E2E_CLAUDE is not set: run `just e2e`",
+        ));
+        // Short: a socket's path is at most 104 bytes on macOS.
+        let tmp = ok(TempDir::new_in("/tmp"));
+        let root = ok(tmp.path().canonicalize());
+        let (repo, data, home) = (root.join("repo"), root.join("data"), root.join("home"));
+        for dir in [&repo, &data, &home] {
+            ok(fs::create_dir(dir));
+        }
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        write_claude_config(&home, &repo);
+
+        let script = ok(Script::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts")
+                .join(script),
+        ));
+        let runtime = ok(Runtime::new());
+        let listener = ok(runtime.block_on(TcpListener::bind("127.0.0.1:0")));
+        let base_url = format!("http://{}", ok(listener.local_addr()));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = runtime.spawn(serve(listener, script, async {
+            let _ = stopped.await;
+        }));
+        let mock = Mock {
+            runtime,
+            stop: Some(stop),
+            served: Some(served),
+        };
+
+        let claude_dir = some(claude.parent(), "claude's folder")
+            .display()
+            .to_string();
+        let env = vec![
+            ("PATH", format!("{claude_dir}:/usr/bin:/bin")),
+            ("HOME", home.display().to_string()),
+            ("SHELL", "/bin/sh".to_string()),
+            ("TERM", "xterm-256color".to_string()),
+            ("ANTHROPIC_BASE_URL", base_url),
+            ("ANTHROPIC_API_KEY", CANARY_KEY.to_string()),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".to_string()),
+            ("DISABLE_TELEMETRY", "1".to_string()),
+            ("DISABLE_AUTOUPDATER", "1".to_string()),
+            ("NO_PROXY", "127.0.0.1".to_string()),
+            ("PATCHBAY_HOME", data.display().to_string()),
+            ("PATCHBAY_CLAUDE", claude.display().to_string()),
+            ("PATCHBAY_NOTIFY", "0".to_string()),
+            ("PATCHBAY_EXIT_WITH", std::process::id().to_string()),
+        ];
+        let log = ok(File::create(root.join("patchbayd.log")));
+        let daemon = ok(command(&binary("patchbayd"), &env)
+            .arg("serve")
+            .stdout(ok(log.try_clone()))
+            .stderr(log)
+            .spawn());
+        let e2e = Self {
+            mock,
+            daemon,
+            root,
+            repo,
+            env,
+            _tmp: tmp,
+        };
+        e2e.wait_until("the daemon listens", || {
+            data.join("patchbayd.sock").exists()
+        });
+        e2e
+    }
+
+    /// Starts a patch on `workflow` and waits for it to finish green.
+    fn finish_patch(&self, workflow: &str) {
+        let workflows = self.repo.join(".patchbay/workflows");
+        ok(fs::create_dir_all(&workflows));
+        ok(fs::write(workflows.join("e2e.toml"), workflow));
+        let repo = self.repo.display().to_string();
+        let started = self.patchbay(&[
+            "start",
+            "e2e",
+            "the e2e run",
+            "--repo",
+            &repo,
+            "--name",
+            "e2e",
+            "--autonomy",
+            "auto",
+        ]);
+        assert!(
+            started.status.success(),
+            "start: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+
+        self.wait_until("the patch finishes", || {
+            let status = text(&self.patchbay(&["status", "--all"]));
+            if status.contains(" needs-you") || status.contains(" closed") {
+                self.fail(&format!("the patch did not finish: {status}"));
+            }
+            status.contains(" finished")
+        });
+    }
+
+    /// Every `claude` of this run has the temp dir on its command line.
+    fn assert_no_claude_left(&self) {
+        let mine = format!("claude.*{}", self.root.display());
+        self.wait_until("the terminal's claude ends", || {
+            let found = ok(Command::new("pgrep").args(["-f", &mine]).output());
+            !found.status.success()
+        });
+    }
+
+    /// Stops the mock and says what it served.
+    fn report(mut self) -> Report {
+        let (stop, served) = (self.mock.stop.take(), self.mock.served.take());
+        let _ = some(stop, "the mock's stop").send(());
+        ok(self.mock.runtime.block_on(some(served, "the mock")))
+    }
+
+    fn patchbay(&self, args: &[&str]) -> Output {
+        ok(command(&binary("patchbay"), &self.env).args(args).output())
+    }
+
+    fn wait_until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + PATIENCE;
+        while !done() {
+            if Instant::now() > until {
+                self.fail(&format!("gave up waiting until {what}"));
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Panics with everything that says where a run stalled.
+    fn fail(&self, why: &str) -> ! {
+        let log = fs::read_to_string(self.root.join("patchbayd.log")).unwrap_or_default();
+        panic!(
+            "{why}\n--- asks\n{}\n--- patchbayd.log\n{}\n--- terminals\n{}",
+            text(&self.patchbay(&["asks"])),
+            tail(&log, 4000),
+            screens(&self.root.join("data/recordings")),
+        );
+    }
+}
+
+impl Drop for E2e {
+    fn drop(&mut self) {
+        // SIGTERM, so the daemon ends its runs' programs with it.
+        let _ = Command::new("kill")
+            .arg(self.daemon.id().to_string())
+            .status();
+        let _ = self.daemon.wait();
+    }
+}
+
+/// The `.claude.json` that skips onboarding, the theme picker, the API key
+/// question and the folder trust dialog, which would each stall a terminal.
+/// Claude Code 2.1.296 keys a worktree's trust on its repo's root.
+fn write_claude_config(home: &Path, repo: &Path) {
+    let config = serde_json::json!({
+        "hasCompletedOnboarding": true,
+        "theme": "dark",
+        "customApiKeyResponses": {
+            "approved": [&CANARY_KEY[CANARY_KEY.len() - 20..]],
+            "rejected": [],
+        },
+        "projects": {repo.display().to_string(): {"hasTrustDialogAccepted": true}},
+    });
+    ok(fs::write(home.join(".claude.json"), config.to_string()));
+}
+
+/// A binary `just e2e` built, beside this test's `deps` folder.
+fn binary(name: &str) -> PathBuf {
+    let test = ok(std::env::current_exe());
+    let built = some(test.parent().and_then(Path::parent), "the target folder").join(name);
+    assert!(built.is_file(), "{} isn't built: run `just e2e`", name);
+    built
+}
+
+/// `program` with `env` and nothing of the person's own.
+fn command(program: &Path, env: &[(&str, String)]) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null());
+    command
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let status = ok(Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=e2e", "-c", "user.email=e2e@example.com"])
+        .args(args)
+        .status());
+    assert!(status.success(), "git {args:?}");
+}
+
+/// The end of each terminal's recording, escape sequences left out.
+fn screens(recordings: &Path) -> String {
+    let mut screens = String::new();
+    for file in fs::read_dir(recordings).into_iter().flatten().flatten() {
+        let mut bytes = Vec::new();
+        for line in fs::read_to_string(file.path()).unwrap_or_default().lines() {
+            let frame: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            if let Some(data) = frame["bytes_b64"].as_str() {
+                let decoded = base64::engine::general_purpose::STANDARD.decode(data);
+                bytes.extend(decoded.unwrap_or_default());
+            }
+        }
+        let plain = without_escapes(&String::from_utf8_lossy(&bytes));
+        screens.push_str(&format!(
+            "{:?}:\n{}\n",
+            file.file_name(),
+            tail(&plain, 3000)
+        ));
+    }
+    screens
+}
+
+fn without_escapes(text: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Up to the letter that ends a control sequence.
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            plain.push(' ');
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
+fn tail(text: &str, chars: usize) -> &str {
+    match text.char_indices().rev().nth(chars) {
+        Some((start, _)) => &text[start..],
+        None => text,
+    }
+}
+
+fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn ok<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn some<T>(value: Option<T>, what: &str) -> T {
+    match value {
+        Some(value) => value,
+        None => panic!("{what}"),
+    }
+}

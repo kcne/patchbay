@@ -1,3 +1,6 @@
-//! Scripted Anthropic Messages API for end-to-end tests.
+//! `mock-anthropic --script <file> [--port 0]`: serves one script until SIGINT
+//! or SIGTERM.
 
-fn main() {}
+fn main() {
+    todo!("serve the script named on the command line")
+}
