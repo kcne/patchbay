@@ -34,6 +34,21 @@ jobs:
       # Called directly: cargo-machete 0.9 reads the `machete` arg from `cargo machete` as a path.
       - run: cargo-machete
 
+  e2e:
+    # The pinned Claude Code on mock-anthropic, on its own so it can be retried alone.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,just
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: just e2e
+
   tests-first:
     # A PR that changes a crate's src/ changes its tests too, unless labelled no-tests-needed.
     if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-tests-needed') }}
