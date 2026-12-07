@@ -6,6 +6,10 @@ use std::io;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// The largest body read. A bigger size is refused before anything is
+/// allocated, so a bogus one can't abort the process.
+const MOST_BODY: usize = 64 * 1024 * 1024;
+
 /// A request, its query string left off the path.
 #[derive(Debug)]
 pub(crate) struct Request {
@@ -52,7 +56,7 @@ pub(crate) async fn read_request(
     let body = if chunked {
         read_chunks(from).await?
     } else {
-        read_exactly(from, length).await?
+        read_exactly(from, length, length).await?
     };
     Ok(Some(Request {
         method: method.to_string(),
@@ -95,17 +99,24 @@ async fn read_chunks(from: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Vec<u
         if size == 0 {
             break;
         }
-        body.extend(read_exactly(from, size).await?);
+        body.extend(read_exactly(from, body.len().saturating_add(size), size).await?);
         next_line(from).await?;
     }
     while !next_line(from).await?.is_empty() {}
     Ok(body)
 }
 
+/// `length` bytes, refused when `whole`, the body they end, is over the cap.
 async fn read_exactly(
     from: &mut (impl AsyncBufRead + Unpin),
+    whole: usize,
     length: usize,
 ) -> io::Result<Vec<u8>> {
+    if whole > MOST_BODY {
+        return Err(invalid(format!(
+            "a body of {whole} bytes is over {MOST_BODY}"
+        )));
+    }
     let mut bytes = vec![0; length];
     from.read_exact(&mut bytes).await?;
     Ok(bytes)
