@@ -1057,6 +1057,22 @@ mod tests {
         assert_eq!(line.cost_usd, Some(0.42));
     }
 
+    // A session's handoff is its last reply, which only its hooks tell here.
+    #[test]
+    fn the_done_frame_carries_the_last_stops_reply() {
+        let rig = Rig::new();
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| {
+            for reply in ["Looking.", "Added the flag."] {
+                let _ = wait_for(scene.hook("stop", json!({"last_assistant_message": reply})));
+            }
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!(line.reply.as_deref(), Some("Added the flag."));
+    }
+
     #[test]
     fn a_run_no_statusline_reached_has_no_cost() {
         let rig = Rig::new();
