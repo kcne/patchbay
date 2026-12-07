@@ -1,6 +1,10 @@
 //! The pinned real `claude` against the mock, through a `patchbayd` on a temp
 //! data dir and a temp `HOME` (#399). `just e2e` installs the pinned CLI,
 //! builds `patchbayd` and `patchbay`, and runs these.
+//!
+//! The scripts write each handoff by its path in the workdir,
+//! `.patchbay/handoffs/<seq>-<step>-r<run>.md`, so a script and the workflow
+//! here name the same steps in the same order.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
