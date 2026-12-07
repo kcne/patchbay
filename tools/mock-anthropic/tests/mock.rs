@@ -115,6 +115,7 @@ fn opening() -> Value {
     json!({
         "model": "claude-sonnet-5-5",
         "stream": true,
+        "tools": [{"name": "Write"}],
         "messages": [{"role": "user", "content": "write a.txt"}]
     })
 }
@@ -124,6 +125,7 @@ fn after_the_tool(result: &str) -> Value {
     json!({
         "model": "claude-sonnet-5-5",
         "stream": true,
+        "tools": [{"name": "Write"}],
         "messages": [
             {"role": "user", "content": "write a.txt"},
             {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
@@ -250,24 +252,33 @@ async fn mock_fails_loudly_on_an_unexpected_request() {
 async fn mock_answers_side_calls_without_using_a_turn() {
     let mock = Mock::start(script()).await;
     let mut client = mock.connect().await;
-    let title = json!({"model": "claude-haiku-5-5", "messages": []});
+    let mut summary = opening();
+    summary["model"] = json!("claude-haiku-5-5");
+    summary["stream"] = json!(false);
+    // A terminal's session title is asked of the step's own model, with no tools.
+    let mut title = opening();
+    title["tools"] = json!([]);
 
     let (count_status, count) = client
         .post("/v1/messages/count_tokens?beta=true", &opening())
         .await;
-    let (title_status, title) = client.post("/v1/messages", &title).await;
+    let (summary_status, summary) = client.post("/v1/messages", &summary).await;
+    let (title_status, _) = client.post("/v1/messages", &title).await;
     let (turn_status, turn) = client.post("/v1/messages", &opening()).await;
 
-    assert_eq!((count_status, title_status, turn_status), (200, 200, 200));
+    assert_eq!(
+        (count_status, summary_status, title_status, turn_status),
+        (200, 200, 200, 200)
+    );
     assert!(count.contains("input_tokens"), "{count}");
     // Not streamed unless asked: one JSON message.
-    let title: Value = ok(serde_json::from_str(&title));
-    assert_eq!(title["type"], "message");
+    let summary: Value = ok(serde_json::from_str(&summary));
+    assert_eq!(summary["type"], "message");
     assert!(turn.contains("Writing."), "{turn}");
     let report = mock.report().await;
     assert_eq!(
         (report.served, report.side_calls.len()),
-        (1, 2),
+        (1, 3),
         "{report:?}"
     );
 }

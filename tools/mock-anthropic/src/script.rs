@@ -1,5 +1,8 @@
 //! A script: the assistant's turns, in the order the mock gives them.
 
+use std::path::Path;
+
+use anyhow::Context;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -7,7 +10,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
-    /// A request for a model whose name doesn't hold this is a side call.
+    /// A request for a model whose name doesn't hold this is a side call, as
+    /// is one with no tools.
     pub model: String,
     pub turns: Vec<Turn>,
 }
@@ -39,7 +43,9 @@ pub enum Block {
 
 impl Script {
     /// The script in the JSON file at `path`.
-    pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        todo!("load {}", path.display())
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("couldn't read {}", path.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("{} is not a script", path.display()))
     }
 }
