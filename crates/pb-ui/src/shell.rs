@@ -20,6 +20,7 @@ use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, RailEvent};
+use crate::review::{ReviewCall, ReviewPage};
 use crate::session::{SessionPane, TerminalCall, picked_run};
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
@@ -73,6 +74,10 @@ pub struct Shell {
     pub(crate) answers: Option<Sender<AskAnswer>>,
     /// Tells the daemon link which patch the page follows.
     watch: Option<Sender<PatchId>>,
+    /// The review page, in the patch page's place while it is open.
+    pub(crate) review: Option<Entity<ReviewPage>>,
+    /// Carries the review page's reads to the daemon link.
+    pub(crate) reviews: Option<Sender<ReviewCall>>,
     /// Carries the session panes' watching, typing and resizing to the daemon link.
     pub(crate) terminals: Option<Sender<TerminalCall>>,
     /// A session pane for every terminal the page has shown, so one comes back as it was.
@@ -96,10 +101,12 @@ impl Shell {
         watch: Sender<PatchId>,
         answers: Sender<AskAnswer>,
         terminals: Sender<TerminalCall>,
+        reviews: Sender<ReviewCall>,
     ) -> Self {
         let mut shell = Self::with_tree(cx, heard, Some(watch), instrument());
         shell.answers = Some(answers);
         shell.terminals = Some(terminals);
+        shell.reviews = Some(reviews);
         shell
     }
 
@@ -179,6 +186,8 @@ impl Shell {
             answers: None,
             watch,
             terminals: None,
+            review: None,
+            reviews: None,
             panes: HashMap::new(),
             shown: None,
             picked_run: None,

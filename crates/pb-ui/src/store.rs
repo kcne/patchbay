@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use pb_proto::{AskId, AskView, PatchId, PatchStatus, PatchSummary, PatchView};
+use pb_proto::{AskId, AskView, DiffView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey};
 
 /// Why the daemon refused an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,18 @@ pub enum Heard {
         terminal: pb_proto::TerminalId,
         code: i64,
         why: String,
+    },
+    /// The daemon's reply to a `patch.diff` the review page asked for.
+    Diff {
+        patch: PatchId,
+        run: Option<RunKey>,
+        result: Result<DiffView, String>,
+    },
+    /// The daemon's reply to a `patch.handoff`: the text, or why there is none.
+    Handoff {
+        patch: PatchId,
+        run: RunKey,
+        result: Result<String, String>,
     },
     Lost(String),
     Back,
@@ -133,8 +145,12 @@ impl Store {
                     _ => Link::Reconnecting { why },
                 }
             }
-            // The shell feeds these to the session pane before the store hears.
-            Heard::Terminal { .. } | Heard::Refused { .. } => {}
+            // The shell feeds these to the session pane and the review page
+            // before the store hears.
+            Heard::Terminal { .. }
+            | Heard::Refused { .. }
+            | Heard::Diff { .. }
+            | Heard::Handoff { .. } => {}
             Heard::Back => self.link = Link::Connected,
         }
     }
