@@ -235,7 +235,12 @@ impl E2e {
         let mine = format!("claude.*{}", self.root.display());
         self.wait_until("the terminal's claude ends", || {
             let found = ok(Command::new("pgrep").args(["-f", &mine]).output());
-            !found.status.success()
+            // 1 is "none found"; 2 or 3 mean pgrep couldn't look.
+            match found.status.code() {
+                Some(0) => false,
+                Some(1) => true,
+                _ => self.fail(&format!("pgrep failed: {found:?}")),
+            }
         });
     }
 
