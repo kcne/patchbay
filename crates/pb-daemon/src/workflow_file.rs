@@ -225,6 +225,31 @@ mod tests {
         }
     }
 
+    // The long stages are written for `claude -p`; they leave headless in a
+    // change of their own.
+    #[test]
+    fn the_ship_workflows_pin_their_agent_steps_headless() {
+        for stem in SHIP_WORKFLOWS {
+            let workflow = load(&ship_workflow(stem)).expect("it validates");
+
+            let modes: Vec<_> = workflow
+                .workflow()
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    pb_core::Step::Agent(step) => Some((step.id.as_str(), step.mode)),
+                    pb_core::Step::Route(step) => Some((step.id.as_str(), step.mode)),
+                    _ => None,
+                })
+                .collect();
+
+            assert!(!modes.is_empty(), "{stem}");
+            for (id, mode) in modes {
+                assert_eq!(mode, pb_core::StepMode::Headless, "{stem}: {id}");
+            }
+        }
+    }
+
     #[test]
     fn prep_copies_the_plan_named_by_the_branch_and_autoships_choices() {
         for stem in SHIP_WORKFLOWS {

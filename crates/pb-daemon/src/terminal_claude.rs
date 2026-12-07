@@ -1390,6 +1390,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mode_headless_still_runs_headless() {
+        let rig = Rig::new();
+        fs::create_dir(rig.cwd()).expect("workdir");
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: rig.home.path().join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = ClaudeRuns {
+            headless: ForegroundClaude::new(&environment, &rig.ending),
+            terminal: TerminalClaude::new(
+                &*rig.host,
+                rig.runtime.handle().clone(),
+                &environment,
+                &rig.ending,
+                hooks,
+            ),
+        };
+        let mut run = rig.run(&["-c", "exit 3"]);
+        run.mode = StepMode::Headless;
+        run.spec.program = PathBuf::from("/bin/sh");
+
+        let done = claude.run(run, &mut |_| {});
+
+        assert!(matches!(done.end, ShellEnd::Exit(3)), "{:?}", done.end);
+        assert!(rig.host.calls().is_empty(), "{:?}", rig.host.calls());
+    }
+
     /// The handoff file a run's terminal was told to write.
     fn handoff_of(spec: &pb_pty::TerminalSpec) -> PathBuf {
         spec.env

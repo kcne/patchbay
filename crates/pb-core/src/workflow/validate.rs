@@ -587,3 +587,20 @@ fn edge_id(at: usize) -> EdgeId {
     // A workflow file never holds 2^32 edges.
     EdgeId::new(u32::try_from(at).unwrap_or(u32::MAX))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_session_runs_interactive() {
+        let harness = HarnessId::ClaudeCode;
+
+        let session = ValidWorkflow::session(harness, None, None);
+
+        match &session.workflow().steps[..] {
+            [Step::Agent(step)] => assert_eq!(step.mode, StepMode::Interactive),
+            other => panic!("expected one agent step, got {other:?}"),
+        }
+    }
+}

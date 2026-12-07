@@ -7,8 +7,9 @@ use jiff::Timestamp;
 use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CustomOutcome, Decider, Driver,
     EdgeId, EventReadError, LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId,
-    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy,
-    StepId, StepKind, TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow, WorkflowId,
+    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, Step,
+    StepId, StepKind, StepMode, TerminalId, ValidWorkflow, Via, Why, WorkdirSpec, Workflow,
+    WorkflowId,
 };
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -17,6 +18,8 @@ use uuid::Uuid;
 const FEATURE: &str = include_str!("fixtures/feature.toml");
 const FANOUT: &str = include_str!("fixtures/fanout.toml");
 const EVERY_FIELD: &str = include_str!("fixtures/every_field.toml");
+/// Taken from the build before interactive became the default.
+const OLD_FINGERPRINT: &str = "027fb0f25d0a2b3f9a7ca931c1c3e1681ae6aa2c194e007999382da14cc6fc82";
 
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
@@ -392,6 +395,30 @@ fn moved_layout_keeps_the_fingerprint() {
     object(workflow).insert("layout".to_string(), json!({"plan": [0, 0]}));
 
     assert!(PatchEvent::from_json(json).is_ok());
+}
+
+#[test]
+fn a_stored_workflow_without_mode_reads_back_interactive() {
+    // A log line from before interactive became the default: the pinned
+    // workflow has no `mode`, and its fingerprint was taken without one.
+    let text = "name = \"W\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
+    let mut json = phase_started(text).to_json();
+    assert!(!json.to_string().contains("\"mode\""), "{json}");
+    object(&mut json).insert("workflow_fingerprint".to_string(), json!(OLD_FINGERPRINT));
+
+    let event = ok(PatchEvent::from_json(json));
+
+    let PatchEvent::PhaseStarted {
+        driver: Driver::Workflow(workflow),
+        ..
+    } = event
+    else {
+        panic!("expected a workflow phase");
+    };
+    match &workflow.workflow().steps[..] {
+        [Step::Agent(step)] => assert_eq!(step.mode, StepMode::Interactive),
+        other => panic!("expected one agent step, got {other:?}"),
+    }
 }
 
 #[test]
