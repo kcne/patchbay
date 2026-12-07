@@ -128,7 +128,7 @@ impl ValidWorkflow {
             devices: None,
             permissions: None,
             max_runs: None,
-            mode: StepMode::Headless,
+            mode: StepMode::default(),
             review: None,
         });
         Self {

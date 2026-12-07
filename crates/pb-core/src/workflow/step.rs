@@ -159,8 +159,8 @@ pub struct AgentStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
-    /// How the step's runs talk to their harness; headless when absent.
-    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
+    /// How the step's runs talk to their harness; interactive when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_interactive")]
     pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,8 +221,8 @@ pub struct RouteStep {
     /// How many runs the step may have; the workflow's `max_runs` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<NonZeroU32>,
-    /// How the step's runs talk to their harness; headless when absent.
-    #[serde(default, skip_serializing_if = "StepMode::is_headless")]
+    /// How the step's runs talk to their harness; interactive when absent.
+    #[serde(default, skip_serializing_if = "StepMode::is_interactive")]
     pub mode: StepMode,
     /// Who approves a run before it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -628,18 +628,17 @@ impl JsonSchema for PermissionRule {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum StepMode {
-    /// `claude -p`: no terminal anyone types into. The default until
-    /// `terminal.attach` lands.
-    #[default]
+    /// `claude -p`: no terminal anyone types into.
     Headless,
-    /// A real session in a terminal.
+    /// A real session in a terminal. The default.
+    #[default]
     Interactive,
 }
 
 impl StepMode {
     /// True for the default, which a written workflow leaves out.
-    fn is_headless(&self) -> bool {
-        *self == Self::Headless
+    fn is_interactive(&self) -> bool {
+        *self == Self::Interactive
     }
 }
 

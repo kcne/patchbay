@@ -107,7 +107,7 @@
             },
             "mode": {
               "$ref": "#/$defs/StepMode",
-              "description": "How the step's runs talk to their harness; headless when absent."
+              "description": "How the step's runs talk to their harness; interactive when absent."
             },
             "review": {
               "description": "Who approves a run before it is done.",
@@ -207,7 +207,7 @@
             },
             "mode": {
               "$ref": "#/$defs/StepMode",
-              "description": "How the step's runs talk to their harness; headless when absent."
+              "description": "How the step's runs talk to their harness; interactive when absent."
             },
             "review": {
               "description": "Who approves a run before it is done.",
@@ -380,12 +380,12 @@
         {
           "type": "string",
           "const": "headless",
-          "description": "`claude -p`: no terminal anyone types into. The default until\n`terminal.attach` lands."
+          "description": "`claude -p`: no terminal anyone types into."
         },
         {
           "type": "string",
           "const": "interactive",
-          "description": "A real session in a terminal."
+          "description": "A real session in a terminal. The default."
         }
       ],
       "description": "How an agent or route step's runs talk to their harness (D14)."

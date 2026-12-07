@@ -164,7 +164,7 @@ impl Fixture {
 }
 
 /// One agent step `work`, no edges.
-const AGENT: &str = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
+const AGENT: &str = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n";
 
 /// A route step `triage` that goes to the shell step `small` or `big`.
 const ROUTE: &str = r#"
@@ -175,6 +175,7 @@ start = "triage"
 id = "triage"
 kind = "route"
 harness = "claude-code"
+mode = "headless"
 
 [[step]]
 id = "small"
@@ -472,7 +473,7 @@ fn missing_claude_fails_the_run_want() {
     let fixture = Fixture::new();
     fixture.fake("true");
     let flow = format!(
-        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"rm {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"rm {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
         fixture.claude.display()
     );
 
@@ -587,6 +588,7 @@ start = "impl"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
+mode = "headless"
 max_runs = 2
 
 [[step]]
@@ -688,7 +690,7 @@ fn stop_during_a_headless_turn_records_no_end() {
 fn start_refuses_a_missing_skill_on_an_agent_step() {
     let fixture = Fixture::new();
     fixture.fake("true");
-    let flow = "name = \"Skill\"\nstart = \"plan\"\n\n[[step]]\nid = \"plan\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"project:x\"\n";
+    let flow = "name = \"Skill\"\nstart = \"plan\"\n\n[[step]]\nid = \"plan\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\nskill = \"project:x\"\n";
 
     let output = fixture.start(flow, "");
 
@@ -730,7 +732,7 @@ fn claude_gets_stdin_from_dev_null() {
 // qa: edge cases beyond the acceptance tests.
 
 /// An agent step `first` whose done run leads to agent step `second`.
-const TWO_AGENTS: &str = "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n";
+const TWO_AGENTS: &str = "name = \"Two\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"first\"\nto = \"second\"\n";
 
 fn ask_kinds(log: &[Value]) -> Vec<String> {
     of_type(log, "AskOpened")
@@ -745,7 +747,7 @@ fn qa_retry_after_a_failed_run_starts_claude() {
     fixture.fake(WRITE_HANDOFF);
     let kept = fixture.root.join("claude.kept");
     let flow = format!(
-        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
         fixture.claude.display(),
         kept.display()
     );
@@ -1178,7 +1180,7 @@ fn shell_and_agent_steps_read_the_login_shell_once() {
     fixture.fake(&format!("{}\n{WRITE_HANDOFF}", init_line(SESSION)));
     let (shell, counted) = counting_shell(&fixture);
     let mut command = fixture.start_command(
-        "name = \"Both\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Both\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"true\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
     );
     command.env("SHELL", &shell);
 
@@ -1367,7 +1369,7 @@ fn skill_gone_later_fails_the_run_want() {
     fixture.fake("true");
     let skill = fixture.library_skill("tidy");
     let flow = format!(
-        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"rm -rf {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"rm -rf {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
         skill.display()
     );
 
@@ -1396,7 +1398,7 @@ fn unwritable_plugin_folder_fails_the_run_want() {
     fixture.library_skill("tidy");
     // A file where the patch's `runs/` folder goes: the plugin can't be written.
     let flow = format!(
-        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"for d in {}/patches/*; do : > $d/runs; done\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"for d in {}/patches/*; do : > $d/runs; done\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
         fixture.home.display()
     );
 
@@ -1440,7 +1442,7 @@ fn qa_retry_after_the_skill_is_put_back_runs_it() {
     let skill = fixture.library_skill("tidy");
     let kept = fixture.root.join("tidy.kept");
     let flow = format!(
-        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
+        "name = \"Prep\"\nstart = \"prep\"\n\n[[step]]\nid = \"prep\"\nkind = \"shell\"\ncommand = \"mv {} {}\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\nskill = \"library:tidy\"\n\n[[edge]]\nfrom = \"prep\"\nto = \"work\"\n",
         skill.display(),
         kept.display()
     );
@@ -2125,7 +2127,7 @@ fn start_refuses_an_unknown_autonomy() {
 /// An agent `first`, a shell step `swap` running `command`, then an agent `second`.
 fn agent_swap_agent(command: &str) -> String {
     format!(
-        "name = \"Swap\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[step]]\nid = \"swap\"\nkind = \"shell\"\ncommand = '''{command}'''\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"first\"\nto = \"swap\"\n\n[[edge]]\nfrom = \"swap\"\nto = \"second\"\n"
+        "name = \"Swap\"\nstart = \"first\"\n\n[[step]]\nid = \"first\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[step]]\nid = \"swap\"\nkind = \"shell\"\ncommand = '''{command}'''\n\n[[step]]\nid = \"second\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n\n[[edge]]\nfrom = \"first\"\nto = \"swap\"\n\n[[edge]]\nfrom = \"swap\"\nto = \"second\"\n"
     )
 }
 

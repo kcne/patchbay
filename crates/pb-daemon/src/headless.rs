@@ -29,6 +29,10 @@ const HOOK_POLL: Duration = Duration::from_millis(20);
 
 /// Runs agent and route steps with this process's terminal as their output,
 /// in the login shell's environment.
+///
+/// Headless runs only: it owns no terminal. Interactive is the default (D14),
+/// so `patchbayd start` and `resume` fail the run of a step that doesn't say
+/// `mode = "headless"`. Both go with #250.
 pub(crate) struct ForegroundClaude<'a> {
     environment: &'a StepEnvironment,
     ending: Ending,
