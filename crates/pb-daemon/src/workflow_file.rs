@@ -225,12 +225,12 @@ mod tests {
         }
     }
 
-    // The long stages are written for `claude -p`; they leave headless in a
-    // change of their own.
     #[test]
-    fn the_ship_workflows_pin_their_agent_steps_headless() {
+    fn the_ship_workflows_run_interactive_by_default() {
         for stem in SHIP_WORKFLOWS {
-            let workflow = load(&ship_workflow(stem)).expect("it validates");
+            let path = ship_workflow(stem);
+            let text = fs::read_to_string(&path).expect("it reads");
+            let workflow = load(&path).expect("it validates");
 
             let modes: Vec<_> = workflow
                 .workflow()
@@ -243,9 +243,13 @@ mod tests {
                 })
                 .collect();
 
+            assert!(
+                !text.lines().any(|line| line.starts_with("mode =")),
+                "{stem}"
+            );
             assert!(!modes.is_empty(), "{stem}");
             for (id, mode) in modes {
-                assert_eq!(mode, pb_core::StepMode::Headless, "{stem}: {id}");
+                assert_eq!(mode, pb_core::StepMode::Interactive, "{stem}: {id}");
             }
         }
     }
