@@ -5535,6 +5535,26 @@ fn patch_handoff_reads_the_copy_after_the_workdir_is_deleted() {
 }
 
 #[test]
+fn patch_handoff_serves_a_run_under_review() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = format!("{}review = {{ by = \"human\" }}\n", shell_flow("true"));
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "reviewed")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Review, "{ask:?}");
+    let workdir = workdir_of(&fixture, &patch);
+    let file = only_file(&Path::new(&workdir).join(".patchbay/handoffs"));
+
+    let handoff = or_panic(client.handoff(&patch, "p1/work#1"), "patch.handoff");
+
+    assert_eq!(handoff.text, or_panic(fs::read_to_string(file), "handoff"));
+}
+
+#[test]
 fn patch_handoff_refuses_a_run_without_one() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
