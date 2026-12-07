@@ -16,8 +16,9 @@ use pb_core::{
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
-    AskView, Cleanup, DiffView, Empty, PatchClose, PatchDiff, PatchStart, PatchSummary, PatchView,
-    RpcError, Stuck, TerminalInput, TerminalResize, Topic, code,
+    AskView, Cleanup, DiffView, Empty, PatchClose, PatchDiff, PatchInterrupt, PatchStart,
+    PatchSummary, PatchView, RpcError, RunState, StepKind, Stuck, TerminalInput, TerminalResize,
+    Topic, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -31,7 +32,7 @@ use super::rows::Shape;
 use super::terminals::RunOf;
 use super::tokens::Tokens;
 use super::{diff, opening, rows, terminals};
-use crate::carry::CarriedPatch;
+use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::foreground::RepoRestorePoints;
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -81,6 +82,8 @@ pub(super) enum Inbox {
     AskList(oneshot::Sender<Vec<AskView>>),
     /// A client answers an ask.
     Answer(Answer, AnswerReply),
+    /// A client interrupts a patch's live agent runs.
+    Interrupt(PatchInterrupt, Via, AnswerReply),
     /// The actor answered a client's answer to `ask`: whether it was recorded.
     Answered(AskId, bool),
     /// A client subscribes to snapshot topics; refused whole when a
@@ -522,6 +525,7 @@ pub(super) async fn keep(
                 registry.unsubscribe(connection, &topics);
                 let _ = reply.send(());
             }
+            Inbox::Interrupt(params, via, reply) => registry.interrupt(params, via, reply),
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
@@ -680,6 +684,55 @@ impl Registry {
                 let _ = reply.send(Ok(summary));
             }
         }
+    }
+
+    /// Hands an interrupt to the patch's actor, whose live run takes it; one
+    /// with nothing to interrupt is refused at once.
+    fn interrupt(&mut self, params: PatchInterrupt, via: Via, reply: AnswerReply) {
+        if self.stopping {
+            return drop(reply.send(Err(shutting_down())));
+        }
+        if let Err(error) = self.interruptible(params.patch, params.run.as_ref()) {
+            return drop(reply.send(Err(error)));
+        }
+        let interrupt = LiveInterrupt {
+            run: params.run,
+            via,
+            reply,
+        };
+        let unsent = match self.live.get(&params.patch) {
+            Some(live) if !live.pausing => {
+                match live.commands.send(Command::Interrupt(interrupt)) {
+                    Err(mpsc::error::SendError(Command::Interrupt(interrupt))) => interrupt,
+                    _ => return,
+                }
+            }
+            // No actor, or one on its way out: no run of the patch's is live.
+            _ => interrupt,
+        };
+        let _ = unsent.reply.send(Err(run_not_live(unsent.run)));
+    }
+
+    /// Whether the patch has a live run, `run` if one is named, with a turn
+    /// to interrupt: a shell step has none (D37).
+    fn interruptible(&self, patch: PatchId, run: Option<&RunKey>) -> Result<(), RpcError> {
+        let view = self.view(patch)?;
+        let mut live = view
+            .steps
+            .iter()
+            .flat_map(|step| step.runs.iter().map(move |live| (step.kind, live)))
+            .filter(|(_, live)| live.state == RunState::Live)
+            .filter(|(_, live)| run.is_none_or(|run| live.key == *run))
+            .peekable();
+        if live.peek().is_none() {
+            return Err(run_not_live(run.cloned()));
+        }
+        if live.all(|(kind, _)| kind == StepKind::Shell) {
+            return Err(refused(
+                "a shell step has no turn to interrupt: pause the patch to stop it".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn resume(&mut self, patch: PatchId, reply: Reply) {

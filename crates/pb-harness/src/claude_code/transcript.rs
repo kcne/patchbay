@@ -1,8 +1,10 @@
-//! What a session's transcript says it used (#382).
+//! What a session's transcript says: what it used (#382) and where a person
+//! or Patchbay interrupted it (#410).
 
 use std::collections::HashMap;
 use std::io::BufRead;
 
+use jiff::Timestamp;
 use serde_json::Value;
 
 /// What a session's transcript says it used: the `done` frame's turns and tokens.
@@ -62,6 +64,54 @@ pub fn transcript_usage(reader: impl BufRead) -> TranscriptUsage {
         cache_read_tokens: sum("cache_read_input_tokens"),
         cache_creation_tokens: sum("cache_creation_input_tokens"),
     }
+}
+
+/// One interrupt the transcript tells of.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptInterrupt {
+    /// When Claude Code wrote the line.
+    pub at: Timestamp,
+    /// It cut a tool use off: a No or Esc at a permission prompt.
+    pub for_tool_use: bool,
+}
+
+/// The interrupts in the whole lines of `reader`, oldest first.
+pub fn transcript_interrupts(mut reader: impl BufRead) -> Vec<TranscriptInterrupt> {
+    let mut found = Vec::new();
+    let mut line = Vec::new();
+    // A line with no newline yet is still being written.
+    while reader
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+        && line.ends_with(b"\n")
+    {
+        found.extend(interrupt_of(&line));
+        line.clear();
+    }
+    found
+}
+
+/// The interrupt a transcript line tells of: a `user` line whose one text
+/// block is Claude Code's own phrase. A prompt a person typed is a string,
+/// and a sidechain's interrupt is not the run's turn.
+fn interrupt_of(line: &[u8]) -> Option<TranscriptInterrupt> {
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    if entry["type"] != "user" || entry["isSidechain"] == true {
+        return None;
+    }
+    let [block] = entry["message"]["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    let for_tool_use = match block["text"].as_str()? {
+        "[Request interrupted by user]" => false,
+        "[Request interrupted by user for tool use]" => true,
+        _ => return None,
+    };
+    Some(TranscriptInterrupt {
+        at: entry["timestamp"].as_str()?.parse().ok()?,
+        for_tool_use,
+    })
 }
 
 #[cfg(test)]
@@ -130,5 +180,62 @@ mod tests {
     #[test]
     fn an_empty_transcript_is_zeros() {
         assert_eq!(transcript_usage(&b""[..]), TranscriptUsage::default());
+    }
+
+    const INTERRUPTED: &str =
+        include_str!("../../tests/fixtures/claude-code/2.1.296/transcript-interrupted.json");
+    const INTERRUPTED_FOR_TOOL_USE: &str = include_str!(
+        "../../tests/fixtures/claude-code/2.1.296/transcript-interrupted-for-tool-use.json"
+    );
+
+    /// A fixture as the one transcript line it is.
+    fn line(fixture: &str) -> String {
+        let value: Value = serde_json::from_str(fixture).expect("a JSON fixture");
+        format!("{value}\n")
+    }
+
+    fn at(time: &str) -> Timestamp {
+        time.parse().expect("a timestamp")
+    }
+
+    #[test]
+    fn transcript_interrupts_finds_both_fixture_lines() {
+        let transcript = format!("{}{}", line(INTERRUPTED_FOR_TOOL_USE), line(INTERRUPTED));
+
+        let found = transcript_interrupts(transcript.as_bytes());
+
+        assert_eq!(
+            found,
+            [
+                TranscriptInterrupt {
+                    at: at("2026-10-10T22:06:28.115Z"),
+                    for_tool_use: true,
+                },
+                TranscriptInterrupt {
+                    at: at("2026-10-10T22:10:20.581Z"),
+                    for_tool_use: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn transcript_interrupts_skips_what_is_no_interrupt() {
+        let mut sidechain: Value = serde_json::from_str(INTERRUPTED).expect("a JSON fixture");
+        sidechain["isSidechain"] = true.into();
+        let prompt = serde_json::json!({"type": "user", "timestamp": "2026-10-10T22:00:00Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "carry on"}]}});
+        let typed = serde_json::json!({"type": "user", "timestamp": "2026-10-10T22:00:00Z",
+            "message": {"role": "user", "content": "[Request interrupted by user]"}});
+        let quoted = serde_json::json!({"type": "assistant", "timestamp": "2026-10-10T22:00:00Z",
+            "message": {"id": "m", "content":
+                [{"type": "text", "text": "[Request interrupted by user]"}]}});
+        let cut = line(INTERRUPTED);
+        let cut = cut.trim_end();
+        let transcript = format!("{sidechain}\n{prompt}\n{typed}\n{quoted}\nnot json\n{cut}");
+
+        let found = transcript_interrupts(transcript.as_bytes());
+
+        assert_eq!(found, []);
     }
 }

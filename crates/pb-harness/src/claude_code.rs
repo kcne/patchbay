@@ -17,7 +17,9 @@ pub use question::{
     Question, QuestionInput, QuestionOption, ToolRanInput, question_input, question_reply,
     question_text,
 };
-pub use transcript::{TranscriptUsage, transcript_usage};
+pub use transcript::{
+    TranscriptInterrupt, TranscriptUsage, transcript_interrupts, transcript_usage,
+};
 
 pub use run_settings::{
     PermissionReply, PermissionRequestInput, RunSettings, SessionRule, StopBlock, StopInput,

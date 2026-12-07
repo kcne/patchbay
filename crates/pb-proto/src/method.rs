@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 21] = [
+pub(crate) const METHOD_NAMES: [&str; 22] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -24,6 +24,7 @@ pub(crate) const METHOD_NAMES: [&str; 21] = [
     "patch.forget",
     "patch.continue",
     "patch.follow_up",
+    "patch.interrupt",
     "ask.list",
     "ask.answer",
     "subscribe",
@@ -90,6 +91,11 @@ pub enum Method {
     /// named, else a fresh session. Result: `PatchSummary`.
     #[serde(rename = "patch.follow_up")]
     PatchFollowUp(PatchFollowUp),
+    /// Sends the harness's own interrupt to a patch's live agent runs (D37):
+    /// the turn ends and the run stays live; a headless run's process ends.
+    /// Result: `Empty`.
+    #[serde(rename = "patch.interrupt")]
+    PatchInterrupt(PatchInterrupt),
     /// The open asks. Result: `AskList`.
     #[serde(rename = "ask.list")]
     AskList,
@@ -113,6 +119,21 @@ pub enum Method {
     /// Result: `RunHookResult`.
     #[serde(rename = "run.hook")]
     RunHook(RunHookParams),
+}
+
+/// Interrupts one live run of a patch, or every live one.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchInterrupt {
+    pub patch: PatchId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunKey>,
+}
+
+impl PatchInterrupt {
+    pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
+        Self { patch, run }
+    }
 }
 
 /// `terminal.input` params.

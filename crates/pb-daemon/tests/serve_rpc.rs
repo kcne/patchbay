@@ -16,10 +16,10 @@ use base64::Engine;
 use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
-    Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchList, PatchStart,
-    PatchStarted, PatchSummary, PatchView, RecordingLine, Request, RequestId, Resolution, RpcError,
-    RunHookParams, RunHookResult, RunState, Subscribe, Topic, Unsubscribe, WorkflowEntry,
-    WorkflowList, WorkflowSource, code,
+    Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchInterrupt,
+    PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, RecordingLine, Request,
+    RequestId, Resolution, RpcError, RunHookParams, RunHookResult, RunState, Subscribe, Topic,
+    Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, code,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -425,6 +425,16 @@ impl Client {
             Line::Response(_) => Ok(()),
             Line::Error(error) => Err(error.error),
             other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    fn interrupt(&mut self, patch: &str, run: Option<&str>) -> Result<(), RpcError> {
+        let run = run.map(|run| or_panic(run.parse::<RunKey>(), "a run key"));
+        let params = PatchInterrupt::new(patch_id(patch), run);
+        match self.call(Method::PatchInterrupt(params)) {
+            Line::Response(_) => Ok(()),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.interrupt: {other:?}"),
         }
     }
 
@@ -8869,5 +8879,157 @@ fn a_post_tool_use_for_another_tool_leaves_the_permission_ask_open() {
     assert_eq!(client.ask_of(&patch).id, ask.id);
     assert!(!hook.is_finished());
     assert!(answered_events(&fixture, &patch).is_empty());
+    or_panic(fs::write(&release, ""), "release");
+}
+
+// `patch.interrupt` (#410).
+
+#[test]
+fn an_interrupt_on_a_run_that_is_not_live_is_refused() {
+    let fixture = Fixture::new();
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "done")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    let log = fixture.log_types(&patch);
+
+    let named = client.interrupt(&patch, Some("p1/work#1"));
+    let any = client.interrupt(&patch, None);
+
+    for refused in [named, any] {
+        let error = refused.expect_err("no live run");
+        assert_eq!(error.code, pb_proto::code::RUN_NOT_LIVE, "{error:?}");
+        assert!(
+            matches!(error.data, Some(pb_proto::ErrorData::RunNotLive { .. })),
+            "{error:?}"
+        );
+    }
+    assert_eq!(fixture.log_types(&patch), log, "nothing is recorded");
+}
+
+/// A fake `claude` that runs `first`, then waits for a signal and notes it.
+/// As `claude -p` 2.1.335 does, it exits 0 on SIGINT.
+fn fake_until_interrupted(fixture: &Fixture, first: &str) {
+    let calls = fixture.root.join("calls");
+    let never = fixture.root.join("never");
+    fixture.fake(&format!(
+        "{}\n{first}\ntrap 'echo INT > {calls}/signal-$n; exit 0' INT\ntrap 'echo TERM > {calls}/signal-$n; exit 1' TERM\ntouch {calls}/ready\n{}",
+        Fixture::init_line(),
+        until_exists(&never),
+        calls = calls.display()
+    ));
+}
+
+/// Interrupts the patch `start` opens once its `claude` waits. Its run must be
+/// exited, with the `exited` ask, and no other run spawned.
+fn interrupted_run_is_exited(fixture: &Fixture, start: PatchStart) {
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(start), "patch.start");
+    let ready = fixture.root.join("calls/ready");
+    eventually("claude waits", || ready.exists().then_some(()));
+
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    assert_eq!(noted(fixture, "signal", 1), "INT");
+    eventually("the run ends", || {
+        let types = fixture.log_types(&patch);
+        types
+            .iter()
+            .any(|t| t == "RunExited" || t == "RunDone")
+            .then_some(())
+    });
+    client.ask_of(&patch);
+    let types = fixture.log_types(&patch);
+    let interrupted = types.iter().position(|t| t == "Interrupted");
+    let exited = types.iter().position(|t| t == "RunExited");
+    assert!(interrupted.is_some() && interrupted < exited, "{types:?}");
+    assert!(!types.contains(&"RunDone".to_string()), "{types:?}");
+    assert_eq!(types.iter().filter(|t| *t == "RunSpawned").count(), 1);
+    assert_eq!(fixture.ask_kinds(&patch), ["exited"]);
+}
+
+#[test]
+fn a_headless_run_is_interrupted_with_sigint() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+
+    interrupted_run_is_exited(&fixture, fixture.start_params(AGENT, "gate"));
+}
+
+#[test]
+fn an_interrupted_headless_run_with_a_handoff_never_routes() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(
+        &fixture,
+        "mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nprintf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"",
+    );
+    let two = format!(
+        "{AGENT}\n[[step]]\nid = \"next\"\nkind = \"agent\"\nharness = \"claude-code\"\n\n[[edge]]\nfrom = \"work\"\nto = \"next\"\non = \"success\"\n"
+    );
+
+    interrupted_run_is_exited(&fixture, fixture.start_params(&two, "two"));
+}
+
+#[test]
+fn an_interrupted_headless_session_is_exited_not_done() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+
+    interrupted_run_is_exited(&fixture, fixture.start_session("talk"));
+}
+
+#[test]
+fn an_interrupt_closes_a_headless_runs_permission_ask_via_the_client() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let (mut client, patch, hook, _ask) = waiting_for_permission(&fixture, &release);
+
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    assert_eq!(hook_reply(hook), None, "the hook prints nothing");
+    let log = fixture.log(&patch);
+    let answered: Vec<&Value> = log.iter().filter(|e| e["type"] == "Answered").collect();
+    assert_eq!(answered.len(), 1, "{log:?}");
+    assert_eq!(answered[0]["choice"], "deny");
+    assert_eq!(answered[0]["by"]["kind"], "person");
+    assert_eq!(answered[0]["via"], "cli");
+}
+
+#[test]
+fn a_shell_run_has_no_turn_to_interrupt() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let shell = format!(
+        "name = \"Shell\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{}'''\n",
+        until_exists(&release)
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell, "shell")),
+        "patch.start",
+    );
+    eventually("the shell step runs", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        let mut runs = view.steps.iter().flat_map(|step| &step.runs);
+        runs.any(|run| run.state == pb_proto::RunState::Live)
+            .then_some(())
+    });
+
+    let error = client.interrupt(&patch, None).expect_err("no turn");
+
+    assert_eq!(error.code, pb_proto::code::INVALID_PARAMS, "{error:?}");
+    assert!(error.message.contains("pause"), "{}", error.message);
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"Interrupted".to_string())
+    );
     or_panic(fs::write(&release, ""), "release");
 }

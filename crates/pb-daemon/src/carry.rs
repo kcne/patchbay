@@ -25,9 +25,10 @@ use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
     common_dir, remove_restore_points,
 };
-use pb_harness::claude_code::{LaunchSpec, Signal};
-use pb_proto::{RunDoneSummary, RunEnded};
+use pb_harness::claude_code::{LaunchSpec, Signal, TranscriptInterrupt};
+use pb_proto::{RpcError, RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
 use crate::handoff::{ShellHandoff, shell_handoff};
 use crate::hooks::HookCall;
@@ -38,6 +39,9 @@ use crate::workflow_file::runs_claude;
 
 mod agent;
 mod harness_ask;
+mod interrupt;
+
+pub(crate) use interrupt::run_not_live;
 
 /// A harness holds an ask of this kind open only while its run waits.
 fn waits_in_harness(kind: AskKind) -> bool {
@@ -110,6 +114,43 @@ pub(crate) struct AgentRun {
     /// Set once the run's `Stop` passed the handoff gate with a valid
     /// handoff: an interactive run's terminal then ends (D14).
     pub(crate) gate: GatePassed,
+    /// Set while a client's interrupt waits for the run's process to be sent it.
+    pub(crate) interrupt: InterruptAsked,
+}
+
+/// A client asked to interrupt the live run. The carry sets it; what runs the
+/// process takes it, sends the harness's interrupt and says how that went.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InterruptAsked(Arc<AtomicBool>);
+
+impl InterruptAsked {
+    pub(crate) fn ask(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// True once, if it was asked since the last take.
+    pub(crate) fn take(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Why the run's process wasn't sent an interrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotSent {
+    /// It has ended.
+    Ended,
+    /// Another reason, in words for the person.
+    Because(String),
+}
+
+/// A client's `patch.interrupt` of the live run.
+#[derive(Debug)]
+pub(crate) struct LiveInterrupt {
+    /// The one run it names; none for every live run.
+    pub(crate) run: Option<RunKey>,
+    pub(crate) via: pb_core::Via,
+    /// Answered once the interrupt is recorded, or with why it isn't.
+    pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
 }
 
 /// A workflow step's agent was let stop with a valid handoff. The carry sets
@@ -143,6 +184,10 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
+    /// The interrupt asked for was sent to the process, or why not.
+    InterruptSent(Result<(), NotSent>),
+    /// The session's transcript tells of an interrupt.
+    TranscriptInterrupted(TranscriptInterrupt),
     /// A moment passed with the run live (every 20 ms): what it waits on can
     /// be answered, and a hook that went away noticed.
     Tick,
@@ -183,6 +228,11 @@ pub(crate) trait LiveCommands {
             LiveAnswer,
         ) -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
     ) -> anyhow::Result<()>;
+
+    /// Takes the interrupts waiting; each is answered once the run is sent it.
+    fn interrupts(&mut self) -> Vec<LiveInterrupt> {
+        Vec::new()
+    }
 
     /// The patch's open asks changed while the run is live: tell the queue.
     fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>);
@@ -373,6 +423,19 @@ pub(crate) struct AskView {
     pub(crate) opened: Timestamp,
 }
 
+/// What a restart needs to read the interrupts a run's transcript holds.
+#[derive(Debug, Clone, Default)]
+struct RunTranscript {
+    session: Option<SessionId>,
+    /// Where `SessionBound` says it ran; a resumed run's is the workdir.
+    cwd: Option<PathBuf>,
+    /// When its latest terminal started.
+    started: Option<Timestamp>,
+    /// When its latest terminal's last `Interrupted` was recorded; the log's
+    /// order says whose it is, since the clock may stand still or be set back.
+    interrupted: Option<Timestamp>,
+}
+
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
 #[derive(Default)]
 pub(crate) struct CarriedPatch {
@@ -403,6 +466,8 @@ pub(crate) struct CarriedPatch {
     paused: BTreeSet<RunKey>,
     /// The runs that have a harness session to continue: bound, or resumed.
     sessions: BTreeSet<RunKey>,
+    /// What finds each run's transcript again, and what it was told since.
+    transcripts: BTreeMap<RunKey, RunTranscript>,
     /// The newest handoff a run ended with: the next fresh run's context.
     last_handoff: Option<HandoffRef>,
     /// The runs an edge, or a Continue past the cap an edge hit, spawned on
@@ -726,6 +791,8 @@ impl CarriedPatch {
         };
         let (key, terminal) = (key.clone(), *terminal);
         let paused = self.paused.contains(&key);
+        // Before the exit: only a live run records an interrupt.
+        self.record_missed_interrupts(log, world, &key)?;
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             exit: None,
@@ -743,10 +810,13 @@ impl CarriedPatch {
         // shell step's command isn't run again unasked, and neither is an
         // interactive session a restart cut: a person's terminal doesn't
         // reopen on its own, so the run waits on its ask until someone answers
-        // Continue. One a person paused, Resume carries on.
+        // Continue. Nor is a headless turn a person interrupted, whose exit
+        // the daemon missed. One a person paused, Resume carries on.
         let step = self.step(&key)?;
         let agent = matches!(step, Step::Agent(_) | Step::Route(_))
-            && (paused || agent::step_mode(&step) == StepMode::Headless);
+            && (paused
+                || (agent::step_mode(&step) == StepMode::Headless
+                    && !self.interrupted_in_terminal(&key)));
         if agent
             && self
                 .asks
@@ -756,6 +826,13 @@ impl CarriedPatch {
             self.carry_on(log, world, &key, ask)?;
         }
         Ok(true)
+    }
+
+    /// Whether run `key` was interrupted since its latest terminal started.
+    fn interrupted_in_terminal(&self, key: &RunKey) -> bool {
+        self.transcripts
+            .get(key)
+            .is_some_and(|run| run.interrupted.is_some())
     }
 
     /// Answers the `exited` ask `ask` of run `key` with Continue, as Patchbay.
@@ -911,6 +988,7 @@ impl CarriedPatch {
             },
         )?;
         let recording = world.run.as_ref().map(|run| run.recording.clone());
+        interrupt::refuse_late(world.live.as_deref_mut());
         let clock = world.clock;
         let done = world.shells.run(ShellRun {
             command: &step.command,
@@ -1029,6 +1107,7 @@ impl CarriedPatch {
                 self.seqs.insert(key.clone(), *seq);
                 self.handoffs.insert(key.clone(), None);
                 if session.is_some() {
+                    self.transcripts.entry(key.clone()).or_default().session = session.clone();
                     self.sessions.insert(key.clone());
                     let past_cap = matches!(by, SpawnedBy::Answer { ask: Some(ask) } if self.cap_asks.contains(ask));
                     if *by == SpawnedBy::Graph || past_cap {
@@ -1036,11 +1115,24 @@ impl CarriedPatch {
                     }
                 }
             }
-            PatchEvent::SessionBound { key, .. } => {
+            PatchEvent::SessionBound {
+                key, session, cwd, ..
+            } => {
                 self.sessions.insert(key.clone());
+                let run = self.transcripts.entry(key.clone()).or_default();
+                run.session = Some(session.clone());
+                run.cwd = Some(cwd.clone());
             }
-            PatchEvent::TerminalStarted { key, terminal, .. } => {
+            PatchEvent::TerminalStarted {
+                key, terminal, at, ..
+            } => {
                 self.live.insert(key.clone(), *terminal);
+                let run = self.transcripts.entry(key.clone()).or_default();
+                run.started = Some(*at);
+                run.interrupted = None;
+            }
+            PatchEvent::Interrupted { key, at, .. } => {
+                self.transcripts.entry(key.clone()).or_default().interrupted = Some(*at);
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
@@ -1340,6 +1432,49 @@ mod tests {
 
         carried.apply(&answered(Some(ask)));
         assert!(carried.asks.is_empty());
+    }
+
+    /// Whether run `work` counts as interrupted in its terminal after a
+    /// terminal started (`s`) or an interrupt was recorded (`i`), in order,
+    /// each at its second.
+    fn interrupted_after(events: &[(char, i64)]) -> bool {
+        let key: RunKey = "p1/work#1".parse().expect("a run key");
+        let mut carried = CarriedPatch::default();
+        for (what, second) in events {
+            let at = Timestamp::from_second(1_800_000_000 + second).expect("time");
+            carried.apply(&match what {
+                's' => PatchEvent::TerminalStarted {
+                    key: key.clone(),
+                    terminal: TerminalId::from_uuid(uuid::Uuid::from_u128(1)),
+                    restore_point: None,
+                    at,
+                },
+                _ => PatchEvent::Interrupted {
+                    key: key.clone(),
+                    by: By::Person,
+                    at,
+                },
+            });
+        }
+        carried.interrupted_in_terminal(&key)
+    }
+
+    #[test]
+    fn an_interrupt_counts_for_the_terminal_it_was_recorded_in() {
+        assert!(!interrupted_after(&[('s', 0)]));
+        assert!(interrupted_after(&[('s', 0), ('i', 1)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 1), ('s', 2)]));
+        assert!(interrupted_after(&[('s', 0), ('i', 1), ('s', 2), ('i', 3)]));
+    }
+
+    #[test]
+    fn an_interrupt_is_told_from_a_terminals_start_by_the_logs_order_not_the_clock() {
+        // The same instant.
+        assert!(interrupted_after(&[('s', 0), ('i', 0)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 0), ('s', 0)]));
+        // The clock was set back in between.
+        assert!(interrupted_after(&[('s', 9), ('i', 1)]));
+        assert!(!interrupted_after(&[('s', 0), ('i', 9), ('s', 1)]));
     }
 
     #[test]

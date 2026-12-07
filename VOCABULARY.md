@@ -178,7 +178,7 @@ A run whose process ended before it was done: a crash, a closed daemon, a limit 
 Code: `RunState::Exited`, `RunExited`. _Avoid:_ stopped, lost, halted, killed, aborted.
 
 **Interrupt**
-The harness's own way to stop an agent's turn: Esc in Claude Code, `turn/interrupt` in Codex, `session/cancel` in ACP. The run stays live and waits in its session for the next message.
+The harness's own way to stop an agent's turn: Esc in Claude Code (SIGINT to a headless run, which ends its process), `turn/interrupt` in Codex, `session/cancel` in ACP. An interactive run stays live and waits in its session for the next message.
 Code: `patch.interrupt`, `Interrupted`. _Avoid:_ stop, pause, cancel (for a turn).
 
 **Pause**

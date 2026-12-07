@@ -212,6 +212,14 @@ impl Ending {
         on_signal
     }
 
+    /// SIGINT to the running step's process group, which is how `claude -p`
+    /// takes a person's interrupt. Nothing is marked as asked to end, and
+    /// nothing follows it. False if no step is running.
+    pub(crate) fn interrupt(&self) -> bool {
+        let group = self.group();
+        group > 0 && killpg(Pid::from_raw(group), Signal::SIGINT).is_ok()
+    }
+
     /// A step is about to be spawned.
     pub(crate) fn spawning(&self) {
         self.set_group(SPAWNING);
