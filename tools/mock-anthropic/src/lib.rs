@@ -13,6 +13,7 @@
 //! and requests for another model get a fixed reply and use up no turn.
 
 use std::future::Future;
+use std::io;
 
 use serde_json::{Value, json};
 use tokio::io::BufReader;
@@ -39,8 +40,9 @@ pub struct Report {
     pub refused: Vec<String>,
 }
 
-/// A request a connection read, and where its response goes.
-type Call = (Request, oneshot::Sender<Response>);
+/// What a connection read, a request or why it couldn't, and where the
+/// response goes.
+type Call = (io::Result<Request>, oneshot::Sender<Response>);
 
 /// Serves `script` on `listener` until `stop` resolves. Each side call and
 /// refusal is also written to stderr as it happens.
@@ -64,25 +66,26 @@ pub async fn serve(
                 Err(error) => refuse(&mut report, format!("accept: {error}")),
             },
             Some((request, reply)) = received.recv() => {
-                let _ = reply.send(answer(&script, &mut report, &request));
+                let response = match request {
+                    Ok(request) => answer(&script, &mut report, &request),
+                    Err(error) => refused(&mut report, 400, format!("unreadable request: {error}")),
+                };
+                let _ = reply.send(response);
             }
         }
     }
     report
 }
 
-/// Answers one connection's requests until the client closes it.
+/// Answers one connection's requests until the client closes it, or sends one
+/// that can't be read: where the next would start is then unknown.
 async fn connection(stream: TcpStream, calls: mpsc::Sender<Call>) {
     let mut stream = BufReader::new(stream);
     loop {
-        let request = match http::read_request(&mut stream).await {
-            Ok(Some(request)) => request,
-            Ok(None) => return,
-            Err(error) => {
-                eprintln!("mock-anthropic: unreadable request: {error}");
-                return;
-            }
+        let Some(request) = http::read_request(&mut stream).await.transpose() else {
+            return;
         };
+        let readable = request.is_ok();
         let (reply, response) = oneshot::channel();
         if calls.send((request, reply)).await.is_err() {
             return;
@@ -90,7 +93,7 @@ async fn connection(stream: TcpStream, calls: mpsc::Sender<Call>) {
         let Ok(response) = response.await else {
             return;
         };
-        if http::write_response(&mut stream, &response).await.is_err() {
+        if http::write_response(&mut stream, &response).await.is_err() || !readable {
             return;
         }
     }

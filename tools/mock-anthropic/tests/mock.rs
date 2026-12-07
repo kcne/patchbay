@@ -249,6 +249,20 @@ async fn mock_fails_loudly_on_an_unexpected_request() {
 }
 
 #[tokio::test]
+async fn mock_records_an_unreadable_request_as_refused() {
+    let mock = Mock::start(script()).await;
+    let mut client = mock.connect().await;
+
+    let (status, _) = client
+        .send(b"POST /v1/messages HTTP/1.1\r\nContent-Length: many\r\n\r\n")
+        .await;
+
+    assert_eq!(status, 400);
+    let report = mock.report().await;
+    assert_eq!(report.refused.len(), 1, "{report:?}");
+}
+
+#[tokio::test]
 async fn mock_answers_side_calls_without_using_a_turn() {
     let mock = Mock::start(script()).await;
     let mut client = mock.connect().await;
