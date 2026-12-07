@@ -283,6 +283,7 @@ fn the_handoffs_tab_shows_every_handoff_of_the_phase(cx: &mut TestAppContext) {
         rows.iter().map(|row| row.open).collect::<Vec<_>>(),
         [true, false, false]
     );
+    assert_eq!(rows[0].text.as_deref(), Some("handoff of p1/build#1"));
     assert_eq!(rows[1].text.as_deref(), Some("handoff of p1/plan#1"));
     for run in keys {
         let wanted = ReviewCall::Handoff {
