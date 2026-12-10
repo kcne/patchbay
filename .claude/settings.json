@@ -29,5 +29,8 @@
         ]
       }
     ]
+  },
+  "skillOverrides": {
+    "ship-local": "off"
   }
 }
