@@ -1,0 +1,49 @@
+{
+  "model": "sonnet",
+  "turns": [
+    {
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_1",
+          "name": "Write",
+          "input": {
+            "file_path": ".patchbay/handoffs/01-write-r1.md",
+            "content": "## What I did\nThe headless step's scripted work.\n\n## For the next step\nNothing.\n"
+          }
+        }
+      ],
+      "expect_result": "File created successfully"
+    },
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    },
+    {
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_2",
+          "name": "Write",
+          "input": {
+            "file_path": ".patchbay/handoffs/02-review-r1.md",
+            "content": "## What I did\nThe interactive step's scripted work.\n\n## For the next step\nNothing.\n"
+          }
+        }
+      ],
+      "expect_result": "File created successfully"
+    },
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    }
+  ]
+}

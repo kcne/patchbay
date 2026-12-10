@@ -134,9 +134,23 @@ ui:
 gallery *args:
     cargo run --package pb-ui --bin gallery -- {{args}}
 
-# End-to-end tests: real Claude Code on mock-anthropic
+# The Claude Code the e2e tests and the recorded hook fixtures are of
+claude_version := "2.1.296"
+
+# End-to-end tests: the pinned Claude Code on mock-anthropic, no cost; needs npm the first time
 e2e:
-    @echo "e2e: arrives with the E2E epic (#13)" && exit 1
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    # A cache of its own: the person's `claude` is never touched.
+    cache="$root/target/e2e/claude-code-{{claude_version}}"
+    claude="$cache/node_modules/.bin/claude"
+    if [[ "$("$claude" --version 2>/dev/null || true)" != "{{claude_version}} "* ]]; then
+        npm install --prefix "$cache" --no-audit --no-fund "@anthropic-ai/claude-code@{{claude_version}}"
+    fi
+    # The tests start the daemon, and its runs' hooks call the `patchbay` beside it.
+    cargo build --quiet -p pb-cli -p pb-daemon --bin patchbay --bin patchbayd
+    PATCHBAY_E2E_CLAUDE="$claude" {{nextest}} -p mock-anthropic --test e2e --run-ignored all
 
 # Real Claude Code, one agent step and one shell step, through a background daemon on a temp data dir; costs a little
 smoke:

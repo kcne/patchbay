@@ -8,6 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# The e2e tests: temp dirs, and the recordings they print when a step stalls.
+base64.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
