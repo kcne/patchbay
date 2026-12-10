@@ -152,6 +152,13 @@ fn entries() -> Vec<Entry> {
             "Patch header",
             patch_header_specimen,
         ),
+        Entry {
+            group: Group::PatchPage,
+            slug: "review-page",
+            name: "Review page",
+            states: &["files", "handoffs", "cut", "unrecorded"],
+            render: review_specimen,
+        },
         entry(Group::Graph, "graph", "Workflow graph", graph_specimen),
         Entry {
             group: Group::Rail,
@@ -903,6 +910,12 @@ fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> 
         );
     }
     stack.into_any_element()
+}
+
+fn review_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let key = format!("review-page-{}-{}", theme_name(s.appearance), s.state);
+    let patch = sample(1, "fix-login", PatchStatus::NeedsYou);
+    crate::review::specimen::page(key, s.state, patch, s.theme, window, cx)
 }
 
 /// The second the layer's clock stands at: 2026-11-18T10:01:30Z.

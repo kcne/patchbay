@@ -27,6 +27,8 @@ pub(crate) enum LayerEvent {
     Answer(AskAnswer),
     /// Take the layer down.
     Close,
+    /// Close the layer and open the review page on this run.
+    Review(pb_proto::PatchId, pb_proto::RunKey),
 }
 
 /// An ask that closed elsewhere while selected: the card keeps it, with its
@@ -423,6 +425,11 @@ impl CardHost for AskLayer {
             Did::Open(form) => {
                 self.form = form;
                 self.error = None;
+            }
+            Did::Review => {
+                if let Some(run) = ask.run {
+                    cx.emit(LayerEvent::Review(ask.patch, run));
+                }
             }
             Did::Say(hint) => self.error = Some(hint),
             Did::Nothing if press == Press::Escape => cx.emit(LayerEvent::Close),

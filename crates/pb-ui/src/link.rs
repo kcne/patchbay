@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
-    AskAnswer, Empty, ErrorData, Event, EventBody, Method, PatchId, PatchList, TerminalId,
-    TerminalInput, TerminalResize, Topic, code,
+    AskAnswer, DiffView, Empty, ErrorData, Event, EventBody, Handoff, Method, PatchDiff, PatchId,
+    PatchList, TerminalId, TerminalInput, TerminalResize, Topic, code,
 };
 
+use crate::review::ReviewCall;
 use crate::session::TerminalCall;
 use crate::store::{Heard, Refusal};
 
@@ -20,24 +21,24 @@ const WAIT: Duration = Duration::from_millis(250);
 const SHORTEST: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_secs(1);
 
-/// Starts the link thread. It ends when `tell` has no listener left. `watch`
-/// carries the patches the page wants to follow; each is subscribed once.
-/// `answers` carries the ask card's answers; each is sent as `ask.answer`
-/// and its result comes back as `Heard::Answered`. `terminals` carries the
-/// session pane's watching, typing and resizing; frames come back as `Heard::Terminal`.
-pub fn spawn(
-    tell: Sender<Heard>,
-    watch: Receiver<PatchId>,
-    answers: Receiver<AskAnswer>,
-    terminals: Receiver<TerminalCall>,
-) {
+/// What the app sends down the link. `watch` carries the patches the page
+/// wants to follow; each is subscribed once. `answers` carries the ask card's
+/// answers; each is sent as `ask.answer` and its result comes back as
+/// `Heard::Answered`. `terminals` carries the session pane's watching, typing
+/// and resizing; frames come back as `Heard::Terminal`. `reviews` carries the
+/// review page's reads; they come back as `Heard::Diff` and `Heard::Handoff`.
+pub struct Calls {
+    pub watch: Receiver<PatchId>,
+    pub answers: Receiver<AskAnswer>,
+    pub terminals: Receiver<TerminalCall>,
+    pub reviews: Receiver<ReviewCall>,
+}
+
+/// Starts the link thread. It ends when `tell` has no listener left.
+pub fn spawn(tell: Sender<Heard>, calls: Calls) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || {
-            run(&tell, &watch, &answers, &terminals, || {
-                Client::connect("patchbay-app")
-            })
-        })
+        .spawn(move || run(&tell, &calls, || Client::connect("patchbay-app")))
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
@@ -45,9 +46,7 @@ pub fn spawn(
 /// `connect` is the first connection; the real one also starts the daemon.
 fn run(
     tell: &Sender<Heard>,
-    watch: &Receiver<PatchId>,
-    answers: &Receiver<AskAnswer>,
-    terminals: &Receiver<TerminalCall>,
+    calls: &Calls,
     mut connect: impl FnMut() -> Result<Client, ConnectError>,
 ) {
     let mut wait = SHORTEST;
@@ -67,15 +66,7 @@ fn run(
     let mut subscribed = false;
     let mut follow = Follow::default();
     loop {
-        if !listen(
-            &mut client,
-            tell,
-            watch,
-            answers,
-            terminals,
-            &mut subscribed,
-            &mut follow,
-        ) {
+        if !listen(&mut client, tell, calls, &mut subscribed, &mut follow) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -106,9 +97,7 @@ struct Follow {
 fn listen(
     client: &mut Client,
     tell: &Sender<Heard>,
-    watch: &Receiver<PatchId>,
-    answers: &Receiver<AskAnswer>,
-    terminals: &Receiver<TerminalCall>,
+    calls: &Calls,
     subscribed: &mut bool,
     follow: &mut Follow,
 ) -> bool {
@@ -133,7 +122,7 @@ fn listen(
     }
     loop {
         // The daemon sends a patch's snapshot right after its subscribe.
-        while let Ok(patch) = watch.try_recv() {
+        while let Ok(patch) = calls.watch.try_recv() {
             if !follow.followed.contains(&patch) && !follow.pending.contains(&patch) {
                 follow.pending.push(patch);
             }
@@ -145,7 +134,7 @@ fn listen(
             follow.pending.remove(0);
             follow.followed.insert(patch);
         }
-        while let Ok(answer) = answers.try_recv() {
+        while let Ok(answer) = calls.answers.try_recv() {
             let ask = answer.ask;
             let result = client.call::<Empty>(Method::AskAnswer(answer));
             let broke = matches!(result, Err(CallError::Broken(_)));
@@ -158,7 +147,16 @@ fn listen(
                 return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
             }
         }
-        while let Ok(call) = terminals.try_recv() {
+        while let Ok(call) = calls.reviews.try_recv() {
+            let (heard, broke) = review_read(client, call);
+            if tell.send(heard).is_err() {
+                return false;
+            }
+            if let Some(why) = broke {
+                return tell.send(Heard::Lost(why)).is_ok();
+            }
+        }
+        while let Ok(call) = calls.terminals.try_recv() {
             let broke = match call {
                 TerminalCall::Watch(terminal) => {
                     if !follow.watched.contains(&terminal) && !follow.unwatched.contains(&terminal)
@@ -257,6 +255,35 @@ fn refused(
     }
 }
 
+/// Makes the review page's read: what to tell it, and why the connection broke if it did.
+fn review_read(client: &mut Client, call: ReviewCall) -> (Heard, Option<String>) {
+    let mut broke = None;
+    let mut why = |error: CallError| match error {
+        CallError::Rpc(error) => error.message,
+        error => {
+            broke = Some(error.to_string());
+            error.to_string()
+        }
+    };
+    let heard = match call {
+        ReviewCall::Diff { patch, run } => {
+            let call = Method::PatchDiff(PatchDiff::new(patch, run.clone()));
+            let result = client.call::<DiffView>(call).map_err(&mut why);
+            Heard::Diff { patch, run, result }
+        }
+        ReviewCall::Handoff { patch, run } => {
+            let call = Method::PatchHandoff {
+                patch,
+                run: run.clone(),
+            };
+            let result = client.call::<Handoff>(call).map(|handoff| handoff.text);
+            let result = result.map_err(&mut why);
+            Heard::Handoff { patch, run, result }
+        }
+    };
+    (heard, broke)
+}
+
 fn longer(wait: Duration) -> Duration {
     (wait * 2).min(LONGEST)
 }
@@ -314,6 +341,20 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(5);
 
+    /// A link with no review reads to send.
+    fn calls(
+        watch: Receiver<PatchId>,
+        answers: Receiver<AskAnswer>,
+        terminals: Receiver<TerminalCall>,
+    ) -> Calls {
+        Calls {
+            watch,
+            answers,
+            terminals,
+            reviews: mpsc::channel().1,
+        }
+    }
+
     /// One fake daemon connection: answers each request, reports its method,
     /// and hangs up after answering `subscribe` when `hang_up` is set.
     fn serve(stream: UnixStream, seen: &mpsc::Sender<String>, hang_up: bool) {
@@ -356,7 +397,7 @@ mod tests {
         let (_follow, watch) = mpsc::channel();
         let (_answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &mpsc::channel().1, || {
+            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -404,7 +445,7 @@ mod tests {
         // has dealt with both asks for patch 1.
         follow.send(id(2)).expect("watch another");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &mpsc::channel().1, || {
+            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -449,7 +490,7 @@ mod tests {
             })
             .expect("send");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &mpsc::channel().1, || {
+            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -570,7 +611,7 @@ mod tests {
             .expect("a patch id");
         follow.send(patch).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &mpsc::channel().1, || {
+            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -670,7 +711,7 @@ mod tests {
         let (call, terminals) = mpsc::channel();
         call.send(TerminalCall::Watch(terminal())).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &terminals, || {
+            run(&tell, &calls(watch, answers, terminals), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -729,7 +770,7 @@ mod tests {
         let (call, terminals) = mpsc::channel();
         call.send(TerminalCall::Watch(terminal())).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &watch, &answers, &terminals, || {
+            run(&tell, &calls(watch, answers, terminals), || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -749,5 +790,60 @@ mod tests {
             }
         }
         drop(heard);
+    }
+
+    #[test]
+    fn the_review_pages_reads_come_back_with_what_they_asked_for() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(match request["method"].as_str() {
+                    Some("patch.diff") => json!({"result": {
+                        "recorded": false, "files": [], "unified": "", "cut": false,
+                    }}),
+                    Some("patch.handoff") => {
+                        json!({"error": {"code": code::INVALID_PARAMS, "message": "no handoff"}})
+                    }
+                    _ => usual(request),
+                })
+            });
+        });
+        let patch: PatchId =
+            serde_json::from_value(json!("00000000-0000-0000-0000-000000000001")).expect("an id");
+        let run_key: pb_proto::RunKey = "p1/build#1".parse().expect("a run key");
+        let (tell, heard) = mpsc::channel();
+        let (read, reviews) = mpsc::channel();
+        read.send(ReviewCall::Diff { patch, run: None })
+            .expect("a diff");
+        read.send(ReviewCall::Handoff {
+            patch,
+            run: run_key.clone(),
+        })
+        .expect("a handoff");
+        let sent = Calls {
+            reviews,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+
+        let diff = loop {
+            if let Heard::Diff { result, .. } = heard.recv_timeout(LONG).expect("a diff reply") {
+                break result;
+            }
+        };
+        let handoff = loop {
+            if let Heard::Handoff { run, result, .. } =
+                heard.recv_timeout(LONG).expect("a handoff reply")
+            {
+                break (run, result);
+            }
+        };
+
+        assert_eq!(diff, Ok(pb_proto::DiffView::unrecorded()));
+        assert_eq!(handoff, (run_key, Err("no handoff".to_string())));
     }
 }

@@ -300,7 +300,7 @@ fn head<T: CardHost>(
         .into_any_element()
 }
 
-fn draft_box<T: CardHost>(
+pub(crate) fn draft_box<T: CardHost>(
     prefix: &'static str,
     draft: &str,
     draft_focus: &FocusHandle,

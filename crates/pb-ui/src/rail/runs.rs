@@ -6,11 +6,11 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pb_proto::{PatchSummary, PatchView, RunView, StepId};
+use pb_proto::{PatchId, PatchSummary, PatchView, RunKey, RunState, RunView, StepId};
 use pb_theme::Theme;
 
 use super::{AskRail, RailEvent};
-use crate::components::{Led, Tone};
+use crate::components::{Key, Led, Tone};
 use crate::graph::run_tone;
 use crate::page::duration_text;
 use crate::skin::typeset;
@@ -49,6 +49,8 @@ pub(crate) struct RunLine {
     /// The outcome's name; none while the run has none.
     pub(crate) outcome: Option<String>,
     pub(crate) time: Option<String>,
+    /// The run itself once done, which the review page can show.
+    pub done: Option<RunKey>,
 }
 
 /// The patch's runs, newest first: a run never started comes first, then by
@@ -94,6 +96,7 @@ pub(crate) fn run_lines(view: &PatchView, now_second: i64) -> Vec<RunLine> {
             tone: run_tone(&row.run),
             outcome: row.run.outcome.as_ref().map(ToString::to_string),
             key: row.run.key.to_string(),
+            done: (row.run.state == RunState::Done).then(|| row.run.key.clone()),
             step: row.step,
         })
         .collect()
@@ -154,8 +157,29 @@ pub(super) fn patch_section(facts: &PatchFacts, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The key on a done run's row; the row itself still picks the step.
+fn review_key(
+    patch: PatchId,
+    run: RunKey,
+    theme: &Theme,
+    cx: &mut Context<'_, AskRail>,
+) -> AnyElement {
+    let name = format!("rail-run-review-{run}");
+    let selector = name.clone();
+    div()
+        .id(SharedString::from(name))
+        .debug_selector(move || selector)
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(RailEvent::Review(patch, run.clone()));
+        }))
+        .child(Key::new("Review").theme(theme.clone()))
+        .into_any_element()
+}
+
 /// The Runs section: every run, newest first; a click picks its step.
 pub(super) fn runs_section(
+    patch: Option<PatchId>,
     lines: &[RunLine],
     theme: &Theme,
     cx: &mut Context<'_, AskRail>,
@@ -203,7 +227,13 @@ pub(super) fn runs_section(
                     typeset(div(), pb_theme::MONO_XS)
                         .text_color(theme.text_2)
                         .child(time)
-                })),
+                }))
+                .children(
+                    line.done
+                        .clone()
+                        .zip(patch)
+                        .map(|(run, patch)| review_key(patch, run, theme, cx)),
+                ),
         );
     }
     runs.into_any_element()

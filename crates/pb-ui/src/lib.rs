@@ -11,6 +11,7 @@ pub(crate) mod layout;
 pub mod link;
 pub mod page;
 pub mod rail;
+pub(crate) mod review;
 pub(crate) mod session;
 pub mod shell;
 pub mod skin;
