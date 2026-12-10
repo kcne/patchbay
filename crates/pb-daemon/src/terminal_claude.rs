@@ -184,6 +184,8 @@ struct Told {
     session_ended: bool,
     /// The session's cost, from the latest statusline.
     cost_usd: Option<f64>,
+    /// The agent's last reply, from the latest `Stop`.
+    reply: Option<String>,
     /// The transcript, as a hook's payload named it.
     transcript: Option<PathBuf>,
 }
@@ -196,6 +198,13 @@ impl Told {
             self.transcript = Some(PathBuf::from(path));
         }
         match call.params.event.as_str() {
+            // The carry answers a `Stop`; its reply is only noted here.
+            "stop" => {
+                if let Some(reply) = call.params.payload["last_assistant_message"].as_str() {
+                    self.reply = Some(reply.to_string());
+                }
+                return Some(call);
+            }
             "statusline" => {
                 if let Some(cost) = call.params.payload["cost"]["total_cost_usd"].as_f64() {
                     self.cost_usd = Some(cost);
@@ -353,7 +362,7 @@ impl TerminalClaude<'_> {
             turns: Some(usage.turns),
             input_tokens: Some(usage.input_tokens),
             output_tokens: Some(usage.output_tokens),
-            reply: None,
+            reply: told.reply.take(),
         }));
         let stopped = self.ending.ended();
         if !stopped && gate.passed() {
@@ -1057,6 +1066,22 @@ mod tests {
         assert_eq!(line.cost_usd, Some(0.42));
     }
 
+    // A session's handoff is its last reply, which only its hooks tell here.
+    #[test]
+    fn the_done_frame_carries_the_last_stops_reply() {
+        let rig = Rig::new();
+
+        let (_, seen) = rig.drive(rig.run(&[]), |scene| {
+            for reply in ["Looking.", "Added the flag."] {
+                let _ = wait_for(scene.hook("stop", json!({"last_assistant_message": reply})));
+            }
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        let line = result(&seen).expect("a result at the end");
+        assert_eq!(line.reply.as_deref(), Some("Added the flag."));
+    }
+
     #[test]
     fn a_run_no_statusline_reached_has_no_cost() {
         let rig = Rig::new();
@@ -1388,6 +1413,35 @@ mod tests {
             String::from_utf8_lossy(&bytes).contains("hello from claude"),
             "{recording}"
         );
+    }
+
+    #[test]
+    fn mode_headless_still_runs_headless() {
+        let rig = Rig::new();
+        fs::create_dir(rig.cwd()).expect("workdir");
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: rig.home.path().join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = ClaudeRuns {
+            headless: ForegroundClaude::new(&environment, &rig.ending),
+            terminal: TerminalClaude::new(
+                &*rig.host,
+                rig.runtime.handle().clone(),
+                &environment,
+                &rig.ending,
+                hooks,
+            ),
+        };
+        let mut run = rig.run(&["-c", "exit 3"]);
+        run.mode = StepMode::Headless;
+        run.spec.program = PathBuf::from("/bin/sh");
+
+        let done = claude.run(run, &mut |_| {});
+
+        assert!(matches!(done.end, ShellEnd::Exit(3)), "{:?}", done.end);
+        assert!(rig.host.calls().is_empty(), "{:?}", rig.host.calls());
     }
 
     /// The handoff file a run's terminal was told to write.

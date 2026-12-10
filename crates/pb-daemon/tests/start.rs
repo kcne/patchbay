@@ -755,6 +755,7 @@ command = "true"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
+mode = "headless"
 skill = "project:fix"
 
 [[edge]]
@@ -780,6 +781,7 @@ start = "impl"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
+mode = "headless"
 skill = "project:fix"
 "#;
 
@@ -1999,6 +2001,7 @@ start = "impl"
 id = "impl"
 kind = "agent"
 harness = "claude-code"
+mode = "headless"
 skill = "project:fix"
 "#;
     or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
@@ -2198,7 +2201,7 @@ fn follow_up_refuses_a_missing_skill() {
     let fixture = Fixture::new();
     let workflows = fixture.repo.join(".patchbay").join("workflows");
     or_panic(fs::create_dir_all(&workflows), "workflows dir");
-    let agent = "name = \"Impl\"\nstart = \"impl\"\n\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nharness = \"claude-code\"\nskill = \"project:fix\"\n";
+    let agent = "name = \"Impl\"\nstart = \"impl\"\n\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\nskill = \"project:fix\"\n";
     or_panic(fs::write(workflows.join("impl.toml"), agent), "impl.toml");
 
     let started = fixture.answer(&one_step("test", "true"), "x", "followup impl\nclose\n");

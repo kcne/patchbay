@@ -226,6 +226,35 @@ mod tests {
     }
 
     #[test]
+    fn the_ship_workflows_run_interactive_by_default() {
+        for stem in SHIP_WORKFLOWS {
+            let path = ship_workflow(stem);
+            let text = fs::read_to_string(&path).expect("it reads");
+            let workflow = load(&path).expect("it validates");
+
+            let modes: Vec<_> = workflow
+                .workflow()
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    pb_core::Step::Agent(step) => Some((step.id.as_str(), step.mode)),
+                    pb_core::Step::Route(step) => Some((step.id.as_str(), step.mode)),
+                    _ => None,
+                })
+                .collect();
+
+            assert!(
+                !text.lines().any(|line| line.starts_with("mode =")),
+                "{stem}"
+            );
+            assert!(!modes.is_empty(), "{stem}");
+            for (id, mode) in modes {
+                assert_eq!(mode, pb_core::StepMode::Interactive, "{stem}: {id}");
+            }
+        }
+    }
+
+    #[test]
     fn prep_copies_the_plan_named_by_the_branch_and_autoships_choices() {
         for stem in SHIP_WORKFLOWS {
             let (_dir, workdir) = repo_with_a_plan("pb/42-add-a-flag");

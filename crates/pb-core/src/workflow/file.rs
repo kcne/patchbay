@@ -305,12 +305,53 @@ mod tests {
     }
 
     #[test]
-    fn a_step_without_mode_runs_headless() {
-        let workflow =
+    fn a_step_without_mode_now_runs_interactive() {
+        let agent =
             read_steps("[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\n")
                 .unwrap();
+        let route =
+            read_steps("[[step]]\nid = \"a\"\nkind = \"route\"\nharness = \"claude-code\"\n")
+                .unwrap();
+
+        assert_eq!(agent_mode(&agent), StepMode::Interactive);
+        match &route.steps[0] {
+            Step::Route(step) => assert_eq!(step.mode, StepMode::Interactive),
+            other => panic!("expected a route step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mode_headless_still_runs_headless() {
+        let workflow = read_steps(
+            "[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"headless\"\n",
+        )
+        .unwrap();
 
         assert_eq!(agent_mode(&workflow), StepMode::Headless);
+    }
+
+    #[test]
+    fn mode_headless_is_written_and_interactive_left_out() {
+        let step = "[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\n";
+        let read = |mode: &str| read_steps(&format!("{step}{mode}")).unwrap();
+        let unmarked = read("");
+        let interactive = read("mode = \"interactive\"\n");
+        let headless = read("mode = \"headless\"\n");
+
+        let written = |workflow: &Workflow| serde_json::to_string(&workflow.steps).unwrap();
+
+        assert!(
+            !written(&interactive).contains("mode"),
+            "{}",
+            written(&interactive)
+        );
+        assert!(
+            written(&headless).contains(r#""mode":"headless""#),
+            "{}",
+            written(&headless)
+        );
+        assert_eq!(interactive.fingerprint(), unmarked.fingerprint());
+        assert_ne!(headless.fingerprint(), unmarked.fingerprint());
     }
 
     #[test]

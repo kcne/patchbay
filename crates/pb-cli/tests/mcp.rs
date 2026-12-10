@@ -52,9 +52,14 @@ impl Fixture {
     fn finishing() -> Self {
         let mut fixture = Self::new();
         let claude = fixture.root.join("claude");
-        let fake = "#!/bin/sh\ncat > /dev/null\n\
-        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"0b9f3a52-6c1e-4d7a-9f00-2a8e5c4d1b77\",\"claude_code_version\":\"2.1.296\",\"cwd\":\"/work\"}'\n\
-        printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Added the flag.\",\"num_turns\":1}'\n";
+        // In a run's terminal, its hooks say the reply and that it ended.
+        let fake = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+             echo '{{\"last_assistant_message\":\"Added the flag.\"}}' | '{patchbay}' hook stop\n\
+             echo '{{}}' | '{patchbay}' hook session-end\n",
+            patchbay = env!("CARGO_BIN_EXE_patchbay")
+        );
         or_panic(fs::write(&claude, fake), "fake claude");
         or_panic(
             fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
