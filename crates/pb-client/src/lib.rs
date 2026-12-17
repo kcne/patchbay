@@ -196,6 +196,16 @@ impl Client {
         )
     }
 
+    /// `open` with `limit` on each `initialize`.
+    fn open_within(
+        _place: Place,
+        _name: &str,
+        _token: Option<String>,
+        _limit: Duration,
+    ) -> Result<Self, ConnectError> {
+        todo!()
+    }
+
     fn open(place: Place, name: &str, token: Option<String>) -> Result<Self, ConnectError> {
         let (connection, hello) = reach(&place, name, token.as_deref())?;
         Ok(Self {
@@ -356,4 +366,119 @@ fn reach(
         token: token.map(str::to_string),
     }))?;
     Ok((connection, hello))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(200);
+    /// Bounds every wait of a test, so a hang fails it instead.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    fn listener() -> (TempDir, UnixListener, PathBuf) {
+        let tmp = TempDir::new_in("/tmp").expect("temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        (tmp, listener, socket)
+    }
+
+    /// Reads one request off `stream`; its id and method.
+    fn request(stream: &UnixStream) -> (Value, String) {
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).expect("read");
+        let request: Value = serde_json::from_str(&line).expect("json");
+        let method = request["method"].as_str().expect("method").to_string();
+        (request["id"].clone(), method)
+    }
+
+    fn answer(mut stream: &UnixStream, id: &Value, result: Value) {
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        writeln!(stream, "{answer}").expect("answer");
+    }
+
+    fn hello() -> Value {
+        json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+    }
+
+    /// Opens a client at `socket` on a thread, so a hang fails the test.
+    fn open(socket: &Path) -> Receiver<Result<Client, ConnectError>> {
+        let (tx, opened) = mpsc::channel();
+        let place = Place::Socket(socket.to_path_buf());
+        thread::spawn(move || tx.send(Client::open_within(place, "test", None, LIMIT)));
+        opened
+    }
+
+    #[test]
+    fn initialize_to_a_daemon_that_never_answers_connects_again() {
+        let (_tmp, listener, socket) = listener();
+        let daemon = thread::spawn(move || {
+            let (mut silent, _) = listener.accept().expect("accept 1");
+            request(&silent);
+            let (second, _) = listener.accept().expect("accept 2");
+            let (id, method) = request(&second);
+            answer(&second, &id, hello());
+            silent.set_read_timeout(Some(BOUND)).expect("timeout");
+            let dropped = silent.read(&mut [0]).expect("the first connection ends");
+            (method, dropped, second)
+        });
+
+        let client = open(&socket).recv_timeout(BOUND).expect("no hang");
+
+        assert_eq!(client.expect("connects").hello().daemon_version, "9.9.9");
+        let (method, dropped, _second) = daemon.join().expect("daemon");
+        assert_eq!(method, "initialize");
+        assert_eq!(dropped, 0, "the silent connection is dropped");
+    }
+
+    #[test]
+    fn a_second_silent_daemon_is_an_error_not_a_hang() {
+        let (_tmp, listener, socket) = listener();
+        let (held_tx, held) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.expect("accept");
+                request(&stream);
+                if held_tx.send(stream).is_err() {
+                    return;
+                }
+            }
+        });
+
+        let opened = open(&socket).recv_timeout(BOUND).expect("no hang");
+
+        let message = opened.err().expect("an error").to_string();
+        assert!(
+            message.contains(&socket.display().to_string()),
+            "{message:?}"
+        );
+        assert_eq!(held.try_iter().count(), 2, "it connects twice, no more");
+    }
+
+    #[test]
+    fn a_long_call_after_initialize_still_waits() {
+        let (_tmp, listener, socket) = listener();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let (id, _) = request(&stream);
+            answer(&stream, &id, hello());
+            let (id, _) = request(&stream);
+            thread::sleep(LIMIT * 3);
+            answer(&stream, &id, json!({"patches": []}));
+        });
+        let mut client = open(&socket)
+            .recv_timeout(BOUND)
+            .expect("no hang")
+            .expect("connects");
+
+        let list: Result<Value, _> = client.call(Method::PatchList);
+
+        assert_eq!(list.expect("answered"), json!({"patches": []}));
+    }
 }
