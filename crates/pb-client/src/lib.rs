@@ -522,7 +522,9 @@ mod tests {
             message.contains(&socket.display().to_string()),
             "{message:?}"
         );
-        assert_eq!(held.try_iter().count(), 2, "it connects twice, no more");
+        held.recv_timeout(BOUND).expect("a first connect");
+        held.recv_timeout(BOUND).expect("a second connect");
+        assert!(held.try_recv().is_err(), "it connects twice, no more");
     }
 
     #[test]
