@@ -62,6 +62,19 @@ enum Row {
     },
 }
 
+/// What a comment row draws beyond its text, in diff characters (MONO, about
+/// 6.6 px each): `discard` with its gap (about 50 px) and twice the wider
+/// padding (24 px), rounded up.
+const COMMENT_EXTRA: usize = 12;
+
+/// How wide a row is, in characters, so the widest one sizes the list.
+fn row_width(row: &Row, lines: &[(LineKind, SharedString)]) -> usize {
+    match row {
+        Row::Line(at) => lines.get(*at).map_or(0, |(_, line)| line.chars().count()),
+        Row::Comment { text, .. } => text.chars().count() + COMMENT_EXTRA,
+    }
+}
+
 fn counted(comments: usize) -> String {
     let word = if comments == 1 { "comment" } else { "comments" };
     format!("{comments} {word}")
@@ -366,10 +379,7 @@ impl ReviewPage {
         let widest = rows
             .iter()
             .enumerate()
-            .max_by_key(|(_, row)| match row {
-                Row::Line(at) => self.lines[*at].1.chars().count(),
-                Row::Comment { text, .. } => text.chars().count(),
-            })
+            .max_by_key(|(_, row)| row_width(row, &self.lines))
             .map_or(0, |(at, _)| at);
         uniform_list(
             "review-diff",
@@ -654,5 +664,27 @@ impl ReviewPage {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_row_is_wider_than_its_text() {
+        let lines = vec![(LineKind::Added, SharedString::from("x".repeat(40)))];
+        let comment = Row::Comment {
+            anchor: Anchor {
+                file: "a.rs".into(),
+                line: 1,
+                side: Side::New,
+                diff: None,
+            },
+            text: "y".repeat(35).into(),
+            first: true,
+        };
+
+        assert!(row_width(&comment, &lines) > row_width(&Row::Line(0), &lines));
     }
 }
