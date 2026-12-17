@@ -307,7 +307,7 @@ impl ReviewPage {
             window.focus(&self.focus, cx);
         }
         if self.ask.is_none() {
-            self.editing = None;
+            self.stop_editing(cx);
         }
         if opened || moved {
             self.refetch(cx);
@@ -366,7 +366,7 @@ impl ReviewPage {
         self.diff = None;
         self.sections.clear();
         self.file = None;
-        self.editing = None;
+        self.stop_editing(cx);
         self.show_file();
         self.fetch_diff();
         cx.notify();
@@ -438,7 +438,7 @@ impl ReviewPage {
 
     pub(crate) fn pick_file(&mut self, path: String, cx: &mut Context<'_, Self>) {
         self.file = Some(path);
-        self.editing = None;
+        self.stop_editing(cx);
         self.show_file();
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
         cx.notify();
@@ -607,6 +607,7 @@ impl ReviewPage {
             diff: self.picked.clone(),
         };
         self.said = None;
+        self.stop_editing(cx);
         self.editing = Some(anchor.clone());
         self.change_comments(cx, |comments| {
             comments.entry(anchor).or_default();
@@ -626,6 +627,14 @@ impl ReviewPage {
 
     /// Leaves the comment field. What was typed is already the comment.
     fn leave_comment(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.stop_editing(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the comment field; a comment left empty goes with it, so a line
+    /// only clicked keeps no row.
+    fn stop_editing(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(anchor) = self.editing.take() {
             self.change_comments(cx, |comments| {
                 if comments
@@ -636,8 +645,6 @@ impl ReviewPage {
                 }
             });
         }
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// ⏎: from a comment field it leaves it, from the note it sends. Elsewhere
@@ -744,7 +751,7 @@ impl CardHost for ReviewPage {
                 // Gone from the page and every queue at once, so it goes once.
                 self.ask = None;
                 self.said = None;
-                self.editing = None;
+                self.stop_editing(cx);
                 self.answering.update(cx, |answering, cx| {
                     if carries {
                         answering.carry(ask.id, review);
