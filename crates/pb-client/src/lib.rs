@@ -537,6 +537,47 @@ mod tests {
     }
 
     #[test]
+    fn initialize_that_a_stopping_daemon_drops_connects_again() {
+        let (_tmp, listener, socket) = listener();
+        let daemon = thread::spawn(move || {
+            // The old daemon exits: its connection ends unanswered.
+            drop(listener.accept().expect("accept 1"));
+            let (second, _) = listener.accept().expect("accept 2");
+            let (id, method) = request(&second);
+            answer(&second, &id, hello());
+            (method, second)
+        });
+
+        let client = open(&socket).recv_timeout(BOUND).expect("no hang");
+
+        assert_eq!(client.expect("connects").hello().daemon_version, "9.9.9");
+        let (method, _second) = daemon.join().expect("daemon");
+        assert_eq!(method, "initialize");
+    }
+
+    #[test]
+    fn a_second_dropped_initialize_is_an_error() {
+        let (_tmp, listener, socket) = listener();
+        let (dropped_tx, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream.expect("accept"));
+                if dropped_tx.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+
+        let opened = open(&socket).recv_timeout(BOUND).expect("no hang");
+
+        let error = opened.err().expect("an error");
+        assert!(matches!(error, ConnectError::Hello(_)), "{error:?}");
+        dropped.recv_timeout(BOUND).expect("a first connect");
+        dropped.recv_timeout(BOUND).expect("a second connect");
+        assert!(dropped.try_recv().is_err(), "it connects twice, no more");
+    }
+
+    #[test]
     fn a_long_call_after_initialize_still_waits() {
         let (_tmp, listener, socket) = listener();
         thread::spawn(move || {
