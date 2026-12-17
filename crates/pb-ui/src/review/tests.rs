@@ -777,3 +777,16 @@ fn a_phase_end_opening_under_a_run_review_shows_the_phase_diff(cx: &mut TestAppC
     assert!(calls(&rig).contains(&diff_call(None)));
     assert!(cx.debug_bounds("review-key-Close").is_some());
 }
+
+#[gpui::test]
+fn a_phase_end_opening_under_a_run_review_asks_for_the_phase_diff_once(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+
+    tell(&rig, Heard::Asks(vec![next_ask()]), cx);
+
+    let asked = calls(&rig)
+        .into_iter()
+        .filter(|call| *call == diff_call(None))
+        .count();
+    assert_eq!(asked, 1);
+}
