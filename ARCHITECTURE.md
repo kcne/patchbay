@@ -131,7 +131,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 14 cra
 
 ## Protocol
 
-JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket locally, `ssh <host> patchbay proxy` remotely (D48). Every connection starts with `initialize { client, protocol_version, token? }`, answered with `{daemon_version, protocol_version}`; another protocol major is refused with `version_mismatch` naming both versions, a different `daemon_version` (the crate version and the commit `just install` built from, `0.0.0 (43a58cd)`, `dev` without one) is only the client's warning. Method names are domain verbs.
+JSON-RPC 2.0 as newline-delimited frames, over any byte stream: the Unix socket locally, `ssh <host> patchbay proxy` remotely (D48). Every connection starts with `initialize { client, protocol_version, token? }`, answered with `{daemon_version, protocol_version}`; another protocol major is refused with `version_mismatch` naming both versions, a different `daemon_version` (the crate version and the commit `just install` built from, `0.0.0 (43a58cd)`, `dev` without one) is only the client's warning. A client limits only this handshake (10 s), connects once more past it, then fails naming the socket, so a connection a stopping daemon stranded never hangs it; later calls wait as long as they need. Method names are domain verbs.
 
 | Method | Purpose |
 | --- | --- |

@@ -12,13 +12,17 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pb_proto::{
     ErrorData, ErrorResponse, Event, EventBody, InitializeParams, InitializeResult, Line, Method,
     Notification, PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic, Unsubscribe,
 };
 use serde::de::DeserializeOwned;
+
+/// How long a daemon gets to answer `initialize`. Only the handshake is
+/// limited: a later call takes as long as it takes.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Why a call didn't give its result.
 #[non_exhaustive]
@@ -50,6 +54,8 @@ pub enum ConnectError {
     },
     #[error("the daemon didn't answer within {secs} s; see {log}")]
     Silent { secs: u64, log: String },
+    #[error("the daemon at {socket} didn't answer `initialize` within {secs} s")]
+    NoAnswer { socket: String, secs: u64 },
     #[error("couldn't use the socket: {0}")]
     Socket(std::io::Error),
     #[error("{0}")]
@@ -96,9 +102,26 @@ impl Connection {
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: Method) -> Result<T, CallError> {
-        let broken = |what: &str, error: &dyn std::fmt::Display| {
-            CallError::Broken(format!("{what}: {error}"))
-        };
+        let id = self.send(method)?;
+        loop {
+            if let Some(result) = self.answer(&id, None)? {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// `call` that gives up after `limit`: Ok(None) when no answer came.
+    fn call_within<T: DeserializeOwned>(
+        &mut self,
+        method: Method,
+        limit: Duration,
+    ) -> Result<Option<T>, CallError> {
+        let id = self.send(method)?;
+        self.answer(&id, Some(Instant::now() + limit))
+    }
+
+    /// Writes the request; its id.
+    fn send(&mut self, method: Method) -> Result<RequestId, CallError> {
         let id = RequestId::Number(self.next);
         self.next += 1;
         let line = pb_proto::to_line(&Line::Request(Request {
@@ -107,27 +130,47 @@ impl Connection {
         }))
         .map_err(|error| broken("couldn't write the request", &error))?;
         writeln!(self.writer, "{line}").map_err(|error| broken("couldn't send", &error))?;
+        Ok(id)
+    }
+
+    /// Reads until the answer to `id`; Ok(None) once `deadline` passes.
+    fn answer<T: DeserializeOwned>(
+        &mut self,
+        id: &RequestId,
+        deadline: Option<Instant>,
+    ) -> Result<Option<T>, CallError> {
         loop {
-            match self.heard.recv() {
-                Ok(Heard::Line(Line::Error(error))) if dropped_topic(&error).is_some() => {
+            let heard = match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    match self.heard.recv_timeout(left) {
+                        Err(RecvTimeoutError::Timeout) => return Ok(None),
+                        heard => heard.ok(),
+                    }
+                }
+                None => self.heard.recv().ok(),
+            };
+            match heard {
+                Some(Heard::Line(Line::Error(error))) if dropped_topic(&error).is_some() => {
                     self.dropped.extend(dropped_topic(&error));
                 }
-                Ok(Heard::Line(Line::Response(response))) if response.id == id => {
+                Some(Heard::Line(Line::Response(response))) if response.id == *id => {
                     return response
                         .result_as()
+                        .map(Some)
                         .map_err(|error| broken("the daemon's answer didn't fit", &error));
                 }
-                Ok(Heard::Line(Line::Error(error)))
-                    if error.id.as_ref().is_none_or(|got| *got == id) =>
+                Some(Heard::Line(Line::Error(error)))
+                    if error.id.as_ref().is_none_or(|got| got == id) =>
                 {
                     return Err(CallError::Rpc(error.error));
                 }
-                Ok(Heard::Line(Line::Notification(Notification::Event(event)))) => {
+                Some(Heard::Line(Line::Notification(Notification::Event(event)))) => {
                     self.queued.push_back(event);
                 }
-                Ok(Heard::Line(_)) => {}
-                Ok(Heard::Broke(message)) => return Err(CallError::Broken(message)),
-                Err(_) => return Err(CallError::Broken("the daemon hung up".to_string())),
+                Some(Heard::Line(_)) => {}
+                Some(Heard::Broke(message)) => return Err(CallError::Broken(message)),
+                None => return Err(CallError::Broken("the daemon hung up".to_string())),
             }
         }
     }
@@ -138,6 +181,10 @@ impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.writer.shutdown(Shutdown::Both);
     }
+}
+
+fn broken(what: &str, error: &dyn std::fmt::Display) -> CallError {
+    CallError::Broken(format!("{what}: {error}"))
 }
 
 fn listen(stream: UnixStream, tx: &mpsc::Sender<Heard>) {
@@ -196,18 +243,18 @@ impl Client {
         )
     }
 
-    /// `open` with `limit` on each `initialize`.
-    fn open_within(
-        _place: Place,
-        _name: &str,
-        _token: Option<String>,
-        _limit: Duration,
-    ) -> Result<Self, ConnectError> {
-        todo!()
+    fn open(place: Place, name: &str, token: Option<String>) -> Result<Self, ConnectError> {
+        Self::open_within(place, name, token, HANDSHAKE)
     }
 
-    fn open(place: Place, name: &str, token: Option<String>) -> Result<Self, ConnectError> {
-        let (connection, hello) = reach(&place, name, token.as_deref())?;
+    /// `open` with `limit` on each `initialize`.
+    fn open_within(
+        place: Place,
+        name: &str,
+        token: Option<String>,
+        limit: Duration,
+    ) -> Result<Self, ConnectError> {
+        let (connection, hello) = reach(&place, name, token.as_deref(), limit)?;
         Ok(Self {
             connection,
             place,
@@ -313,7 +360,8 @@ impl Client {
     /// Reaches the daemon again the same way, re-initializes, resubscribes:
     /// terminal topics one call each from their last seq.
     pub fn reconnect(&mut self) -> Result<(), ConnectError> {
-        let (mut connection, hello) = reach(&self.place, &self.name, self.token.as_deref())?;
+        let (mut connection, hello) =
+            reach(&self.place, &self.name, self.token.as_deref(), HANDSHAKE)?;
         let (terminals, others): (Vec<&Topic>, Vec<&Topic>) = self
             .topics
             .iter()
@@ -344,28 +392,43 @@ fn dropped_topic(error: &ErrorResponse) -> Option<Topic> {
     }
 }
 
-/// A connection at `place` that has said hello.
+/// A connection at `place` that has said hello. A daemon silent for `limit` is
+/// left and reached once more: a stopping daemon can strand a connection that
+/// the next one never sees.
 fn reach(
     place: &Place,
     name: &str,
     token: Option<&str>,
+    limit: Duration,
 ) -> Result<(Connection, InitializeResult), ConnectError> {
-    let stream = match place {
-        Place::Default => socket::reach()?,
-        Place::Socket(path) => {
-            UnixStream::connect(path).map_err(|source| ConnectError::Unreachable {
-                socket: path.display().to_string(),
-                source,
-            })?
+    for _ in 0..2 {
+        let stream = match place {
+            Place::Default => socket::reach()?,
+            Place::Socket(path) => {
+                UnixStream::connect(path).map_err(|source| ConnectError::Unreachable {
+                    socket: path.display().to_string(),
+                    source,
+                })?
+            }
+        };
+        let mut connection = Connection::open(stream)?;
+        let hello = Method::Initialize(InitializeParams {
+            client: name.to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: token.map(str::to_string),
+        });
+        if let Some(hello) = connection.call_within(hello, limit)? {
+            return Ok((connection, hello));
         }
+    }
+    let socket = match place {
+        Place::Default => socket::path()?,
+        Place::Socket(path) => path.clone(),
     };
-    let mut connection = Connection::open(stream)?;
-    let hello = connection.call(Method::Initialize(InitializeParams {
-        client: name.to_string(),
-        protocol_version: PROTOCOL_VERSION,
-        token: token.map(str::to_string),
-    }))?;
-    Ok((connection, hello))
+    Err(ConnectError::NoAnswer {
+        socket: socket.display().to_string(),
+        secs: limit.as_secs(),
+    })
 }
 
 #[cfg(test)]
@@ -420,11 +483,12 @@ mod tests {
         let (_tmp, listener, socket) = listener();
         let daemon = thread::spawn(move || {
             let (mut silent, _) = listener.accept().expect("accept 1");
+            // Before the client closes it: macOS refuses the option afterwards.
+            silent.set_read_timeout(Some(BOUND)).expect("timeout");
             request(&silent);
             let (second, _) = listener.accept().expect("accept 2");
             let (id, method) = request(&second);
             answer(&second, &id, hello());
-            silent.set_read_timeout(Some(BOUND)).expect("timeout");
             let dropped = silent.read(&mut [0]).expect("the first connection ends");
             (method, dropped, second)
         });
