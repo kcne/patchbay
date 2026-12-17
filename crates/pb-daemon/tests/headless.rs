@@ -190,6 +190,18 @@ impl Fixture {
             .collect()
     }
 
+    /// The log, or `None` while its last line is still being written.
+    fn whole_log(&self) -> Option<Vec<Value>> {
+        let path = self.home.join("patches").join(self.patch_id());
+        let text = fs::read_to_string(path.join("log.jsonl")).ok()?;
+        if !text.ends_with('\n') {
+            return None;
+        }
+        text.lines()
+            .map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
     /// Call `n`'s argv (1-based).
     fn argv(&self, n: u32) -> Vec<String> {
         let bytes = or_panic(
@@ -1533,6 +1545,8 @@ fn qa_follow_up_takes_a_skill_the_patch_made_in_its_workdir() {
     );
 }
 
+// The cwd → repo lookup is the client's (pb-cli, #227); the daemon half checked
+// here is the `--repo` subfolder normalisation and the skill lookup.
 #[test]
 fn qa_start_from_a_repo_subfolder_finds_a_committed_project_skill() {
     let fixture = Fixture::new();
@@ -1546,6 +1560,8 @@ fn qa_start_from_a_repo_subfolder_finds_a_committed_project_skill() {
     assert_eq!(fixture.calls(), 1);
 }
 
+// The cwd → repo lookup is the client's (pb-cli, #227); the daemon half checked
+// here is the `--repo` subfolder normalisation and the skill lookup.
 #[test]
 fn qa_start_from_a_repo_subfolder_runs_shell_steps() {
     let fixture = Fixture::new();
@@ -1586,6 +1602,8 @@ fn qa_start_from_a_subfolder_opens_the_patch_on_the_repo_top() {
     assert_eq!(Path::new(repo), top, "{opened}");
 }
 
+// The cwd → repo lookup is the client's (pb-cli, #227); the daemon half checked
+// here is the `--repo` subfolder normalisation and the skill lookup.
 #[test]
 fn qa_follow_up_from_a_subfolder_start_finds_the_repo_workflow_and_skill() {
     let fixture = Fixture::new();
@@ -1903,7 +1921,8 @@ fn qa_stopped_resume_before_its_init_carries_on_its_session() {
     fixture.daemon.restart();
     // The run it resumes reports fail again, so the patch asks once more.
     eventually("the second run is done", || {
-        (of_type(&fixture.log(), "RunDone").len() == 2).then_some(())
+        let log = fixture.whole_log()?;
+        (of_type(&log, "RunDone").len() == 2).then_some(())
     });
 
     let (resumed, again) = (fixture.argv(2), fixture.argv(3));
@@ -2099,8 +2118,16 @@ fn run_settings_are_written_beside_the_plugin_and_passed() {
         .join("runs/01-work-r1/settings.json");
     let text = or_panic(fs::read_to_string(&settings), "settings.json");
     let value: Value = or_panic(serde_json::from_str(&text), "settings json");
-    // Hooks come with `patchbay hook` (#217, #218): until then no hook may call it.
-    assert!(value.get("hooks").is_none(), "{text}");
+    // Over the socket a run's hooks call the `patchbay` beside `patchbayd`, and
+    // only where a build left one there (a workspace build does, a pb-daemon one doesn't).
+    let beside = Path::new(env!("CARGO_BIN_EXE_patchbayd")).with_file_name("patchbay");
+    if beside.is_file() {
+        let stop = &value["hooks"]["Stop"][0]["hooks"][0]["command"];
+        let expected = format!("'{}' hook stop", beside.display());
+        assert_eq!(stop.as_str(), Some(expected.as_str()), "{text}");
+    } else {
+        assert!(value.get("hooks").is_none(), "{text}");
+    }
     // A headless run has no statusline: only a terminal shows one.
     assert!(value.get("statusLine").is_none(), "{text}");
     assert_eq!(
