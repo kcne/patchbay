@@ -140,6 +140,16 @@ pub(crate) fn key_press(keystroke: &gpui::Keystroke) -> Option<Press> {
     }
 }
 
+/// Whether `ask` is the decision a phase's end asks for, which the review
+/// page can show the work of.
+pub(crate) fn ends_phase(ask: &AskView) -> bool {
+    ask.kind == AskKind::Next
+        && ask
+            .why
+            .as_deref()
+            .is_some_and(|why| why.starts_with("ended("))
+}
+
 /// What `press` does on `ask`'s card with `form` open and `draft` typed.
 pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> Did {
     let text = some_text(draft);
@@ -191,6 +201,9 @@ pub(crate) fn pressed(ask: &AskView, form: &Form, press: Press, draft: &str) -> 
         }
         (AskKind::Next, Form::Main, Press::Letter('r')) => {
             acting(ask, AnswerAction::Rerun { from_start: false }, text)
+        }
+        (AskKind::Next, Form::Main, Press::Letter('o')) if ends_phase(ask) && ask.run.is_some() => {
+            Did::Review
         }
         (AskKind::Next, Form::Main, Press::Letter('g')) => Did::Open(Form::GoTo),
         (AskKind::Next, Form::Main, Press::Letter('f')) => Did::Open(Form::FollowUp),
@@ -279,13 +292,19 @@ pub(crate) fn buttons(ask: &AskView, form: &Form) -> Vec<Button> {
             button("Changes, fresh session", "f", Press::Letter('f')),
             button("Open review", "o", Press::Letter('o')),
         ],
-        (AskKind::Next, Form::Main) => vec![
-            button("Continue", "⏎", Press::Enter),
-            button("Rerun", "r", Press::Letter('r')),
-            button("Go to step", "g", Press::Letter('g')),
-            button("Follow up", "f", Press::Letter('f')),
-            button("Close", "c", Press::Letter('c')),
-        ],
+        (AskKind::Next, Form::Main) => {
+            let mut keys = vec![
+                button("Continue", "⏎", Press::Enter),
+                button("Rerun", "r", Press::Letter('r')),
+                button("Go to step", "g", Press::Letter('g')),
+                button("Follow up", "f", Press::Letter('f')),
+                button("Close", "c", Press::Letter('c')),
+            ];
+            if ends_phase(ask) && ask.run.is_some() {
+                keys.push(button("Open review", "o", Press::Letter('o')));
+            }
+            keys
+        }
         (AskKind::Next, Form::GoTo) => {
             let mut keys: Vec<Button> = ask
                 .steps

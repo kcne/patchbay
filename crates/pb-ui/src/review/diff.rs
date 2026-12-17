@@ -122,7 +122,7 @@ pub(crate) fn lines(text: &str) -> Vec<(LineKind, &str)> {
 }
 
 /// The side of a diff a line number counts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Side {
     /// The file before: a removed line.
     Old,
@@ -130,8 +130,47 @@ pub(crate) enum Side {
 }
 
 /// The side and number of each line of a section; none for a header.
-pub(crate) fn numbers(_text: &str) -> Vec<Option<(Side, u32)>> {
-    todo!()
+pub(crate) fn numbers(text: &str) -> Vec<Option<(Side, u32)>> {
+    // The number the next line has on each side.
+    let (mut old, mut new) = (0, 0);
+    lines(text)
+        .into_iter()
+        .map(|(kind, line)| match kind {
+            LineKind::Meta => None,
+            LineKind::Hunk => {
+                (old, new) = hunk_starts(line);
+                None
+            }
+            LineKind::Removed => {
+                old += 1;
+                Some((Side::Old, old - 1))
+            }
+            LineKind::Added => {
+                new += 1;
+                Some((Side::New, new - 1))
+            }
+            // `\ No newline at end of file` is no line of either side.
+            LineKind::Context if line.starts_with('\\') => None,
+            LineKind::Context => {
+                old += 1;
+                new += 1;
+                Some((Side::New, new - 1))
+            }
+        })
+        .collect()
+}
+
+/// The first line of each side of `@@ -4,2 +9,2 @@`.
+fn hunk_starts(header: &str) -> (u32, u32) {
+    let start = |sign: char| {
+        header
+            .split(' ')
+            .find_map(|word| word.strip_prefix(sign))
+            .and_then(|range| range.split(',').next())
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(0)
+    };
+    (start('-'), start('+'))
 }
 
 #[cfg(test)]

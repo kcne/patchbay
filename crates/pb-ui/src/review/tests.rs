@@ -416,6 +416,9 @@ fn the_gallery_renders_every_state_of_the_review_page(cx: &mut TestAppContext) {
         ("handoffs", "review-handoff-p1/build#1"),
         ("cut", "review-cut"),
         ("unrecorded", "review-bar"),
+        ("comments", "review-comment-old-14"),
+        ("unsent", "review-unsent"),
+        ("phase-end", "review-key-Continue"),
     ] {
         let named = format!("review-page/{state}").parse().expect("an entry");
         let file = dir.path().join(state);
@@ -555,10 +558,7 @@ fn changes_fresh_sends_the_comments_as_the_note(cx: &mut TestAppContext) {
     comment("review-line-new-1", "start over", cx);
     cx.simulate_keystrokes("f");
 
-    assert_eq!(
-        answers(&rig),
-        [changes_with("a.rs:1\nstart over", true)]
-    );
+    assert_eq!(answers(&rig), [changes_with("a.rs:1\nstart over", true)]);
 }
 
 #[gpui::test]
@@ -571,7 +571,8 @@ fn comments_survive_an_ask_answered_elsewhere(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     tell(&rig, Heard::Asks(vec![review_ask("its diff")]), cx);
-    cx.simulate_keystrokes("o");
+    // ⏎ dismisses the rail card's "Answered elsewhere" first.
+    cx.simulate_keystrokes("enter o");
     cx.run_until_parked();
     tell(&rig, heard_diff(Some("p1/build#1"), commentable()), cx);
     let pending = cx.debug_bounds("review-comment-new-1").is_some();
@@ -623,7 +624,14 @@ fn comments_stay_until_the_daemon_takes_them(cx: &mut TestAppContext) {
     tell(&rig, refused, cx);
     let kept = cx.debug_bounds("review-comment-new-1").is_some();
     cx.simulate_keystrokes("c");
-    tell(&rig, Heard::Answered { ask, result: Ok(()) }, cx);
+    tell(
+        &rig,
+        Heard::Answered {
+            ask,
+            result: Ok(()),
+        },
+        cx,
+    );
     tell(&rig, Heard::Asks(vec![]), cx);
 
     assert!(kept);
@@ -679,5 +687,44 @@ fn a_phase_end_opens_the_review_page_with_its_actions(cx: &mut TestAppContext) {
             text: Some("a.rs:1\ndrop this".into()),
             ..base(next_ask().id)
         }]
+    );
+}
+
+#[gpui::test]
+fn the_count_lists_the_comments_the_diff_does_not_show(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    comment("review-line-new-1", "drop this", cx);
+    tell(
+        &rig,
+        heard_diff(Some("p1/build#1"), DiffView::unrecorded()),
+        cx,
+    );
+
+    click("review-count", cx);
+    click("review-discard-listed-new-1", cx);
+
+    assert_eq!(read(&rig, cx, |page, cx| page.pending(cx)), 0);
+}
+
+#[gpui::test]
+fn a_refused_close_with_delete_asks_again_on_the_page(cx: &mut TestAppContext) {
+    let (rig, cx) = judging(cx);
+
+    cx.simulate_keystrokes("c 3 enter");
+    let first = answers(&rig);
+    let refused = Heard::Answered {
+        ask: next_ask().id,
+        result: Err(crate::store::Refusal {
+            why: "1 unmerged commit".into(),
+            unfinished: true,
+        }),
+    };
+    tell(&rig, refused, cx);
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        answers(&rig).iter().map(|a| a.confirm).collect::<Vec<_>>(),
+        [true]
     );
 }
