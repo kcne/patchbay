@@ -757,7 +757,10 @@ fn a_line_clicked_and_left_empty_keeps_no_comment_row(cx: &mut TestAppContext) {
     show_file(&rig, "b.rs", cx);
     show_file(&rig, "a.rs", cx);
 
-    assert!(!after_line, "an empty comment row stayed under the first line");
+    assert!(
+        !after_line,
+        "an empty comment row stayed under the first line"
+    );
     assert!(cx.debug_bounds("review-comment-new-3").is_none());
     assert_eq!(read(&rig, cx, |page, cx| page.pending(cx)), 0);
 }
