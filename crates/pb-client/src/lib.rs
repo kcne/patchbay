@@ -24,6 +24,15 @@ use serde::de::DeserializeOwned;
 /// limited: a later call takes as long as it takes.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 
+/// `HANDSHAKE`, or `PATCHBAY_HANDSHAKE_MS` (tests).
+fn handshake() -> Duration {
+    std::env::var("PATCHBAY_HANDSHAKE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(HANDSHAKE)
+}
+
 /// Why a call didn't give its result.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -244,7 +253,7 @@ impl Client {
     }
 
     fn open(place: Place, name: &str, token: Option<String>) -> Result<Self, ConnectError> {
-        Self::open_within(place, name, token, HANDSHAKE)
+        Self::open_within(place, name, token, handshake())
     }
 
     /// `open` with `limit` on each `initialize`.
@@ -361,7 +370,7 @@ impl Client {
     /// terminal topics one call each from their last seq.
     pub fn reconnect(&mut self) -> Result<(), ConnectError> {
         let (mut connection, hello) =
-            reach(&self.place, &self.name, self.token.as_deref(), HANDSHAKE)?;
+            reach(&self.place, &self.name, self.token.as_deref(), handshake())?;
         let (terminals, others): (Vec<&Topic>, Vec<&Topic>) = self
             .topics
             .iter()
