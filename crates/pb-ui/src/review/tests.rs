@@ -439,3 +439,245 @@ fn an_ask_closing_under_the_text_field_leaves_the_page_its_keys(cx: &mut TestApp
 
     assert!(page(&rig, cx).is_none());
 }
+
+/// `two` is line 2 of the old side; `zero` pushes the new side's numbers on.
+fn commentable() -> DiffView {
+    let unified = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+                   @@ -1,3 +1,3 @@\n+zero\n one\n-two\n three\n\
+                   diff --git a/b.rs b/b.rs\nnew file mode 100644\n@@ -0,0 +1,2 @@\n+b\n+c\n";
+    serde_json::from_value(json!({
+        "recorded": true,
+        "files": [
+            {"path": "a.rs", "added": 1, "removed": 1},
+            {"path": "b.rs", "added": 2, "removed": 0},
+        ],
+        "unified": unified,
+        "cut": false,
+    }))
+    .expect("a diff")
+}
+
+/// The review page on `p1/build#1`'s diff, with lines to comment on.
+fn commenting(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+    tell(&rig, heard_diff(Some("p1/build#1"), commentable()), cx);
+    (rig, cx)
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Clicks a line, types a comment and leaves the field.
+fn comment(line: &'static str, text: &str, cx: &mut VisualTestContext) {
+    click(line, cx);
+    cx.simulate_input(text);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn show_file(rig: &Rig, path: &str, cx: &mut VisualTestContext) {
+    let shown = page(rig, cx).expect("a page");
+    shown.update(cx, |page, cx| page.pick_file(path.into(), cx));
+    cx.run_until_parked();
+}
+
+fn changes_with(text: &str, fresh: bool) -> AskAnswer {
+    AskAnswer {
+        review: Some(ReviewAnswer::Changes { fresh }),
+        text: Some(text.into()),
+        ..base(review_ask("its diff").id)
+    }
+}
+
+#[gpui::test]
+fn line_comments_are_sent_as_one_changes_message(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+
+    comment("review-line-new-1", "drop this", cx);
+    comment("review-line-new-3", "name it", cx);
+    let unsent = answers(&rig);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("and add a test");
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(unsent, []);
+    assert_eq!(
+        answers(&rig),
+        [changes_with(
+            "a.rs:1\ndrop this\n\na.rs:3\nname it\n\nand add a test",
+            false
+        )]
+    );
+}
+
+#[gpui::test]
+fn comments_are_ordered_by_file_then_line(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+
+    show_file(&rig, "b.rs", cx);
+    comment("review-line-new-2", "third", cx);
+    show_file(&rig, "a.rs", cx);
+    comment("review-line-new-3", "second", cx);
+    comment("review-line-new-1", "first", cx);
+    cx.simulate_keystrokes("c");
+
+    assert_eq!(
+        answers(&rig),
+        [changes_with(
+            "a.rs:1\nfirst\n\na.rs:3\nsecond\n\nb.rs:2\nthird",
+            false
+        )]
+    );
+}
+
+#[gpui::test]
+fn a_comment_on_a_removed_line_names_the_old_line(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+
+    comment("review-line-old-2", "keep it", cx);
+    cx.simulate_keystrokes("c");
+
+    assert_eq!(
+        answers(&rig),
+        [changes_with("a.rs:2 (removed)\nkeep it", false)]
+    );
+}
+
+#[gpui::test]
+fn changes_fresh_sends_the_comments_as_the_note(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+
+    comment("review-line-new-1", "start over", cx);
+    cx.simulate_keystrokes("f");
+
+    assert_eq!(
+        answers(&rig),
+        [changes_with("a.rs:1\nstart over", true)]
+    );
+}
+
+#[gpui::test]
+fn comments_survive_an_ask_answered_elsewhere(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    comment("review-line-new-1", "drop this", cx);
+
+    tell(&rig, Heard::Asks(vec![]), cx);
+    let shown = cx.debug_bounds("review-unsent").is_some();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    tell(&rig, Heard::Asks(vec![review_ask("its diff")]), cx);
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+    tell(&rig, heard_diff(Some("p1/build#1"), commentable()), cx);
+    let pending = cx.debug_bounds("review-comment-new-1").is_some();
+    cx.simulate_keystrokes("c");
+
+    assert!(shown, "said not sent");
+    assert!(pending);
+    assert_eq!(answers(&rig), [changes_with("a.rs:1\ndrop this", false)]);
+}
+
+#[gpui::test]
+fn discarding_a_comment_takes_it_out_of_the_message(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    comment("review-line-new-1", "drop this", cx);
+    comment("review-line-new-3", "name it", cx);
+
+    click("review-discard-new-1", cx);
+    cx.simulate_keystrokes("c");
+
+    assert_eq!(answers(&rig), [changes_with("a.rs:3\nname it", false)]);
+}
+
+#[gpui::test]
+fn enter_with_comments_pending_does_not_approve(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    comment("review-line-new-1", "drop this", cx);
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert_eq!(answers(&rig), []);
+    assert!(cx.debug_bounds("review-said").is_some());
+}
+
+#[gpui::test]
+fn comments_stay_until_the_daemon_takes_them(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    comment("review-line-new-1", "drop this", cx);
+    let ask = review_ask("its diff").id;
+
+    cx.simulate_keystrokes("c");
+    let refused = Heard::Answered {
+        ask,
+        result: Err(crate::store::Refusal {
+            why: "the terminal is gone".into(),
+            unfinished: false,
+        }),
+    };
+    tell(&rig, refused, cx);
+    let kept = cx.debug_bounds("review-comment-new-1").is_some();
+    cx.simulate_keystrokes("c");
+    tell(&rig, Heard::Answered { ask, result: Ok(()) }, cx);
+    tell(&rig, Heard::Asks(vec![]), cx);
+
+    assert!(kept);
+    assert!(cx.debug_bounds("review-comment-new-1").is_none());
+    assert!(cx.debug_bounds("review-unsent").is_none());
+}
+
+fn next_ask() -> AskView {
+    ask_with(
+        1,
+        1,
+        "next",
+        json!({"run": "p1/build#1", "why": "ended(fail)", "steps": ["plan", "build"]}),
+    )
+}
+
+/// A window with a phase's end, its card's "Open review" pressed.
+fn judging(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+    let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![next_ask()]);
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+    tell(&rig, Heard::Patch(Box::new(view())), cx);
+    (rig, cx)
+}
+
+#[gpui::test]
+fn a_phase_end_opens_the_review_page_with_its_actions(cx: &mut TestAppContext) {
+    let (rig, cx) = judging(cx);
+    let sent = calls(&rig);
+    let picked = read(&rig, cx, |page, _| page.picked().cloned());
+
+    for key in [
+        "review-key-Continue",
+        "review-key-Rerun",
+        "review-key-Go to step",
+        "review-key-Follow up",
+        "review-key-Close",
+    ] {
+        assert!(cx.debug_bounds(key).is_some(), "{key}");
+    }
+    tell(&rig, heard_diff(None, commentable()), cx);
+    comment("review-line-new-1", "drop this", cx);
+    cx.simulate_keystrokes("g 2");
+
+    assert_eq!(picked, None);
+    assert!(sent.contains(&diff_call(None)), "{sent:?}");
+    assert_eq!(
+        answers(&rig),
+        [AskAnswer {
+            action: Some(pb_proto::AnswerAction::GoToStep {
+                step: pb_proto::StepId::new("build").expect("a step")
+            }),
+            text: Some("a.rs:1\ndrop this".into()),
+            ..base(next_ask().id)
+        }]
+    );
+}

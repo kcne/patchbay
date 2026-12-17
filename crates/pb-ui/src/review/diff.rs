@@ -121,6 +121,19 @@ pub(crate) fn lines(text: &str) -> Vec<(LineKind, &str)> {
         .collect()
 }
 
+/// The side of a diff a line number counts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Side {
+    /// The file before: a removed line.
+    Old,
+    New,
+}
+
+/// The side and number of each line of a section; none for a header.
+pub(crate) fn numbers(_text: &str) -> Vec<Option<(Side, u32)>> {
+    todo!()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +167,32 @@ mod tests {
         assert_eq!(sections.len(), 1);
         assert!(sections[0].text.contains("-a\n"));
         assert!(sections[0].text.contains("+b\n"));
+    }
+
+    #[test]
+    fn lines_are_numbered_from_their_hunk_headers() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -4,2 +9,2 @@ fn f()\n same\n-gone\n\
+                    +new\n\\ No newline at end of file\n@@ -20 +30 @@\n-x\n+y\n";
+
+        let numbered = numbers(text);
+
+        use Side::{New, Old};
+        assert_eq!(
+            numbered,
+            [
+                None,
+                None,
+                None,
+                None,
+                Some((New, 9)),
+                Some((Old, 5)),
+                Some((New, 10)),
+                None,
+                None,
+                Some((Old, 20)),
+                Some((New, 30)),
+            ]
+        );
     }
 
     #[test]
