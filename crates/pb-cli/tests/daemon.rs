@@ -404,7 +404,7 @@ fn status_during_a_restart_reaches_the_new_daemon() {
     let stopping = or_panic(UnixListener::bind(fixture.socket()), "bind");
     let mut status = or_panic(
         fixture
-            .command(&["status"], &[])
+            .command(&["status"], &[("PATCHBAY_HANDSHAKE_MS", "300")])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn(),
@@ -419,7 +419,8 @@ fn status_during_a_restart_reaches_the_new_daemon() {
     or_panic(fs::remove_file(fixture.socket()), "remove the socket");
     drop(stopping);
 
-    let deadline = Instant::now() + Duration::from_secs(40);
+    // Well under the default 10 s limit: the test sets a short one.
+    let deadline = Instant::now() + Duration::from_secs(8);
     while or_panic(status.try_wait(), "wait").is_none() {
         if Instant::now() >= deadline {
             let _ = status.kill();
