@@ -295,7 +295,16 @@ impl ReviewPage {
         }
         let view = self.view(cx);
         let moved = view != self.seen;
+        // A phase end's actions act on the whole phase, so its diff shows.
+        let widens = !self.phase
+            && ask
+                .as_ref()
+                .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask));
         self.ask = ask;
+        if widens {
+            self.phase = true;
+            self.pick_run(None, cx);
+        }
         self.seen = view;
         if opened {
             self.hold(cx);
