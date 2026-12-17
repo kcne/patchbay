@@ -728,3 +728,36 @@ fn a_refused_close_with_delete_asks_again_on_the_page(cx: &mut TestAppContext) {
         [true]
     );
 }
+
+#[gpui::test]
+fn a_close_does_not_send_the_comments(cx: &mut TestAppContext) {
+    let (rig, cx) = judging(cx);
+    tell(&rig, heard_diff(None, commentable()), cx);
+    comment("review-line-new-1", "drop this", cx);
+
+    cx.simulate_keystrokes("c 1");
+    cx.run_until_parked();
+
+    let sent = answers(&rig);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, None);
+    assert!(matches!(
+        sent[0].action,
+        Some(pb_proto::AnswerAction::Close { .. })
+    ));
+}
+
+#[gpui::test]
+fn a_line_clicked_and_left_empty_keeps_no_comment_row(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+
+    click("review-line-new-1", cx);
+    click("review-line-new-3", cx);
+    let after_line = cx.debug_bounds("review-comment-new-1").is_some();
+    show_file(&rig, "b.rs", cx);
+    show_file(&rig, "a.rs", cx);
+
+    assert!(!after_line, "an empty comment row stayed under the first line");
+    assert!(cx.debug_bounds("review-comment-new-3").is_none());
+    assert_eq!(read(&rig, cx, |page, cx| page.pending(cx)), 0);
+}
