@@ -401,15 +401,17 @@ fn dropped_topic(error: &ErrorResponse) -> Option<Topic> {
     }
 }
 
-/// A connection at `place` that has said hello. A daemon silent for `limit` is
-/// left and reached once more: a stopping daemon can strand a connection that
-/// the next one never sees.
+/// A connection at `place` that has said hello. A daemon silent for `limit`, or
+/// one that drops the connection unanswered, is left and reached once more: a
+/// stopping daemon can strand a connection that the next one never sees, or
+/// close it as it exits.
 fn reach(
     place: &Place,
     name: &str,
     token: Option<&str>,
     limit: Duration,
 ) -> Result<(Connection, InitializeResult), ConnectError> {
+    let mut broke = None;
     for _ in 0..2 {
         let stream = match place {
             Place::Default => socket::reach()?,
@@ -426,9 +428,15 @@ fn reach(
             protocol_version: PROTOCOL_VERSION,
             token: token.map(str::to_string),
         });
-        if let Some(hello) = connection.call_within(hello, limit)? {
-            return Ok((connection, hello));
+        match connection.call_within(hello, limit) {
+            Ok(Some(hello)) => return Ok((connection, hello)),
+            Ok(None) => broke = None,
+            Err(CallError::Broken(message)) => broke = Some(CallError::Broken(message)),
+            Err(refused) => return Err(refused.into()),
         }
+    }
+    if let Some(broke) = broke {
+        return Err(broke.into());
     }
     let socket = match place {
         Place::Default => socket::path()?,
