@@ -301,9 +301,14 @@ impl ReviewPage {
                 .as_ref()
                 .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask));
         self.ask = ask;
+        // The refetch below asks for the phase's diff; only without one does
+        // the widening ask for it.
+        let refetches = opened || moved;
         if widens {
             self.phase = true;
-            self.pick_run(None, cx);
+            if self.show_run(None, cx) && !refetches {
+                self.fetch_diff();
+            }
         }
         self.seen = view;
         if opened {
@@ -318,7 +323,7 @@ impl ReviewPage {
         if self.ask.is_none() {
             self.stop_editing(cx);
         }
-        if opened || moved {
+        if refetches {
             self.refetch(cx);
         }
         cx.notify();
@@ -368,8 +373,16 @@ impl ReviewPage {
     }
 
     pub(crate) fn pick_run(&mut self, run: Option<RunKey>, cx: &mut Context<'_, Self>) {
+        if self.show_run(run, cx) {
+            self.fetch_diff();
+        }
+    }
+
+    /// Switches the page to `run`'s diff, still unfetched; false when it
+    /// already showed it.
+    fn show_run(&mut self, run: Option<RunKey>, cx: &mut Context<'_, Self>) -> bool {
         if self.picked == run {
-            return;
+            return false;
         }
         self.picked = run;
         self.diff = None;
@@ -377,8 +390,8 @@ impl ReviewPage {
         self.file = None;
         self.stop_editing(cx);
         self.show_file();
-        self.fetch_diff();
         cx.notify();
+        true
     }
 
     /// A `patch.diff` reply; one for a diff no longer picked is dropped.
