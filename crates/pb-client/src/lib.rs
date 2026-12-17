@@ -474,7 +474,7 @@ mod tests {
     fn open(socket: &Path) -> Receiver<Result<Client, ConnectError>> {
         let (tx, opened) = mpsc::channel();
         let place = Place::Socket(socket.to_path_buf());
-        thread::spawn(move || tx.send(Client::open_within(place, "test", None, LIMIT)));
+        thread::spawn(move || drop(tx.send(Client::open_within(place, "test", None, LIMIT))));
         opened
     }
 
