@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -50,6 +50,11 @@ impl Fixture {
 
     /// `run` with `env` on top: it reaches a daemon `patchbay` spawns too.
     fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = self.command(args, env);
+        or_panic(command.output(), "patchbay did not run")
+    }
+
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_patchbay"));
         command
             .args(args)
@@ -63,11 +68,9 @@ impl Fixture {
             .env_remove("PATCHBAY_SOCKET")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
-            .envs(env.iter().copied());
-        or_panic(
-            command.stdin(Stdio::null()).output(),
-            "patchbay did not run",
-        )
+            .envs(env.iter().copied())
+            .stdin(Stdio::null());
+        command
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -389,6 +392,48 @@ fn restart_leaves_a_process_that_does_not_hold_the_lock_alone() {
     let _ = stranger.wait();
     assert!(survived, "restart signalled a process that holds no lock");
     assert!(fixture.socket().exists());
+}
+
+/// A stopping daemon can leave a connection nobody will ever answer (#417):
+/// a fake one stands in, taking `status`'s `initialize` and then its socket
+/// away, as the old daemon does before the next one binds.
+#[test]
+fn status_during_a_restart_reaches_the_new_daemon() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir(&fixture.home), "home dir");
+    let stopping = or_panic(UnixListener::bind(fixture.socket()), "bind");
+    let mut status = or_panic(
+        fixture
+            .command(&["status"], &[("PATCHBAY_HANDSHAKE_MS", "300")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn(),
+        "patchbay status",
+    );
+    let (stranded, _) = or_panic(stopping.accept(), "accept");
+    let mut hello = String::new();
+    or_panic(
+        BufReader::new(&stranded).read_line(&mut hello),
+        "initialize",
+    );
+    or_panic(fs::remove_file(fixture.socket()), "remove the socket");
+    drop(stopping);
+
+    // Well under the default 10 s limit: the test sets a short one.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while or_panic(status.try_wait(), "wait").is_none() {
+        if Instant::now() >= deadline {
+            let _ = status.kill();
+            let _ = status.wait();
+            panic!("status hangs on the stopping daemon");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let output = or_panic(status.wait_with_output(), "output");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pid = fixture.daemon_pid().unwrap_or_default();
+    assert!(alive(&pid), "no daemon with pid {pid:?}");
 }
 
 #[test]
