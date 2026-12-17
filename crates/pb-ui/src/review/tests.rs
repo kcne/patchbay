@@ -764,3 +764,16 @@ fn a_line_clicked_and_left_empty_keeps_no_comment_row(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("review-comment-new-3").is_none());
     assert_eq!(read(&rig, cx, |page, cx| page.pending(cx)), 0);
 }
+
+#[gpui::test]
+fn a_phase_end_opening_under_a_run_review_shows_the_phase_diff(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+    let before = read(&rig, cx, |page, _| page.picked().cloned());
+
+    tell(&rig, Heard::Asks(vec![next_ask()]), cx);
+
+    assert_eq!(before, Some(key("p1/build#1")));
+    assert_eq!(read(&rig, cx, |page, _| page.picked().cloned()), None);
+    assert!(calls(&rig).contains(&diff_call(None)));
+    assert!(cx.debug_bounds("review-key-Close").is_some());
+}
