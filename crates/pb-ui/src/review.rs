@@ -725,7 +725,17 @@ impl CardHost for ReviewPage {
         let Some(ask) = self.ask.clone() else {
             return;
         };
-        match pressed(&ask, &self.form, press, &self.message(cx)) {
+        // A close carries the note only: the comments stay for the next ask.
+        let closing = matches!(
+            self.form,
+            Form::Close | Form::ConfirmClose(..) | Form::DeleteAnyway(..)
+        );
+        let text = if closing {
+            self.draft(cx)
+        } else {
+            self.message(cx)
+        };
+        match pressed(&ask, &self.form, press, &text) {
             Did::Send(answer) => {
                 // A close takes no text, and an approval none either.
                 let carries = answer.text.is_some()
