@@ -5,6 +5,8 @@ use pb_proto::{AskView, DiffView, PatchSummary, PatchView};
 use pb_theme::Theme;
 use serde_json::{Value, json};
 
+use super::comments::{Anchor, Comments};
+use super::diff::Side;
 use super::{ReviewPage, ReviewTab};
 use crate::card::Answering;
 use crate::store::{Heard, Store};
@@ -72,14 +74,38 @@ fn view(summary: &PatchSummary) -> Result<PatchView, serde_json::Error> {
     }))
 }
 
-fn ask(summary: &PatchSummary) -> Result<AskView, serde_json::Error> {
+/// The review ask, or in `phase-end` the decision the phase's end asks for.
+fn ask(summary: &PatchSummary, state: &str) -> Result<AskView, serde_json::Error> {
+    let (kind, why) = match state {
+        "phase-end" => ("next", Some("ended(fail)")),
+        _ => ("review", None),
+    };
     serde_json::from_value(json!({
         "id": "00000000-0000-0000-0000-000000000201",
         "patch": summary.id,
-        "kind": "review", "why": null, "run": "p1/build#1",
+        "kind": kind, "why": why, "run": "p1/build#1",
         "text": "review `p1/build#1`: the phase's diff",
-        "steps": [], "opened": "2026-11-18T10:00:00Z",
+        "steps": ["plan", "check", "build"], "opened": "2026-11-18T10:00:00Z",
     }))
+}
+
+/// A comment on an added line and one on the line it replaced.
+fn comments() -> Comments {
+    [
+        (Side::Old, "Keep the plain redirect for API calls."),
+        (Side::New, "Encode `back` before it goes in the URL."),
+    ]
+    .into_iter()
+    .map(|(side, text)| {
+        let anchor = Anchor {
+            file: "src/login.rs".into(),
+            line: 14,
+            side,
+            diff: None,
+        };
+        (anchor, text.to_string())
+    })
+    .collect()
 }
 
 /// The page in `state`, kept under `key` across frames.
@@ -91,7 +117,7 @@ pub(crate) fn page(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let fixtures = (view(&summary), ask(&summary), "p1/build#1".parse());
+    let fixtures = (view(&summary), ask(&summary, state), "p1/build#1".parse());
     let (Ok(view), Ok(ask), Ok(run)) = fixtures else {
         return div()
             .child("the review fixtures don't parse")
@@ -107,10 +133,21 @@ pub(crate) fn page(
             store.hear(Heard::Asks(vec![ask]));
         });
         let answering = cx.new(|_| Answering::default());
+        if let ("comments" | "unsent", Ok(build)) = (state, "p1/build#1".parse()) {
+            answering.update(cx, |answering, _| {
+                *answering.comments_mut((patch, build)) = comments();
+            });
+        }
+        // Gone before the page opens: its comments can't be sent.
+        if state == "unsent" {
+            store.update(cx, |store, _| store.hear(Heard::Asks(Vec::new())));
+        }
         let mut page = ReviewPage::new(store, answering, None, patch, run, window, cx);
         page.theme = Some(theme_of_page);
+        // With no ask to say its scope, `unsent` opens on the run's diff.
         if let Ok(diff) = diff(state) {
-            page.heard_diff(patch, None, Ok(diff), cx);
+            let run = page.picked.clone();
+            page.heard_diff(patch, run, Ok(diff), cx);
         }
         let handoff = "## What I did\nThe redirect keeps the query string.\n\n\
                        ## For the next step\nTry a path with `&` in it.";

@@ -1,5 +1,6 @@
 //! The review page: the reviewed run's diff or the phase's, every handoff of
-//! the phase, and the answer bar (D46). View state only.
+//! the phase, the comments on its lines and the answer bar (D46). View state
+//! only.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
@@ -8,15 +9,19 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString,
     Subscription, UniformListScrollHandle, Window,
 };
-use pb_proto::{AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, StepKind};
+use pb_proto::{
+    AnswerAction, AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, StepKind,
+};
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost};
-use crate::rail::{Did, Form, Press, key_press, pressed};
+use crate::rail::{Did, Form, Press, ends_phase, key_press, pressed, takes_text};
 use crate::store::{Step, Store};
 
-use diff::{FileSection, LineKind, change_kind, file_sections};
+use comments::{Anchor, Comments, message, written};
+use diff::{FileSection, LineKind, Side, change_kind, file_sections};
 
+pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod specimen;
 #[cfg(test)]
@@ -84,14 +89,18 @@ pub(crate) struct ReviewPage {
     answering: Entity<Answering>,
     calls: Option<Sender<ReviewCall>>,
     patch: PatchId,
-    /// The run under review, or the done run being read.
+    /// The run under review, the run a phase's end is about, or the done run
+    /// being read.
     reviewed: RunKey,
     /// The review is of the whole phase (`scope = "phase"`).
     phase: bool,
     /// The run whose diff shows; none for the phase's.
     picked: Option<RunKey>,
-    /// The open review ask of the reviewed run, not yet answered here.
+    /// The reviewed run's open review ask, or the `next` ask of its phase's
+    /// end, not yet answered here.
     ask: Option<AskView>,
+    /// The sub-form a `next` ask's bar has open.
+    form: Form,
     tab: ReviewTab,
     /// The reply to the last `patch.diff`; none while it is on its way.
     diff: Option<Result<DiffView, String>>,
@@ -99,8 +108,18 @@ pub(crate) struct ReviewPage {
     file: Option<String>,
     /// The picked file's lines, split once per pick.
     lines: Vec<(LineKind, SharedString)>,
+    /// The line of the diff each of them is, for a comment to name.
+    numbers: Vec<Option<(Side, u32)>>,
     /// The longest of them, which sizes the sideways scroll.
     widest: usize,
+    /// The line whose comment is being typed.
+    editing: Option<Anchor>,
+    comment_focus: FocusHandle,
+    /// The bar's count was clicked: every pending comment is listed, also the
+    /// ones the diff on screen has no line for.
+    listed: bool,
+    /// How many refusals the page has seen come back.
+    seen_returns: u64,
     handoffs: HashMap<RunKey, Result<String, String>>,
     /// The handoffs unfolded.
     open: HashSet<RunKey>,
@@ -177,12 +196,18 @@ impl ReviewPage {
             reviewed,
             phase: false,
             ask: None,
+            form: Form::Main,
             tab: ReviewTab::Files,
             diff: None,
             sections: Vec::new(),
             file: None,
             lines: Vec::new(),
+            numbers: Vec::new(),
             widest: 0,
+            editing: None,
+            comment_focus: cx.focus_handle(),
+            listed: false,
+            seen_returns: 0,
             handoffs: HashMap::new(),
             seen: None,
             said: None,
@@ -193,7 +218,12 @@ impl ReviewPage {
             _watching: watching,
         };
         page.ask = page.open_ask(cx);
-        if page.ask.as_ref().is_some_and(phase_scoped) {
+        page.seen_returns = page.answering.read(cx).returned_since(0).0;
+        if page
+            .ask
+            .as_ref()
+            .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask))
+        {
             page.phase = true;
             page.picked = None;
         }
@@ -223,7 +253,7 @@ impl ReviewPage {
         store.view(self.patch).cloned()
     }
 
-    /// The reviewed run's open review ask, unless an answer to it is on its way.
+    /// The reviewed run's open review or phase-end ask, unless an answer to it is on its way.
     fn open_ask(&self, cx: &App) -> Option<AskView> {
         let answering = self.answering.read(cx);
         self.store
@@ -231,7 +261,7 @@ impl ReviewPage {
             .queue(Some(self.patch))
             .into_iter()
             .find(|ask| {
-                ask.kind == AskKind::Review
+                (ask.kind == AskKind::Review || ends_phase(ask))
                     && ask.run.as_ref() == Some(&self.reviewed)
                     && !answering.is_sent(ask.id)
             })
@@ -253,19 +283,47 @@ impl ReviewPage {
         let opened = ask.is_some() && ask != self.ask;
         if ask.as_ref().map(|ask| ask.id) != self.ask.as_ref().map(|ask| ask.id) {
             self.said = None;
+            self.form = Form::Main;
+        }
+        // A refused close with delete comes back to its second question.
+        let (returns, back) = self.answering.read(cx).returned_since(self.seen_returns);
+        self.seen_returns = returns;
+        if let Some((back, Some(form))) = back
+            && ask.as_ref().is_some_and(|ask| ask.id == back)
+        {
+            self.form = form;
         }
         let view = self.view(cx);
         let moved = view != self.seen;
+        // A phase end's actions act on the whole phase, so its diff shows.
+        let widens = !self.phase
+            && ask
+                .as_ref()
+                .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask));
         self.ask = ask;
+        // The refetch below asks for the phase's diff; only without one does
+        // the widening ask for it.
+        let refetches = opened || moved;
+        if widens {
+            self.phase = true;
+            if self.show_run(None, cx) && !refetches {
+                self.fetch_diff();
+            }
+        }
         self.seen = view;
         if opened {
             self.hold(cx);
         }
-        // The text field goes with the bar; keys typed at it would be lost.
-        if self.ask.is_none() && self.draft_focus.is_focused(window) {
+        // The text fields go with the bar; keys typed at them would be lost.
+        if self.ask.is_none()
+            && (self.draft_focus.is_focused(window) || self.comment_focus.is_focused(window))
+        {
             window.focus(&self.focus, cx);
         }
-        if opened || moved {
+        if self.ask.is_none() {
+            self.stop_editing(cx);
+        }
+        if refetches {
             self.refetch(cx);
         }
         cx.notify();
@@ -315,16 +373,25 @@ impl ReviewPage {
     }
 
     pub(crate) fn pick_run(&mut self, run: Option<RunKey>, cx: &mut Context<'_, Self>) {
+        if self.show_run(run, cx) {
+            self.fetch_diff();
+        }
+    }
+
+    /// Switches the page to `run`'s diff, still unfetched; false when it
+    /// already showed it.
+    fn show_run(&mut self, run: Option<RunKey>, cx: &mut Context<'_, Self>) -> bool {
         if self.picked == run {
-            return;
+            return false;
         }
         self.picked = run;
         self.diff = None;
         self.sections.clear();
         self.file = None;
+        self.stop_editing(cx);
         self.show_file();
-        self.fetch_diff();
         cx.notify();
+        true
     }
 
     /// A `patch.diff` reply; one for a diff no longer picked is dropped.
@@ -373,6 +440,9 @@ impl ReviewPage {
     /// Splits the picked file's section into the lines the pane draws.
     fn show_file(&mut self) {
         let section = self.file.as_deref().and_then(|path| self.section(path));
+        let numbers = section
+            .map(|file| diff::numbers(&file.text))
+            .unwrap_or_default();
         let lines: Vec<(LineKind, SharedString)> = section
             .map(|file| diff::lines(&file.text))
             .unwrap_or_default()
@@ -385,10 +455,12 @@ impl ReviewPage {
             .max_by_key(|(_, (_, line))| line.chars().count())
             .map_or(0, |(at, _)| at);
         self.lines = lines;
+        self.numbers = numbers;
     }
 
     pub(crate) fn pick_file(&mut self, path: String, cx: &mut Context<'_, Self>) {
         self.file = Some(path);
+        self.stop_editing(cx);
         self.show_file();
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
         cx.notify();
@@ -492,17 +564,134 @@ impl ReviewPage {
             .unwrap_or_default()
     }
 
-    /// ⏎: from the text field it sends Changes; elsewhere it approves, unless
-    /// a typed note would be dropped.
+    /// What the page's comments are kept under.
+    fn review(&self) -> (PatchId, RunKey) {
+        (self.patch, self.reviewed.clone())
+    }
+
+    fn comments<'a>(&self, cx: &'a App) -> Option<&'a Comments> {
+        self.answering.read(cx).comments(&self.review())
+    }
+
+    /// The comments and the note, as an answer sends them.
+    fn message(&self, cx: &App) -> String {
+        let none = Comments::new();
+        message(self.comments(cx).unwrap_or(&none), &self.draft(cx))
+    }
+
+    /// How many comments the next answer would send.
+    pub(crate) fn pending(&self, cx: &App) -> usize {
+        self.comments(cx)
+            .map_or(0, |comments| written(comments).count())
+    }
+
+    /// The comments to list apart from the diff: all of them once the ask
+    /// closed before they went, or when the count asks for them.
+    pub(crate) fn list(&self, cx: &App) -> Vec<(Anchor, String)> {
+        let gone = self.ask.is_none() && !self.answering.read(cx).is_carrying(&self.review());
+        if !gone && !(self.listed && self.ask.is_some()) {
+            return Vec::new();
+        }
+        self.comments(cx)
+            .map(|comments| {
+                written(comments)
+                    .map(|(anchor, text)| (anchor.clone(), text.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn change_comments(&mut self, cx: &mut Context<'_, Self>, edit: impl FnOnce(&mut Comments)) {
+        let review = self.review();
+        self.answering.update(cx, |answering, cx| {
+            edit(answering.comments_mut(review));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Opens the comment field of a line of the picked file. There is nothing
+    /// to send a comment with once the ask is gone.
+    fn comment_on(
+        &mut self,
+        side: Side,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (Some(file), true) = (self.file.clone(), self.ask.is_some()) else {
+            return;
+        };
+        let anchor = Anchor {
+            file,
+            line,
+            side,
+            diff: self.picked.clone(),
+        };
+        self.said = None;
+        self.stop_editing(cx);
+        self.editing = Some(anchor.clone());
+        self.change_comments(cx, |comments| {
+            comments.entry(anchor).or_default();
+        });
+        window.focus(&self.comment_focus, cx);
+    }
+
+    fn discard(&mut self, anchor: &Anchor, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.editing.as_ref() == Some(anchor) {
+            self.editing = None;
+            window.focus(&self.focus, cx);
+        }
+        self.change_comments(cx, |comments| {
+            comments.remove(anchor);
+        });
+    }
+
+    /// Leaves the comment field. What was typed is already the comment.
+    fn leave_comment(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.stop_editing(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the comment field; a comment left empty goes with it, so a line
+    /// only clicked keeps no row.
+    fn stop_editing(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(anchor) = self.editing.take() {
+            self.change_comments(cx, |comments| {
+                if comments
+                    .get(&anchor)
+                    .is_some_and(|text| text.trim().is_empty())
+                {
+                    comments.remove(&anchor);
+                }
+            });
+        }
+    }
+
+    /// ⏎: from a comment field it leaves it, from the note it sends. Elsewhere
+    /// it approves or continues, but never approves past a note or a comment.
     pub(crate) fn enter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.comment_focus.is_focused(window) {
+            self.leave_comment(window, cx);
+            return;
+        }
         if self.draft_focus.is_focused(window) {
             self.press(Press::DraftEnter, cx);
-        } else if self.draft(cx).trim().is_empty() {
-            self.press(Press::Enter, cx);
-        } else {
-            self.said = Some("Press c to send your note as Changes.".into());
-            cx.notify();
+            return;
         }
+        let reviewing = self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.kind == AskKind::Review);
+        if reviewing && self.pending(cx) > 0 {
+            self.said = Some("Press c to send your comments as Changes.".into());
+        } else if reviewing && !self.draft(cx).trim().is_empty() {
+            self.said = Some("Press c to send your note as Changes.".into());
+        } else {
+            self.press(Press::Enter, cx);
+        }
+        cx.notify();
     }
 
     /// Keys typed while the text field doesn't have focus. None goes further:
@@ -511,21 +700,43 @@ impl ReviewPage {
         cx.stop_propagation();
         let keystroke = &event.keystroke;
         let modifiers = &keystroke.modifiers;
+        let reviewing = self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.kind == AskKind::Review);
+        let typing = self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| takes_text(ask, &self.form));
         match keystroke.key.as_str() {
-            "escape" => cx.emit(ReviewEvent::Close),
-            "enter" if modifiers.alt => self.press(Press::Letter('f'), cx),
-            "tab" if self.ask.is_some() => window.focus(&self.draft_focus, cx),
+            "escape" if self.form == Form::Main => cx.emit(ReviewEvent::Close),
+            "escape" => self.press(Press::Escape, cx),
+            "enter" if modifiers.alt && reviewing => self.press(Press::Letter('f'), cx),
+            "tab" if typing => window.focus(&self.draft_focus, cx),
             "left" if !modifiers.platform => self.set_tab(ReviewTab::Files, cx),
             "right" if !modifiers.platform => self.set_tab(ReviewTab::Handoffs, cx),
             _ => {
-                if let Some(press @ Press::Letter('c' | 'f')) = key_press(keystroke) {
+                // ⏎ arrives as the shell's action, so only letters and digits.
+                if let Some(press @ (Press::Letter(_) | Press::Number(_))) = key_press(keystroke) {
                     self.press(press, cx);
                 }
             }
         }
     }
 
-    fn type_into(&mut self, cx: &mut Context<'_, Self>, edit: impl FnOnce(&mut String)) {
+    /// Edits the comment being typed, or else the note.
+    fn type_into(
+        &mut self,
+        commenting: bool,
+        cx: &mut Context<'_, Self>,
+        edit: impl FnOnce(&mut String),
+    ) {
+        if commenting {
+            if let Some(anchor) = self.editing.clone() {
+                self.change_comments(cx, |comments| edit(comments.entry(anchor).or_default()));
+            }
+            return;
+        }
         let Some(ask) = self.ask.as_ref().map(|ask| ask.id) else {
             return;
         };
@@ -543,16 +754,38 @@ impl CardHost for ReviewPage {
         let Some(ask) = self.ask.clone() else {
             return;
         };
-        match pressed(&ask, &Form::Main, press, &self.draft(cx)) {
+        // A close carries the note only: the comments stay for the next ask.
+        let closing = matches!(
+            self.form,
+            Form::Close | Form::ConfirmClose(..) | Form::DeleteAnyway(..)
+        );
+        let text = if closing {
+            self.draft(cx)
+        } else {
+            self.message(cx)
+        };
+        match pressed(&ask, &self.form, press, &text) {
             Did::Send(answer) => {
+                // A close takes no text, and an approval none either.
+                let carries = answer.text.is_some()
+                    && !matches!(answer.action, Some(AnswerAction::Close { .. }));
+                let review = self.review();
                 // Gone from the page and every queue at once, so it goes once.
                 self.ask = None;
                 self.said = None;
+                self.stop_editing(cx);
                 self.answering.update(cx, |answering, cx| {
+                    if carries {
+                        answering.carry(ask.id, review);
+                    }
                     answering.send(&ask, &answer);
                     cx.notify();
                 });
                 cx.emit(ReviewEvent::Answer(answer));
+            }
+            Did::Open(form) => {
+                self.form = form;
+                self.said = None;
             }
             Did::Say(hint) => self.said = Some(hint),
             _ => {}
@@ -563,26 +796,43 @@ impl CardHost for ReviewPage {
     fn draft_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.stop_propagation();
         let keystroke = &event.keystroke;
+        let commenting = self.comment_focus.is_focused(window);
         match keystroke.key.as_str() {
-            "enter" if keystroke.modifiers.alt => self.press(Press::Letter('f'), cx),
+            "enter" if commenting => self.leave_comment(window, cx),
+            "escape" if commenting => self.leave_comment(window, cx),
+            "enter" if keystroke.modifiers.alt => {
+                let reviewing = self
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.kind == AskKind::Review);
+                if reviewing {
+                    self.press(Press::Letter('f'), cx);
+                }
+            }
             "enter" => self.press(Press::DraftEnter, cx),
             "escape" => window.focus(&self.focus, cx),
-            "backspace" => self.type_into(cx, |draft| {
+            "backspace" => self.type_into(commenting, cx, |draft| {
                 draft.pop();
             }),
             "c" if keystroke.modifiers.platform => {
-                let draft = self.draft(cx);
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(draft));
+                let text = match &self.editing {
+                    Some(anchor) if commenting => self
+                        .comments(cx)
+                        .and_then(|comments| comments.get(anchor).cloned())
+                        .unwrap_or_default(),
+                    _ => self.draft(cx),
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             "v" if keystroke.modifiers.platform => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.type_into(cx, |draft| draft.push_str(&text));
+                    self.type_into(commenting, cx, |draft| draft.push_str(&text));
                 }
             }
             _ => {
                 let typed = !keystroke.modifiers.platform && !keystroke.modifiers.control;
                 if let (true, Some(text)) = (typed, &keystroke.key_char) {
-                    self.type_into(cx, |draft| draft.push_str(text));
+                    self.type_into(commenting, cx, |draft| draft.push_str(text));
                 }
             }
         }

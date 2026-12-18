@@ -8,11 +8,12 @@ use gpui::{
     AnyElement, ClickEvent, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pb_proto::{AnswerAction, AskAnswer, AskId, AskKind, AskView};
+use pb_proto::{AnswerAction, AskAnswer, AskId, AskKind, AskView, PatchId, RunKey};
 use pb_theme::Theme;
 
 use crate::components::{Key, Led, Tone};
 use crate::rail::{Form, Press, button, buttons, takes_text};
+use crate::review::comments::Comments;
 use crate::skin::typeset;
 use crate::store::{Refusal, Step, Store};
 
@@ -33,6 +34,12 @@ pub(crate) struct Answering {
     lost: Vec<AskView>,
     /// The ask each surface is on, whose draft stays even if the ask closes.
     held: HashMap<&'static str, AskId>,
+    /// The line comments of each review, by patch and reviewed run. They
+    /// outlive the page: only a discard, or an answer the daemon took that
+    /// carried them, removes one.
+    comments: HashMap<(PatchId, RunKey), Comments>,
+    /// The comments each answer in flight carries.
+    carrying: HashMap<AskId, ((PatchId, RunKey), Comments)>,
     /// How many refusals have come back, and the last one: the ask, and the
     /// form its card goes to.
     returns: u64,
@@ -45,8 +52,15 @@ impl Answering {
     pub(crate) fn intake(&mut self, store: &mut Store, open: &[AskId]) {
         for ask in store.take_confirmed() {
             self.sent.remove(&ask);
+            if let Some((review, carried)) = self.carrying.remove(&ask)
+                && let Some(comments) = self.comments.get_mut(&review)
+            {
+                // One rewritten since is another comment, and stays.
+                comments.retain(|anchor, text| carried.get(anchor) != Some(text));
+            }
         }
         for (ask, refusal) in store.take_refusals() {
+            self.carrying.remove(&ask);
             if let Some((view, sent)) = self.sent.remove(&ask) {
                 // Closed before the refusal came (answered elsewhere): the
                 // person still hears their answer did not take.
@@ -99,6 +113,27 @@ impl Answering {
 
     pub(crate) fn is_sent(&self, ask: AskId) -> bool {
         self.sent.contains_key(&ask)
+    }
+
+    pub(crate) fn comments(&self, review: &(PatchId, RunKey)) -> Option<&Comments> {
+        self.comments.get(review)
+    }
+
+    pub(crate) fn comments_mut(&mut self, review: (PatchId, RunKey)) -> &mut Comments {
+        self.comments.entry(review).or_default()
+    }
+
+    /// The answer to `ask` carries `review`'s comments as they are now.
+    pub(crate) fn carry(&mut self, ask: AskId, review: (PatchId, RunKey)) {
+        if let Some(comments) = self.comments.get(&review) {
+            let carried = comments.clone();
+            self.carrying.insert(ask, (review, carried));
+        }
+    }
+
+    /// Whether an answer on its way carries `review`'s comments.
+    pub(crate) fn is_carrying(&self, review: &(PatchId, RunKey)) -> bool {
+        self.carrying.values().any(|(of, _)| of == review)
     }
 
     /// The next refused ask that closed meanwhile.

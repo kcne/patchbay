@@ -121,6 +121,58 @@ pub(crate) fn lines(text: &str) -> Vec<(LineKind, &str)> {
         .collect()
 }
 
+/// The side of a diff a line number counts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Side {
+    /// The file before: a removed line.
+    Old,
+    New,
+}
+
+/// The side and number of each line of a section; none for a header.
+pub(crate) fn numbers(text: &str) -> Vec<Option<(Side, u32)>> {
+    // The number the next line has on each side.
+    let (mut old, mut new) = (0, 0);
+    lines(text)
+        .into_iter()
+        .map(|(kind, line)| match kind {
+            LineKind::Meta => None,
+            LineKind::Hunk => {
+                (old, new) = hunk_starts(line);
+                None
+            }
+            LineKind::Removed => {
+                old += 1;
+                Some((Side::Old, old - 1))
+            }
+            LineKind::Added => {
+                new += 1;
+                Some((Side::New, new - 1))
+            }
+            // `\ No newline at end of file` is no line of either side.
+            LineKind::Context if line.starts_with('\\') => None,
+            LineKind::Context => {
+                old += 1;
+                new += 1;
+                Some((Side::New, new - 1))
+            }
+        })
+        .collect()
+}
+
+/// The first line of each side of `@@ -4,2 +9,2 @@`.
+fn hunk_starts(header: &str) -> (u32, u32) {
+    let start = |sign: char| {
+        header
+            .split(' ')
+            .find_map(|word| word.strip_prefix(sign))
+            .and_then(|range| range.split(',').next())
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(0)
+    };
+    (start('-'), start('+'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +206,32 @@ mod tests {
         assert_eq!(sections.len(), 1);
         assert!(sections[0].text.contains("-a\n"));
         assert!(sections[0].text.contains("+b\n"));
+    }
+
+    #[test]
+    fn lines_are_numbered_from_their_hunk_headers() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -4,2 +9,2 @@ fn f()\n same\n-gone\n\
+                    +new\n\\ No newline at end of file\n@@ -20 +30 @@\n-x\n+y\n";
+
+        let numbered = numbers(text);
+
+        use Side::{New, Old};
+        assert_eq!(
+            numbered,
+            [
+                None,
+                None,
+                None,
+                None,
+                Some((New, 9)),
+                Some((Old, 5)),
+                Some((New, 10)),
+                None,
+                None,
+                Some((Old, 20)),
+                Some((New, 30)),
+            ]
+        );
     }
 
     #[test]

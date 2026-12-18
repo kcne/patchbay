@@ -60,6 +60,9 @@ _Avoid:_ run, cmd, exec.
 A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole phase's.
 Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
 
+**Line comment**
+What a person writes on one line of a diff on the review page: the new side's line, or the old side's for a removed one. Comments are **pending** until one answer sends them all, each under its `path:line`, with the overall text last: a review's Changes, or the text of a phase end's Continue, Rerun, Go to step or Follow up. The daemon stores only that message. _Avoid:_ annotation, note (the overall text, or a rerun's), thread, suggestion.
+
 **Service**
 A process a workflow keeps running for the length of a phase, such as a dev server for tests, with a readiness check.
 Code: `[[service]]`, `Service`. _Avoid:_ daemon, sidecar.
