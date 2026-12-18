@@ -290,6 +290,21 @@ fn script(path: &Path, text: &str) {
 }
 
 /// The start and every answer line were taken.
+/// `path` as the run settings write it in a hook command: plain where every
+/// character is safe for `sh`, single-quoted otherwise. Tests run both under a
+/// folder with a space (a Patchbay worktree) and under a plain one (CI).
+fn as_sh_word(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    if plain {
+        path.into_owned()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
 fn assert_ran(started: &Started) {
     assert!(
         started.refused.is_none() && started.refusals.is_empty(),
@@ -2123,7 +2138,7 @@ fn run_settings_are_written_beside_the_plugin_and_passed() {
     let beside = Path::new(env!("CARGO_BIN_EXE_patchbayd")).with_file_name("patchbay");
     if beside.is_file() {
         let stop = &value["hooks"]["Stop"][0]["hooks"][0]["command"];
-        let expected = format!("'{}' hook stop", beside.display());
+        let expected = format!("{} hook stop", as_sh_word(&beside));
         assert_eq!(stop.as_str(), Some(expected.as_str()), "{text}");
     } else {
         assert!(value.get("hooks").is_none(), "{text}");
