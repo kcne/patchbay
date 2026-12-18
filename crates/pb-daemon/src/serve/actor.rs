@@ -120,14 +120,10 @@ impl Queue<'_> {
         }
     }
 
-    /// Whether something is asked, and only about the patch's terminals.
-    fn only_terminals(&mut self) -> bool {
-        self.asked = self.take();
-        !self.asked.is_empty()
-            && self
-                .asked
-                .iter()
-                .all(|command| matches!(command, Command::Terminal(_)))
+    /// What was taken off the receiver but not done yet; what comes after
+    /// stays on it for the next take.
+    fn held(&mut self) -> Vec<Command> {
+        mem::take(&mut self.asked)
     }
 
     /// Takes no more commands; what raced the end, in order.
@@ -234,13 +230,14 @@ pub(super) type Reply = oneshot::Sender<Result<PatchSummary, RpcError>>;
 
 /// Carries `patch` until it closes, waits on an ask, is paused, or the daemon
 /// stops. A carry that fails makes this patch stuck and nothing else. Gives
-/// back the log, still locked, when the patch is left for another actor.
+/// back the log, still locked, when the patch is left for another actor. An
+/// actor started `for_terminals` only opens and closes the patch's terminals.
 pub(super) fn run(
     patch: PatchId,
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
-    log: Option<PatchLog>,
+    (log, for_terminals): (Option<PatchLog>, bool),
 ) -> Option<PatchLog> {
     let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
@@ -250,7 +247,7 @@ pub(super) fn run(
     }
     // The span ends before `stuck`, which opens its own.
     let carried = info_span!("patch", id = %patch)
-        .in_scope(|| carry(patch, ending, &mut commands, tools, log));
+        .in_scope(|| carry(patch, ending, &mut commands, tools, (log, for_terminals)));
     match carried {
         Ok(log) => log,
         Err(error) => {
@@ -359,7 +356,7 @@ fn carry(
     ending: &Ending,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     tools: &Actors,
-    opened: Option<PatchLog>,
+    (opened, for_terminals): (Option<PatchLog>, bool),
 ) -> anyhow::Result<Option<PatchLog>> {
     // A log handed over is still locked from its opening (#259).
     let mut log = match opened {
@@ -444,18 +441,19 @@ fn carry(
     })?;
     let mut handed_over = false;
     let mut landed = false;
-    let mut first = true;
     loop {
-        // An actor started only for the patch's terminals carries nothing on:
-        // a stuck step must not run again because a shell was opened.
-        let terminals_only = first && queue.borrow_mut().only_terminals();
-        first = false;
         serve_terminals(&mut world, &mut carried, &mut log)?;
-        if terminals_only {
+        // An actor started only for the patch's terminals carries nothing on:
+        // a stuck step must not run again because a shell was opened. Known
+        // from why it started, never from what happens to be queued (a tab
+        // opened just after a start must not keep the patch from its run).
+        if for_terminals {
             break;
         }
-        // What was asked while the last carry ran, or before this actor began.
-        let asked = queue.borrow_mut().take();
+        // What was asked while the last carry ran, or before this actor
+        // began. Held, not taken again: a terminal command that came after
+        // `serve_terminals` waits on the receiver for the next one.
+        let asked = queue.borrow_mut().held();
         let next = answer(
             patch,
             &mut carried,
@@ -669,7 +667,8 @@ fn answer(
                 not_live(interrupt);
                 continue;
             }
-            // Taken off the queue before anything is answered (`serve_terminals`).
+            // Served before anything is answered (`serve_terminals`), and
+            // never taken with the commands answered here.
             Command::Terminal(command) => {
                 command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
@@ -1120,6 +1119,29 @@ mod tests {
 
         assert!(queue.wait(runtime.handle()));
         assert!(matches!(&queue.take()[..], [Command::Pause(_)]));
+    }
+
+    #[test]
+    fn a_terminal_command_after_the_terminals_were_served_waits_for_the_next_serving() {
+        let (client, mut commands) = mpsc::unbounded_channel();
+        let (reply, _answer) = oneshot::channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            // What `serve_terminals` left: everything but the terminals.
+            asked: vec![Command::Pause(reply)],
+        };
+        // A shell tab asked for after that serving, before the answering.
+        let (opened, _tab) = oneshot::channel();
+        client
+            .send(Command::Terminal(TabCommand::Open(opened)))
+            .expect("send");
+
+        // Answered now: only what was held, never the new terminal command.
+        assert!(matches!(&queue.held()[..], [Command::Pause(_)]));
+        assert!(matches!(
+            &queue.take()[..],
+            [Command::Terminal(TabCommand::Open(_))]
+        ));
     }
     use crate::foreground::TerminalLines;
     use crate::start::branch;

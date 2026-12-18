@@ -579,12 +579,13 @@ impl Registry {
             first,
             Some(Command::Pause(_) | Command::Close(..) | Command::Terminal(_))
         );
+        let for_terminals = matches!(first, Some(Command::Terminal(_)));
         if let Some(first) = first {
             let _ = commands.send(first);
         }
         let actor = tokio::task::spawn_blocking({
             let (tools, ending) = (self.tools.clone(), ending.clone());
-            move || actor::run(patch, &tools, ending, received, log)
+            move || actor::run(patch, &tools, ending, received, (log, for_terminals))
         });
         self.actors
             .spawn(actor::outlive(patch, actor, self.tools.inbox.clone()));
