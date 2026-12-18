@@ -9247,7 +9247,8 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
     fake_waiting_for(&fixture, &release);
-    let _daemon = fixture.serve();
+    // zsh says whether it is a login shell; `-l` is what makes it one.
+    let _daemon = fixture.serve_with(&[("SHELL", Path::new("/bin/zsh"))]);
     let mut client = fixture.connect();
     let patch = or_panic(
         client.start(fixture.start_params(AGENT, "fix it")),
@@ -9265,13 +9266,44 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     let terminal = client.shell_tab(&patch);
 
     or_panic(
-        client.input(terminal, "echo \"in=$(pwd -P) flags=$-\"\n"),
+        client.input(
+            terminal,
+            "[[ -o login ]] && L=yes || L=no; echo \"in=$(pwd -P)\" lo''gin=$L\n",
+        ),
         "terminal.input",
     );
-    let screen = screen_with(&fixture, terminal, &format!("in={workdir} flags="));
-    assert!(screen.contains(&workdir), "{screen}");
+    let screen = screen_with(&fixture, terminal, &format!("in={workdir} login="));
+    assert!(
+        screen.contains(&format!("in={workdir} login=yes")),
+        "{screen}"
+    );
     assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 1);
     assert!(!fixture.log_types(&patch).contains(&"RunDone".to_string()));
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_shell_tab_opened_right_after_the_start_still_lets_the_patch_run() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+
+    // Before the new actor's first loop: it may open the tab or refuse it
+    // (no workdir yet), but it must still carry the patch.
+    let _ = client.open_terminal(patch_id(&patch), TerminalKind::Shell);
+
+    eventually("the run is live", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
     or_panic(fs::write(&release, ""), "release");
 }
 
