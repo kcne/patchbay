@@ -9502,6 +9502,7 @@ fn terminal_open_is_refused_before_the_workdir_exists() {
     // A file where the worktrees go: no workdir can be made.
     or_panic(fs::create_dir_all(&fixture.home), "home");
     or_panic(fs::write(fixture.home.join("worktrees"), ""), "blocker");
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(

@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 22] = [
+pub(crate) const METHOD_NAMES: [&str; 24] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -31,6 +31,8 @@ pub(crate) const METHOD_NAMES: [&str; 22] = [
     "unsubscribe",
     "terminal.input",
     "terminal.resize",
+    "terminal.open",
+    "terminal.close",
     "run.hook",
 ];
 
@@ -195,7 +197,7 @@ pub struct TerminalOpen {
 
 impl TerminalOpen {
     pub fn new(patch: PatchId, kind: TerminalKind) -> Self {
-        todo!()
+        Self { patch, kind }
     }
 }
 
@@ -214,7 +216,7 @@ pub struct TerminalClose {
 
 impl TerminalClose {
     pub fn new(terminal: TerminalId) -> Self {
-        todo!()
+        Self { terminal }
     }
 }
 

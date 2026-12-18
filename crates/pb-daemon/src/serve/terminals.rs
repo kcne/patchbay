@@ -26,6 +26,10 @@ pub(super) fn input(
     terminal: TerminalId,
     bytes_b64: &str,
 ) -> Result<(), RpcError> {
+    // A closed patch terminal may still be dying: its tab is closed all the same.
+    if run == RunOf::Ended {
+        return Err(refusal(Error::Ended(terminal), run, terminal));
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes_b64)
         .map_err(|error| invalid(format!("`bytes` is not base64: {error}")))?;
@@ -41,6 +45,9 @@ pub(super) fn resize(
     terminal: TerminalId,
     size: TerminalSize,
 ) -> Result<(), RpcError> {
+    if run == RunOf::Ended {
+        return Err(refusal(Error::Ended(terminal), run, terminal));
+    }
     if size.rows == 0 || size.columns == 0 {
         return Err(invalid(format!(
             "a terminal needs at least one row and one column, not {}x{}",

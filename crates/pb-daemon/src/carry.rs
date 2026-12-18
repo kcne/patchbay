@@ -94,6 +94,8 @@ pub(crate) trait EventSink {
 
 /// One shell step's command to run.
 pub(crate) struct ShellRun<'a> {
+    /// Called every few moments while the step runs.
+    pub(crate) tick: &'a mut dyn FnMut(),
     pub(crate) command: &'a str,
     pub(crate) workdir: &'a Path,
     /// Called with each line the command prints, newline included, as it prints it.
@@ -236,6 +238,43 @@ pub(crate) trait LiveCommands {
 
     /// The patch's open asks changed while the run is live: tell the queue.
     fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>);
+
+    /// Takes what is asked about the patch's own terminals, which a live run
+    /// never makes wait.
+    fn terminals(&mut self, _ledger: Ledger<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// A patch's log as its actor writes it, for what is recorded beside the
+/// runs' events: the patch terminals.
+pub(crate) struct Ledger<'a> {
+    pub(crate) carried: &'a mut CarriedPatch,
+    pub(crate) log: &'a mut PatchLog,
+    pub(crate) events: &'a mut dyn EventSink,
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) ids: &'a mut dyn Ids,
+}
+
+impl Ledger<'_> {
+    pub(crate) fn state(&self) -> &PatchState {
+        self.carried.state()
+    }
+
+    pub(crate) fn workdir(&self) -> Option<PathBuf> {
+        self.carried.workdir()
+    }
+
+    /// Records what `cmd` gives, unless the patch refuses it.
+    pub(crate) fn record(&mut self, cmd: PatchCommand) -> anyhow::Result<Result<(), PatchError>> {
+        match self.carried.decide(&cmd) {
+            Ok(events) => {
+                self.carried.append_to(self.log, self.events, &events)?;
+                Ok(Ok(()))
+            }
+            Err(refused) => Ok(Err(refused)),
+        }
+    }
 }
 
 /// What Claude's `result` line says about the run. Absent where it didn't say.
@@ -990,7 +1029,25 @@ impl CarriedPatch {
         let recording = world.run.as_ref().map(|run| run.recording.clone());
         interrupt::refuse_late(world.live.as_deref_mut());
         let clock = world.clock;
+        let events = &mut *world.events;
+        let ids = &mut *world.ids;
+        let live = &mut world.live;
+        let mut failure = None;
         let done = world.shells.run(ShellRun {
+            tick: &mut || {
+                if failure.is_none()
+                    && let Some(live) = live.as_mut()
+                {
+                    let ledger = Ledger {
+                        carried: self,
+                        log,
+                        events: &mut *events,
+                        clock,
+                        ids: &mut *ids,
+                    };
+                    failure = live.terminals(ledger).err();
+                }
+            },
             command: &step.command,
             workdir: &workdir,
             shown: &mut |bytes| {
@@ -1001,6 +1058,9 @@ impl CarriedPatch {
         });
         if let Some(run) = &mut world.run {
             run.end = Some(done.end.clone());
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
         if done.end == ShellEnd::Stopped {
             world.end_recording();
