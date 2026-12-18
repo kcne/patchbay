@@ -390,7 +390,6 @@ fn carry(
         home: home.as_deref(),
     };
     let mut handed_over = false;
-    let mut landed = false;
     loop {
         // What was asked while the last carry ran, or before this actor began.
         let asked = queue.borrow_mut().take();
@@ -417,14 +416,13 @@ fn carry(
                     break;
                 }
             }
-            Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
-                landed = true;
-            }
+            Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {}
             Carried::Waits(_) | Carried::Stopped => break,
         }
     }
-    // Once its workdir is gone, nothing of a landed patch is worth keeping.
-    if landed && finished(&carried) {
+    // Once its workdir is gone, nothing of a landed patch is worth keeping: one this
+    // actor closed, or one closed before a stop cut its cleanup short (D11).
+    if finished(&carried) && closed_as_landed(&log).unwrap_or(false) {
         let _ = tools.inbox.send(Inbox::Landed(patch));
     }
     // A command that raced the end of this actor is answered, never dropped.
@@ -691,6 +689,14 @@ fn close_if_landed(
     };
     carried.record(log, world, cmd)?;
     Ok(true)
+}
+
+/// Whether the patch's last close was on a landed branch.
+pub(super) fn closed_as_landed(log: &PatchLog) -> anyhow::Result<bool> {
+    Ok(log.read()?.iter().rev().find_map(|event| match event {
+        PatchEvent::PatchClosed { reason, .. } => Some(*reason == CloseReason::Landed),
+        _ => None,
+    }) == Some(true))
 }
 
 /// Whether the patch is closed with nothing left to make true.

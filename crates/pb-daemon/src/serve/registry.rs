@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, CloseReason, Decider, Patch, PatchError, PatchEvent, PatchId, PatchStatus,
-    RunKey, TerminalId, Via,
+    AskId, Branch, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
@@ -172,7 +171,8 @@ pub(super) struct Found {
     pub(super) shape: Shape,
     /// The workdir its log recorded, if one was made.
     pub(super) workdir: Option<PathBuf>,
-    /// Whether it is open and unpaused: its actor carries it.
+    /// Whether its actor carries it: it is open and unpaused, or closed with
+    /// its workdir removal still wanted, a removal a stop cut short.
     pub(super) carry: bool,
     /// Whether it closed itself on a landed branch and is cleaned up: a stop
     /// came before it was forgotten, so it is forgotten now.
@@ -291,11 +291,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         .unwrap_or_default();
     let cleaned_up = carried.state().status() == Some(PatchStatus::Closed)
         && Patch::wants(carried.state()).is_empty();
-    let landed = cleaned_up
-        && log.read()?.iter().rev().find_map(|event| match event {
-            PatchEvent::PatchClosed { reason, .. } => Some(*reason == CloseReason::Landed),
-            _ => None,
-        }) == Some(true);
+    let landed = cleaned_up && actor::closed_as_landed(&log)?;
     Ok(Folded {
         summary: rows::summary(patch, &folded),
         asks: carried.open_asks(),
@@ -1444,6 +1440,7 @@ pub(super) fn internal(message: String) -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pb_core::PatchEvent;
 
     /// On a case-insensitive filesystem an uppercase dir is the lowercase
     /// one, so the spelling rule is tested here, away from the filesystem.
