@@ -834,7 +834,7 @@ on = "success"
 // The socket harness's own behaviour (#248).
 
 #[test]
-#[should_panic(expected = r#"unsent lines after the patch closed: ["continue"]"#)]
+#[should_panic(expected = r#"unsent lines after the patch ended: ["continue"]"#)]
 fn leftover_lines_after_close_fail_the_test() {
     let fixture = Fixture::new();
 
