@@ -101,7 +101,7 @@ One daemon per user owns every agent on its machine, so agents keep running when
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd serve --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user.
+- **Startup:** the app or CLI connects; if the socket is missing it spawns `patchbayd serve --detach` and retries with backoff for up to 2 s. A lock file enforces one daemon per user. At startup the daemon folds every patch log and carries each open, unpaused patch, and each closed one whose workdir removal a stop cut short, so a restart finishes that cleanup (D11).
 - **Shutdown:** the daemon stays up while any patch is active, and exits after 10 minutes idle with no clients (a setting).
 - **Logs:** `~/Library/Logs/Patchbay/patchbayd.log` (JSON, `tracing`; spans `patch{id}` > `run{key}`), or `$PATCHBAY_HOME/patchbayd.log` when `PATCHBAY_HOME` is set. Not detached, the daemon also prints plain `warning:` / `error:` lines on stderr.
 - **Notifications:** on macOS the daemon shows a notification (through `osascript`) for each ask as it opens, never for asks read back from the log at startup. `PATCHBAY_NOTIFY=1` turns them on and any other value off, until Settings exist; with no setting, a daemon whose `PATCHBAY_HOME` is set shows none, so a test run never does. The log's first lines say which.

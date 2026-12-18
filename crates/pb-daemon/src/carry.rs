@@ -735,7 +735,7 @@ impl CarriedPatch {
         world.ending.workdir_removed();
         if let Err(error) = removed {
             // Nothing is recorded: the want stays, and `resume` makes it true again.
-            bail!("couldn't delete the workdir: {error:#}; finish with `patchbayd resume {patch}`");
+            bail!("couldn't delete the workdir: {error:#}; finish with `patchbay resume {patch}`");
         }
         let now = world.clock.now();
         self.record(log, world, PatchCommand::WorkdirRemoved { now })

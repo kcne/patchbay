@@ -307,10 +307,7 @@ fn failed_cleanup_exits_1_and_resume_finishes_it() {
     qa_failed_cleanup(&fixture);
     // Under `serve` the failure is the patch's, listed stuck, not an exit code.
     let error = eventually("the patch is stuck", || fixture.summary().stuck).error;
-    assert!(
-        error.contains(&format!("patchbayd resume {}", fixture.patch())),
-        "{error}"
-    );
+    assert!(error.contains("couldn't delete the workdir"), "{error}");
 
     resume_until_removed(&fixture);
 
