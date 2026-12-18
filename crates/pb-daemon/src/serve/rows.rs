@@ -55,6 +55,12 @@ pub(super) struct RunPoints {
 }
 
 impl Shape {
+    /// The patch terminals, which `patch.get` lists.
+    #[allow(dead_code)]
+    fn patch_terminals(&self) -> &[pb_proto::PatchTerminalView] {
+        todo!()
+    }
+
     /// Which run of the current phase has this terminal, and whether it ended.
     pub(super) fn run_of(&self, terminal: TerminalId) -> RunOf {
         let run = self
@@ -181,6 +187,7 @@ fn run_view(run: &RunSummary) -> RunView {
 /// One patch with its steps, runs and asks.
 pub(super) fn view(summary: PatchSummary, shape: &Shape, asks: Vec<AskView>) -> PatchView {
     PatchView {
+        terminals: Vec::new(),
         summary,
         steps: shape.steps.clone(),
         edges_taken: shape.edges_taken.clone(),

@@ -8809,24 +8809,30 @@ fn a_close_answer_and_a_close_message_close_the_patch_terminals_too() {
     finished.push(done("impl", 1, Outcome::Success));
 
     for events in [
-        accepted(&asking, PatchCommand::Answer {
-            ask: ask_id(),
-            choice: None,
-            text: None,
-            action: Some(action.clone()),
-            review: None,
-            next: ask_id(),
-            by: By::Person,
-            via: Via::Cli,
-            now: at(6),
-        }),
-        accepted(&finished, PatchCommand::Proceed {
-            text: None,
-            action,
-            by: By::Person,
-            via: Via::Cli,
-            now: at(6),
-        }),
+        accepted(
+            &asking,
+            PatchCommand::Answer {
+                ask: ask_id(),
+                choice: None,
+                text: None,
+                action: Some(action.clone()),
+                review: None,
+                next: ask_id(),
+                by: By::Person,
+                via: Via::Cli,
+                now: at(6),
+            },
+        ),
+        accepted(
+            &finished,
+            PatchCommand::Proceed {
+                text: None,
+                action,
+                by: By::Person,
+                via: Via::Cli,
+                now: at(6),
+            },
+        ),
     ] {
         let shell = events
             .iter()

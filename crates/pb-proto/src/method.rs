@@ -1,6 +1,6 @@
 //! The methods of M0 with their params and results.
 
-use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId, TerminalId};
+use pb_core::{AskId, Autonomy, HarnessId, PatchId, RunKey, StepId, TerminalId, TerminalKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +115,14 @@ pub enum Method {
     /// Result: `Empty`.
     #[serde(rename = "terminal.resize")]
     TerminalResize(TerminalResize),
+    /// Opens a patch terminal of the patch (D54): a shell tab, `$SHELL` in its
+    /// workdir. Only `kind: shell` is taken from a client. Result:
+    /// `TerminalOpenedResult`.
+    #[serde(rename = "terminal.open")]
+    TerminalOpen(TerminalOpen),
+    /// Kills a shell tab. Result: `Empty`.
+    #[serde(rename = "terminal.close")]
+    TerminalClose(TerminalClose),
     /// A harness's hook payload, forwarded as read; a worker method (D47).
     /// Result: `RunHookResult`.
     #[serde(rename = "run.hook")]
@@ -174,6 +182,39 @@ impl TerminalResize {
             rows,
             columns,
         }
+    }
+}
+
+/// `terminal.open` params.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalOpen {
+    pub patch: PatchId,
+    pub kind: TerminalKind,
+}
+
+impl TerminalOpen {
+    pub fn new(patch: PatchId, kind: TerminalKind) -> Self {
+        todo!()
+    }
+}
+
+/// `terminal.open` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalOpenedResult {
+    pub terminal: TerminalId,
+}
+
+/// `terminal.close` params.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalClose {
+    pub terminal: TerminalId,
+}
+
+impl TerminalClose {
+    pub fn new(terminal: TerminalId) -> Self {
+        todo!()
     }
 }
 

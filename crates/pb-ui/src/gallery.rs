@@ -1243,6 +1243,7 @@ fn session_view() -> PatchView {
         edges_taken: Vec::new(),
         graph: None,
         asks: Vec::new(),
+        terminals: Vec::new(),
     }
 }
 

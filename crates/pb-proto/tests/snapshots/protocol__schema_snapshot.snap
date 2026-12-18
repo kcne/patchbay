@@ -500,6 +500,40 @@ expression: protocol_schema()
           ]
         },
         {
+          "description": "Opens a patch terminal of the patch (D54): a shell tab, `$SHELL` in its\nworkdir. Only `kind: shell` is taken from a client. Result:\n`TerminalOpenedResult`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "terminal.open"
+            },
+            "params": {
+              "$ref": "#/$defs/TerminalOpen"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Kills a shell tab. Result: `Empty`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "terminal.close"
+            },
+            "params": {
+              "$ref": "#/$defs/TerminalClose"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "A harness's hook payload, forwarded as read; a worker method (D47).\nResult: `RunHookResult`.",
           "type": "object",
           "properties": {
@@ -1049,6 +1083,54 @@ expression: protocol_schema()
         "columns"
       ]
     },
+    "TerminalOpen": {
+      "description": "`terminal.open` params.",
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "kind": {
+          "$ref": "#/$defs/TerminalKind"
+        }
+      },
+      "required": [
+        "patch",
+        "kind"
+      ]
+    },
+    "TerminalKind": {
+      "description": "What runs in a terminal. A patch terminal, one of the patch's own beside\nits runs' (D54), is a `Shell` or the `Conductor`.",
+      "oneOf": [
+        {
+          "description": "A run's harness.",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "A shell tab: the person's `$SHELL` in the workdir.",
+          "type": "string",
+          "const": "shell"
+        },
+        {
+          "description": "The patch's Conductor (D53).",
+          "type": "string",
+          "const": "conductor"
+        }
+      ]
+    },
+    "TerminalClose": {
+      "description": "`terminal.close` params.",
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "$ref": "#/$defs/TerminalId"
+        }
+      },
+      "required": [
+        "terminal"
+      ]
+    },
     "RunHookParams": {
       "description": "`run.hook` params: a harness's hook payload, forwarded as read (worker method, D47).",
       "type": "object",
@@ -1492,6 +1574,13 @@ expression: protocol_schema()
           "items": {
             "$ref": "#/$defs/AskView"
           }
+        },
+        "terminals": {
+          "description": "The patch's own terminals (D54), oldest first, closed ones too.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatchTerminalView"
+          }
         }
       },
       "required": [
@@ -1725,6 +1814,34 @@ expression: protocol_schema()
         "to"
       ]
     },
+    "PatchTerminalView": {
+      "description": "A terminal of the patch's own: a shell tab or the Conductor's.",
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "$ref": "#/$defs/TerminalId"
+        },
+        "kind": {
+          "$ref": "#/$defs/TerminalKind"
+        },
+        "opened": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "closed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "terminal",
+        "kind",
+        "opened"
+      ]
+    },
     "Frame": {
       "description": "One chunk of a terminal's output.",
       "type": "object",
@@ -1785,6 +1902,37 @@ expression: protocol_schema()
           },
           "required": [
             "done"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A patch terminal's program ended; its recording's last frame.",
+          "type": "object",
+          "properties": {
+            "exit": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "description": "The exit code, when the process exited.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "signal": {
+                  "description": "The signal that ended it, if one did.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                }
+              }
+            }
+          },
+          "required": [
+            "exit"
           ],
           "additionalProperties": false
         }

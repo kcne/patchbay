@@ -698,10 +698,7 @@ pub enum PatchEvent {
     },
     /// A patch terminal closed: its tab closed, its program exited, or the
     /// patch did.
-    TerminalClosed {
-        terminal: TerminalId,
-        at: Timestamp,
-    },
+    TerminalClosed { terminal: TerminalId, at: Timestamp },
 }
 
 /// What must be true now for a patch; computed, never stored (D11).
