@@ -284,6 +284,7 @@ impl PatchState {
                 cleanup,
             } => {
                 then.extend(self.leave_phase(open, now)?);
+                then.extend(self.closing_terminals(now));
                 then.push(PatchEvent::PatchClosed {
                     resolution: *resolution,
                     cleanup: *cleanup,
@@ -360,6 +361,7 @@ impl PatchState {
                     answer: None,
                     at: now,
                 });
+                then.extend(self.closing_terminals(now));
                 then.push(PatchEvent::PatchClosed {
                     resolution: *resolution,
                     cleanup: *cleanup,

@@ -222,6 +222,18 @@ impl RunState {
     }
 }
 
+impl Run {
+    /// Whether `terminal` is or was this run's.
+    fn had_terminal(&self, terminal: TerminalId) -> bool {
+        let current = match &self.state {
+            RunState::Pending { open, .. } => *open,
+            RunState::Live { terminal } => Some(*terminal),
+            RunState::Exited | RunState::Done => None,
+        };
+        current == Some(terminal) || self.left.contains(&terminal)
+    }
+}
+
 /// Where a run is (D37): pending → live ⇄ exited → done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunState {
@@ -1246,7 +1258,13 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
-            PatchCommand::OpenTerminal { .. } | PatchCommand::CloseTerminal { .. } => todo!(),
+            PatchCommand::OpenTerminal {
+                terminal,
+                kind,
+                session,
+                now,
+            } => state.open_terminal(*terminal, *kind, session.clone(), *now),
+            PatchCommand::CloseTerminal { terminal, now } => state.close_terminal(*terminal, *now),
             PatchCommand::Proceed {
                 text,
                 action,
@@ -1335,8 +1353,9 @@ impl PatchEvent {
             | PatchEvent::EdgeTaken { at, .. }
             | PatchEvent::AskOpened { at, .. }
             | PatchEvent::Answered { at, .. }
-            | PatchEvent::ReviewRequested { at, .. } => *at,
-            PatchEvent::TerminalOpened { .. } | PatchEvent::TerminalClosed { .. } => todo!(),
+            | PatchEvent::ReviewRequested { at, .. }
+            | PatchEvent::TerminalOpened { at, .. }
+            | PatchEvent::TerminalClosed { at, .. } => *at,
         }
     }
 }
@@ -1360,7 +1379,7 @@ impl PatchState {
 
     /// The patch's own terminals, oldest first, closed ones too.
     pub fn patch_terminals(&self) -> &[PatchTerminal] {
-        todo!()
+        &self.terminals
     }
 
     /// The edges the current phase took, in order, repeats kept.
@@ -1436,6 +1455,67 @@ impl PatchState {
         }
     }
 
+    /// Opens a patch terminal on an open patch with its workdir: never a run.
+    fn open_terminal(
+        &self,
+        terminal: TerminalId,
+        kind: TerminalKind,
+        session: Option<SessionId>,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        if kind == TerminalKind::Agent {
+            return Err(PatchError::NotAPatchTerminal);
+        }
+        if session.is_some() && kind != TerminalKind::Conductor {
+            return Err(PatchError::SessionWithoutConductor);
+        }
+        if !self.workdir_ready {
+            return Err(PatchError::WorkdirNotReady);
+        }
+        if self.has_terminal(terminal) {
+            return Err(PatchError::TerminalTaken(terminal));
+        }
+        Ok(vec![PatchEvent::TerminalOpened {
+            terminal,
+            kind,
+            session,
+            at: now,
+        }])
+    }
+
+    /// Whether `terminal` is a patch terminal of this patch or one of a run's.
+    fn has_terminal(&self, terminal: TerminalId) -> bool {
+        self.terminals.iter().any(|tab| tab.terminal == terminal)
+            || self.runs.values().any(|run| run.had_terminal(terminal))
+    }
+
+    fn close_terminal(
+        &self,
+        terminal: TerminalId,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        match self.terminals.iter().find(|tab| tab.terminal == terminal) {
+            None => Err(PatchError::UnknownTerminal(terminal)),
+            Some(tab) if tab.closed.is_some() => Err(PatchError::TerminalAlreadyClosed(terminal)),
+            Some(_) => Ok(vec![PatchEvent::TerminalClosed { terminal, at: now }]),
+        }
+    }
+
+    /// `TerminalClosed` for every open patch terminal, which every close
+    /// writes before `PatchClosed`.
+    fn closing_terminals(&self, now: Timestamp) -> impl Iterator<Item = PatchEvent> {
+        self.terminals
+            .iter()
+            .filter(|tab| tab.closed.is_none())
+            .map(move |tab| PatchEvent::TerminalClosed {
+                terminal: tab.terminal,
+                at: now,
+            })
+    }
+
     /// `by` pauses the open patch; pausing a paused patch changes nothing.
     fn pause(&self, by: By, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
         if !self.opened {
@@ -1497,6 +1577,7 @@ impl PatchState {
             answer: None,
             at: now,
         });
+        events.extend(self.closing_terminals(now));
         events.push(PatchEvent::PatchClosed {
             resolution,
             cleanup,
@@ -2254,7 +2335,23 @@ impl PatchState {
                     at: *at,
                 });
             }
-            PatchEvent::TerminalOpened { .. } | PatchEvent::TerminalClosed { .. } => todo!(),
+            PatchEvent::TerminalOpened {
+                terminal, kind, at, ..
+            } => self.terminals.push(PatchTerminal {
+                terminal: *terminal,
+                kind: *kind,
+                opened: *at,
+                closed: None,
+            }),
+            PatchEvent::TerminalClosed { terminal, at } => {
+                if let Some(tab) = self
+                    .terminals
+                    .iter_mut()
+                    .find(|tab| tab.terminal == *terminal)
+                {
+                    tab.closed = Some(*at);
+                }
+            }
             PatchEvent::PatchReopened { by, .. } => {
                 self.closed = None;
                 if *by != By::Person {
