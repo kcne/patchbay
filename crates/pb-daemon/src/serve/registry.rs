@@ -201,9 +201,13 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    cleaned_up,
                     landed,
                 }) => Found {
-                    carry: !matches!(summary.status, PatchStatus::Closed | PatchStatus::Paused),
+                    // A closed patch whose workdir removal was cut short is
+                    // carried too: startup and recovery are the same (D11).
+                    carry: summary.status != PatchStatus::Paused
+                        && (summary.status != PatchStatus::Closed || !cleaned_up),
                     landed,
                     unreadable_closed: None,
                     summary,
@@ -269,6 +273,8 @@ struct Folded {
     asks: Vec<AskView>,
     shape: Shape,
     workdir: Option<PathBuf>,
+    /// Closed, with nothing left to make true.
+    cleaned_up: bool,
     landed: bool,
 }
 
@@ -295,6 +301,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         asks: carried.open_asks(),
         shape,
         workdir: carried.workdir(),
+        cleaned_up,
         landed,
     })
 }
