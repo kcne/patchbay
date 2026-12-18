@@ -163,12 +163,7 @@ impl ShellTabs<'_> {
             })
             .filter(|(name, _)| !RUN_VARIABLES.contains(&name.as_str()))
             .collect();
-        let program = env
-            .iter()
-            .find(|(name, _)| name == "SHELL")
-            .map(|(_, shell)| shell.clone())
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/zsh".to_string());
+        let program = login_shell(&env, std::env::var("SHELL").ok());
         let spec = TerminalSpec {
             program,
             args: vec!["-l".to_string()],
@@ -240,5 +235,37 @@ fn internal(message: String) -> RpcError {
         code: code::INTERNAL_ERROR,
         message,
         data: None,
+    }
+}
+
+/// The person's login shell: `SHELL` in the login environment, else the
+/// daemon's own, else `/bin/sh`, which every Unix has (a Linux daemon may
+/// have no zsh).
+fn login_shell(env: &[(String, String)], daemons: Option<String>) -> String {
+    env.iter()
+        .find(|(name, _)| name == "SHELL")
+        .map(|(_, shell)| shell.clone())
+        .or(daemons)
+        .unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login_shell;
+
+    #[test]
+    fn the_login_shell_comes_from_the_login_environment_first() {
+        let env = vec![("SHELL".to_string(), "/usr/bin/fish".to_string())];
+
+        assert_eq!(
+            login_shell(&env, Some("/bin/bash".to_string())),
+            "/usr/bin/fish"
+        );
+        assert_eq!(login_shell(&[], Some("/bin/bash".to_string())), "/bin/bash");
+    }
+
+    #[test]
+    fn with_no_shell_named_anywhere_the_tab_runs_bin_sh() {
+        assert_eq!(login_shell(&[], None), "/bin/sh");
     }
 }
