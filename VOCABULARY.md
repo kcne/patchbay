@@ -160,6 +160,18 @@ Code: `ship = "pr"` in `.patchbay/config.toml`. _Avoid:_ deliver, publish (for a
 A long-lived agent that can answer asks in a person's place, from the ask, the handoffs and the log. It is an RPC client, like the app; its answers are events, like a person's, and it never goes past a run cap.
 Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 
+**Conductor**
+The harness session every patch has for its whole life, across phases: the patch page's first tab, the chat the person talks to (D53). On a session phase it does the work, and each turn sent to it is a run on its session; on a workflow phase it directs and step runs do the editing. It acts like the person only when asked, on its own patch only: it reads through Patchbay's MCP tools and can answer asks, Continue, Rerun, Go to step, Interrupt and start a phase. Unlike the orchestrator it has no autonomy of its own. Configured by a workflow's `[conductor]` table.
+Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conductor]`. _Avoid:_ assistant, copilot, chat agent, main agent, orchestrator (that one answers on its own).
+
+**Milestone note**
+A short line the daemon types into the Conductor's session when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. Notes wait while the person is typing or the Conductor is mid-turn, then arrive together. A workflow's `[conductor]` table picks which it gets.
+Code: `milestones` in `[conductor]`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
+
+**Patch title**
+The patch's display title, 3–6 words, set by the Conductor through a tool or by the person; until there is one, the brief's first line stands in. A title the person set is never overwritten. The patch name stays the handle for the branch and the CLI.
+Code: `PatchTitled{title, by}`. _Avoid:_ label, name (that is the patch name), subject.
+
 **Patch status**
 Where a patch stands, as its badge in the Patches view shows, computed from its wants: `running`, `finished` (its phase ended with `success`; open, nothing asked), `needs-you`, `waiting` (on a wake-up, a limit or the orchestrator), `closed`. Only patches have a status; a run has a state.
 Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
@@ -205,8 +217,16 @@ A commit of a workdir at a run boundary, untracked files included, under a priva
 Code: `RestorePoints`, `RestoreRepo`, `RestorePointName`, `RunBoundary`, `refs/patchbay/<patch>/<run>/start`, `/end` and `/replaced`. _Avoid:_ checkpoint, snapshot (insta's), ghost commit.
 
 **Terminal**
-The process behind a run, an agent CLI or a shell command, in a PTY and recorded byte for byte. It is what people watch and type into. A run can have several, one after another.
-Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps and services). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
+A process in a PTY, recorded byte for byte: a run's (an agent CLI or a shell command), or a patch terminal. It is what people watch and type into. A run can have several, one after another.
+Code: `Terminal`, `TerminalId`, `TerminalHost`; `TerminalKind` (`Agent` for agent and route steps, `Shell` for shell steps, services and shell tabs, `Conductor` for the Conductor's). _Avoid:_ session (Claude Code's word for a conversation), process, PTY.
+
+**Patch terminal**
+A terminal that belongs to the patch, not to a run: the Conductor's, or a shell tab (D54). It has no run key, no restore points and no handoff, no handoff gate ends it, and run caps don't count it. Closing the patch kills it.
+Code: `TerminalOpened{terminal, kind, session?}`, `TerminalClosed{terminal}`. _Avoid:_ run terminal, background terminal.
+
+**Shell tab**
+A plain `$SHELL` in the patch's workdir, on its branch, that the person opens with `+` or ⌘T beside the Conductor. The daemon spawns it over RPC, never the app; it lives until its tab or the patch closes, and outlives an app quit. There are no agent tabs.
+Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::Shell`. _Avoid:_ console, scratch terminal, agent tab.
 
 **Session**
 A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.
@@ -410,13 +430,13 @@ Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host)
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.
 - **Patches**: the main screen, every live patch as a row with its **step bar** (one box per step, the current one lit) and status. Open a patch for its terminals, the step view and the review.
-- **History**: the timeline and replay of past runs.
+- **History**: the person's prior (closed) patches, searchable, each opened read-only: the Conductor's transcript, the final diff, the handoffs. The timeline and replay come in M2.
 - **Settings**: settings and first run.
 
 _Avoid:_ Run view, Tracks view, pipeline, strip.
 
 **Session pane**
-The patch page's view of the picked run's terminal: its recording replayed, then live, taking typing while it has focus. An ended or headless run's pane is read-only, with a line under it saying why. It shows the run's session; the terminal is still a terminal.
+The patch page's view of the picked tab's terminal (the Conductor's, a live run's or a shell tab's), or of the picked run's: its recording replayed, then live, taking typing while it has focus. An ended or headless run's pane is read-only, with a line under it saying why. It shows the run's session; the terminal is still a terminal.
 Code: `SessionPane`, `TerminalCall`. _Avoid:_ session (for the terminal it shows), console, output view.
 
 ## Building Patchbay
