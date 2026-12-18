@@ -35,6 +35,8 @@ pub struct Fixture {
     /// Set on the daemon after the fixture's own variables, so they win.
     /// `None` removes the variable.
     env: Vec<(String, Option<String>)>,
+    /// What the daemon's stdin holds; `/dev/null` without it.
+    stdin: Option<String>,
     _tmp: TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
@@ -69,6 +71,7 @@ impl Fixture {
             patch: OnceCell::new(),
             shell: shell.to_path_buf(),
             env: Vec::new(),
+            stdin: None,
             _tmp: tmp,
             root,
             repo,
@@ -88,6 +91,56 @@ impl Fixture {
         self
     }
 
+    /// The fixture, with `text` on the daemon's stdin.
+    pub fn with_stdin(mut self, text: &str) -> Self {
+        self.stdin = Some(text.to_owned());
+        self
+    }
+
+    /// Sends `patch.start` as `start` does and returns at once, the patch still running.
+    pub fn open(&self, workflow: &str, brief: &str) -> PatchId {
+        self.serve();
+        let params = self.start_params(workflow, brief, &[]);
+        let started = self.connect().start(params);
+        let patch = or_panic(started.map_err(|refusal| refusal.message), "patch.start");
+        let _ = self.patch.set(patch);
+        patch
+    }
+
+    /// Sends `signal` (`INT`, `KILL`) to the daemon and waits for it to end: its
+    /// exit code, none when the signal killed it. The next `restart` starts another.
+    pub fn end_daemon(&mut self, signal: &str) -> Option<i32> {
+        let Some(mut daemon) = self.daemon.take() else {
+            panic!("no daemon to signal");
+        };
+        let status = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(daemon.child.id().to_string())
+            .status();
+        assert!(or_panic(status, "kill did not run").success());
+        eventually("the daemon ends", || {
+            or_panic(daemon.child.try_wait(), "wait").map(|status| status.code())
+        })
+    }
+
+    /// The started patch's status (`patch.list`).
+    pub fn status(&self) -> PatchStatus {
+        let Some(&patch) = self.patch.get() else {
+            panic!("status needs a started patch");
+        };
+        self.connect().status(patch)
+    }
+
+    /// The raw answer to one request line, for params no typed request can hold.
+    pub fn request_line(&self, line: &str) -> String {
+        self.serve();
+        let mut client = self.connect();
+        or_panic(writeln!(client.stream, "{line}"), "write request");
+        let mut text = String::new();
+        or_panic(client.reader.read_line(&mut text), "read response");
+        text
+    }
+
     /// Ends the daemon and starts another on the same home: a restart.
     pub fn restart(&mut self) {
         drop(self.daemon.take());
@@ -105,9 +158,20 @@ impl Fixture {
     /// `start`, then answers each open ask with the next line of `input`, as
     /// `patchbay answer` would: a line `read_answer` or the daemon refuses
     /// leaves the same ask open for the next line. A line left once the patch
-    /// has closed, or after a refused start, fails the test.
+    /// has closed or finished, or after a refused start, fails the test.
     pub fn answer(&self, workflow: &str, brief: &str, input: &str) -> Started {
-        let (mut started, patch) = self.begin(workflow, brief, &[]);
+        self.answer_with_args(workflow, brief, input, &[])
+    }
+
+    /// `answer`, with `start`'s `args`.
+    pub fn answer_with_args(
+        &self,
+        workflow: &str,
+        brief: &str,
+        input: &str,
+        args: &[&str],
+    ) -> Started {
+        let (mut started, patch) = self.begin(workflow, brief, args);
         let Some(patch) = patch else {
             // The test expected an ask, and the start was refused.
             let unsent: Vec<&str> = input.lines().collect();
@@ -124,7 +188,7 @@ impl Fixture {
             let Some(ask) = asks.first() else {
                 let mut unsent = vec![line];
                 unsent.extend(lines);
-                panic!("unsent lines after the patch closed: {unsent:?}");
+                panic!("unsent lines after the patch ended: {unsent:?}");
             };
             match client.send_line(ask, line, &self.repo, false) {
                 Ok(()) => self.settle(&mut client, patch, ask.id),
@@ -161,6 +225,12 @@ impl Fixture {
         client.send_line(ask, line, &self.repo, false)?;
         self.settle(&mut client, patch, ask.id);
         Ok(())
+    }
+
+    /// Sends `line` as the answer to `ask` and returns at once, the patch moving on.
+    pub fn send(&self, ask: &AskView, line: &str) {
+        let sent = self.connect().send_line(ask, line, &self.repo, false);
+        or_panic(sent.map_err(|refusal| refusal.message), line);
     }
 
     /// The started patch's open asks (`ask.list`).
@@ -269,7 +339,10 @@ impl Fixture {
             .env("PATCHBAY_KILL_AFTER_MS", "300")
             // A test never shows a real notification, whatever the shell exported.
             .env("PATCHBAY_NOTIFY", "0")
-            .stdin(Stdio::null())
+            .stdin(match self.stdin {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::null())
             .stderr(or_panic(
                 File::create(self.root.join("serve.err")),
@@ -281,7 +354,10 @@ impl Fixture {
                 None => command.env_remove(key),
             };
         }
-        let child = or_panic(command.spawn(), "serve did not run");
+        let mut child = or_panic(command.spawn(), "serve did not run");
+        if let (Some(text), Some(mut stdin)) = (&self.stdin, child.stdin.take()) {
+            or_panic(stdin.write_all(text.as_bytes()), "daemon stdin");
+        }
         let mut daemon = Daemon { child };
         let socket = self.home.join("patchbayd.sock");
         eventually("the socket answers", || {
@@ -335,6 +411,10 @@ impl Fixture {
                 "--name" => params.name = Some(value),
                 "--branch" => params.branch = Some(value),
                 "--repo" => params.repo = value,
+                "--autonomy" => {
+                    let autonomy = serde_json::from_value(Value::String(value));
+                    params.autonomy = Some(or_panic(autonomy, "--autonomy"));
+                }
                 other => panic!("no PatchStart field for {other}"),
             }
         }
@@ -528,15 +608,19 @@ impl Client {
         }
     }
 
-    /// Waits until the patch has an open ask other than `answered`, or is
-    /// closed: the state a person would come back to.
+    /// Waits until the patch has an open ask other than `answered`, has
+    /// finished (D43), or is closed: the state a person would come back to.
     fn settle(&mut self, patch: PatchId, answered: Option<AskId>) {
         eventually("the patch asks or closes", || {
             let waiting = self
                 .asks_of(patch)
                 .iter()
                 .any(|ask| Some(ask.id) != answered);
-            (waiting || self.status(patch) == PatchStatus::Closed).then_some(())
+            let ended = matches!(
+                self.status(patch),
+                PatchStatus::Closed | PatchStatus::Finished
+            );
+            (waiting || ended).then_some(())
         });
     }
 }
