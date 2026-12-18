@@ -12,7 +12,7 @@ mod workflow;
 
 pub use decider::Decider;
 pub use domain::{
-    AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, StepKind,
+    AcpName, AskKind, Autonomy, CustomOutcome, HarnessId, Outcome, PatchStatus, StepKind, TerminalKind,
 };
 pub use error::ParseError;
 pub use ids::{
@@ -22,7 +22,7 @@ pub use ids::{
 pub use patch::{
     Action, ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Continuation, CurrentRun, Driver,
     DriverKind, EventReadError, HandoffCheck, HandoffRef, Origin, Patch, PatchCommand, PatchError,
-    PatchEvent, PatchName, PatchState, PatchSummary, PatchWant, Resolution, ReviewAnswer, RunPhase,
+    PatchEvent, PatchName, PatchState, PatchSummary, PatchTerminal, PatchWant, Resolution, ReviewAnswer, RunPhase,
     RunSummary, SpawnedBy, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 pub use workflow::{

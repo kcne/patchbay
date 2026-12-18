@@ -26,7 +26,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 24] = [
+const TYPES: [&str; 26] = [
     "PatchOpened",
     "PhaseStarted",
     "WorkdirReady",
@@ -51,6 +51,8 @@ const TYPES: [&str; 24] = [
     "WorkdirRemoved",
     "ReviewRequested",
     "EffectFailed",
+    "TerminalOpened",
+    "TerminalClosed",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -1051,6 +1053,7 @@ impl From<&PatchEvent> for StoredEvent {
                 scope: *scope,
                 at: *at,
             },
+            PatchEvent::TerminalOpened { .. } | PatchEvent::TerminalClosed { .. } => todo!(),
         }
     }
 }

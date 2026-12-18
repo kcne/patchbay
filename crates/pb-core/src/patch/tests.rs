@@ -8645,3 +8645,250 @@ fn a_late_question_from_a_stale_terminal_changes_nothing() {
         .when(question_asked_in(terminal_id(), ask_id()))
         .then([]);
 }
+
+// Patch terminals (#440, D54).
+
+fn open_shell(terminal: TerminalId) -> PatchCommand {
+    PatchCommand::OpenTerminal {
+        terminal,
+        kind: TerminalKind::Shell,
+        session: None,
+        now: at(8),
+    }
+}
+
+fn close_terminal(terminal: TerminalId) -> PatchCommand {
+    PatchCommand::CloseTerminal {
+        terminal,
+        now: at(9),
+    }
+}
+
+fn shell_opened(terminal: TerminalId) -> PatchEvent {
+    PatchEvent::TerminalOpened {
+        terminal,
+        kind: TerminalKind::Shell,
+        session: None,
+        at: at(8),
+    }
+}
+
+fn shell_closed(terminal: TerminalId, second: i64) -> PatchEvent {
+    PatchEvent::TerminalClosed {
+        terminal,
+        at: at(second),
+    }
+}
+
+/// The start step's run is live and the shell tab of `terminal_id` is open.
+fn with_shell() -> Vec<PatchEvent> {
+    let mut history = start_live(AGENT, "impl");
+    history.push(shell_opened(other_terminal_id()));
+    history
+}
+
+#[test]
+fn opening_a_shell_tab_records_terminal_opened() {
+    let when = given::<Patch>(start_live(AGENT, "impl")).when(open_shell(other_terminal_id()));
+
+    when.then([shell_opened(other_terminal_id())]);
+}
+
+#[test]
+fn a_closed_patch_opens_no_terminal() {
+    let mut history = start_live(AGENT, "impl");
+    history.push(closed(Resolution::Done, Cleanup::Keep));
+
+    let when = given::<Patch>(history).when(open_shell(other_terminal_id()));
+
+    when.then_err(PatchError::PatchClosed);
+}
+
+#[test]
+fn a_patch_opens_no_terminal_before_its_workdir_is_ready() {
+    let when = given::<Patch>(opened(AGENT)).when(open_shell(other_terminal_id()));
+
+    when.then_err(PatchError::WorkdirNotReady);
+}
+
+#[test]
+fn an_agent_kind_is_no_patch_terminal() {
+    let when = given::<Patch>(with_workdir(AGENT)).when(PatchCommand::OpenTerminal {
+        terminal: other_terminal_id(),
+        kind: TerminalKind::Agent,
+        session: None,
+        now: at(8),
+    });
+
+    when.then_err(PatchError::NotAPatchTerminal);
+}
+
+#[test]
+fn only_the_conductors_terminal_has_a_session() {
+    let when = given::<Patch>(with_workdir(AGENT)).when(PatchCommand::OpenTerminal {
+        terminal: other_terminal_id(),
+        kind: TerminalKind::Shell,
+        session: Some(session(1)),
+        now: at(8),
+    });
+
+    when.then_err(PatchError::SessionWithoutConductor);
+}
+
+#[test]
+fn a_terminal_id_the_patch_used_is_taken() {
+    let run = given::<Patch>(start_live(AGENT, "impl")).when(open_shell(terminal_id()));
+    let tab = given::<Patch>(with_shell()).when(open_shell(other_terminal_id()));
+
+    run.then_err(PatchError::TerminalTaken(terminal_id()));
+    tab.then_err(PatchError::TerminalTaken(other_terminal_id()));
+}
+
+#[test]
+fn closing_a_shell_tab_records_terminal_closed() {
+    let when = given::<Patch>(with_shell()).when(close_terminal(other_terminal_id()));
+
+    when.then([shell_closed(other_terminal_id(), 9)]);
+}
+
+#[test]
+fn closing_a_terminal_twice_is_refused() {
+    let mut history = with_shell();
+    history.push(shell_closed(other_terminal_id(), 9));
+
+    let twice = given::<Patch>(history).when(close_terminal(other_terminal_id()));
+    let never = given::<Patch>(with_shell()).when(close_terminal(third_terminal_id()));
+
+    twice.then_err(PatchError::TerminalAlreadyClosed(other_terminal_id()));
+    never.then_err(PatchError::UnknownTerminal(third_terminal_id()));
+}
+
+#[test]
+fn closing_the_patch_closes_its_open_patch_terminals_first() {
+    let mut history = start_live(AGENT, "impl");
+    history.extend([
+        done("impl", 1, Outcome::Success),
+        shell_opened(other_terminal_id()),
+        shell_opened(third_terminal_id()),
+        shell_closed(third_terminal_id(), 9),
+    ]);
+    let delete = PatchCommand::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Keep,
+        by: By::Person,
+        reason: CloseReason::Asked,
+        now: at(6),
+    };
+
+    let when = given::<Patch>(history).when(delete);
+
+    when.then([
+        PatchEvent::PhaseEnded {
+            phase: PhaseNumber::FIRST,
+            answer: None,
+            at: at(6),
+        },
+        shell_closed(other_terminal_id(), 6),
+        closed(Resolution::Done, Cleanup::Keep),
+    ]);
+}
+
+/// Every way a patch closes writes `TerminalClosed` before `PatchClosed`.
+#[test]
+fn a_close_answer_and_a_close_message_close_the_patch_terminals_too() {
+    let action = Action::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Keep,
+    };
+    let mut asking = with_shell();
+    asking.extend([
+        done("impl", 1, Outcome::Fail),
+        next_ask("impl", 1, Why::Ended(Outcome::Fail), "ended"),
+    ]);
+    let mut finished = with_shell();
+    finished.push(done("impl", 1, Outcome::Success));
+
+    for events in [
+        accepted(&asking, PatchCommand::Answer {
+            ask: ask_id(),
+            choice: None,
+            text: None,
+            action: Some(action.clone()),
+            review: None,
+            next: ask_id(),
+            by: By::Person,
+            via: Via::Cli,
+            now: at(6),
+        }),
+        accepted(&finished, PatchCommand::Proceed {
+            text: None,
+            action,
+            by: By::Person,
+            via: Via::Cli,
+            now: at(6),
+        }),
+    ] {
+        let shell = events
+            .iter()
+            .position(|event| *event == shell_closed(other_terminal_id(), 6));
+        let patch = events
+            .iter()
+            .position(|event| matches!(event, PatchEvent::PatchClosed { .. }));
+        assert!(shell.is_some() && shell < patch, "{events:?}");
+    }
+}
+
+#[test]
+fn a_patch_terminal_is_no_run_and_spends_no_cap() {
+    let before = fold(&start_live(AGENT, "impl"));
+
+    let after = fold(&with_shell());
+
+    assert_eq!(after.runs(), before.runs());
+    assert_eq!(after.status(), before.status());
+    assert_eq!(after.summary(), before.summary());
+    assert_eq!(Patch::wants(&after), Patch::wants(&before));
+    let tabs = after.patch_terminals();
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].kind, TerminalKind::Shell);
+    assert_eq!((tabs[0].opened, tabs[0].closed), (at(8), None));
+}
+
+#[test]
+fn pausing_leaves_patch_terminals_open() {
+    let pause = PatchCommand::Pause {
+        by: By::Person,
+        now: at(9),
+    };
+
+    let mut history = with_shell();
+    history.extend(accepted(&history, pause));
+
+    assert_eq!(fold(&history).patch_terminals()[0].closed, None);
+}
+
+fn accepted(history: &[PatchEvent], command: PatchCommand) -> Vec<PatchEvent> {
+    Patch::decide(&fold(history), &command).expect("accepted")
+}
+
+#[test]
+fn terminal_opened_and_closed_round_trip_through_the_log() {
+    let conductor = PatchEvent::TerminalOpened {
+        terminal: terminal_id(),
+        kind: TerminalKind::Conductor,
+        session: Some(session(1)),
+        at: at(8),
+    };
+
+    for (event_type, event) in [
+        ("TerminalOpened", shell_opened(terminal_id())),
+        ("TerminalOpened", conductor),
+        ("TerminalClosed", shell_closed(terminal_id(), 9)),
+    ] {
+        let json = event.to_json();
+
+        assert_eq!(json["type"], event_type);
+        assert_eq!(json["v"], 1);
+        assert_eq!(PatchEvent::from_json(json), Ok(event));
+    }
+}

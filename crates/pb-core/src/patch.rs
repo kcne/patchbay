@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Decider, EdgeId, Effort, HandoffSha, HarnessId, Outcome,
     ParseError, PatchId, PatchStatus, PhaseNumber, ReviewScope, RunKey, RunNumber, SessionId, Step,
-    StepId, StepKind, TerminalId, ValidWorkflow, WorkflowId,
+    StepId, StepKind, TerminalId, TerminalKind, ValidWorkflow, WorkflowId,
 };
 
 /// How many phases a patch has before only a person starts another (D43).
@@ -92,6 +92,19 @@ pub struct PatchState {
     pending_step: Option<PendingStep>,
     /// The edges the current phase took, in order, repeats kept.
     edges: Vec<EdgeId>,
+    /// The patch's own terminals, oldest first, closed ones too.
+    terminals: Vec<PatchTerminal>,
+}
+
+/// A terminal of the patch's own, beside its runs' (D54): never a run.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchTerminal {
+    pub terminal: TerminalId,
+    pub kind: TerminalKind,
+    pub opened: Timestamp,
+    /// Set once `TerminalClosed`.
+    pub closed: Option<Timestamp>,
 }
 
 /// What `PatchOpened` fixes about a patch, for its summary.
@@ -462,6 +475,19 @@ pub enum PatchCommand {
         terminal: TerminalId,
         now: Timestamp,
     },
+    /// Open the patch terminal `terminal`, a shell tab or the Conductor's;
+    /// `session` only with the Conductor.
+    OpenTerminal {
+        terminal: TerminalId,
+        kind: TerminalKind,
+        session: Option<SessionId>,
+        now: Timestamp,
+    },
+    /// Close the open patch terminal `terminal`.
+    CloseTerminal {
+        terminal: TerminalId,
+        now: Timestamp,
+    },
 }
 
 /// What happened to a patch; the log of these is the patch (D8). Never an
@@ -649,6 +675,19 @@ pub enum PatchEvent {
         handoff: Option<HandoffRef>,
         restore_point: Option<CommitSha>,
         scope: ReviewScope,
+        at: Timestamp,
+    },
+    /// A patch terminal opened (D54); `session` is the Conductor's.
+    TerminalOpened {
+        terminal: TerminalId,
+        kind: TerminalKind,
+        session: Option<SessionId>,
+        at: Timestamp,
+    },
+    /// A patch terminal closed: its tab closed, its program exited, or the
+    /// patch did.
+    TerminalClosed {
+        terminal: TerminalId,
         at: Timestamp,
     },
 }
@@ -844,6 +883,21 @@ pub enum PatchError {
     /// The patch was already opened.
     #[error("the patch was already opened")]
     AlreadyOpened,
+    /// The patch already has a terminal with this id.
+    #[error("the patch already has a terminal {0}")]
+    TerminalTaken(TerminalId),
+    /// An agent's terminal is a run's, never the patch's.
+    #[error("an agent's terminal belongs to a run, not to the patch")]
+    NotAPatchTerminal,
+    /// Only the Conductor's terminal carries a session.
+    #[error("only the Conductor's terminal has a session")]
+    SessionWithoutConductor,
+    /// The patch never opened this patch terminal.
+    #[error("the patch has no terminal {0}")]
+    UnknownTerminal(TerminalId),
+    /// The patch terminal was already closed.
+    #[error("terminal {0} is already closed")]
+    TerminalAlreadyClosed(TerminalId),
     /// The patch hasn't been opened yet.
     #[error("the patch hasn't been opened")]
     NotOpened,
@@ -1192,6 +1246,7 @@ impl Decider for Patch {
                 *ask,
                 *now,
             ),
+            PatchCommand::OpenTerminal { .. } | PatchCommand::CloseTerminal { .. } => todo!(),
             PatchCommand::Proceed {
                 text,
                 action,
@@ -1281,6 +1336,7 @@ impl PatchEvent {
             | PatchEvent::AskOpened { at, .. }
             | PatchEvent::Answered { at, .. }
             | PatchEvent::ReviewRequested { at, .. } => *at,
+            PatchEvent::TerminalOpened { .. } | PatchEvent::TerminalClosed { .. } => todo!(),
         }
     }
 }
@@ -1300,6 +1356,11 @@ impl PatchState {
         runs.into_iter()
             .map(|(key, run)| run.summary(key))
             .collect()
+    }
+
+    /// The patch's own terminals, oldest first, closed ones too.
+    pub fn patch_terminals(&self) -> &[PatchTerminal] {
+        todo!()
     }
 
     /// The edges the current phase took, in order, repeats kept.
@@ -2193,6 +2254,7 @@ impl PatchState {
                     at: *at,
                 });
             }
+            PatchEvent::TerminalOpened { .. } | PatchEvent::TerminalClosed { .. } => todo!(),
             PatchEvent::PatchReopened { by, .. } => {
                 self.closed = None;
                 if *by != By::Person {
