@@ -39,9 +39,14 @@ fn log_file() -> Result<PathBuf, ConnectError> {
         .join("patchbayd.log"))
 }
 
+/// Where the default daemon listens.
+pub(crate) fn path() -> Result<PathBuf, ConnectError> {
+    Ok(data_dir()?.join("patchbayd.sock"))
+}
+
 /// The daemon's socket; spawns the daemon and retries when nobody listens.
 pub(crate) fn reach() -> Result<UnixStream, ConnectError> {
-    let socket = data_dir()?.join("patchbayd.sock");
+    let socket = path()?;
     if let Ok(stream) = UnixStream::connect(&socket) {
         return Ok(stream);
     }
