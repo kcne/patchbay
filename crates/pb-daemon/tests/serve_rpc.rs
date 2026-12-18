@@ -6641,7 +6641,53 @@ fn a_landed_close_is_forgotten_after_restart_but_an_asked_one_stays() {
     assert!(client.list().iter().any(|s| s.id.to_string() == asked));
 }
 
+#[test]
+fn a_landed_close_whose_cleanup_was_cut_short_is_forgotten_after_one_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "landed")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is removed", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"WorkdirRemoved".to_string())
+            .then_some(())
+    });
+    drop(client);
+    drop(daemon);
+    // Closed on a landed branch, and stopped before its cleanup was recorded.
+    fixture.rewrite_close(&patch, "\"reason\":\"asked\"", "\"reason\":\"landed\"");
+    fixture.cut_workdir_removed(&patch);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    eventually("the landed patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+}
+
 impl Fixture {
+    /// Drops the patch's `WorkdirRemoved` line, as a stop before it was written would.
+    fn cut_workdir_removed(&self, patch: &str) {
+        let path = self.log_path(patch);
+        let log = or_panic(fs::read_to_string(&path), "log.jsonl");
+        let cut = log
+            .lines()
+            .filter(|line| !line.contains("\"WorkdirRemoved\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        or_panic(fs::write(&path, cut + "\n"), "log.jsonl");
+    }
+
     /// Replaces `from` with `to` in the patch's `PatchClosed` line.
     fn rewrite_close(&self, patch: &str, from: &str, to: &str) {
         let path = self.log_path(patch);
