@@ -16,11 +16,12 @@ use crate::ParseError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TerminalKind {
-    /// A run's harness.
+    /// A harness: an agent or route step's run.
     Agent,
-    /// A shell tab: the person's `$SHELL` in the workdir.
+    /// A shell: a shell step's run, a service, or a shell tab (the person's
+    /// `$SHELL` in the workdir).
     Shell,
-    /// The patch's Conductor (D53).
+    /// The patch's Conductor's harness (D53).
     Conductor,
 }
 

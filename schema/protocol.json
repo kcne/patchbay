@@ -1099,17 +1099,17 @@
       "description": "What runs in a terminal. A patch terminal, one of the patch's own beside\nits runs' (D54), is a `Shell` or the `Conductor`.",
       "oneOf": [
         {
-          "description": "A run's harness.",
+          "description": "A harness: an agent or route step's run.",
           "type": "string",
           "const": "agent"
         },
         {
-          "description": "A shell tab: the person's `$SHELL` in the workdir.",
+          "description": "A shell: a shell step's run, a service, or a shell tab (the person's\n`$SHELL` in the workdir).",
           "type": "string",
           "const": "shell"
         },
         {
-          "description": "The patch's Conductor (D53).",
+          "description": "The patch's Conductor's harness (D53).",
           "type": "string",
           "const": "conductor"
         }
