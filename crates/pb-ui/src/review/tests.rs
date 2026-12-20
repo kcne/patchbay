@@ -913,8 +913,7 @@ fn answers_wait_for_the_agents_next_stop_after_a_question(cx: &mut TestAppContex
     assert!(cx.debug_bounds("review-key-Approve").is_some());
     into_session(&rig, cx);
 
-    cx.simulate_input("why this?");
-    cx.run_until_parked();
+    ask_the_agent(cx);
 
     assert!(cx.debug_bounds("review-waiting").is_some());
     assert!(cx.debug_bounds("review-key-Approve").is_none());
@@ -931,8 +930,7 @@ fn the_next_stop_refreshes_the_diff_and_the_handoff(cx: &mut TestAppContext) {
     let (rig, cx) = asking(cx);
     tell(&rig, heard_diff(Some("p1/build#1"), diff(true)), cx);
     into_session(&rig, cx);
-    cx.simulate_input("why this?");
-    cx.run_until_parked();
+    ask_the_agent(cx);
     let _ = calls(&rig);
 
     // The agent answered and stopped again: the patch's view moves.
@@ -971,6 +969,54 @@ fn the_next_stop_refreshes_the_diff_and_the_handoff(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_headless_reviewed_run_says_asking_needs_an_interactive_step(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    // A headless run has a terminal; the daemon refuses typing into it.
+    tell(
+        &rig,
+        Heard::Refused {
+            terminal: terminal(1),
+            code: pb_proto::code::HEADLESS_TERMINAL,
+            why: "headless".into(),
+        },
+        cx,
+    );
+
+    into_session(&rig, cx);
+    cx.simulate_input("why this?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let said = cx.debug_bounds("review-session-headless");
+    assert!(said.is_some(), "the tab says the run is headless");
+    assert!(typed(&rig).is_empty(), "a headless run takes no input");
+    // Nothing was asked, so nothing waits.
+    assert!(cx.debug_bounds("review-waiting").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn a_question_uses_no_round(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+
+    ask_the_agent(cx);
+
+    // No answer reached the daemon, so the ask stays open as it was and
+    // no `Changes` counted a round.
+    assert!(answers(&rig).is_empty());
+    let ask = read(&rig, cx, |page, _| page.ask.clone());
+    assert_eq!(ask.map(|ask| ask.id), Some(review_ask("its diff").id));
+}
+
+/// Types a question into the Session tab's terminal and sends it.
+fn ask_the_agent(cx: &mut VisualTestContext) {
+    cx.simulate_input("why this?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_run_with_no_terminal_yet_is_not_called_headless(cx: &mut TestAppContext) {
     let (rig, cx) = open(
         cx,
         vec![patch(1, "needs-you")],
@@ -982,25 +1028,79 @@ fn a_headless_reviewed_run_says_asking_needs_an_interactive_step(cx: &mut TestAp
 
     click("review-tab-Session", cx);
 
-    let said = cx.debug_bounds("review-session-headless");
-    assert!(said.is_some(), "the tab says the run is headless");
-    assert!(cx.debug_bounds("session-pane").is_none());
-    // Nothing was asked, so nothing waits.
+    assert!(cx.debug_bounds("review-session-none").is_some());
+    assert!(cx.debug_bounds("review-session-headless").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn typing_that_sends_no_line_asks_nothing(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+
+    // Typed then erased, the cursor moved, an interrupt: no question went.
+    cx.simulate_input("why");
+    cx.simulate_keystrokes("backspace backspace backspace left right ctrl-c");
+    cx.run_until_parked();
+
+    assert!(!typed(&rig).is_empty(), "the keys reached the run");
     assert!(cx.debug_bounds("review-waiting").is_none());
     assert!(cx.debug_bounds("review-key-Approve").is_some());
 }
 
 #[gpui::test]
-fn a_question_uses_no_round(cx: &mut TestAppContext) {
+fn the_rail_card_waits_for_the_agents_next_stop_too(cx: &mut TestAppContext) {
     let (rig, cx) = asking(cx);
     into_session(&rig, cx);
+    ask_the_agent(cx);
 
-    cx.simulate_input("why this?");
+    let rail = crate::rail::tests::rail(&rig, cx);
+    rail.update(cx, |rail, cx| rail.press(Press::Enter, cx));
     cx.run_until_parked();
 
-    // No answer reached the daemon, so the ask stays open as it was and
-    // no `Changes` counted a round.
-    assert!(answers(&rig).is_empty());
-    let ask = read(&rig, cx, |page, _| page.ask.clone());
-    assert_eq!(ask.map(|ask| ask.id), Some(review_ask("its diff").id));
+    assert!(answers(&rig).is_empty(), "the card's Approve waited");
+}
+
+#[gpui::test]
+fn a_reopened_review_page_still_waits(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    click("review-tab-Files", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(page(&rig, cx).is_none(), "the page closed");
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+
+    assert!(page(&rig, cx).is_some(), "the page opened again");
+    assert!(cx.debug_bounds("review-waiting").is_some());
+    assert!(cx.debug_bounds("review-key-Approve").is_none());
+}
+
+#[gpui::test]
+fn a_session_pane_out_of_sight_does_not_answer_queries(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    let pane = read(&rig, cx, |page, _| page.session()).expect("a session pane");
+
+    // Another tab: the pane no longer draws.
+    click("review-tab-Files", cx);
+    let _ = typed(&rig);
+    pane.update(cx, |pane, cx| pane.feed(&frame("\x1b[6n"), cx));
+    cx.run_until_parked();
+    assert!(typed(&rig).is_empty(), "the hidden pane stayed quiet");
+
+    // The page closed with the Session tab showing. Until the patch page
+    // draws it again (and finds focus there), the pane stays quiet.
+    click("review-tab-Session", cx);
+    into_session(&rig, cx);
+    let _ = typed(&rig);
+    rig.shell.update(cx, |shell, cx| {
+        shell.close_review(cx);
+        pane.update(cx, |pane, cx| pane.feed(&frame("\x1b[6n"), cx));
+    });
+    cx.run_until_parked();
+    assert!(typed(&rig).is_empty(), "the closed page's pane stayed quiet");
 }
