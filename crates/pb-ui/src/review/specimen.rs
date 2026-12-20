@@ -155,7 +155,7 @@ pub(crate) fn page(
             page.heard_handoff(patch, build, Ok(handoff.into()), cx);
         }
         if state == "handoffs" {
-            page.set_tab(ReviewTab::Handoffs, cx);
+            page.set_tab(ReviewTab::Handoffs, window, cx);
         }
         page
     });

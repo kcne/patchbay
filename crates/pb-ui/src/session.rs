@@ -256,6 +256,11 @@ impl SessionPane {
         self.closed.clone().or_else(|| self.refused.clone())
     }
 
+    /// The daemon said this run takes no typing: it is headless.
+    pub(crate) fn headless(&self) -> bool {
+        self.headless
+    }
+
     /// Whether typing is not sent.
     pub(crate) fn read_only(&self) -> bool {
         self.headless || self.picked.state != RunState::Live || self.closed.is_some()

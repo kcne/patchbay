@@ -10,12 +10,14 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window,
 };
 use pb_proto::{
-    AnswerAction, AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, StepKind,
+    AnswerAction, AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, RunState,
+    StepKind,
 };
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost};
 use crate::rail::{Did, Form, Press, ends_phase, key_press, pressed, takes_text};
+use crate::session::SessionPane;
 use crate::store::{Step, Store};
 
 use comments::{Anchor, Comments, message, written};
@@ -104,6 +106,10 @@ pub(crate) struct ReviewPage {
     /// The sub-form a `next` ask's bar has open.
     form: Form,
     tab: ReviewTab,
+    /// The reviewed run's terminal, once the patch's view names it.
+    session: Option<Entity<SessionPane>>,
+    /// The person typed on the Session tab: the agent is answering until its next stop.
+    asked: bool,
     /// The reply to the last `patch.diff`; none while it is on its way.
     diff: Option<Result<DiffView, String>>,
     sections: Vec<FileSection>,
@@ -140,6 +146,13 @@ impl EventEmitter<ReviewEvent> for ReviewPage {}
 
 /// The daemon says a review's scope only in the ask's text
 /// (`review `p1/build#1`: the phase's diff`).
+fn run_is_live(view: &PatchView, key: &RunKey) -> bool {
+    view.steps
+        .iter()
+        .flat_map(|step| step.runs.iter())
+        .any(|run| &run.key == key && run.state == RunState::Live)
+}
+
 fn phase_scoped(ask: &AskView) -> bool {
     ask.text
         .as_deref()
@@ -200,6 +213,8 @@ impl ReviewPage {
             ask: None,
             form: Form::Main,
             tab: ReviewTab::Files,
+            session: None,
+            asked: false,
             diff: None,
             sections: Vec::new(),
             file: None,
@@ -247,8 +262,58 @@ impl ReviewPage {
 
     /// The session pane the Session tab shows.
     #[cfg(test)]
-    pub(crate) fn session(&self) -> Option<Entity<crate::session::SessionPane>> {
-        todo!("the Session tab")
+    pub(crate) fn session(&self) -> Option<Entity<SessionPane>> {
+        self.session.clone()
+    }
+
+    /// The patch and the run under review.
+    pub(crate) fn target(&self) -> (PatchId, RunKey) {
+        (self.patch, self.reviewed.clone())
+    }
+
+    /// The shell hands over the pane of the reviewed run's terminal, or none
+    /// when the run has none (it is headless).
+    pub(crate) fn set_session(
+        &mut self,
+        pane: Option<Entity<SessionPane>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.session.as_ref().map(Entity::entity_id) != pane.as_ref().map(Entity::entity_id) {
+            self.session = pane;
+            cx.notify();
+        }
+    }
+
+    /// The person asked the agent something and its next stop hasn't come:
+    /// Approve and Changes would act on work still changing. A pane the
+    /// daemon won't type into asked nothing.
+    pub(crate) fn waiting(&self, cx: &App) -> bool {
+        let typing = self
+            .session
+            .as_ref()
+            .is_some_and(|pane| !pane.read(cx).read_only());
+        self.asked
+            && typing
+            && self
+                .ask
+                .as_ref()
+                .is_some_and(|ask| ask.kind == AskKind::Review)
+    }
+
+    /// Why the Session tab can't take a question: the run has no terminal to
+    /// type into.
+    pub(crate) fn headless(&self, cx: &App) -> bool {
+        self.session
+            .as_ref()
+            .is_none_or(|pane| pane.read(cx).headless())
+    }
+
+    /// Focus is in the session terminal, which gets every key.
+    pub(crate) fn session_focused(&self, window: &Window, cx: &App) -> bool {
+        self.session.as_ref().is_some_and(|pane| {
+            self.tab == ReviewTab::Session
+                && pane.read(cx).focus_handle(cx).contains_focused(window, cx)
+        })
     }
 
     #[cfg(test)]
@@ -303,6 +368,14 @@ impl ReviewPage {
         }
         let view = self.view(cx);
         let moved = view != self.seen;
+        // The agent stopped again (the patch moved on), or its run is over:
+        // the answers can come back.
+        let live = view
+            .as_ref()
+            .is_some_and(|view| run_is_live(view, &self.reviewed));
+        if moved || !live || ask.is_none() {
+            self.asked = false;
+        }
         // A phase end's actions act on the whole phase, so its diff shows.
         let widens = !self.phase
             && ask
@@ -560,8 +633,19 @@ impl ReviewPage {
         cx.notify();
     }
 
-    fn set_tab(&mut self, tab: ReviewTab, cx: &mut Context<'_, Self>) {
+    /// Shows `tab`; the Session tab's terminal takes the keys, the others give them back.
+    pub(crate) fn set_tab(
+        &mut self,
+        tab: ReviewTab,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.tab = tab;
+        let focus = match (&self.session, tab) {
+            (Some(pane), ReviewTab::Session) => pane.read(cx).focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -680,6 +764,9 @@ impl ReviewPage {
     /// ⏎: from a comment field it leaves it, from the note it sends. Elsewhere
     /// it approves or continues, but never approves past a note or a comment.
     pub(crate) fn enter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.session_focused(window, cx) {
+            return;
+        }
         if self.comment_focus.is_focused(window) {
             self.leave_comment(window, cx);
             return;
@@ -705,9 +792,25 @@ impl ReviewPage {
     /// Keys typed while the text field doesn't have focus. None goes further:
     /// the rail's card would answer to them.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        cx.stop_propagation();
         let keystroke = &event.keystroke;
         let modifiers = &keystroke.modifiers;
+        // The terminal has the keys, Esc and the answer letters included; the
+        // text it is typed goes on to its input, so nothing stops here.
+        // What it was sent is a question to the agent (⌘V pastes one).
+        if self.session_focused(window, cx) {
+            let sent = !modifiers.platform || keystroke.key == "v";
+            if sent
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|pane| !pane.read(cx).read_only())
+            {
+                self.asked = true;
+                cx.notify();
+            }
+            return;
+        }
+        cx.stop_propagation();
         let reviewing = self
             .ask
             .as_ref()
@@ -721,8 +824,8 @@ impl ReviewPage {
             "escape" => self.press(Press::Escape, cx),
             "enter" if modifiers.alt && reviewing => self.press(Press::Letter('f'), cx),
             "tab" if typing => window.focus(&self.draft_focus, cx),
-            "left" if !modifiers.platform => self.set_tab(ReviewTab::Files, cx),
-            "right" if !modifiers.platform => self.set_tab(ReviewTab::Handoffs, cx),
+            "left" if !modifiers.platform => self.step_tab(Step::Up, window, cx),
+            "right" if !modifiers.platform => self.step_tab(Step::Down, window, cx),
             _ => {
                 // ⏎ arrives as the shell's action, so only letters and digits.
                 if let Some(press @ (Press::Letter(_) | Press::Number(_))) = key_press(keystroke) {
@@ -730,6 +833,17 @@ impl ReviewPage {
                 }
             }
         }
+    }
+
+    /// ← →: the tab before or after.
+    fn step_tab(&mut self, step: Step, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let tabs = [ReviewTab::Files, ReviewTab::Handoffs, ReviewTab::Session];
+        let at = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        let to = match step {
+            Step::Up => at.saturating_sub(1),
+            Step::Down => (at + 1).min(tabs.len() - 1),
+        };
+        self.set_tab(tabs[to], window, cx);
     }
 
     /// Edits the comment being typed, or else the note.
@@ -762,6 +876,10 @@ impl CardHost for ReviewPage {
         let Some(ask) = self.ask.clone() else {
             return;
         };
+        // The agent is answering: the review isn't ready to be answered.
+        if self.waiting(cx) {
+            return;
+        }
         // A close carries the note only: the comments stay for the next ask.
         let closing = matches!(
             self.form,
