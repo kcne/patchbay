@@ -7,7 +7,9 @@
 use std::cell::OnceCell;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -37,6 +39,8 @@ pub struct Fixture {
     env: Vec<(String, Option<String>)>,
     /// What the daemon's stdin holds; `/dev/null` without it.
     stdin: Option<String>,
+    /// Whether the daemon leads a process group of its own.
+    own_group: bool,
     _tmp: TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
@@ -72,6 +76,7 @@ impl Fixture {
             shell: shell.to_path_buf(),
             env: Vec::new(),
             stdin: None,
+            own_group: false,
             _tmp: tmp,
             root,
             repo,
@@ -97,12 +102,81 @@ impl Fixture {
         self
     }
 
+    /// The fixture, with the daemon leading a process group, as one started in a
+    /// terminal does: `signal_group` reaches what the terminal's Ctrl-C would.
+    pub fn with_own_group(mut self) -> Self {
+        self.own_group = true;
+        self
+    }
+
+    /// Ends the daemon; the next `restart` or `start` serves again.
+    pub fn stop(&mut self) {
+        drop(self.daemon.take());
+    }
+
+    /// `restart`, then waits until the started patch asks or has closed: what
+    /// recovery records is there to assert on.
+    pub fn recover(&mut self) {
+        self.restart();
+        let patch = self.patch();
+        self.connect().settle(patch, None);
+    }
+
+    /// Sends `signal` (`INT`, `KILL`…) to the daemon alone.
+    pub fn signal(&self, signal: &str) {
+        let pid = self.daemon_pid().to_string();
+        let status = Command::new("kill")
+            .args([format!("-{signal}"), pid])
+            .status();
+        assert!(or_panic(status, "kill did not run").success());
+    }
+
+    /// Sends `signal` to the daemon's process group (`with_own_group`).
+    pub fn signal_group(&self, signal: &str) {
+        assert!(self.own_group, "signal_group needs with_own_group");
+        // `--`: procps' kill (Linux) reads `-<pid>` after `-INT` as an option.
+        let status = Command::new("kill")
+            .args([format!("-{signal}"), "--".to_owned()])
+            .arg(format!("-{}", self.daemon_pid()))
+            .status();
+        assert!(or_panic(status, "kill did not run").success());
+    }
+
+    /// The exit code once the daemon ends (none if a signal killed it); one
+    /// still running after `within` fails the test.
+    pub fn exit_code_within(&mut self, within: Duration) -> Option<i32> {
+        let Some(daemon) = self.daemon.get_mut() else {
+            panic!("no daemon to wait for");
+        };
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = or_panic(daemon.child.try_wait(), "wait") {
+                return status.code();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "patchbayd didn't end within {within:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn exit_code(&mut self) -> Option<i32> {
+        self.exit_code_within(Duration::from_secs(30))
+    }
+
+    fn daemon_pid(&self) -> u32 {
+        match self.daemon.get() {
+            Some(daemon) => daemon.child.id(),
+            None => panic!("no daemon to signal"),
+        }
+    }
+
     /// Sends `patch.start` as `start` does and returns at once, the patch still running.
     pub fn open(&self, workflow: &str, brief: &str) -> PatchId {
         self.serve();
         let params = self.start_params(workflow, brief, &[]);
-        let started = self.connect().start(params);
-        let patch = or_panic(started.map_err(|refusal| refusal.message), "patch.start");
+        let patch = accepted(self.connect().start(params), "patch.start");
         let _ = self.patch.set(patch);
         patch
     }
@@ -110,35 +184,48 @@ impl Fixture {
     /// Sends `signal` (`INT`, `KILL`) to the daemon and waits for it to end: its
     /// exit code, none when the signal killed it. The next `restart` starts another.
     pub fn end_daemon(&mut self, signal: &str) -> Option<i32> {
-        let Some(mut daemon) = self.daemon.take() else {
-            panic!("no daemon to signal");
-        };
-        let status = Command::new("kill")
-            .arg(format!("-{signal}"))
-            .arg(daemon.child.id().to_string())
-            .status();
-        assert!(or_panic(status, "kill did not run").success());
-        eventually("the daemon ends", || {
-            or_panic(daemon.child.try_wait(), "wait").map(|status| status.code())
-        })
+        self.signal(signal);
+        let code = self.exit_code();
+        self.stop();
+        code
     }
 
-    /// The started patch's status (`patch.list`).
-    pub fn status(&self) -> PatchStatus {
-        let Some(&patch) = self.patch.get() else {
-            panic!("status needs a started patch");
-        };
-        self.connect().status(patch)
+    /// The started patch.
+    pub fn patch(&self) -> PatchId {
+        match self.patch.get() {
+            Some(patch) => *patch,
+            None => panic!("no patch was started"),
+        }
     }
 
-    /// The raw answer to one request line, for params no typed request can hold.
-    pub fn request_line(&self, line: &str) -> String {
+    /// The started patch as `patch.list` shows it.
+    pub fn summary(&self) -> PatchSummary {
+        let patch = self.patch();
+        self.connect().summary(patch)
+    }
+
+    /// `patch.resume` of `patch`.
+    pub fn resume(&self, patch: PatchId) -> Result<PatchSummary, RpcError> {
+        match self.connect().call(Method::PatchResume { patch }) {
+            Line::Response(response) => Ok(or_panic(response.result_as(), "PatchSummary")),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.resume: {other:?}"),
+        }
+    }
+
+    /// Sends one line as it is and reads the daemon's answer to it.
+    pub fn raw(&self, line: &str) -> Value {
         self.serve();
         let mut client = self.connect();
         or_panic(writeln!(client.stream, "{line}"), "write request");
         let mut text = String::new();
         or_panic(client.reader.read_line(&mut text), "read response");
-        text
+        or_panic(serde_json::from_str(&text), "a JSON response")
+    }
+
+    /// What the daemon wrote to stderr: its `warning:` and `error:` lines.
+    pub fn daemon_stderr(&self) -> String {
+        fs::read_to_string(self.root.join("serve.err")).unwrap_or_default()
     }
 
     /// Ends the daemon and starts another on the same home: a restart.
@@ -181,6 +268,22 @@ impl Fixture {
             );
             return started;
         };
+        self.answer_lines(patch, input, &mut started);
+        started
+    }
+
+    /// `answer` for the patch already started, say after a restart.
+    pub fn answer_open(&self, input: &str) -> Started {
+        let mut started = Started {
+            refused: None,
+            refusals: Vec::new(),
+            open: Vec::new(),
+        };
+        self.answer_lines(self.patch(), input, &mut started);
+        started
+    }
+
+    fn answer_lines(&self, patch: PatchId, input: &str, started: &mut Started) {
         let mut client = self.connect();
         let mut lines = input.lines();
         while let Some(line) = lines.next() {
@@ -208,7 +311,6 @@ impl Fixture {
             }
         }
         started.open = client.asks_of(patch);
-        started
     }
 
     /// Answers the patch's open ask with one line, as `patchbay answer` would; waits until
@@ -348,6 +450,9 @@ impl Fixture {
                 File::create(self.root.join("serve.err")),
                 "serve.err",
             ));
+        if self.own_group {
+            command.process_group(0);
+        }
         for (key, value) in &self.env {
             match value {
                 Some(value) => command.env(key, value),
@@ -515,6 +620,10 @@ struct Daemon {
 /// SIGTERM first, so the daemon ends its running steps; SIGKILL if it hangs.
 impl Drop for Daemon {
     fn drop(&mut self) {
+        // One that has ended has no pid to signal.
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
         let pid = self.child.id().to_string();
         let _ = Command::new("kill").args(["-TERM", &pid]).status();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -597,12 +706,12 @@ impl Client {
         }
     }
 
-    fn status(&mut self, patch: PatchId) -> PatchStatus {
+    fn summary(&mut self, patch: PatchId) -> PatchSummary {
         match self.call(Method::PatchList) {
             Line::Response(response) => {
                 let patches = or_panic(response.result_as::<PatchList>(), "PatchList").patches;
-                let listed: Option<&PatchSummary> = patches.iter().find(|p| p.id == patch);
-                listed.map_or_else(|| panic!("patch {patch} not listed"), |p| p.status)
+                let listed = patches.into_iter().find(|p| p.id == patch);
+                listed.unwrap_or_else(|| panic!("patch {patch} not listed"))
             }
             other => panic!("patch.list: {other:?}"),
         }
@@ -617,7 +726,7 @@ impl Client {
                 .iter()
                 .any(|ask| Some(ask.id) != answered);
             let ended = matches!(
-                self.status(patch),
+                self.summary(patch).status,
                 PatchStatus::Closed | PatchStatus::Finished
             );
             (waiting || ended).then_some(())
@@ -663,4 +772,51 @@ pub fn git(dir: &Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A workflow file's one shell step `test`, which always fails.
+pub fn shell_workflow(command: &str) -> String {
+    format!(
+        "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''{command}\nexit 1'''\n"
+    )
+}
+
+pub fn of_type<'a>(log: &'a [Value], event_type: &str) -> Vec<&'a Value> {
+    log.iter()
+        .filter(|event| event["type"] == event_type)
+        .collect()
+}
+
+pub fn types(log: &[Value]) -> Vec<String> {
+    log.iter()
+        .map(|event| event["type"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// An executable script at `path`.
+pub fn script(path: &Path, text: &str) {
+    or_panic(fs::write(path, text), "script");
+    set_mode(path, 0o755);
+}
+
+pub fn set_mode(path: &Path, mode: u32) {
+    or_panic(
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)),
+        "set mode",
+    );
+}
+
+/// Waits for a step or a script to make `path`.
+pub fn wait_for_file(path: &Path) {
+    eventually(&format!("{} is there", path.display()), || {
+        path.exists().then_some(())
+    });
+}
+
+/// What a call the test expects to be taken gives.
+pub fn accepted<T>(result: Result<T, RpcError>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error:?}"),
+    }
 }

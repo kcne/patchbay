@@ -147,7 +147,7 @@ impl Fixture {
 
     fn wait_status(&self, status: PatchStatus) {
         eventually(&format!("the patch is {status:?}"), || {
-            (self.daemon.status() == status).then_some(())
+            (self.daemon.summary().status == status).then_some(())
         });
     }
 
@@ -1997,7 +1997,7 @@ fn start_refuses_an_unknown_autonomy() {
         },
     });
 
-    let answer = fixture.daemon.request_line(&request.to_string());
+    let answer = fixture.daemon.raw(&request.to_string()).to_string();
 
     assert!(answer.contains("\"error\""), "{answer}");
     assert!(answer.contains("yolo"), "{answer}");
