@@ -103,7 +103,9 @@ fn without_claude_code_session(env: Vec<(OsString, OsString)>) -> Vec<(OsString,
 }
 
 fn read_login_environment(ending: &Ending) -> Result<Vec<(OsString, OsString)>, LoginEnvError> {
-    let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
+    // `/bin/sh` is on every Unix; a Linux daemon may have no zsh. A `SHELL`
+    // that names a missing shell stays an error: the warning says so.
+    let shell = env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh"));
     login_environment(&shell, TIMEOUT, ending)
 }
 

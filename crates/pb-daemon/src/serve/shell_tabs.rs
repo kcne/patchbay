@@ -2,6 +2,7 @@
 //! records each in the log, spawns the person's login shell through the
 //! terminal host, and records its output until it ends.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use pb_core::{PatchCommand, PatchError, PatchId, TerminalId, TerminalKind};
@@ -163,7 +164,7 @@ impl ShellTabs<'_> {
             })
             .filter(|(name, _)| !RUN_VARIABLES.contains(&name.as_str()))
             .collect();
-        let program = login_shell(&env, std::env::var("SHELL").ok());
+        let program = tab_shell(&env, std::env::var_os("SHELL"));
         let spec = TerminalSpec {
             program,
             args: vec!["-l".to_string()],
@@ -239,33 +240,64 @@ fn internal(message: String) -> RpcError {
 }
 
 /// The person's login shell: `SHELL` in the login environment, else the
-/// daemon's own, else `/bin/sh`, which every Unix has (a Linux daemon may
-/// have no zsh).
-fn login_shell(env: &[(String, String)], daemons: Option<String>) -> String {
-    env.iter()
+/// daemon's own, skipping one that isn't an executable file; else `/bin/sh`.
+fn tab_shell(env: &[(String, String)], daemons: Option<OsString>) -> String {
+    let logins = env
+        .iter()
         .find(|(name, _)| name == "SHELL")
-        .map(|(_, shell)| shell.clone())
-        .or(daemons)
-        .unwrap_or_else(|| "/bin/sh".to_string())
+        .map(|(_, shell)| OsString::from(shell));
+    [logins, daemons]
+        .into_iter()
+        .flatten()
+        .find(|shell| is_executable(Path::new(shell)))
+        .map_or_else(
+            || "/bin/sh".to_string(),
+            |shell| shell.to_string_lossy().into_owned(),
+        )
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::login_shell;
+    use std::ffi::OsString;
+
+    use super::tab_shell;
+
+    fn shell_file(dir: &tempfile::TempDir, name: &str, mode: u32) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\n").expect("shell file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        path.display().to_string()
+    }
 
     #[test]
     fn the_login_shell_comes_from_the_login_environment_first() {
-        let env = vec![("SHELL".to_string(), "/usr/bin/fish".to_string())];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let logins = shell_file(&dir, "fish", 0o755);
+        let daemons = shell_file(&dir, "bash", 0o755);
+        let env = vec![("SHELL".to_string(), logins.clone())];
 
-        assert_eq!(
-            login_shell(&env, Some("/bin/bash".to_string())),
-            "/usr/bin/fish"
-        );
-        assert_eq!(login_shell(&[], Some("/bin/bash".to_string())), "/bin/bash");
+        assert_eq!(tab_shell(&env, Some(OsString::from(&daemons))), logins);
+        assert_eq!(tab_shell(&[], Some(OsString::from(&daemons))), daemons);
     }
 
     #[test]
     fn with_no_shell_named_anywhere_the_tab_runs_bin_sh() {
-        assert_eq!(login_shell(&[], None), "/bin/sh");
+        assert_eq!(tab_shell(&[], None), "/bin/sh");
+    }
+
+    #[test]
+    fn a_shell_that_is_missing_or_not_executable_falls_back_to_bin_sh() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = shell_file(&dir, "plain", 0o644);
+        let env = vec![("SHELL".to_string(), "/no/such/zsh".to_string())];
+
+        assert_eq!(tab_shell(&env, Some(OsString::from(plain))), "/bin/sh");
     }
 }

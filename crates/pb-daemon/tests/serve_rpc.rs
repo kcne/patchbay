@@ -9247,8 +9247,23 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
     fake_waiting_for(&fixture, &release);
-    // zsh says whether it is a login shell; `-l` is what makes it one.
-    let _daemon = fixture.serve_with(&[("SHELL", Path::new("/bin/zsh"))]);
+    // The host's shell is not the test's: this one is `/bin/sh` that says
+    // which arguments it got, so the tab shows whether `-l` made it a login
+    // shell. Each start sets it anew, so the login environment's read
+    // (`-l -i -c ...`) doesn't leak into the tab's.
+    let shell = fixture.root.join("login-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            "#!/bin/sh\nPB_SHELL_ARGS=\"$*\"\nexport PB_SHELL_ARGS\nexec /bin/sh \"$@\"\n",
+        ),
+        "login shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    let _daemon = fixture.serve_with(&[("SHELL", shell.as_path())]);
     let mut client = fixture.connect();
     let patch = or_panic(
         client.start(fixture.start_params(AGENT, "fix it")),
@@ -9268,13 +9283,13 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     or_panic(
         client.input(
             terminal,
-            "[[ -o login ]] && L=yes || L=no; echo \"in=$(pwd -P)\" lo''gin=$L\n",
+            "echo \"in=$(pwd -P)\" ar''gs=\"[$PB_SHELL_ARGS]\"\n",
         ),
         "terminal.input",
     );
-    let screen = screen_with(&fixture, terminal, &format!("in={workdir} login="));
+    let screen = screen_with(&fixture, terminal, &format!("in={workdir} args="));
     assert!(
-        screen.contains(&format!("in={workdir} login=yes")),
+        screen.contains(&format!("in={workdir} args=[-l]")),
         "{screen}"
     );
     assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 1);
