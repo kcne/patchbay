@@ -1062,6 +1062,24 @@ fn the_rail_card_waits_for_the_agents_next_stop_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_ask_layer_waits_for_the_agents_next_stop_too(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    cx.simulate_keystrokes("cmd-k");
+    cx.run_until_parked();
+    assert!(
+        cx.read_entity(&rig.shell, |shell, _| shell.layer.is_some()),
+        "the layer opened"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(answers(&rig).is_empty(), "the layer's Approve waited");
+}
+
+#[gpui::test]
 fn a_reopened_review_page_still_waits(cx: &mut TestAppContext) {
     let (rig, cx) = asking(cx);
     into_session(&rig, cx);
