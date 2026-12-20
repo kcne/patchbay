@@ -587,15 +587,16 @@ impl ReviewPage {
             })
             .when(headless, |tab| {
                 tab.child(
-                    typeset(div(), pb_theme::SMALL)
+                    session_note(theme)
                         .debug_selector(|| "review-session-headless".into())
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(pb_theme::SPACE_3))
-                        .text_color(theme.text_3)
                         .child("This run is headless: asking the agent needs an interactive step."),
+                )
+            })
+            .when(self.session.is_none(), |tab| {
+                tab.child(
+                    session_note(theme)
+                        .debug_selector(|| "review-session-none".into())
+                        .child("This run has no terminal yet."),
                 )
             })
             .into_any_element()
@@ -620,7 +621,10 @@ impl ReviewPage {
                     .id("review-stop-waiting")
                     .debug_selector(|| "review-stop-waiting".into())
                     .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
-                        page.asked = false;
+                        if let Some(ask) = page.ask.as_ref().map(|ask| ask.id) {
+                            page.answering
+                                .update(cx, |answering, _| answering.stop_waiting(ask));
+                        }
                         page.refetch(cx);
                         cx.notify();
                     }))
@@ -751,4 +755,15 @@ mod tests {
 
         assert!(row_width(&comment, &lines) > row_width(&Row::Line(0), &lines));
     }
+}
+
+/// A line in the middle of the Session tab, for a run it can't show typing into.
+fn session_note(theme: &Theme) -> gpui::Div {
+    typeset(div(), pb_theme::SMALL)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(pb_theme::SPACE_3))
+        .text_color(theme.text_3)
 }

@@ -10,14 +10,13 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window,
 };
 use pb_proto::{
-    AnswerAction, AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, RunState,
-    StepKind,
+    AnswerAction, AskAnswer, AskKind, AskView, DiffView, PatchId, PatchView, RunKey, StepKind,
 };
 use pb_theme::Theme;
 
 use crate::card::{Answering, CardHost};
 use crate::rail::{Did, Form, Press, ends_phase, key_press, pressed, takes_text};
-use crate::session::SessionPane;
+use crate::session::{SessionEvent, SessionPane};
 use crate::store::{Step, Store};
 
 use comments::{Anchor, Comments, message, written};
@@ -108,8 +107,8 @@ pub(crate) struct ReviewPage {
     tab: ReviewTab,
     /// The reviewed run's terminal, once the patch's view names it.
     session: Option<Entity<SessionPane>>,
-    /// The person typed on the Session tab: the agent is answering until its next stop.
-    asked: bool,
+    /// Hears the session pane send a question.
+    session_sent: Option<Subscription>,
     /// The reply to the last `patch.diff`; none while it is on its way.
     diff: Option<Result<DiffView, String>>,
     sections: Vec<FileSection>,
@@ -146,13 +145,6 @@ impl EventEmitter<ReviewEvent> for ReviewPage {}
 
 /// The daemon says a review's scope only in the ask's text
 /// (`review `p1/build#1`: the phase's diff`).
-fn run_is_live(view: &PatchView, key: &RunKey) -> bool {
-    view.steps
-        .iter()
-        .flat_map(|step| step.runs.iter())
-        .any(|run| &run.key == key && run.state == RunState::Live)
-}
-
 fn phase_scoped(ask: &AskView) -> bool {
     ask.text
         .as_deref()
@@ -214,7 +206,7 @@ impl ReviewPage {
             form: Form::Main,
             tab: ReviewTab::Files,
             session: None,
-            asked: false,
+            session_sent: None,
             diff: None,
             sections: Vec::new(),
             file: None,
@@ -279,33 +271,55 @@ impl ReviewPage {
         cx: &mut Context<'_, Self>,
     ) {
         if self.session.as_ref().map(Entity::entity_id) != pane.as_ref().map(Entity::entity_id) {
+            if let Some(old) = &self.session {
+                old.update(cx, |old, _| old.hidden());
+            }
+            self.session_sent = pane
+                .as_ref()
+                .map(|pane| cx.subscribe(pane, |page, _, _: &SessionEvent, cx| page.asked(cx)));
             self.session = pane;
             cx.notify();
         }
     }
 
-    /// The person asked the agent something and its next stop hasn't come:
-    /// Approve and Changes would act on work still changing. A pane the
-    /// daemon won't type into asked nothing.
-    pub(crate) fn waiting(&self, cx: &App) -> bool {
-        let typing = self
-            .session
-            .as_ref()
-            .is_some_and(|pane| !pane.read(cx).read_only());
-        self.asked
-            && typing
-            && self
-                .ask
-                .as_ref()
-                .is_some_and(|ask| ask.kind == AskKind::Review)
+    /// The Session tab sent the agent a question about the open review: the
+    /// answers wait for its next stop.
+    fn asked(&mut self, cx: &mut Context<'_, Self>) {
+        if self.tab != ReviewTab::Session {
+            return;
+        }
+        let Some(ask) = self.ask.clone().filter(|ask| ask.kind == AskKind::Review) else {
+            return;
+        };
+        let view = self.view(cx);
+        self.answering.update(cx, |answering, cx| {
+            answering.ask_agent(&ask, view);
+            cx.notify();
+        });
+        cx.notify();
     }
 
-    /// Why the Session tab can't take a question: the run has no terminal to
-    /// type into.
+    /// The page stops showing the session pane: it must not answer its
+    /// program's queries from out of sight.
+    pub(crate) fn hide_session(&self, cx: &mut Context<'_, Self>) {
+        if let Some(pane) = &self.session {
+            pane.update(cx, |pane, _| pane.hidden());
+        }
+    }
+
+    /// The person asked the agent something and its next stop hasn't come:
+    /// Approve and Changes would act on work still changing.
+    pub(crate) fn waiting(&self, cx: &App) -> bool {
+        self.ask.as_ref().is_some_and(|ask| {
+            ask.kind == AskKind::Review && self.answering.read(cx).agent_answering(ask.id)
+        })
+    }
+
+    /// The daemon said the reviewed run takes no typing: it is headless.
     pub(crate) fn headless(&self, cx: &App) -> bool {
         self.session
             .as_ref()
-            .is_none_or(|pane| pane.read(cx).headless())
+            .is_some_and(|pane| pane.read(cx).headless())
     }
 
     /// Focus is in the session terminal, which gets every key.
@@ -370,12 +384,12 @@ impl ReviewPage {
         let moved = view != self.seen;
         // The agent stopped again (the patch moved on), or its run is over:
         // the answers can come back.
-        let live = view
-            .as_ref()
-            .is_some_and(|view| run_is_live(view, &self.reviewed));
-        if moved || !live || ask.is_none() {
-            self.asked = false;
-        }
+        let store = self.store.clone();
+        self.answering.update(cx, |answering, cx| {
+            if answering.settle(store.read(cx)) {
+                cx.notify();
+            }
+        });
         // A phase end's actions act on the whole phase, so its diff shows.
         let widens = !self.phase
             && ask
@@ -640,6 +654,9 @@ impl ReviewPage {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.tab == ReviewTab::Session && tab != ReviewTab::Session {
+            self.hide_session(cx);
+        }
         self.tab = tab;
         let focus = match (&self.session, tab) {
             (Some(pane), ReviewTab::Session) => pane.read(cx).focus_handle(cx),
@@ -795,19 +812,9 @@ impl ReviewPage {
         let keystroke = &event.keystroke;
         let modifiers = &keystroke.modifiers;
         // The terminal has the keys, Esc and the answer letters included; the
-        // text it is typed goes on to its input, so nothing stops here.
-        // What it was sent is a question to the agent (⌘V pastes one).
+        // text it is typed goes on to its input, so nothing stops here. Only
+        // a line it sends is a question to the agent (`asked`).
         if self.session_focused(window, cx) {
-            let sent = !modifiers.platform || keystroke.key == "v";
-            if sent
-                && self
-                    .session
-                    .as_ref()
-                    .is_some_and(|pane| !pane.read(cx).read_only())
-            {
-                self.asked = true;
-                cx.notify();
-            }
             return;
         }
         cx.stop_propagation();

@@ -8,7 +8,9 @@ use gpui::{
     AnyElement, ClickEvent, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pb_proto::{AnswerAction, AskAnswer, AskId, AskKind, AskView, PatchId, RunKey};
+use pb_proto::{
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, PatchId, PatchView, RunKey, RunState,
+};
 use pb_theme::Theme;
 
 use crate::components::{Key, Led, Tone};
@@ -44,6 +46,26 @@ pub(crate) struct Answering {
     /// form its card goes to.
     returns: u64,
     back: Option<(AskId, Option<Form>)>,
+    /// Review asks the person asked the agent about on the Session tab: the
+    /// agent is answering until its next stop, so Approve and Changes wait,
+    /// on every surface.
+    questions: HashMap<AskId, Question>,
+}
+
+/// A question sent to the agent of a reviewed run, with the patch's view when
+/// it was sent.
+struct Question {
+    patch: PatchId,
+    run: RunKey,
+    view: Option<PatchView>,
+}
+
+/// Whether `key`'s run is live in `view`: only a live run can still stop again.
+fn run_is_live(view: &PatchView, key: &RunKey) -> bool {
+    view.steps
+        .iter()
+        .flat_map(|step| step.runs.iter())
+        .any(|run| &run.key == key && run.state == RunState::Live)
 }
 
 impl Answering {
@@ -89,6 +111,45 @@ impl Answering {
         let held: Vec<AskId> = self.held.values().copied().collect();
         self.drafts
             .retain(|id, _| open.contains(id) || held.contains(id));
+    }
+
+    /// The person sent the agent of `ask`'s run a question; `view` is the
+    /// patch's view at that moment.
+    pub(crate) fn ask_agent(&mut self, ask: &AskView, view: Option<PatchView>) {
+        let Some(run) = ask.run.clone() else {
+            return;
+        };
+        self.questions.insert(
+            ask.id,
+            Question {
+                patch: ask.patch,
+                run,
+                view,
+            },
+        );
+    }
+
+    /// The agent is answering a question about `ask`: it isn't ready to be answered.
+    pub(crate) fn agent_answering(&self, ask: AskId) -> bool {
+        self.questions.contains_key(&ask)
+    }
+
+    /// The person stopped waiting for the agent's answer about `ask`.
+    pub(crate) fn stop_waiting(&mut self, ask: AskId) {
+        self.questions.remove(&ask);
+    }
+
+    /// Ends the waits the agent's next stop answered: the patch moved on, the
+    /// run is no longer live, or the ask is gone. True when one ended.
+    pub(crate) fn settle(&mut self, store: &Store) -> bool {
+        let before = self.questions.len();
+        self.questions.retain(|id, question| {
+            let view = store.view(question.patch);
+            let open = store.queue(Some(question.patch)).iter().any(|ask| ask.id == *id);
+            open && view == question.view.as_ref()
+                && view.is_some_and(|view| run_is_live(view, &question.run))
+        });
+        self.questions.len() != before
     }
 
     /// The refusal that came back since `seen` refusals, and the count now.

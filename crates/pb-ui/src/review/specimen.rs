@@ -188,8 +188,17 @@ pub(crate) fn page(
                 page.set_session(session(&build_run(), cx), cx);
                 page.set_tab(ReviewTab::Session, window, cx);
             }
-            // No terminal to type into: the tab says so.
-            "session-headless" => page.set_tab(ReviewTab::Session, window, cx),
+            // The daemon refused typing into the run's terminal: the tab says so.
+            "session-headless" => {
+                let pane = session(&build_run(), cx);
+                if let Some(pane) = &pane {
+                    pane.update(cx, |pane, cx| {
+                        pane.refused(pb_proto::code::HEADLESS_TERMINAL, "headless".into(), cx);
+                    });
+                }
+                page.set_session(pane, cx);
+                page.set_tab(ReviewTab::Session, window, cx);
+            }
             _ => {}
         }
         page

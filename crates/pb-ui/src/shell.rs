@@ -377,10 +377,12 @@ impl Shell {
     }
 
     /// The patch page comes back.
-    fn close_review(&mut self, cx: &mut Context<'_, Self>) {
-        if self.review.take().is_none() {
+    pub(crate) fn close_review(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(page) = self.review.take() else {
             return;
-        }
+        };
+        // Its Session tab's pane is out of sight now.
+        page.update(cx, |page, cx| page.hide_session(cx));
         // A draft only the page kept can go.
         let answering = self.rail.read(cx).answering();
         answering.update(cx, |answering, cx| {

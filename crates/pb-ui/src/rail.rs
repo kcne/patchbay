@@ -80,6 +80,10 @@ pub(crate) enum Did {
     Nothing,
 }
 
+/// Why a review asked about on its Session tab can't be answered yet.
+pub(crate) const AGENT_ANSWERING: &str =
+    "The agent is answering. Approve and Changes wait for its next stop.";
+
 /// A button on the card: its label, key hint and the press it stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Button {
@@ -481,6 +485,9 @@ impl AskRail {
         let (returns, back) = self.answering.update(cx, |answering, cx| {
             answering.hold("rail", kept);
             store.update(cx, |store, _| answering.intake(store, &open));
+            if answering.settle(store.read(cx)) {
+                cx.notify();
+            }
             answering.returned_since(seen)
         });
         self.seen = returns;
@@ -772,6 +779,10 @@ impl AskRail {
         };
         let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
+            // Asked about on the review page: the agent is still changing the work.
+            Did::Send(_) if self.answering.read(cx).agent_answering(ask.id) => {
+                self.error = Some(AGENT_ANSWERING.into());
+            }
             Did::Send(answer) => {
                 // The answer leaves the queue at once; a refusal brings it back.
                 self.answering.update(cx, |answering, cx| {

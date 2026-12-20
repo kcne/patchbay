@@ -95,6 +95,14 @@ pub(crate) fn note_line(theme: &pb_theme::Theme, note: String) -> gpui::Div {
         .child(note)
 }
 
+/// What a session pane tells the page it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEvent {
+    /// Typing that ends a line went to the program: a question sent, not a
+    /// keystroke, an erase or an interrupt.
+    Sent,
+}
+
 /// One terminal on the page.
 pub(crate) struct SessionPane {
     picked: Picked,
@@ -276,11 +284,15 @@ impl SessionPane {
         if self.refused.take().is_some() {
             cx.notify();
         }
+        let sent = typed.contains(&b'\r');
         if let Some(calls) = &self.calls {
             let _ = calls.send(TerminalCall::Input {
                 terminal: self.picked.terminal,
                 bytes: typed,
             });
+        }
+        if sent {
+            cx.emit(SessionEvent::Sent);
         }
     }
 
@@ -316,6 +328,8 @@ impl Focusable for SessionPane {
         self.pane.focus_handle(cx)
     }
 }
+
+impl gpui::EventEmitter<SessionEvent> for SessionPane {}
 
 impl Render for SessionPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
