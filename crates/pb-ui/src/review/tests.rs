@@ -419,6 +419,8 @@ fn the_gallery_renders_every_state_of_the_review_page(cx: &mut TestAppContext) {
         ("comments", "review-comment-old-14"),
         ("unsent", "review-unsent"),
         ("phase-end", "review-key-Continue"),
+        ("session", "session-pane"),
+        ("session-headless", "review-session-headless"),
     ] {
         let named = format!("review-page/{state}").parse().expect("an entry");
         let file = dir.path().join(state);

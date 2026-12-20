@@ -1,7 +1,9 @@
 //! The review page as the gallery shows it, fed from fixtures.
 
-use gpui::{AnyElement, App, AppContext as _, IntoElement, ParentElement, Styled, Window, div, px};
-use pb_proto::{AskView, DiffView, PatchSummary, PatchView};
+use gpui::{
+    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement, Styled, Window, div, px,
+};
+use pb_proto::{AskView, DiffView, PatchSummary, PatchView, RunState};
 use pb_theme::Theme;
 use serde_json::{Value, json};
 
@@ -9,6 +11,7 @@ use super::comments::{Anchor, Comments};
 use super::diff::Side;
 use super::{ReviewPage, ReviewTab};
 use crate::card::Answering;
+use crate::session::{Picked, SessionPane};
 use crate::store::{Heard, Store};
 
 const UNIFIED: &str = "diff --git a/src/login.rs b/src/login.rs
@@ -89,6 +92,31 @@ fn ask(summary: &PatchSummary, state: &str) -> Result<AskView, serde_json::Error
     }))
 }
 
+fn build_run() -> Option<pb_proto::RunKey> {
+    "p1/build#1".parse().ok()
+}
+
+/// The reviewed run's terminal, with what the agent last said in it.
+fn session(run: &Option<pb_proto::RunKey>, cx: &mut App) -> Option<Entity<SessionPane>> {
+    use base64::Engine as _;
+    let picked = Picked {
+        run: run.clone()?,
+        terminal: serde_json::from_value(json!("00000000-0000-0000-0001-000000000001")).ok()?,
+        state: RunState::Live,
+        ended: None,
+    };
+    let said = "\x1b[1m> Why encode `back` yourself?\x1b[0m\r\n\r\n\
+                The router doesn't, and an unescaped `&` would cut the query short.\r\n";
+    let frame: pb_proto::Frame = serde_json::from_value(json!({
+        "seq": 1, "t": 10,
+        "bytes_b64": base64::engine::general_purpose::STANDARD.encode(said),
+    }))
+    .ok()?;
+    let pane = cx.new(|cx| SessionPane::new(picked, None, cx));
+    pane.update(cx, |pane, cx| pane.feed(&frame, cx));
+    Some(pane)
+}
+
 /// A comment on an added line and one on the line it replaced.
 fn comments() -> Comments {
     [
@@ -154,8 +182,15 @@ pub(crate) fn page(
         if let Ok(build) = "p1/build#1".parse() {
             page.heard_handoff(patch, build, Ok(handoff.into()), cx);
         }
-        if state == "handoffs" {
-            page.set_tab(ReviewTab::Handoffs, window, cx);
+        match state {
+            "handoffs" => page.set_tab(ReviewTab::Handoffs, window, cx),
+            "session" => {
+                page.set_session(session(&build_run(), cx), cx);
+                page.set_tab(ReviewTab::Session, window, cx);
+            }
+            // No terminal to type into: the tab says so.
+            "session-headless" => page.set_tab(ReviewTab::Session, window, cx),
+            _ => {}
         }
         page
     });
