@@ -1004,6 +1004,7 @@ pub(crate) mod tests {
         pub(crate) shell: Entity<Shell>,
         pub(crate) answers: Receiver<AskAnswer>,
         pub(crate) reviews: Receiver<crate::review::ReviewCall>,
+        pub(crate) terminals: Receiver<crate::session::TerminalCall>,
         pub(crate) tell: Sender<Heard>,
     }
 
@@ -1022,10 +1023,12 @@ pub(crate) mod tests {
         let _ = tell.send(Heard::Asks(asks));
         let (answer, answers) = mpsc::channel();
         let (review, reviews) = mpsc::channel();
+        let (terminal, terminals) = mpsc::channel();
         let (shell, cx) = cx.add_window_view(|_, cx| {
             let mut shell = Shell::with_tree(cx, heard, None, instrument());
             shell.answers = Some(answer);
             shell.reviews = Some(review);
+            shell.terminals = Some(terminal);
             shell
         });
         cx.update(|window, cx| {
@@ -1038,6 +1041,7 @@ pub(crate) mod tests {
                 shell,
                 answers,
                 reviews,
+                terminals,
                 tell,
             },
             cx,

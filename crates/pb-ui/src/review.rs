@@ -43,6 +43,8 @@ pub enum ReviewCall {
 pub(crate) enum ReviewTab {
     Files,
     Handoffs,
+    /// The reviewed run's terminal, to ask the agent before answering.
+    Session,
 }
 
 /// What the page asks the shell to do.
@@ -241,6 +243,12 @@ impl ReviewPage {
     #[cfg(test)]
     pub(crate) fn picked(&self) -> Option<&RunKey> {
         self.picked.as_ref()
+    }
+
+    /// The session pane the Session tab shows.
+    #[cfg(test)]
+    pub(crate) fn session(&self) -> Option<Entity<crate::session::SessionPane>> {
+        todo!("the Session tab")
     }
 
     #[cfg(test)]

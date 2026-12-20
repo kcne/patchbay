@@ -28,6 +28,7 @@ impl Render for ReviewPage {
         let body = match self.tab {
             ReviewTab::Files => self.files(&theme, window, cx),
             ReviewTab::Handoffs => self.handoff_list(&theme, cx),
+            ReviewTab::Session => todo!("the Session tab"),
         };
         div()
             .id("review-page")
