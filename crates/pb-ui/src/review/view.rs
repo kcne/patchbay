@@ -735,6 +735,17 @@ impl ReviewPage {
     }
 }
 
+/// A line in the middle of the Session tab, for a run it can't show typing into.
+fn session_note(theme: &Theme) -> gpui::Div {
+    typeset(div(), pb_theme::SMALL)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(pb_theme::SPACE_3))
+        .text_color(theme.text_3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,15 +766,4 @@ mod tests {
 
         assert!(row_width(&comment, &lines) > row_width(&Row::Line(0), &lines));
     }
-}
-
-/// A line in the middle of the Session tab, for a run it can't show typing into.
-fn session_note(theme: &Theme) -> gpui::Div {
-    typeset(div(), pb_theme::SMALL)
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(pb_theme::SPACE_3))
-        .text_color(theme.text_3)
 }

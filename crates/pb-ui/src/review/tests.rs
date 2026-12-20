@@ -1102,5 +1102,8 @@ fn a_session_pane_out_of_sight_does_not_answer_queries(cx: &mut TestAppContext) 
         pane.update(cx, |pane, cx| pane.feed(&frame("\x1b[6n"), cx));
     });
     cx.run_until_parked();
-    assert!(typed(&rig).is_empty(), "the closed page's pane stayed quiet");
+    assert!(
+        typed(&rig).is_empty(),
+        "the closed page's pane stayed quiet"
+    );
 }

@@ -145,7 +145,10 @@ impl Answering {
         let before = self.questions.len();
         self.questions.retain(|id, question| {
             let view = store.view(question.patch);
-            let open = store.queue(Some(question.patch)).iter().any(|ask| ask.id == *id);
+            let open = store
+                .queue(Some(question.patch))
+                .iter()
+                .any(|ask| ask.id == *id);
             open && view == question.view.as_ref()
                 && view.is_some_and(|view| run_is_live(view, &question.run))
         });
