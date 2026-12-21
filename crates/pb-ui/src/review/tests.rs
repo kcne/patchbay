@@ -18,7 +18,11 @@ fn review_ask(scope: &str) -> AskView {
         1,
         1,
         "review",
-        json!({"run": "p1/build#1", "text": format!("review `p1/build#1`: {scope}")}),
+        json!({
+            "run": "p1/build#1",
+            "text": format!("review `p1/build#1`: {scope}"),
+            "scope": if scope == "the phase's diff" { "phase" } else { "run" },
+        }),
     )
 }
 
@@ -933,11 +937,12 @@ fn the_next_stop_refreshes_the_diff_and_the_handoff(cx: &mut TestAppContext) {
     ask_the_agent(cx);
     let _ = calls(&rig);
 
-    // The agent answered and stopped again: the patch's view moves.
+    // The agent answered and stopped again: the review's revision moves.
     let mut value = serde_json::to_value(view_with_terminal(Some(1))).expect("json");
     value["steps"][0]["runs"][0]["handoff"] = json!(true);
     let stopped: PatchView = serde_json::from_value(value).expect("a patch view");
     tell(&rig, Heard::Patch(Box::new(stopped)), cx);
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 1)]), cx);
     tell(&rig, heard_diff(Some("p1/build#1"), diff(false)), cx);
     tell(
         &rig,
@@ -1124,4 +1129,80 @@ fn a_session_pane_out_of_sight_does_not_answer_queries(cx: &mut TestAppContext) 
         typed(&rig).is_empty(),
         "the closed page's pane stayed quiet"
     );
+}
+
+/// The review ask of `review_ask`, refreshed to `revision` by a later stop.
+fn refreshed(scope: &str, revision: u32) -> AskView {
+    ask_with(
+        1,
+        1,
+        "review",
+        json!({
+            "run": "p1/build#1",
+            "text": format!("review `p1/build#1`: {scope}"),
+            "scope": if scope == "the phase's diff" { "phase" } else { "run" },
+            "revision": revision,
+        }),
+    )
+}
+
+#[gpui::test]
+fn a_phase_scope_is_read_from_the_asks_field_not_its_text(cx: &mut TestAppContext) {
+    let ask = ask_with(
+        1,
+        1,
+        "review",
+        json!({"run": "p1/build#1", "text": "look at this", "scope": "phase"}),
+    );
+    let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![ask]);
+
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+
+    assert!(
+        calls(&rig).contains(&diff_call(None)),
+        "the phase's diff was asked for"
+    );
+}
+
+#[gpui::test]
+fn an_open_review_page_reloads_when_its_ask_is_refreshed(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+    let _ = calls(&rig);
+
+    // The same ask, a later stop: the patch's view stays as it was.
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 2)]), cx);
+
+    let sent = calls(&rig);
+    assert!(sent.contains(&diff_call(Some("p1/build#1"))), "{sent:?}");
+    assert!(
+        sent.contains(&ReviewCall::Handoff {
+            patch: patch(1, "running").id,
+            run: key("p1/build#1"),
+        }),
+        "{sent:?}"
+    );
+}
+
+#[gpui::test]
+fn the_session_tabs_wait_ends_on_the_next_revision(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    // The patch's view moves (a tick, a status line) with no new stop.
+    let mut value = serde_json::to_value(view_with_terminal(Some(1))).expect("json");
+    value["steps"][0]["runs"][0]["handoff"] = json!(true);
+    let moved: PatchView = serde_json::from_value(value).expect("a patch view");
+    tell(&rig, Heard::Patch(Box::new(moved)), cx);
+    let waiting_after_the_view_moved = cx.debug_bounds("review-waiting").is_some();
+
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 0)]), cx);
+    let waiting_on_the_same_revision = cx.debug_bounds("review-waiting").is_some();
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 1)]), cx);
+
+    assert!(waiting_after_the_view_moved);
+    assert!(waiting_on_the_same_revision);
+    assert!(cx.debug_bounds("review-waiting").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
 }

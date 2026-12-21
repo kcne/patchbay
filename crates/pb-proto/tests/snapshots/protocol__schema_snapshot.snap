@@ -1474,6 +1474,23 @@ expression: protocol_schema()
             "type": "string"
           }
         },
+        "scope": {
+          "description": "For a `review` ask, what it reviews: the run's diff or the phase's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "description": "For a `review` ask, how many times its run has stopped for review\n(D46): a later stop refreshes the same ask and bumps this, so the\napp sees the diff and handoffs moved.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "opened": {
           "description": "When the ask opened.",
           "type": "string",
@@ -1535,6 +1552,21 @@ expression: protocol_schema()
           "description": "A run went past its step's time limit.",
           "type": "string",
           "const": "timeout"
+        }
+      ]
+    },
+    "ReviewScope": {
+      "description": "What a review looks at.",
+      "oneOf": [
+        {
+          "description": "The run's own diff.",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "The whole phase's diff.",
+          "type": "string",
+          "const": "phase"
         }
       ]
     },

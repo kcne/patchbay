@@ -25,8 +25,8 @@ pub use method::{
     TerminalResize, WorkflowEntry, WorkflowList, WorkflowSource,
 };
 pub use pb_core::{
-    AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,
-    TerminalId,
+    AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, ReviewScope, RunKey, StepId,
+    StepKind, TerminalId,
 };
 pub use schema::protocol_schema;
 pub use subscribe::{

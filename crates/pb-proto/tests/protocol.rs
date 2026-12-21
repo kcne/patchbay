@@ -117,6 +117,8 @@ fn ask_view() -> AskView {
         text: Some("What next?".into()),
         steps: vec![step("plan"), step("impl")],
         choices: vec!["retry".into(), "skip".into()],
+        scope: None,
+        revision: 0,
         opened: "2026-11-18T10:00:00Z".parse().unwrap(),
     }
 }

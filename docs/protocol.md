@@ -103,6 +103,7 @@ The full definitions are in `schema/protocol.json`.
 - `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
 - `AskView`: An open ask in the queue.
 - `AskKind`: Why a patch asks a person for something.
+- `ReviewScope`: What a review looks at.
 - `PatchView`: A patch with its steps, runs and asks.
 - `StepView`: A step with the runs it has had.
 - `StepKind`: What a step does when a patch enters it.

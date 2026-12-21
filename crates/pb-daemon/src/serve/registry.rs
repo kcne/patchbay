@@ -1627,6 +1627,8 @@ mod tests {
                 text: None,
                 steps: Vec::new(),
                 choices: Vec::new(),
+                scope: None,
+                revision: 0,
                 opened: jiff::Timestamp::UNIX_EPOCH,
             }],
         );

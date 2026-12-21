@@ -543,6 +543,9 @@ pub(crate) struct CarriedPatch {
     /// The asks a run cap opened: Continue on one goes on where the edge
     /// that hit the cap would have.
     cap_asks: HashSet<AskId>,
+    /// Each reviewed run's latest review scope and how many times it
+    /// stopped for review: what its open review ask tells the app.
+    reviews: HashMap<RunKey, (pb_core::ReviewScope, u32)>,
 }
 
 impl CarriedPatch {
@@ -740,20 +743,29 @@ impl CarriedPatch {
         let mut asks: Vec<&AskView> = self.asks.values().collect();
         asks.sort_by_key(|ask| (ask.opened, ask.ask.to_string()));
         asks.into_iter()
-            .map(|ask| pb_proto::AskView {
-                id: ask.ask,
-                patch,
-                kind: ask.kind,
-                why: ask.why.as_ref().map(why_text),
-                run: ask.run.clone(),
-                text: Some(ask.text.clone()),
-                steps: if ask.kind == AskKind::Next {
-                    steps.clone()
-                } else {
-                    Vec::new()
-                },
-                choices: ask.choices.clone(),
-                opened: ask.opened,
+            .map(|ask| {
+                let review = ask
+                    .run
+                    .as_ref()
+                    .filter(|_| ask.kind == AskKind::Review)
+                    .and_then(|run| self.reviews.get(run));
+                pb_proto::AskView {
+                    id: ask.ask,
+                    patch,
+                    kind: ask.kind,
+                    why: ask.why.as_ref().map(why_text),
+                    run: ask.run.clone(),
+                    text: Some(ask.text.clone()),
+                    steps: if ask.kind == AskKind::Next {
+                        steps.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    choices: ask.choices.clone(),
+                    scope: review.map(|(scope, _)| *scope),
+                    revision: review.map_or(0, |(_, stops)| *stops),
+                    opened: ask.opened,
+                }
             })
             .collect()
     }
@@ -1155,6 +1167,10 @@ impl CarriedPatch {
     /// Folds one event into the decider's state and the daemon's view.
     fn apply(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
+        if let PatchEvent::ReviewRequested { key, scope, .. } = event {
+            let stops = self.reviews.get(key).map_or(0, |(_, stops)| *stops);
+            self.reviews.insert(key.clone(), (*scope, stops + 1));
+        }
         match event {
             PatchEvent::PatchOpened {
                 patch,
@@ -1506,6 +1522,69 @@ mod tests {
 
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].opened, at);
+    }
+
+    /// A review of `p1/impl#1` asked and opened, as the events came in a
+    /// stop's order: `ReviewRequested` first, then the ask the first time.
+    fn reviewing(scope: pb_core::ReviewScope) -> CarriedPatch {
+        let mut carried = CarriedPatch {
+            patch: Some(PatchId::from_uuid(uuid::Uuid::from_u128(7))),
+            workflow: Some(
+                Driver::Session {
+                    harness: pb_core::HarnessId::ClaudeCode,
+                    model: None,
+                    effort: None,
+                }
+                .graph(),
+            ),
+            ..CarriedPatch::default()
+        };
+        carried.apply(&review_requested(scope, 10));
+        carried.apply(&PatchEvent::AskOpened {
+            ask: AskId::from_uuid(uuid::Uuid::from_u128(1)),
+            kind: pb_core::AskKind::Review,
+            run: Some("p1/impl#1".parse().expect("a run key")),
+            why: None,
+            text: "review `p1/impl#1`".to_string(),
+            choices: Vec::new(),
+            at: Timestamp::from_second(1_800_000_010).expect("time"),
+        });
+        carried
+    }
+
+    fn review_requested(scope: pb_core::ReviewScope, second: i64) -> PatchEvent {
+        PatchEvent::ReviewRequested {
+            key: "p1/impl#1".parse().expect("a run key"),
+            outcome: pb_core::Outcome::Success,
+            handoff: None,
+            restore_point: None,
+            scope,
+            at: Timestamp::from_second(1_800_000_000 + second).expect("time"),
+        }
+    }
+
+    #[test]
+    fn a_phase_review_ask_carries_its_scope() {
+        let phase = reviewing(pb_core::ReviewScope::Phase).open_asks();
+        let run = reviewing(pb_core::ReviewScope::Run).open_asks();
+
+        assert_eq!(phase[0].scope, Some(pb_core::ReviewScope::Phase));
+        assert_eq!(run[0].scope, Some(pb_core::ReviewScope::Run));
+    }
+
+    #[test]
+    fn a_refreshed_review_ask_tells_the_app() {
+        let mut carried = reviewing(pb_core::ReviewScope::Phase);
+        let before = carried.open_asks();
+
+        // The agent stopped again: the same ask stays, no new one opens.
+        carried.apply(&review_requested(pb_core::ReviewScope::Phase, 20));
+        let after = carried.open_asks();
+
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, before[0].id);
+        assert_ne!(after[0], before[0], "the app is sent something new");
+        assert!(after[0].revision > before[0].revision);
     }
 
     #[test]
