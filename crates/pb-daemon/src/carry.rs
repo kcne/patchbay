@@ -726,6 +726,9 @@ impl CarriedPatch {
                     Vec::new()
                 },
                 choices: ask.choices.clone(),
+                scope: (ask.kind == AskKind::Review)
+                    .then(|| todo!("the scope `ReviewRequested` carried")),
+                revision: 0,
                 opened: ask.opened,
             })
             .collect()
@@ -1469,6 +1472,69 @@ mod tests {
 
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].opened, at);
+    }
+
+    /// A review of `p1/impl#1` asked and opened, as the events came in a
+    /// stop's order: `ReviewRequested` first, then the ask the first time.
+    fn reviewing(scope: pb_core::ReviewScope) -> CarriedPatch {
+        let mut carried = CarriedPatch {
+            patch: Some(PatchId::from_uuid(uuid::Uuid::from_u128(7))),
+            workflow: Some(
+                Driver::Session {
+                    harness: pb_core::HarnessId::ClaudeCode,
+                    model: None,
+                    effort: None,
+                }
+                .graph(),
+            ),
+            ..CarriedPatch::default()
+        };
+        carried.apply(&review_requested(scope, 10));
+        carried.apply(&PatchEvent::AskOpened {
+            ask: AskId::from_uuid(uuid::Uuid::from_u128(1)),
+            kind: pb_core::AskKind::Review,
+            run: Some("p1/impl#1".parse().expect("a run key")),
+            why: None,
+            text: "review `p1/impl#1`".to_string(),
+            choices: Vec::new(),
+            at: Timestamp::from_second(1_800_000_010).expect("time"),
+        });
+        carried
+    }
+
+    fn review_requested(scope: pb_core::ReviewScope, second: i64) -> PatchEvent {
+        PatchEvent::ReviewRequested {
+            key: "p1/impl#1".parse().expect("a run key"),
+            outcome: pb_core::Outcome::Success,
+            handoff: None,
+            restore_point: None,
+            scope,
+            at: Timestamp::from_second(1_800_000_000 + second).expect("time"),
+        }
+    }
+
+    #[test]
+    fn a_phase_review_ask_carries_its_scope() {
+        let phase = reviewing(pb_core::ReviewScope::Phase).open_asks();
+        let run = reviewing(pb_core::ReviewScope::Run).open_asks();
+
+        assert_eq!(phase[0].scope, Some(pb_core::ReviewScope::Phase));
+        assert_eq!(run[0].scope, Some(pb_core::ReviewScope::Run));
+    }
+
+    #[test]
+    fn a_refreshed_review_ask_tells_the_app() {
+        let mut carried = reviewing(pb_core::ReviewScope::Phase);
+        let before = carried.open_asks();
+
+        // The agent stopped again: the same ask stays, no new one opens.
+        carried.apply(&review_requested(pb_core::ReviewScope::Phase, 20));
+        let after = carried.open_asks();
+
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, before[0].id);
+        assert_ne!(after[0], before[0], "the app is sent something new");
+        assert!(after[0].revision > before[0].revision);
     }
 
     #[test]

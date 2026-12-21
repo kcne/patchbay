@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use pb_core::{
-    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
-    TerminalKind,
+    AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, ReviewScope, RunKey, StepId, StepKind,
+    TerminalId, TerminalKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,25 @@ pub struct AskView {
     /// The agent's choices for a `question` ask.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// For a `review` ask, what it reviews: the run's diff or the phase's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ReviewScope>,
+    /// For a `review` ask, how many times its run has stopped for review
+    /// (D46): a later stop refreshes the same ask and bumps this, so the
+    /// app sees the diff and handoffs moved.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u32,
     /// When the ask opened.
     pub opened: Timestamp,
+}
+
+impl AskView {
+    /// Whether this is a review ask over its whole phase's diff.
+    pub fn is_phase_review(&self) -> bool {
+        todo!("read `scope`")
+    }
+}
+
+fn is_zero(revision: &u32) -> bool {
+    *revision == 0
 }
