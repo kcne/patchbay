@@ -27,6 +27,12 @@ enum Kind {
     Interactive,
     Headless,
     Ended,
+    /// Live, but its program stopped reading: typing is never answered.
+    Unread,
+    /// The same with a write already waiting: nothing is ever answered.
+    Wedged,
+    /// Its terminal hasn't opened.
+    Opening,
 }
 
 #[derive(Clone, Copy)]
@@ -67,11 +73,13 @@ impl Daemon {
         let (push, pushed) = mpsc::channel();
         let recording: Vec<String> = recording.iter().map(ToString::to_string).collect();
         let seen = requests.clone();
+        let pushed = Arc::new(Mutex::new(Some(pushed)));
         thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            serve(&stream, &runs, &recording, &seen, pushed);
+            for stream in listener.incoming().map_while(Result::ok) {
+                let (runs, recording) = (runs.clone(), recording.clone());
+                let (seen, pushed) = (seen.clone(), pushed.clone());
+                thread::spawn(move || serve(&stream, &runs, &recording, &seen, &pushed));
+            }
         });
         Self {
             home,
@@ -128,15 +136,20 @@ fn serve(
     runs: &[Run],
     recording: &[String],
     requests: &Mutex<Vec<Value>>,
-    pushed: Receiver<Push>,
+    pushed: &Mutex<Option<Receiver<Push>>>,
 ) {
     let writer = Arc::new(Mutex::new(or_panic(stream.try_clone(), "clone")));
-    let mut pushed = Some(pushed);
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let request: Value = or_panic(serde_json::from_str(&line), "a request");
         or_panic(requests.lock(), "lock").push(request.clone());
         let method = request["method"].as_str().unwrap_or_default();
         let params = &request["params"];
+        if method.starts_with("terminal.") && unanswered(runs, params) {
+            // The daemon answers a connection's calls in order, so none of
+            // this one's later calls is answered either.
+            hold(stream);
+            return;
+        }
         let reply = match method {
             "initialize" => Ok(json!({"daemon_version": "test",
                                       "protocol_version": params["protocol_version"]})),
@@ -151,7 +164,7 @@ fn serve(
         };
         send(&writer, &response);
         if method == "subscribe"
-            && let Some(pushed) = pushed.take()
+            && let Some(pushed) = or_panic(pushed.lock(), "lock").take()
         {
             let topic = params["topics"][0].as_str().unwrap_or_default().to_string();
             for (at, text) in recording.iter().enumerate() {
@@ -183,16 +196,36 @@ fn event(topic: &str, frame: &Value) -> Value {
            "params": {"topic": topic, "body": {"kind": "terminal", "data": frame}}})
 }
 
+/// Holds the connection open without reading another call off it.
+fn hold(stream: &UnixStream) {
+    let mut left = stream;
+    let _ = std::io::copy(&mut left, &mut std::io::sink());
+}
+
+fn kind_of(runs: &[Run], params: &Value) -> Option<Kind> {
+    let id = params["terminal"].as_str().unwrap_or_default();
+    runs.iter()
+        .zip(1..)
+        .find(|(_, n)| terminal(*n) == id)
+        .map(|(run, _)| run.kind)
+}
+
+/// Whether the run's program leaves this call waiting for good.
+fn unanswered(runs: &[Run], params: &Value) -> bool {
+    match kind_of(runs, params) {
+        Some(Kind::Unread) => params["bytes"]
+            .as_str()
+            .is_some_and(|typed| !typed.is_empty()),
+        Some(Kind::Wedged) => true,
+        _ => false,
+    }
+}
+
 /// What `terminal.input` and `terminal.resize` answer for the run's terminal.
 fn refusal(runs: &[Run], params: &Value) -> Result<Value, Value> {
     let id = params["terminal"].as_str().unwrap_or_default();
-    let kind = runs
-        .iter()
-        .zip(1..)
-        .find(|(_, n)| terminal(*n) == id)
-        .map(|(run, _)| run.kind);
-    let (code, kind) = match kind {
-        Some(Kind::Interactive) => return Ok(json!({})),
+    let (code, kind) = match kind_of(runs, params) {
+        Some(Kind::Interactive | Kind::Unread) => return Ok(json!({})),
         Some(Kind::Headless) => (pb_proto::code::HEADLESS_TERMINAL, "headless_terminal"),
         _ => (pb_proto::code::TERMINAL_ENDED, "terminal_ended"),
     };
@@ -215,9 +248,10 @@ fn view(runs: &[Run]) -> Value {
             } else {
                 "live"
             };
+            let terminal = (run.kind != Kind::Opening).then(|| terminal(n));
             json!({"id": run.step, "kind": "agent", "max_runs": 3, "runs": [{
                 "key": format!("p1/{}#1", run.step), "state": state, "outcome": null,
-                "runs_used": 1, "terminal": terminal(n), "handoff": false}]})
+                "runs_used": 1, "terminal": terminal, "handoff": false}]})
         })
         .collect();
     json!({"summary": summary(), "steps": steps, "edges_taken": [], "asks": []})
@@ -305,6 +339,24 @@ impl Pty {
         };
         let after = seen.split("TTY=").nth(1).unwrap_or_default();
         PathBuf::from(after.lines().next().unwrap_or_default().trim())
+    }
+
+    /// Sends `patchbay attach` itself a SIGTERM.
+    fn terminate(&mut self) {
+        let tty = self.tty();
+        let tty = or_panic(tty.strip_prefix("/dev"), "a device");
+        let listed = Command::new("ps")
+            .args(["-o", "pid=,comm=", "-t"])
+            .arg(tty)
+            .output();
+        let listed = String::from_utf8_lossy(&or_panic(listed, "ps").stdout).into_owned();
+        let pid = listed
+            .lines()
+            .find(|line| line.ends_with("patchbay"))
+            .and_then(|line| line.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no patchbay on {tty:?}: {listed:?}"))
+            .to_string();
+        assert!(or_panic(Command::new("kill").arg(pid).status(), "kill").success());
     }
 }
 
@@ -563,6 +615,54 @@ fn the_terminal_mode_is_restored_on_every_exit() {
             );
         }
     }
+}
+
+#[test]
+fn a_program_that_stops_reading_never_holds_the_person() {
+    for leave_by in ["detach", "kill"] {
+        let daemon = Daemon::new(vec![run("work", Kind::Unread)], &["ready"]);
+        let mut pty = Pty::attach(&daemon, "");
+        pty.wait_for("ready");
+        pty.press(b"a");
+        eventually("the key arrives", || daemon.typed() == b"a");
+
+        daemon.output(2, "still drawn");
+        pty.wait_for("still drawn");
+        match leave_by {
+            "detach" => pty.press(b"b\x1c"),
+            _ => pty.terminate(),
+        }
+
+        let (exit, mode) = ending(&mut pty);
+        assert_eq!(exit, "0", "{leave_by}: {}", pty.seen());
+        assert_cooked(&mode);
+    }
+}
+
+#[test]
+fn a_run_with_a_write_already_waiting_is_attached_to() {
+    let daemon = Daemon::new(vec![run("work", Kind::Wedged)], &["ready"]);
+    let mut pty = Pty::attach(&daemon, "");
+    pty.wait_for("ready");
+
+    pty.press(b"\x1c");
+
+    let (exit, mode) = ending(&mut pty);
+    assert_eq!(exit, "0", "{}", pty.seen());
+    assert_cooked(&mode);
+}
+
+#[test]
+fn a_run_whose_terminal_hasnt_opened_says_so() {
+    let daemon = Daemon::new(vec![run("work", Kind::Opening)], &[]);
+    let mut pty = Pty::attach(&daemon, "p1/work#1");
+
+    let (exit, _) = ending(&mut pty);
+
+    let seen = pty.seen();
+    assert_eq!(exit, "1", "{seen}");
+    assert!(seen.contains("has no terminal yet"), "{seen}");
+    assert!(!seen.contains("terminal_ended"), "{seen}");
 }
 
 fn base64(bytes: &[u8]) -> String {

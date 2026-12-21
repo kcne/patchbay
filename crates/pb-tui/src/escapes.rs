@@ -281,6 +281,61 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_writes_no_clipboard_and_notifies_nobody() {
+        let once = "\x1b]52;c;aGk=\x07\x1b]777;notify;Claude;done\x1b\\\x1b]9;done\x07\x07\
+                    \x1b]99;i=1;done\x1b\\";
+        let kept = "a\x1b]9;4;3\x07\x1b]0;title\x07";
+
+        assert_eq!(replayed(&[once, kept]), kept);
+        let live = Modes::default().pass(once.as_bytes(), true);
+        assert_eq!(live, once.as_bytes());
+    }
+
+    #[test]
+    fn a_long_clipboard_write_is_dropped_whole_across_frames() {
+        let part = "A".repeat(HELD);
+        for end in ["\x07", "\x1b\\"] {
+            let start = format!("a\x1b]52;c;{part}");
+            let last = format!("{part}{end}b\x1b[6nc");
+            assert_eq!(replayed(&[&start, &part, &last]), "abc", "{end:?}");
+        }
+        // Its end cut in two, and an end that never comes.
+        let start = format!("a\x1b]52;c;{part}");
+        assert_eq!(replayed(&[&start, "A\x1b", "\\b"]), "ab");
+        assert_eq!(replayed(&[&start, "A\x1b[1mb"]), "a\x1b[1mb");
+    }
+
+    #[test]
+    fn a_long_image_keeps_its_end() {
+        let image = format!("\x1b]1337;File=:{}", "A".repeat(HELD));
+        let kept = format!("{image}A\x07b");
+        assert_eq!(replayed(&[&image, "A\x07b\x1b[6n"]), kept);
+    }
+
+    #[test]
+    fn undo_ends_the_progress_and_pointer_the_output_left_on() {
+        let undone = |output: &str| {
+            let mut modes = Modes::default();
+            modes.pass(output.as_bytes(), true);
+            String::from_utf8_lossy(&modes.undo()).into_owned()
+        };
+        let (progress, pointer) = ("\x1b]9;4;0\x07", "\x1b]22;\x07");
+
+        let left_on = undone("\x1b]9;4;3\x07\x1b]22;pointer\x1b\\");
+        assert!(
+            left_on.contains(progress) && left_on.contains(pointer),
+            "{left_on:?}"
+        );
+        for output in [
+            "plain",
+            "\x1b]9;4;3;\x07\x1b]22;text\x07\x1b]9;4;0;\x07\x1b]22;\x07",
+        ] {
+            let off = undone(output);
+            assert!(!off.contains(progress) && !off.contains(pointer), "{off:?}");
+        }
+    }
+
+    #[test]
     fn undo_pops_only_the_keyboard_modes_the_output_pushed() {
         let mut plain = Modes::default();
         plain.pass(b"hello", false);
@@ -299,14 +354,30 @@ mod tests {
 
     #[test]
     fn ctrl_backslash_is_found_in_every_encoding() {
-        for key in ["\x1c", "\x1b[92;5u", "\x1b[92;133:1u", "\x1b[27;5;92~"] {
+        for key in [
+            "\x1c",
+            "\x1b[92;5u",
+            "\x1b[92;133:1u",
+            "\x1b[27;5;92~",
+            // Another letter on the person's layout, on the backslash's key.
+            "\x1b[382::92;5u",
+            "\x1b[382:321:92;5:1u",
+        ] {
             assert_eq!(
                 detach_at(format!("ab{key}c").as_bytes()),
                 Some(2),
                 "{key:?}"
             );
         }
-        for key in ["\\", "\x1b[92u", "\x1b[92;5:3u", "\x1b[92;6u", "\x1b[99;5u"] {
+        for key in [
+            "\\",
+            "\x1b[92u",
+            "\x1b[92;5:3u",
+            "\x1b[92;6u",
+            "\x1b[99;5u",
+            "\x1b[382::92;5:3u",
+            "\x1b[99:92;5u",
+        ] {
             assert_eq!(detach_at(key.as_bytes()), None, "{key:?}");
         }
     }
