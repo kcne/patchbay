@@ -29,6 +29,10 @@ const SHOT_WIDTH: f32 = 1000.0;
 /// A shot's height in logical pixels unless `--height` says otherwise.
 pub const SHOT_HEIGHT: f32 = 700.0;
 
+/// The tallest shot, in logical pixels: at scale 2 it is Metal's largest
+/// texture, 16384 pixels; a taller window aborts the process inside Metal.
+pub const MAX_SHOT_HEIGHT: f32 = 8192.0;
+
 /// What went wrong drawing a shot.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
