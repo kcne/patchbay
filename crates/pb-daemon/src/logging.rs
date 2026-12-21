@@ -1,7 +1,7 @@
 //! What patchbayd says about itself, through `tracing`. The daemon writes
 //! JSON lines to its log file, spans `patch{id}` > `run{key}` in each; a
-//! daemon that still has a terminal and the foreground `start` and `resume`
-//! also print plain `warning: …` / `error: …` lines on stderr.
+//! daemon that still has a terminal also prints plain `warning: …` /
+//! `error: …` lines on stderr.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -64,14 +64,6 @@ pub(crate) fn serve_logs(detached: bool) -> anyhow::Result<()> {
 /// and the stderr layer prints them in the foreground.
 fn log_panics() {
     std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
-}
-
-/// Installs start/resume's subscriber: stderr only, `warning: …` / `error: …`.
-pub(crate) fn foreground_logs() {
-    // Already installed (a test in this process): keep it.
-    let _ = tracing_subscriber::registry()
-        .with(plain_stderr())
-        .try_init();
 }
 
 fn plain_stderr<S>() -> impl Layer<S>

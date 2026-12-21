@@ -144,7 +144,6 @@ pub(crate) fn login_environment(
         command.pre_exec(|| setsid().map(drop).map_err(io::Error::from));
     }
     let mut child = command.spawn().map_err(LoginEnvError::Spawn)?;
-    ending.login_shell_started(child.id());
     let mut out = child.stdout.take().ok_or(LoginEnvError::NothingPrinted)?;
     let (sent, printed) = mpsc::channel();
     thread::spawn(move || {
@@ -161,8 +160,6 @@ pub(crate) fn login_environment(
             let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
         }
     }
-    // Before the reap: until then its pid can't belong to another process.
-    ending.login_shell_ended();
     let _ = child.wait();
     parse(&printed?).ok_or(LoginEnvError::NothingPrinted)
 }

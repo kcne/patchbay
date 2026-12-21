@@ -38,6 +38,8 @@ use crate::stop::Ending;
 use crate::workflow_file::runs_claude;
 
 mod agent;
+#[cfg(test)]
+mod carried_tests;
 mod harness_ask;
 mod interrupt;
 
@@ -90,6 +92,31 @@ pub(crate) trait EventSink {
     fn event(&mut self, event: &PatchEvent);
     /// Something went wrong that doesn't stop the patch.
     fn warning(&mut self, text: &str);
+}
+
+/// A `next` ask's why, as D38 names it: `ended(success)`, `cap`, `failed(workdir)`…
+pub(crate) fn why_text(why: &Why) -> String {
+    match why {
+        Why::Ended(outcome) => format!("ended({outcome})"),
+        Why::Cap => "cap".to_string(),
+        Why::Exited => "exited".to_string(),
+        Why::Limit { resets_at } => format!("limit, resets {resets_at}"),
+        Why::NoReport => "no report".to_string(),
+        Why::Failed(want) => format!("failed({want})"),
+        Why::Reopened => "reopened".to_string(),
+        _ => format!("{why:?}"),
+    }
+}
+
+/// Hears nothing: a test's carry whose events only the log keeps.
+#[cfg(test)]
+pub(crate) struct Quiet;
+
+#[cfg(test)]
+impl EventSink for Quiet {
+    fn event(&mut self, _event: &PatchEvent) {}
+
+    fn warning(&mut self, _text: &str) {}
 }
 
 /// One shell step's command to run.
@@ -300,7 +327,7 @@ pub(crate) struct ShellDone {
     pub(crate) tail: Vec<String>,
 }
 
-/// What `resume` tells a run whose turn Patchbay's stop cut off.
+/// What `patch.resume` tells a run whose turn Patchbay's stop cut off.
 const STOPPED_MESSAGE: &str = "Patchbay was stopped during your turn; carry on where you left off.";
 
 /// How a shell process ended.
@@ -717,7 +744,7 @@ impl CarriedPatch {
                 id: ask.ask,
                 patch,
                 kind: ask.kind,
-                why: ask.why.as_ref().map(crate::foreground::why_text),
+                why: ask.why.as_ref().map(why_text),
                 run: ask.run.clone(),
                 text: Some(ask.text.clone()),
                 steps: if ask.kind == AskKind::Next {
@@ -773,7 +800,7 @@ impl CarriedPatch {
         let removed = self.remove_workdir(world, patch);
         world.ending.workdir_removed();
         if let Err(error) = removed {
-            // Nothing is recorded: the want stays, and `resume` makes it true again.
+            // Nothing is recorded: the want stays, and `patch.resume` makes it true again.
             bail!("couldn't delete the workdir: {error:#}; finish with `patchbay resume {patch}`");
         }
         let now = world.clock.now();
@@ -1613,7 +1640,7 @@ mod tests {
     fn a_run_whose_end_isnt_known_still_ends_its_recording() {
         let dir = tempfile::tempdir().expect("temp dir");
         let data = dir.path();
-        let (clock, mut ids) = (crate::foreground::SystemClock, crate::foreground::RandomIds);
+        let (clock, mut ids) = (crate::world::SystemClock, crate::world::RandomIds);
         let ending = Ending::new();
         let environment = crate::login_env::StepEnvironment::fixed(Vec::new());
         let recordings = Recordings::new(data);
@@ -1621,7 +1648,7 @@ mod tests {
             clock: &clock,
             ids: &mut ids,
             git: &pb_git::GitCli,
-            restore_points: &crate::foreground::RepoRestorePoints::of_patch(
+            restore_points: &crate::world::RepoRestorePoints::of_patch(
                 data,
                 pb_core::PatchId::from_uuid(uuid::Uuid::new_v4()),
             ),
@@ -1629,7 +1656,7 @@ mod tests {
             shells: &mut crate::shell::ForegroundShell::new(&environment, &ending),
             agents: &mut crate::headless::ForegroundClaude::new(&environment, &ending),
             claude: Path::new("claude"),
-            events: &mut crate::foreground::TerminalLines,
+            events: &mut Quiet,
             recordings: &recordings,
             run: None,
             live: None,
