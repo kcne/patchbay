@@ -1,6 +1,6 @@
 //! The component gallery: one component at a time, its states as tabs, in dark,
 //! light or both themes. `gallery rail/next` opens on that entry and state.
-//! `gallery --shots [entry[/state]...] [--out dir]` draws entries to PNG instead.
+//! `gallery --shots [entry[/state]...] [--out dir] [--height px]` draws entries to PNG instead.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -48,6 +48,7 @@ fn main() {
 fn shots(args: &[String]) {
     let mut names = Vec::new();
     let mut out = std::path::PathBuf::from("target/shots");
+    let mut height = pb_ui::shots::SHOT_HEIGHT;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--out" {
@@ -58,14 +59,30 @@ fn shots(args: &[String]) {
                     std::process::exit(1);
                 }
             }
+        } else if arg == "--height" {
+            match args.next().and_then(|px| px.parse::<f32>().ok()) {
+                Some(px) if px >= 1.0 => height = px,
+                _ => {
+                    eprintln!("--height needs a height in logical pixels");
+                    std::process::exit(1);
+                }
+            }
         } else {
             names.push(arg.clone());
         }
     }
-    match pb_ui::shots::draw(&names, &out) {
-        Ok(files) => {
-            for file in files {
-                println!("{}", file.display());
+    match pb_ui::shots::draw(&names, &out, height) {
+        Ok(shots) => {
+            for shot in shots {
+                println!("{}", shot.path.display());
+                if let Some(entry) = shot.cropped {
+                    eprintln!(
+                        "warning: {} is cut off: the entry is {entry}px tall, the shot {height}px; \
+                         draw it whole with --height {}",
+                        shot.path.display(),
+                        entry.ceil()
+                    );
+                }
             }
         }
         Err(error) => {

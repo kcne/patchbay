@@ -134,7 +134,7 @@ ui:
 gallery *args:
     cargo run --package pb-ui --bin gallery -- {{args}}
 
-# Draw gallery entries to PNG in both themes, off-screen (no window, no Screen Recording permission): `just shots [entry[/state]...] [--out dir]`, all entries and `target/shots/` by default
+# Draw gallery entries to PNG in both themes, off-screen (no window, no Screen Recording permission): `just shots [entry[/state]...] [--out dir] [--height px]`, all entries, `target/shots/` and 700px tall by default
 shots *args:
     cargo run --package pb-ui --bin gallery -- --shots {{args}}
 

@@ -1,15 +1,20 @@
 //! `gallery --shots`: draws gallery entries to PNG files, off-screen.
 //!
-//! The window is real but sits outside every display, and its frame is read back
-//! from a Metal texture, so nothing is captured from the screen and no Screen
-//! Recording permission applies. That is what lets a patch run make its own
-//! screenshots. Window creation must happen on the process's main thread, so this
-//! runs from the gallery binary and not from a `#[test]`.
+//! gpui's headless context gives a test window with no platform window behind it,
+//! at a fixed scale factor of 2 whatever the display, and draws its frames into a
+//! Metal texture that is read back. Nothing is captured from the screen and no
+//! Screen Recording permission applies, which is what lets a patch run make its
+//! own screenshots. Metal and the text system want the process's main thread, so
+//! this runs from the gallery binary and not from a `#[test]`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, Pixels, Render, Size, VisualTestAppContext, Window, div,
+    AnyElement, App, Context, HeadlessAppContext, IntoElement, Pixels, Render, Size, Window, div,
     prelude::*, px, size,
 };
 use pb_theme::Appearance;
@@ -17,11 +22,16 @@ use pb_theme::Appearance;
 use crate::gallery::{EntryName, Specimen, entries, pane, shot_names};
 use crate::skin;
 
-/// Every shot is drawn at this size, so the same code gives the same image.
-const SHOT_SIZE: Size<Pixels> = size(px(1000.0), px(700.0));
+/// Every shot is this wide, in logical pixels, at the headless window's fixed
+/// scale of 2, so the same code gives the same image on any display.
+const SHOT_WIDTH: f32 = 1000.0;
+
+/// A shot's height in logical pixels unless `--height` says otherwise.
+pub const SHOT_HEIGHT: f32 = 700.0;
 
 /// What went wrong drawing a shot.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ShotError {
     #[error(transparent)]
     Unknown(#[from] crate::gallery::UnknownEntry),
@@ -37,46 +47,71 @@ pub enum ShotError {
     Write { path: PathBuf, reason: String },
 }
 
+/// A drawn shot: where its PNG is, and whether the entry was taller than the shot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shot {
+    pub path: PathBuf,
+    /// The entry's height in logical pixels, when it was taller than the shot
+    /// and its bottom is cut off: drawing again at this height shows it whole.
+    pub cropped: Option<f32>,
+}
+
 /// The window's one view: the entry's pane in one theme, as the gallery shows it.
 struct ShotView {
     render: fn(&Specimen<'_>, &mut Window, &mut App) -> AnyElement,
     state: &'static str,
     appearance: Appearance,
+    /// The pane's laid-out height. The pane is at least the window's height and
+    /// grows with its content, so a taller pane means the shot cuts it off.
+    height: Rc<Cell<Pixels>>,
 }
 
 impl Render for ShotView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        div().size_full().flex().flex_row().child(pane(
-            self.render,
-            self.state,
-            self.appearance,
-            window,
-            cx,
-        ))
+        let height = self.height.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            // Not stretched, so the pane grows past the window when its entry does.
+            .items_start()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(pane) = bounds.first() {
+                    height.set(pane.size.height);
+                }
+            })
+            .child(pane(self.render, self.state, self.appearance, window, cx))
     }
 }
 
 /// Draws `names` (every entry when empty) in both themes into `out`, as
-/// `<entry>/<state>.<theme>.png`. Names are checked before anything is drawn.
-pub fn draw(names: &[String], out: &Path) -> Result<Vec<PathBuf>, ShotError> {
+/// `<entry>/<state>.<theme>.png`, each `height` logical pixels tall. Names are
+/// checked before anything is drawn.
+pub fn draw(names: &[String], out: &Path, height: f32) -> Result<Vec<Shot>, ShotError> {
+    let shot_size = size(px(SHOT_WIDTH), px(height));
     let shots = shot_names(names)?;
-    let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
     cx.update(gpui_component::init);
     let mut written = Vec::new();
     for shot in &shots {
         for appearance in [Appearance::Dark, Appearance::Light] {
-            written.push(draw_one(&mut cx, shot, appearance, out)?);
+            written.push(draw_one(&mut cx, shot, appearance, out, shot_size)?);
         }
     }
     Ok(written)
 }
 
 fn draw_one(
-    cx: &mut VisualTestAppContext,
+    cx: &mut HeadlessAppContext,
     shot: &EntryName,
     appearance: Appearance,
     out: &Path,
-) -> Result<PathBuf, ShotError> {
+    shot_size: Size<Pixels>,
+) -> Result<Shot, ShotError> {
     let theme = match appearance {
         Appearance::Dark => "dark",
         _ => "light",
@@ -95,12 +130,15 @@ fn draw_one(
     };
     cx.update(|cx| skin::set(cx, appearance));
     let (render, state) = (entry.render, shot.state());
+    let height = Rc::new(Cell::new(px(0.0)));
+    let pane_height = height.clone();
     let window = cx
-        .open_offscreen_window(SHOT_SIZE, |_, cx| {
+        .open_window(shot_size, |_, cx| {
             cx.new(|_| ShotView {
                 render,
                 state,
                 appearance,
+                height: pane_height,
             })
         })
         .map_err(|error| ShotError::Window(error.to_string()))?;
@@ -129,5 +167,9 @@ fn draw_one(
         path: path.clone(),
         reason,
     })?;
-    Ok(path)
+    let height = height.get();
+    Ok(Shot {
+        path,
+        cropped: (height > shot_size.height).then(|| f32::from(height)),
+    })
 }

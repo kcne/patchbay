@@ -166,7 +166,10 @@ fn an_entry_taller_than_its_shot_is_reported_cut_off() {
     let stderr = String::from_utf8_lossy(&short.stderr);
 
     assert!(short.status.success(), "{stderr}");
-    assert!(stderr.contains("terminal/default.dark.png is cut off"), "{stderr}");
+    assert!(
+        stderr.contains("terminal/default.dark.png is cut off"),
+        "{stderr}"
+    );
     assert!(stderr.contains("--height"), "{stderr}");
     let shot = pixels(&out.path().join("terminal/default.dark.png"));
     assert_eq!(shot.dimensions(), (2000, 240));
