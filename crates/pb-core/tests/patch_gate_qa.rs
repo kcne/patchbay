@@ -13,6 +13,14 @@ use pb_core::{
 };
 use uuid::Uuid;
 
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &pb_core::PatchState) -> Vec<pb_core::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, pb_core::PatchWant::Conductor { .. }));
+    wants
+}
+
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -370,7 +378,7 @@ fn qa_two_blocks_then_a_valid_stop_finishes_the_run() {
     );
     assert!(next_asks(&log).is_empty());
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         [PatchWant::Run {
             key: key("tc", 1),
             continuation: None,
@@ -487,7 +495,7 @@ fn qa_a_route_step_reporting_after_a_block_finishes_on_the_next_stop() {
         Some(Some(custom("big")))
     );
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         [PatchWant::Run {
             key: key("big", 1),
             continuation: None,

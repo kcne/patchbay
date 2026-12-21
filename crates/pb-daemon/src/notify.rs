@@ -13,7 +13,7 @@ use std::thread;
 use pb_core::{AskKind, Why};
 use tracing::{info, warn};
 
-use crate::foreground::why_text;
+use crate::carry::why_text;
 
 /// Shows one notification.
 pub(crate) trait Notify: Send + Sync {

@@ -1,5 +1,5 @@
-//! Workflow files as `start`, a `go to workflow` answer and `workflow.list`
-//! read them: parsed and validated.
+//! Workflow files as `patch.start` and `workflow.list` read them: parsed and
+//! validated.
 
 use std::fs;
 use std::io;
@@ -21,6 +21,7 @@ pub(crate) enum WorkflowFileError {
 }
 
 /// Reads and validates the workflow file; its id is the file stem.
+#[cfg(test)]
 pub(crate) fn load(path: &Path) -> Result<ValidWorkflow, WorkflowFileError> {
     parse(&read(path)?, &path.display().to_string())
 }
@@ -109,13 +110,6 @@ pub(crate) fn runs_claude(workflow: &ValidWorkflow) -> bool {
         .steps
         .iter()
         .any(|step| matches!(step.kind(), StepKind::Agent | StepKind::Route))
-}
-
-/// Prints the workflow's warnings.
-pub(crate) fn warn(workflow: &ValidWorkflow) {
-    for line in warnings(workflow) {
-        eprintln!("{line}");
-    }
 }
 
 /// The workflow's warnings, one line each.

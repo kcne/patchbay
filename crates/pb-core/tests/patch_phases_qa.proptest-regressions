@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 6bde6e225df51b1ac2760584fdfd50c5114a48034ae1756e7bcfc9b96b27d99c # shrinks to picks = [(0, 0, 0), (0, 0, 180), (0, 0, 0), (0, 0, 9), (0, 0, 0), (0, 0, 27), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+cc fa7d45b9923c8d5d41084a1ff2bf3cd94ebf45ad5466fe63c54c5dd8ff9a00fa # shrinks to picks = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 45), (0, 0, 0), (0, 0, 43), (35, 0, 0), (0, 0, 0), (103, 0, 1), (0, 0, 0), (0, 0, 0), (0, 0, 142), (199, 0, 48), (133, 0, 0)]

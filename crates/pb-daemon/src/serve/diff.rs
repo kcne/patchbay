@@ -11,7 +11,7 @@ use super::asks::refused;
 use super::registry::internal;
 use super::rows::RunPoints;
 use crate::carry::OpenRestorePoints;
-use crate::foreground::RepoRestorePoints;
+use crate::world::RepoRestorePoints;
 
 /// The unified text a diff keeps at most, in bytes.
 const CAP: u64 = 1 << 20;

@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, ActionTaken, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver,
     DriverKind, HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, TerminalId,
-    ValidWorkflow, Via, WantKind, WorkdirSpec, Workflow, WorkflowId,
+    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, SessionOf, StepId,
+    TerminalId, TerminalKind, ValidWorkflow, Via, WantKind, WorkdirSpec, Workflow, WorkflowId,
 };
 use uuid::Uuid;
 
@@ -524,4 +524,198 @@ fn a_sessions_graph_is_its_one_session_step() {
         .collect();
 
     assert_eq!(steps, [ok(StepId::new("session"))]);
+}
+
+// The Conductor (#441, D53): one harness session that owns the patch.
+
+fn conductor_session() -> SessionId {
+    ok(SessionId::new("conductor-1"))
+}
+
+fn conductor_terminal() -> TerminalId {
+    terminal(90)
+}
+
+fn open_conductor() -> PatchCommand {
+    PatchCommand::OpenTerminal {
+        terminal: conductor_terminal(),
+        kind: TerminalKind::Conductor,
+        session: Some(conductor_session()),
+        now: at(1),
+    }
+}
+
+fn conductor_want(terminal: Option<TerminalId>, session: Option<SessionId>) -> PatchWant {
+    PatchWant::Conductor { terminal, session }
+}
+
+fn wants_a_conductor(state: &PatchState) -> bool {
+    Patch::wants(state)
+        .iter()
+        .any(|want| matches!(want, PatchWant::Conductor { .. }))
+}
+
+#[test]
+fn an_open_patch_wants_its_conductor_once_the_workdir_is_ready() {
+    let (before, _) = drive(&[open(claude())]);
+    let (ready, _) = drive(&[open(claude()), workdir_ready()]);
+    let (opened, _) = drive(&[open(claude()), workdir_ready(), open_conductor()]);
+
+    assert!(!wants_a_conductor(&before));
+    assert!(Patch::wants(&ready).contains(&conductor_want(None, None)));
+    assert!(Patch::wants(&opened).contains(&conductor_want(
+        Some(conductor_terminal()),
+        Some(conductor_session())
+    )));
+    let once = Patch::wants(&opened)
+        .iter()
+        .filter(|want| matches!(want, PatchWant::Conductor { .. }))
+        .count();
+    assert_eq!(once, 1);
+}
+
+#[test]
+fn a_paused_or_closed_patch_wants_no_conductor() {
+    let base = [open(claude()), workdir_ready(), open_conductor()];
+    let pause = PatchCommand::Pause {
+        by: By::Person,
+        now: at(4),
+    };
+    let resume = PatchCommand::Resume {
+        by: By::Person,
+        now: at(5),
+    };
+    let close = PatchCommand::Close {
+        resolution: pb_core::Resolution::Dropped,
+        cleanup: pb_core::Cleanup::Keep,
+        by: By::Person,
+        reason: pb_core::CloseReason::Asked,
+        now: at(6),
+    };
+
+    let (paused, _) = drive(&[&base[..], std::slice::from_ref(&pause)].concat());
+    let (resumed, _) = drive(&[&base[..], &[pause.clone(), resume]].concat());
+    let (closed, _) = drive(&[&base[..], &[close]].concat());
+
+    assert!(!wants_a_conductor(&paused));
+    assert!(wants_a_conductor(&resumed));
+    assert!(!wants_a_conductor(&closed));
+}
+
+#[test]
+fn a_second_open_conductor_is_refused() {
+    let (state, _) = drive(&[open(claude()), workdir_ready(), open_conductor()]);
+    let second = PatchCommand::OpenTerminal {
+        terminal: terminal(91),
+        kind: TerminalKind::Conductor,
+        session: Some(ok(SessionId::new("conductor-2"))),
+        now: at(2),
+    };
+
+    let refused = Patch::decide(&state, &second);
+
+    assert_eq!(refused, Err(PatchError::ConductorOpen));
+}
+
+#[test]
+fn a_session_bound_to_the_conductor_moves_its_session() {
+    let (state, _) = drive(&[open(claude()), workdir_ready(), open_conductor()]);
+    let moved = ok(SessionId::new("conductor-cleared"));
+    let bind = |session: &SessionId| PatchCommand::ConductorSessionStarted {
+        terminal: conductor_terminal(),
+        session: session.clone(),
+        harness: HarnessId::ClaudeCode,
+        version: "2.1.0".to_string(),
+        cwd: PathBuf::from("/worktrees/rate-limit"),
+        now: at(3),
+    };
+
+    let events = ok(Patch::decide(&state, &bind(&moved)));
+    let again = ok(Patch::decide(&state, &bind(&conductor_session())));
+
+    assert!(matches!(
+        events.as_slice(),
+        [PatchEvent::SessionBound {
+            of: SessionOf::Conductor(terminal),
+            session,
+            ..
+        }] if *terminal == conductor_terminal() && *session == moved
+    ));
+    assert!(again.is_empty(), "the same session changes nothing");
+    let state = events.iter().fold(state, Patch::evolve);
+    assert!(Patch::wants(&state).contains(&conductor_want(
+        Some(conductor_terminal()),
+        Some(moved.clone())
+    )));
+    let other = PatchCommand::ConductorSessionStarted {
+        terminal: terminal(77),
+        session: moved,
+        harness: HarnessId::ClaudeCode,
+        version: "2.1.0".to_string(),
+        cwd: PathBuf::from("/worktrees/rate-limit"),
+        now: at(3),
+    };
+    assert!(Patch::decide(&state, &other).is_err());
+}
+
+#[test]
+fn a_session_runs_terminal_is_the_conductors() {
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        open_conductor(),
+        started(key("session", 1), 90),
+        turn_ended(key("session", 1), 90),
+    ]);
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(Some("Now the docs"), Action::Continue, By::Person),
+    ));
+    let state = events.iter().fold(state, Patch::evolve);
+
+    let next = ok(Patch::decide(&state, &started(key("session", 2), 90)));
+    let elsewhere = Patch::decide(&state, &started(key("session", 2), 77));
+
+    assert_eq!(
+        elsewhere,
+        Err(PatchError::NotConductorTerminal(terminal(77)))
+    );
+    assert!(matches!(
+        next.as_slice(),
+        [PatchEvent::TerminalStarted { terminal, .. }] if *terminal == conductor_terminal()
+    ));
+    // The run is done; the Conductor's terminal stays wanted.
+    assert!(Patch::wants(&state).contains(&conductor_want(
+        Some(conductor_terminal()),
+        Some(conductor_session())
+    )));
+}
+
+#[test]
+fn a_follow_up_into_a_session_runs_on_the_conductors_session() {
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        open_conductor(),
+        started(key("session", 1), 90),
+        turn_ended(key("session", 1), 90),
+    ]);
+    let follow_up = Action::FollowUp { driver: claude() };
+
+    let events = ok(Patch::decide(
+        &state,
+        &proceed(Some("Fix the docs"), follow_up, By::Person),
+    ));
+
+    let phase = events.iter().find_map(|event| match event {
+        PatchEvent::PhaseStarted { phase, .. } => Some(*phase),
+        _ => None,
+    });
+    let second = key_in(ok(phase.ok_or("no phase")), "session", 1);
+    let state = events.iter().fold(state, Patch::evolve);
+    assert!(Patch::wants(&state).contains(&PatchWant::Run {
+        key: second,
+        continuation: Some(Continuation::Resume(conductor_session())),
+        message: Some("Fix the docs".to_string()),
+    }));
 }

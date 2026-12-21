@@ -1,28 +1,26 @@
-//! Ctrl-C, SIGTERM and SIGHUP end a foreground patchbayd with its patch open
+//! Ctrl-C, SIGTERM and SIGHUP end `patchbayd serve` with its patches open
 //! (D11: crash-only, every appended event is already on disk). A step in
-//! flight is asked to stop and its end is never recorded, so `resume` finds
-//! its run live and exits it. Shell steps run in their own process group, so
-//! the terminal's Ctrl-C reaches only the daemon, which forwards it: one
-//! path for Ctrl-C and `kill -INT`. git runs in its own process group too,
+//! flight is asked to stop and its end is never recorded, so the next daemon
+//! finds its run live and exits it. Shell steps run in their own process
+//! group, so the terminal's Ctrl-C reaches only the daemon, which forwards it:
+//! one path for Ctrl-C and `kill -INT`. git runs in its own process group too,
 //! and a stop while it makes the workdir waits for the workdir's event.
 //!
-//! Each carried patch has an [`Ending`]: its step's process group, its login
-//! shell and whether it was asked to end. Ending one patch's live run never
+//! Each carried patch has an [`Ending`]: its step's process group and whether
+//! it was asked to end. Ending one patch's live run never
 //! touches another's. The signal listener holds the [`Endings`] of every
 //! patch the process carries.
 
 use std::env;
-use std::io::{self, Write};
-use std::process;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
-use pb_core::PatchId;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -36,19 +34,9 @@ const SPAWNING: i32 = -1;
 const TERM_AFTER: Duration = Duration::from_secs(10);
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
-/// Starts listening for INT, TERM and HUP. A first one ends every registered
-/// patch's live run and, once nothing runs, exits; a second kills every
-/// running step now.
-pub(crate) fn listen() -> io::Result<Endings> {
-    listen_with(|registry| {
-        if registry.on_signal() {
-            registry.exit_stopped();
-        }
-    })
-}
-
-/// Like [`listen`] for `patchbayd serve`, which never exits from here: it
-/// calls `signalled` first, so that an actor registered after the signal knows
+/// Starts listening for INT, TERM and HUP for `patchbayd serve`, which never
+/// exits from here; a second signal kills every running step now. It calls
+/// `signalled` first, so that an actor registered after the signal knows
 /// to end, then ends every registered patch's live run. The patches' actors
 /// return, and the daemon exits once they all have.
 pub(crate) fn listen_serving(signalled: impl Fn() + Send + 'static) -> io::Result<Endings> {
@@ -115,19 +103,10 @@ pub(crate) enum OnSignal {
 struct Inner {
     /// The process group of the running step, or `NO_STEP` or `SPAWNING`.
     step_group: AtomicI32,
-    /// The login shell being read (`login_env`), or 0. It leads a process
-    /// group of its own, so exiting kills the group: the shell and the jobs
-    /// its startup files run.
-    login_shell: AtomicI32,
     /// Whether a signal asked this patch to end.
     asked: AtomicBool,
     /// Whether the end was a Close's, which a stopped run's recording says.
     closing: AtomicBool,
-    /// The patch being carried, for the line that says how to resume it.
-    patch: OnceLock<PatchId>,
-    /// Whether the patch's last line (closed, still needs you, or how to
-    /// resume it) was said: the carry and the signal listener race to say it.
-    said_last: Mutex<bool>,
 }
 
 /// One carried patch's way to end its live run. Clones share the same state.
@@ -141,32 +120,12 @@ impl Ending {
         Self::default()
     }
 
-    /// Says which patch this carries, so ending can say how to resume it.
-    pub(crate) fn carrying(&self, patch: PatchId) {
-        let _ = self.inner.patch.set(patch);
-    }
-
     fn group(&self) -> i32 {
         self.inner.step_group.load(Ordering::SeqCst)
     }
 
     fn set_group(&self, group: i32) {
         self.inner.step_group.store(group, Ordering::SeqCst);
-    }
-
-    /// Says the patch's last line unless it was said already, by the carry
-    /// or by the signal listener's resume line.
-    pub(crate) fn say_last(&self, say: impl FnOnce()) {
-        // A panic elsewhere doesn't make the flag wrong.
-        let mut said = self
-            .inner
-            .said_last
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !*said {
-            say();
-            *said = true;
-        }
     }
 
     /// Whether a signal asked this patch to end.
@@ -266,18 +225,6 @@ impl Ending {
     }
 
     /// The login shell `pid` is being read; exiting kills it.
-    pub(crate) fn login_shell_started(&self, pid: u32) {
-        let pid = i32::try_from(pid).unwrap_or_default();
-        self.inner.login_shell.store(pid, Ordering::SeqCst);
-    }
-
-    /// The login shell has been read, or killed.
-    pub(crate) fn login_shell_ended(&self) {
-        self.inner.login_shell.store(0, Ordering::SeqCst);
-    }
-
-    /// The step has ended. True if a signal asked the patch to end; from here
-    /// on a signal finds no step, so none is left unanswered.
     pub(crate) fn ended(&self) -> bool {
         self.set_group(NO_STEP);
         self.asked()
@@ -333,8 +280,7 @@ impl Endings {
     }
 
     /// A signal arrived: ends every patch's live run (a second one kills each
-    /// running step). True if nothing is running anywhere, so the foreground
-    /// may exit.
+    /// running step). True if nothing is running anywhere.
     pub(crate) fn on_signal(&self) -> bool {
         let endings = self.endings().clone();
         // Every patch is asked, even after one that is busy: collect before judging.
@@ -350,49 +296,6 @@ impl Endings {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-
-    /// Nothing is running: the patches are open and their logs are on disk.
-    fn exit_stopped(&self) -> ! {
-        let endings = self.endings().clone();
-        for ending in &endings {
-            let login_shell = ending.inner.login_shell.load(Ordering::SeqCst);
-            if login_shell > 0 {
-                // KILL: an interactive shell ignores TERM. One that already ended is the goal.
-                let _ = killpg(Pid::from_raw(login_shell), Signal::SIGKILL);
-            }
-        }
-        self.say_stopped();
-        process::exit(0)
-    }
-
-    /// What the person who stopped the daemon reads last.
-    fn say_stopped(&self) {
-        // Unlocked: each line takes stdout inside `say_last`, as the carry's
-        // `say` does. Holding stdout across `say_resume_lines` would wait on
-        // a carry that is waiting on stdout.
-        let mut out = io::stdout();
-        // Ctrl-C leaves the cursor after `^C` or the prompt.
-        let _ = writeln!(out);
-        self.say_resume_lines(&mut out);
-        let _ = out.flush();
-    }
-
-    /// How to resume each patch whose carry hasn't said its last line.
-    fn say_resume_lines(&self, out: &mut impl Write) {
-        let endings = self.endings().clone();
-        for ending in &endings {
-            if let Some(patch) = ending.inner.patch.get() {
-                ending.say_last(|| {
-                    let _ = writeln!(out, "{}", resume_text(*patch));
-                });
-            }
-        }
-    }
-}
-
-/// What `resume` is told to the person who stopped the daemon.
-pub(crate) fn resume_text(patch: PatchId) -> String {
-    format!("patch {patch} stopped and stays open; carry on with `patchbayd resume {patch}`.")
 }
 
 /// The delays before escalating, from the environment (tests make them short).
@@ -571,95 +474,6 @@ mod tests {
         assert!(!running.is_finished());
         fs::write(dir.path().join("go"), "").expect("go");
         assert_eq!(running.join().expect("thread"), ShellEnd::Exit(0));
-    }
-
-    #[test]
-    fn the_resume_line_is_said_once_when_the_carry_and_the_signal_both_stop() {
-        let endings = Endings::default();
-        let ending = Ending::new();
-        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
-        ending.carrying(patch);
-        endings.register(&ending);
-        let mut carry_said = Vec::new();
-        ending.say_last(|| carry_said.push(resume_text(patch)));
-
-        let mut out = Vec::new();
-        endings.say_resume_lines(&mut out);
-
-        assert_eq!(carry_said, vec![resume_text(patch)]);
-        assert!(
-            !String::from_utf8(out)
-                .expect("utf-8")
-                .contains(&resume_text(patch))
-        );
-    }
-
-    #[test]
-    fn a_closed_patch_gets_no_resume_line() {
-        let endings = Endings::default();
-        let (closed, open) = (Ending::new(), Ending::new());
-        let (closed_patch, open_patch) = (
-            PatchId::from_uuid(uuid::Uuid::new_v4()),
-            PatchId::from_uuid(uuid::Uuid::new_v4()),
-        );
-        closed.carrying(closed_patch);
-        open.carrying(open_patch);
-        endings.register(&closed);
-        endings.register(&open);
-        closed.say_last(|| {});
-
-        let mut out = Vec::new();
-        endings.say_resume_lines(&mut out);
-
-        let out = String::from_utf8(out).expect("utf-8");
-        assert!(!out.contains(&resume_text(closed_patch)));
-        assert!(out.contains(&resume_text(open_patch)));
-    }
-
-    /// The carry says its last line with `foreground::say`, which locks
-    /// stdout inside `say_last`. A Ctrl-C landing while the carry prints its
-    /// last line must not leave it and the listener waiting on each other.
-    #[test]
-    fn a_signal_while_the_carry_says_its_last_line_does_not_hang() {
-        let endings = Endings::default();
-        let ending = Ending::new();
-        let patch = PatchId::from_uuid(uuid::Uuid::new_v4());
-        ending.carrying(patch);
-        endings.register(&ending);
-        let (entered, carry_in) = std::sync::mpsc::channel();
-        let (signalled, listener_in) = std::sync::mpsc::channel::<()>();
-        // The carry: inside its last line, between `say("")` and the resume line.
-        let carry = {
-            let ending = ending.clone();
-            thread::spawn(move || {
-                ending.say_last(|| {
-                    let _ = entered.send(());
-                    let _ = listener_in.recv();
-                    // Let the listener reach stdout first.
-                    thread::sleep(Duration::from_millis(50));
-                    crate::foreground::say(&resume_text(patch));
-                });
-            })
-        };
-        carry_in.recv().expect("carry entered");
-        // The listener, as `exit_stopped` does it after the kills.
-        let listener = thread::spawn(move || {
-            let _ = signalled.send(());
-            endings.say_stopped();
-        });
-
-        carry.join().expect("carry");
-        listener.join().expect("listener");
-    }
-
-    #[test]
-    fn a_patch_says_its_last_line_once() {
-        let ending = Ending::new();
-        let mut said = 0;
-        ending.say_last(|| said += 1);
-        ending.clone().say_last(|| said += 1);
-
-        assert_eq!(said, 1);
     }
 
     #[test]

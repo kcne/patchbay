@@ -1,6 +1,6 @@
 //! A temp git repo and one `patchbayd serve`, driven over its socket: what the
-//! integration tests that used to run the foreground `patchbayd start` share
-//! (#248). Each test file has `mod common;` and allows what it doesn't use.
+//! integration tests share (#248). Each test file has `mod common;` and allows
+//! what it doesn't use.
 
 #![allow(dead_code)]
 
@@ -559,7 +559,7 @@ fn refusal(message: String) -> RpcError {
 }
 
 /// The workflow file `named` points to: a path when it has a `/` or ends in
-/// `.toml` (relative to `repo`, where the foreground ran), else
+/// `.toml` (relative to `repo`, where `patchbay` runs), else
 /// `<repo>/.patchbay/workflows/<name>.toml`. As `pb-cli`'s lookup does.
 fn workflow_source(named: &str, repo: &Path) -> Result<WorkflowSource, String> {
     let path = if named.contains('/') || named.ends_with(".toml") {

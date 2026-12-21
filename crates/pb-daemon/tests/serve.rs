@@ -10,12 +10,14 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pb_core::PatchStatus;
+use pb_core::{PatchId, PatchStatus};
 use pb_proto::{
-    InitializeParams, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchList, PatchSummary,
-    Request, RequestId, code,
+    Cleanup, InitializeParams, InitializeResult, Line, Method, PROTOCOL_VERSION, PatchClose,
+    PatchList, PatchStart, PatchStarted, PatchSummary, Request, RequestId, Resolution,
+    WorkflowSource, code,
 };
 use tempfile::TempDir;
+use uuid::Uuid;
 
 /// A temp dir holding `repo/` (a git repo with one commit), `home/` (the
 /// `PATCHBAY_HOME`) and `login/` (the `HOME` the daemon sees). Short paths: a
@@ -48,11 +50,16 @@ impl Fixture {
 
     /// `patchbayd <args>` in the repo, with the fixture's home and a plain login shell.
     fn command(&self, args: &[&str]) -> Command {
+        self.command_in(&self.home, args)
+    }
+
+    /// `command` with `home` as its `PATCHBAY_HOME`.
+    fn command_in(&self, home: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_patchbayd"));
         command
             .args(args)
             .current_dir(&self.repo)
-            .env("PATCHBAY_HOME", &self.home)
+            .env("PATCHBAY_HOME", home)
             // A test never shows a real notification.
             .env("PATCHBAY_NOTIFY", "0")
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
@@ -70,56 +77,60 @@ impl Fixture {
         )
     }
 
-    fn workflow_file(&self, name: &str, command: &str) -> PathBuf {
-        let file = self.root.join(format!("{name}.toml"));
-        or_panic(fs::write(&file, Self::workflow(command)), "workflow file");
-        file
-    }
-
-    /// Runs `start` on a step that prints `ready` then runs `command`, and kills
-    /// the daemon once it is in the step: an open patch, cut off mid-step.
+    /// Starts patch `name` over the socket on a step that runs `command`, and
+    /// kills the daemon once the step runs: an open patch, cut off mid-step.
     fn patch_cut_off(&self, name: &str, command: &str) -> String {
-        let (child, patch) = self.patch_carried(name, command);
-        let mut child = child;
-        // Killing `start` leaves its step running with no parent, and a step
-        // that ignores TERM would outlive the test run: kill the step too.
-        let steps = or_panic(
-            Command::new("pgrep")
-                .args(["-P", &child.id().to_string()])
-                .output(),
-            "pgrep did not run",
+        let step = self.root.join(format!("{name}.step"));
+        let staging = self.staging(name);
+        let mut daemon = self.serve_in(&staging);
+        let mut client = self.connect_in(&staging);
+        client.initialize();
+        let patch = client.start(
+            &self.repo,
+            name,
+            &Self::workflow(&format!("echo $$ > {}; {command}", step.display())),
         );
-        or_panic(child.kill(), "kill start");
-        or_panic(child.wait(), "wait start");
-        for step in String::from_utf8_lossy(&steps.stdout).split_whitespace() {
-            let _ = Command::new("kill").args(["-KILL", step]).status();
-        }
+        let pid = eventually("the step runs", || {
+            fs::read_to_string(&step)
+                .ok()
+                .filter(|pid| pid.ends_with('\n'))
+        });
+        daemon.signal("KILL");
+        assert_eq!(daemon.exit_code(), None, "{}", daemon.stderr());
+        // The killed daemon's step has no one left to end it, and a step that
+        // ignores TERM would outlive the test run: kill its process group.
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", pid.trim())])
+            .status();
+        self.move_in(&staging, &patch);
         patch
     }
 
-    /// Like `patch_cut_off`, but the foreground `start` goes on carrying the patch.
-    fn patch_carried(&self, name: &str, command: &str) -> (Child, String) {
-        let file = self.workflow_file(name, &format!("echo ready; {command}"));
-        let mut child = or_panic(
-            self.command(&["start", file.to_str().unwrap_or_default(), name])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn(),
-            "start did not run",
+    /// A `PATCHBAY_HOME` of its own for making patch `name`: a daemon serving
+    /// the fixture's home would carry the patches made before it on.
+    fn staging(&self, name: &str) -> PathBuf {
+        let staging = self.root.join(format!("staging-{name}"));
+        or_panic(fs::create_dir_all(&staging), "staging home");
+        staging
+    }
+
+    /// Moves `patch`, made in `staging`, to the fixture's home; its workdir stays.
+    fn move_in(&self, staging: &Path, patch: &str) {
+        let patches = self.home.join("patches");
+        or_panic(fs::create_dir_all(&patches), "patches dir");
+        or_panic(
+            fs::rename(staging.join("patches").join(patch), patches.join(patch)),
+            "move the patch",
         );
-        let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
-        let mut lines = BufReader::new(out).lines();
-        loop {
-            let line = or_panic(lines.next().ok_or("start ended"), "start's output");
-            if or_panic(line, "read line").contains("ready") {
-                break;
-            }
-        }
-        // Keep draining so the step never blocks on a full pipe.
-        thread::spawn(move || lines.for_each(drop));
-        let patch = self.patch_named(name);
-        (child, patch)
+    }
+
+    /// Like `patch_cut_off`, with the patch's log held: as another patchbayd
+    /// carrying it would hold it, until the file is dropped.
+    fn patch_held(&self, name: &str, command: &str) -> (File, String) {
+        let patch = self.patch_cut_off(name, command);
+        let log = or_panic(File::open(self.log_path(&patch)), "open log");
+        or_panic(log.lock(), "lock log");
+        (log, patch)
     }
 
     /// The id of the patch whose log says it is named `name`.
@@ -183,8 +194,13 @@ impl Fixture {
 
     /// `patchbayd serve`, once its socket answers.
     fn serve(&self) -> Daemon {
-        let daemon = self.spawn_serve();
-        let socket = self.home.join("patchbayd.sock");
+        self.serve_in(&self.home)
+    }
+
+    /// `serve` with `home` as its `PATCHBAY_HOME`.
+    fn serve_in(&self, home: &Path) -> Daemon {
+        let daemon = self.spawn_serve_in(home);
+        let socket = home.join("patchbayd.sock");
         eventually("the socket answers", || {
             UnixStream::connect(&socket).ok().map(drop)
         });
@@ -192,9 +208,13 @@ impl Fixture {
     }
 
     fn spawn_serve(&self) -> Daemon {
+        self.spawn_serve_in(&self.home)
+    }
+
+    fn spawn_serve_in(&self, home: &Path) -> Daemon {
         let errors = self.root.join(format!("serve-{}.err", unique()));
         let child = or_panic(
-            self.command(&["serve"])
+            self.command_in(home, &["serve"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(or_panic(File::create(&errors), "stderr file"))
@@ -205,10 +225,11 @@ impl Fixture {
     }
 
     fn connect(&self) -> Client {
-        let stream = or_panic(
-            UnixStream::connect(self.home.join("patchbayd.sock")),
-            "connect",
-        );
+        self.connect_in(&self.home)
+    }
+
+    fn connect_in(&self, home: &Path) -> Client {
+        let stream = or_panic(UnixStream::connect(home.join("patchbayd.sock")), "connect");
         or_panic(
             stream.set_read_timeout(Some(Duration::from_secs(30))),
             "read timeout",
@@ -219,16 +240,6 @@ impl Fixture {
             reader,
             next: 1,
         }
-    }
-
-    /// Runs `resume <patch>` in the foreground with no answers.
-    fn resume(&self, patch: &str) -> Output {
-        or_panic(
-            self.command(&["resume", patch])
-                .stdin(Stdio::null())
-                .output(),
-            "resume did not run",
-        )
     }
 
     /// A step that records its pid in `<name>.pid` and sleeps.
@@ -345,6 +356,29 @@ impl Client {
         }
     }
 
+    /// `patch.start` of `workflow` as patch `name` on `repo`: its id.
+    fn start(&mut self, repo: &Path, name: &str, workflow: &str) -> String {
+        let params = PatchStart {
+            repo: repo.display().to_string(),
+            workflow: Some(WorkflowSource {
+                text: workflow.to_string(),
+                path: format!("{name}.toml"),
+            }),
+            brief: name.to_string(),
+            name: Some(name.to_string()),
+            branch: None,
+            autonomy: None,
+        };
+        match self.call(Method::PatchStart(params)) {
+            Line::Response(response) => {
+                or_panic(response.result_as::<PatchStarted>(), "PatchStarted")
+                    .patch
+                    .to_string()
+            }
+            other => panic!("patch.start: {other:?}"),
+        }
+    }
+
     fn list(&mut self) -> Vec<PatchSummary> {
         match self.call(Method::PatchList) {
             Line::Response(response) => {
@@ -434,14 +468,7 @@ fn second_daemon_exits_while_one_runs() {
 fn client_initializes_and_lists_patches() {
     let fixture = Fixture::new();
     for name in ["one", "two"] {
-        let file = fixture.workflow_file(name, "true");
-        let status = fixture
-            .command(&["start", file.to_str().unwrap_or_default(), name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        assert!(or_panic(status, "start").success());
+        fixture.patch_at_an_ask(name);
     }
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -501,9 +528,13 @@ fn sigterm_leaves_live_runs_resumable() {
     assert!(!alive(&pid), "the step's process is still there");
     let types = fixture.log_types(&patch);
     assert!(!types.contains(&"PatchClosed".to_string()), "{types:?}");
-    let output = fixture.resume(&patch);
-    assert_eq!(output.status.code(), Some(0));
-    assert!(fixture.log_types(&patch).contains(&"RunExited".to_string()));
+    let _again = fixture.serve();
+    eventually("the next daemon exits the live run", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"RunExited".to_string())
+            .then_some(())
+    });
 }
 
 #[test]
@@ -551,7 +582,7 @@ fn socket_follows_patchbay_home() {
 #[test]
 fn a_patch_another_patchbayd_carries_is_listed_stuck() {
     let fixture = Fixture::new();
-    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, patch) = fixture.patch_held("held", &fixture.sleeps("held"));
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
 
@@ -560,14 +591,12 @@ fn a_patch_another_patchbayd_carries_is_listed_stuck() {
     });
 
     assert!(stuck.contains("already being carried"), "{stuck}");
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
 fn sigterm_with_a_stuck_patch_exits_zero() {
     let fixture = Fixture::new();
-    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, patch) = fixture.patch_held("held", &fixture.sleeps("held"));
     let mut daemon = fixture.serve();
     let mut client = fixture.connect();
     eventually("the held patch is stuck", || {
@@ -577,29 +606,12 @@ fn sigterm_with_a_stuck_patch_exits_zero() {
     daemon.signal("TERM");
 
     assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
 fn closed_and_paused_patches_are_listed_not_carried() {
     let fixture = Fixture::new();
-    let closed_file = fixture.workflow_file("done", "true");
-    let status = fixture
-        .command(&["start", closed_file.to_str().unwrap_or_default(), "done"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            child
-                .stdin
-                .take()
-                .map(|mut stdin| stdin.write_all(b"close\n"));
-            child.wait()
-        });
-    assert!(or_panic(status, "start").success());
-    let closed = fixture.patch_named("done");
+    let closed = fixture.patch_closed("done");
     let paused = fixture.patch_cut_off("sleepy", &fixture.sleeps("sleepy"));
     fixture.pause(&paused);
     let (closed_log, paused_log) = (fixture.log_text(&closed), fixture.log_text(&paused));
@@ -641,17 +653,44 @@ impl Client {
 }
 
 impl Fixture {
-    /// A patch whose one step is done: foreground `start` ended at its ask.
+    /// A patch whose one step is done and that waits on its ask, with no
+    /// daemon serving it: one stopped there.
     fn patch_at_an_ask(&self, name: &str) -> String {
-        let file = self.workflow_file(name, "true");
-        let status = self
-            .command(&["start", file.to_str().unwrap_or_default(), name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        assert!(or_panic(status, "start").success());
-        self.patch_named(name)
+        self.with_patch_at_an_ask(name, |_, _| {})
+    }
+
+    /// A patch closed at its first ask, with no daemon serving it.
+    fn patch_closed(&self, name: &str) -> String {
+        self.with_patch_at_an_ask(name, |client, patch| {
+            let close = PatchClose {
+                patch: PatchId::from_uuid(or_panic(Uuid::parse_str(patch), "patch id")),
+                resolution: Resolution::Done,
+                cleanup: Cleanup::Keep,
+                confirm: true,
+            };
+            match client.call(Method::PatchClose(close)) {
+                Line::Response(_) => {}
+                other => panic!("patch.close: {other:?}"),
+            }
+        })
+    }
+
+    /// Starts patch `name` on a step that passes, waits on its ask, does
+    /// `then` with it and stops the daemon.
+    fn with_patch_at_an_ask(&self, name: &str, then: impl FnOnce(&mut Client, &str)) -> String {
+        let staging = self.staging(name);
+        let mut daemon = self.serve_in(&staging);
+        let mut client = self.connect_in(&staging);
+        client.initialize();
+        let patch = client.start(&self.repo, name, &Self::workflow("true"));
+        eventually("the patch waits on an ask", || {
+            (listed(&mut client, &patch).open_asks >= 1).then_some(())
+        });
+        then(&mut client, &patch);
+        daemon.signal("TERM");
+        assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
+        self.move_in(&staging, &patch);
+        patch
     }
 
     fn patch_dir(&self, dir: &str) -> PathBuf {
@@ -740,8 +779,8 @@ fn a_restarted_daemon_carries_the_patch_on() {
     let _second = fixture.serve();
     let mut client = fixture.connect();
 
-    // As foreground `resume` after Ctrl-C: the cut-off run is recorded as
-    // exited and the patch waits on its ask.
+    // As `patch.resume` after Ctrl-C: the cut-off run is recorded as exited
+    // and the patch waits on its ask.
     let summary = eventually("the patch waits on an ask", || {
         let summary = listed(&mut client, &patch);
         (summary.open_asks >= 1).then_some(summary)
@@ -1026,7 +1065,7 @@ fn a_log_with_a_torn_last_line_is_carried_like_resume_does() {
 #[test]
 fn a_stuck_patch_is_logged_on_stderr() {
     let fixture = Fixture::new();
-    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, patch) = fixture.patch_held("held", &fixture.sleeps("held"));
     let daemon = fixture.serve();
 
     let logged = eventually("the stuck patch is logged", || {
@@ -1035,8 +1074,6 @@ fn a_stuck_patch_is_logged_on_stderr() {
     });
 
     assert!(logged.contains("already being carried"), "{logged}");
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
@@ -1060,7 +1097,7 @@ fn an_unreadable_patch_is_logged_on_stderr() {
 #[test]
 fn a_log_being_written_by_another_patchbayd_is_listed_as_carried_there() {
     let fixture = Fixture::new();
-    // A foreground `start` that made the log and holds it, before its first line.
+    // Another process made the log and holds it, before its first line.
     let patch = "00000000-0000-4000-8000-000000000004";
     let log = or_panic(
         File::create(fixture.patch_dir(patch).join("log.jsonl")),
@@ -1163,7 +1200,7 @@ fn the_startup_scan_leaves_unreadable_logs_as_they_were_and_unlocked() {
         or_panic(fs::read_to_string(&garbage_log), "read"),
         "not json\n"
     );
-    // The lock probe let go: a foreground patchbayd could take this log.
+    // The lock probe let go: another patchbayd could take this log.
     let file = or_panic(File::open(&garbage_log), "open");
     or_panic(file.try_lock(), "the scan still holds the log's lock");
 }
@@ -1244,7 +1281,7 @@ fn detach_reports_a_second_daemon() {
 #[test]
 fn stuck_error_is_in_the_log_file() {
     let fixture = Fixture::new();
-    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, patch) = fixture.patch_held("held", &fixture.sleeps("held"));
     let _daemon = fixture.serve();
 
     let line = eventually("the stuck patch is in the log file", || {
@@ -1262,8 +1299,6 @@ fn stuck_error_is_in_the_log_file() {
             .any(|span| span["name"] == "patch" && span["id"] == patch.as_str()),
         "{line}"
     );
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
@@ -1391,7 +1426,7 @@ fn detach_reports_a_daemon_that_cannot_start() {
 #[test]
 fn a_detached_daemon_logs_a_stuck_patch_to_the_file_only() {
     let fixture = Fixture::new();
-    let (mut foreground, patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, patch) = fixture.patch_held("held", &fixture.sleeps("held"));
 
     let output = fixture.detach();
     let _daemon = Detached(fixture.locked_pid());
@@ -1406,8 +1441,6 @@ fn a_detached_daemon_logs_a_stuck_patch_to_the_file_only() {
     assert_eq!(line["level"], "ERROR", "{line}");
     assert!(line.to_string().contains(&patch), "{line}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
@@ -1428,7 +1461,7 @@ fn the_log_file_is_the_owners_alone() {
 #[test]
 fn a_restarted_daemon_appends_to_its_log() {
     let fixture = Fixture::new();
-    let (mut foreground, _patch) = fixture.patch_carried("held", &fixture.sleeps("held"));
+    let (_held, _patch) = fixture.patch_held("held", &fixture.sleeps("held"));
     let stuck = |fixture: &Fixture| {
         fixture
             .log_lines()
@@ -1448,8 +1481,6 @@ fn a_restarted_daemon_appends_to_its_log() {
     eventually("the second daemon logs too", || {
         (stuck(&fixture) == 2).then_some(())
     });
-    let _ = foreground.kill();
-    let _ = foreground.wait();
 }
 
 #[test]
@@ -1747,4 +1778,32 @@ fn a_knob_that_names_no_process_stops_startup() {
         assert!(stderr.contains("PATCHBAY_EXIT_WITH"), "{value:?}: {stderr}");
         assert!(!fixture.home.join("patchbayd.sock").exists(), "{value:?}");
     }
+}
+
+// #250: `patchbay` starts and answers patches; `serve` is the daemon's only command.
+
+#[test]
+fn patchbayd_has_no_start_or_resume() {
+    let fixture = Fixture::new();
+
+    for command in ["start", "resume"] {
+        let output = or_panic(
+            fixture
+                .command(&[command, "anything"])
+                .stdin(Stdio::null())
+                .output(),
+            "patchbayd did not run",
+        );
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{command}: {errors}");
+        assert!(errors.contains("unrecognized subcommand"), "{errors}");
+    }
+    let help = or_panic(fixture.command(&["--help"]).output(), "patchbayd --help");
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("serve"), "{help}");
+    assert!(
+        !help.contains("start") && !help.contains("resume"),
+        "{help}"
+    );
+    assert!(!fixture.home.join("patches").exists());
 }

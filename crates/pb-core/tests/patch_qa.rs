@@ -13,6 +13,14 @@ use pb_core::{
 use proptest::prelude::*;
 use uuid::Uuid;
 
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &pb_core::PatchState) -> Vec<pb_core::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, pb_core::PatchWant::Conductor { .. }));
+    wants
+}
+
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -180,7 +188,10 @@ fn default_cap_allows_three_runs_then_opens_next_ask() {
         [key("impl", 1), key("impl", 2), key("impl", 3)]
     );
     assert_eq!(asks(&log), [(AskKind::Next, Some(Why::Cap))]);
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(3) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(3) }]
+    );
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
 }
 
@@ -226,7 +237,10 @@ fn fail_at_the_last_step_opens_next_ask_ended() {
         asks(&log),
         [(AskKind::Next, Some(Why::Ended(Outcome::Fail)))]
     );
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(2) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(2) }]
+    );
 }
 
 const ROUTE: &str = r#"
@@ -270,7 +284,10 @@ fn route_outcome_without_edge_opens_next_ask_ended() {
         asks(&log),
         [(AskKind::Next, Some(Why::Ended(custom("large"))))]
     );
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(1) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(1) }]
+    );
 }
 
 #[test]
@@ -315,7 +332,7 @@ to = "b"
     let (state, _) = drive(&commands);
 
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         [PatchWant::Run {
             key: key("b", 1),
             continuation: None,
@@ -355,7 +372,10 @@ fn exit_reported_again_after_the_next_ask_is_rejected() {
 
     assert_eq!(again, Ok(vec![]));
     assert_eq!(other, Err(PatchError::RunAlreadyDone(key("done", 1))));
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(2) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(2) }]
+    );
 }
 
 #[test]
@@ -497,7 +517,7 @@ proptest! {
 
             let replayed = fold(&log);
             prop_assert_eq!(&replayed, &state);
-            prop_assert_eq!(Patch::wants(&replayed), Patch::wants(&state));
+            prop_assert_eq!(wants_but_conductor(&replayed), wants_but_conductor(&state));
 
             // Reporting the same thing again never adds events or breaks state.
             if let PatchCommand::TerminalStarted { .. } = &command {
@@ -505,7 +525,7 @@ proptest! {
             }
 
             // At most one ask, and only once nothing runs (one run at a time in a graph).
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let runs = wants.iter().filter(|w| matches!(w, PatchWant::Run { .. })).count();
             let open_asks = wants.iter().filter(|w| matches!(w, PatchWant::Ask { .. })).count();
             prop_assert!(runs + open_asks <= 1, "{:?}", wants);

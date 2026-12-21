@@ -1,7 +1,7 @@
-//! A client's `patch.start`: the checks `patchbayd start` makes, then
+//! A client's `patch.start`: the checks in `start_checks`, then
 //! `PatchOpened` on disk, so the id the client gets is real.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use pb_core::{
@@ -15,26 +15,27 @@ use tracing::warn;
 use super::registry::internal;
 use super::rows::{self, Shape};
 use crate::carry::{Clock, Ids};
-use crate::foreground::{RandomIds, SystemClock};
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
 use crate::name;
-use crate::start::{self, StartError, Taken, branch, free_branch, free_name};
+use crate::start_checks::{self, StartError, Taken, branch, free_branch, free_name};
 use crate::stop::Ending;
 use crate::workflow_file::{self, WorkflowFileError, parse, warnings};
+use crate::world::{RandomIds, SystemClock};
 
 /// A `patch.start` that was checked and waits for its name.
 pub(super) struct Checked {
     params: PatchStart,
     wanted: PatchName,
     driver: Driver,
-    checked: start::Checked,
+    /// The repo's top level.
+    repo: PathBuf,
 }
 
 impl Checked {
     /// The repo's top level, as patch rows give it.
     pub(super) fn repo(&self) -> String {
-        self.checked.repo.display().to_string()
+        self.repo.display().to_string()
     }
 }
 
@@ -65,12 +66,13 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
     let repo = absolute(&params.repo)?;
     // Not tied to the patch's own run: it only reads the login shell.
     let environment = StepEnvironment::new(stopping);
-    let checked = start::check(driver.graph(), repo, (&environment, stopping)).map_err(refusal)?;
+    let repo =
+        start_checks::check(&driver.graph(), repo, (&environment, stopping)).map_err(refusal)?;
     Ok(Checked {
         params,
         wanted,
         driver,
-        checked,
+        repo,
     })
 }
 
@@ -78,7 +80,7 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
 /// `patch.start` resolves it. Runs git and reads files: call it off the
 /// runtime.
 pub(super) fn workflows(repo: &str) -> Result<WorkflowList, RpcError> {
-    let repo = start::repo_top_level(absolute(repo)?).map_err(refusal)?;
+    let repo = start_checks::repo_top_level(absolute(repo)?).map_err(refusal)?;
     let workflows = workflow_file::list(&repo).map_err(|error| {
         internal(format!(
             "repo {}: couldn't list its workflows: {error}",
@@ -112,14 +114,14 @@ pub(super) fn open(
         params,
         wanted,
         driver,
-        checked,
+        repo,
     } = checked;
-    let name = free_name(data, &checked.repo, &wanted, taken).map_err(refusal)?;
+    let name = free_name(data, &repo, &wanted, taken).map_err(refusal)?;
     let branch = match &params.branch {
-        Some(wanted) => free_branch(&checked.repo, Branch::new(wanted), taken).map_err(refusal)?,
+        Some(wanted) => free_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
     };
-    write(data, params, (driver, checked), (name, branch))
+    write(data, params, (driver, &repo), (name, branch))
         .map_err(|error| internal(format!("{error:#}")))
 }
 
@@ -143,7 +145,7 @@ fn refusal(error: StartError) -> RpcError {
 fn write(
     data: &Path,
     params: PatchStart,
-    (driver, checked): (Driver, start::Checked),
+    (driver, repo): (Driver, &Path),
     (name, branch): (PatchName, Branch),
 ) -> anyhow::Result<(PatchSummary, Shape, PatchLog)> {
     let mut ids = RandomIds;
@@ -151,8 +153,8 @@ fn write(
     let open = PatchCommand::Open {
         patch,
         workdir: WorkdirSpec::Worktree {
-            repo: checked.repo.clone(),
-            path: default_worktree_path(data, &checked.repo, &name),
+            repo: repo.to_path_buf(),
+            path: default_worktree_path(data, repo, &name),
         },
         branch,
         name,
@@ -223,12 +225,7 @@ mod tests {
             },
             wanted: PatchName::new("check").expect("name"),
             driver: Driver::Workflow(Box::new(load(&file).expect("valid workflow"))),
-            checked: start::Checked {
-                workflow: load(&file).expect("valid workflow"),
-                repo: dir.path().to_path_buf(),
-                program: "claude".into(),
-                home: None,
-            },
+            repo: dir.path().to_path_buf(),
         };
         let taken = Taken {
             names: &[],
@@ -274,12 +271,7 @@ mod tests {
                 autonomy: None,
             },
             wanted: PatchName::new("chat").expect("name"),
-            checked: start::Checked {
-                workflow: driver.graph(),
-                repo: dir.path().to_path_buf(),
-                program: "claude".into(),
-                home: None,
-            },
+            repo: dir.path().to_path_buf(),
             driver,
         };
         let taken = Taken {

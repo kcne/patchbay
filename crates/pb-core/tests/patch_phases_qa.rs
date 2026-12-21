@@ -15,6 +15,14 @@ use pb_core::{
 use proptest::prelude::*;
 use uuid::Uuid;
 
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &pb_core::PatchState) -> Vec<pb_core::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, pb_core::PatchWant::Conductor { .. }));
+    wants
+}
+
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -309,7 +317,10 @@ fn qa_reopen_then_follow_up_starts_the_next_phase_and_counts_the_first() {
     let (state, log) = drive(&commands);
 
     // Close's text isn't handed to anything after Reopen.
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(2) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(2) }]
+    );
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
     assert_eq!(replayed(&log), state);
 
@@ -331,7 +342,7 @@ fn qa_reopen_then_follow_up_starts_the_next_phase_and_counts_the_first() {
     assert_eq!(started_phase, Some(phase(2)));
     let next = events.iter().fold(state, Patch::evolve);
     assert_eq!(
-        Patch::wants(&next),
+        wants_but_conductor(&next),
         [PatchWant::Run {
             key: key(2, "impl", 1),
             continuation: None,
@@ -348,7 +359,7 @@ fn qa_a_closed_patch_ignores_a_late_exit_of_its_last_runs_terminal() {
     commands.push(answer(1, None, close(Cleanup::Keep), By::Person));
     let (state, _) = drive(&commands);
 
-    assert_eq!(Patch::wants(&state), []);
+    assert_eq!(wants_but_conductor(&state), []);
     assert_eq!(
         Patch::decide(
             &state,
@@ -420,9 +431,9 @@ fn qa_closing_with_delete_after_a_reopen_wants_cleanup_and_forbids_reopening() {
     ]);
     let (state, log) = drive(&commands);
 
-    assert_eq!(Patch::wants(&state), [PatchWant::Cleanup]);
+    assert_eq!(wants_but_conductor(&state), [PatchWant::Cleanup]);
     let back = replayed(&log);
-    assert_eq!(Patch::wants(&back), Patch::wants(&state));
+    assert_eq!(wants_but_conductor(&back), wants_but_conductor(&state));
     assert_eq!(
         Patch::decide(&state, &reopen(3, By::Person)),
         Err(PatchError::Deleted)
@@ -563,9 +574,9 @@ proptest! {
 
             // Reopen comes back at exactly its ask.
             if let PatchCommand::Reopen { ask, .. } = &command {
-                prop_assert_eq!(Patch::wants(&live), vec![PatchWant::Ask { ask: *ask }]);
+                prop_assert_eq!(wants_but_conductor(&live), vec![PatchWant::Ask { ask: *ask }]);
             }
-            let wants = Patch::wants(&live);
+            let wants = wants_but_conductor(&live);
             if live.status() == Some(PatchStatus::Closed) {
                 prop_assert!(
                     wants.iter().all(|want| matches!(want, PatchWant::Cleanup)),
@@ -595,7 +606,7 @@ proptest! {
             }
         }
         let back = replayed(&log);
-        prop_assert_eq!(Patch::wants(&back), Patch::wants(&live));
+        prop_assert_eq!(wants_but_conductor(&back), wants_but_conductor(&live));
         prop_assert_eq!(back, live);
     }
 }

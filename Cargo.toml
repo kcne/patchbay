@@ -58,7 +58,7 @@ uuid = { version = "1", default-features = false, features = ["serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 # PNG files of the gallery's shots (pb-ui); gpui already builds it with its png codec.
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Ctrl-C and SIGTERM end a foreground patchbayd (pb-daemon): a listener thread, and signals to a step's process group.
+# Ctrl-C and SIGTERM end patchbayd serve (pb-daemon): a listener thread, and signals to a step's process group.
 signal-hook = "0.4"
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 # `patchbayd serve` (pb-daemon): the socket server and the patch actors' blocking threads.
