@@ -182,7 +182,7 @@ pub struct AskView {
 impl AskView {
     /// Whether this is a review ask over its whole phase's diff.
     pub fn is_phase_review(&self) -> bool {
-        todo!("read `scope`")
+        self.scope == Some(ReviewScope::Phase)
     }
 }
 

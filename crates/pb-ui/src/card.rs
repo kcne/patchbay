@@ -52,12 +52,12 @@ pub(crate) struct Answering {
     questions: HashMap<AskId, Question>,
 }
 
-/// A question sent to the agent of a reviewed run, with the patch's view when
-/// it was sent.
+/// A question sent to the agent of a reviewed run, with the review's
+/// revision when it was sent.
 struct Question {
     patch: PatchId,
     run: RunKey,
-    view: Option<PatchView>,
+    revision: u32,
 }
 
 /// Whether `key`'s run is live in `view`: only a live run can still stop again.
@@ -113,9 +113,8 @@ impl Answering {
             .retain(|id, _| open.contains(id) || held.contains(id));
     }
 
-    /// The person sent the agent of `ask`'s run a question; `view` is the
-    /// patch's view at that moment.
-    pub(crate) fn ask_agent(&mut self, ask: &AskView, view: Option<PatchView>) {
+    /// The person sent the agent of `ask`'s run a question.
+    pub(crate) fn ask_agent(&mut self, ask: &AskView) {
         let Some(run) = ask.run.clone() else {
             return;
         };
@@ -124,7 +123,7 @@ impl Answering {
             Question {
                 patch: ask.patch,
                 run,
-                view,
+                revision: ask.revision,
             },
         );
     }
@@ -139,18 +138,18 @@ impl Answering {
         self.questions.remove(&ask);
     }
 
-    /// Ends the waits the agent's next stop answered: the patch moved on, the
-    /// run is no longer live, or the ask is gone. True when one ended.
+    /// Ends the waits the agent's next stop answered: the review moved to a
+    /// new revision, the run is no longer live, or the ask is gone. True when
+    /// one ended.
     pub(crate) fn settle(&mut self, store: &Store) -> bool {
         let before = self.questions.len();
         self.questions.retain(|id, question| {
             let view = store.view(question.patch);
-            let open = store
+            let waiting = store
                 .queue(Some(question.patch))
                 .iter()
-                .any(|ask| ask.id == *id);
-            open && view == question.view.as_ref()
-                && view.is_some_and(|view| run_is_live(view, &question.run))
+                .any(|ask| ask.id == *id && ask.revision == question.revision);
+            waiting && view.is_some_and(|view| run_is_live(view, &question.run))
         });
         self.questions.len() != before
     }

@@ -143,14 +143,6 @@ pub(crate) struct ReviewPage {
 
 impl EventEmitter<ReviewEvent> for ReviewPage {}
 
-/// The daemon says a review's scope only in the ask's text
-/// (`review `p1/build#1`: the phase's diff`).
-fn phase_scoped(ask: &AskView) -> bool {
-    ask.text
-        .as_deref()
-        .is_some_and(|text| text.ends_with("the phase's diff"))
-}
-
 /// The runs of `of`'s phase, in the order they started.
 fn phase_runs(view: &PatchView, of: &RunKey) -> Vec<PhaseRun> {
     let mut runs: Vec<_> = view
@@ -231,7 +223,7 @@ impl ReviewPage {
         if page
             .ask
             .as_ref()
-            .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask))
+            .is_some_and(|ask| ask.is_phase_review() || ends_phase(ask))
         {
             page.phase = true;
             page.picked = None;
@@ -291,9 +283,8 @@ impl ReviewPage {
         let Some(ask) = self.ask.clone().filter(|ask| ask.kind == AskKind::Review) else {
             return;
         };
-        let view = self.view(cx);
         self.answering.update(cx, |answering, cx| {
-            answering.ask_agent(&ask, view);
+            answering.ask_agent(&ask);
             cx.notify();
         });
         cx.notify();
@@ -394,7 +385,7 @@ impl ReviewPage {
         let widens = !self.phase
             && ask
                 .as_ref()
-                .is_some_and(|ask| phase_scoped(ask) || ends_phase(ask));
+                .is_some_and(|ask| ask.is_phase_review() || ends_phase(ask));
         self.ask = ask;
         // The refetch below asks for the phase's diff; only without one does
         // the widening ask for it.

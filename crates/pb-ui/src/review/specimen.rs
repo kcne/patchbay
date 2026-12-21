@@ -87,7 +87,7 @@ fn ask(summary: &PatchSummary, state: &str) -> Result<AskView, serde_json::Error
         "id": "00000000-0000-0000-0000-000000000201",
         "patch": summary.id,
         "kind": kind, "why": why, "run": "p1/build#1",
-        "text": "review `p1/build#1`: the phase's diff",
+        "text": "review `p1/build#1`: the phase's diff", "scope": "phase",
         "steps": ["plan", "check", "build"], "opened": "2026-11-18T10:00:00Z",
     }))
 }

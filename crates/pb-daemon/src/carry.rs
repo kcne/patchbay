@@ -516,6 +516,9 @@ pub(crate) struct CarriedPatch {
     /// The asks a run cap opened: Continue on one goes on where the edge
     /// that hit the cap would have.
     cap_asks: HashSet<AskId>,
+    /// Each reviewed run's latest review scope and how many times it
+    /// stopped for review: what its open review ask tells the app.
+    reviews: HashMap<RunKey, (pb_core::ReviewScope, u32)>,
 }
 
 impl CarriedPatch {
@@ -713,23 +716,29 @@ impl CarriedPatch {
         let mut asks: Vec<&AskView> = self.asks.values().collect();
         asks.sort_by_key(|ask| (ask.opened, ask.ask.to_string()));
         asks.into_iter()
-            .map(|ask| pb_proto::AskView {
-                id: ask.ask,
-                patch,
-                kind: ask.kind,
-                why: ask.why.as_ref().map(crate::foreground::why_text),
-                run: ask.run.clone(),
-                text: Some(ask.text.clone()),
-                steps: if ask.kind == AskKind::Next {
-                    steps.clone()
-                } else {
-                    Vec::new()
-                },
-                choices: ask.choices.clone(),
-                scope: (ask.kind == AskKind::Review)
-                    .then(|| todo!("the scope `ReviewRequested` carried")),
-                revision: 0,
-                opened: ask.opened,
+            .map(|ask| {
+                let review = ask
+                    .run
+                    .as_ref()
+                    .filter(|_| ask.kind == AskKind::Review)
+                    .and_then(|run| self.reviews.get(run));
+                pb_proto::AskView {
+                    id: ask.ask,
+                    patch,
+                    kind: ask.kind,
+                    why: ask.why.as_ref().map(crate::foreground::why_text),
+                    run: ask.run.clone(),
+                    text: Some(ask.text.clone()),
+                    steps: if ask.kind == AskKind::Next {
+                        steps.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    choices: ask.choices.clone(),
+                    scope: review.map(|(scope, _)| *scope),
+                    revision: review.map_or(0, |(_, stops)| *stops),
+                    opened: ask.opened,
+                }
             })
             .collect()
     }
@@ -1131,6 +1140,10 @@ impl CarriedPatch {
     /// Folds one event into the decider's state and the daemon's view.
     fn apply(&mut self, event: &PatchEvent) {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
+        if let PatchEvent::ReviewRequested { key, scope, .. } = event {
+            let stops = self.reviews.get(key).map_or(0, |(_, stops)| *stops);
+            self.reviews.insert(key.clone(), (*scope, stops + 1));
+        }
         match event {
             PatchEvent::PatchOpened {
                 patch,

@@ -18,7 +18,11 @@ fn review_ask(scope: &str) -> AskView {
         1,
         1,
         "review",
-        json!({"run": "p1/build#1", "text": format!("review `p1/build#1`: {scope}")}),
+        json!({
+            "run": "p1/build#1",
+            "text": format!("review `p1/build#1`: {scope}"),
+            "scope": if scope == "the phase's diff" { "phase" } else { "run" },
+        }),
     )
 }
 
@@ -933,11 +937,12 @@ fn the_next_stop_refreshes_the_diff_and_the_handoff(cx: &mut TestAppContext) {
     ask_the_agent(cx);
     let _ = calls(&rig);
 
-    // The agent answered and stopped again: the patch's view moves.
+    // The agent answered and stopped again: the review's revision moves.
     let mut value = serde_json::to_value(view_with_terminal(Some(1))).expect("json");
     value["steps"][0]["runs"][0]["handoff"] = json!(true);
     let stopped: PatchView = serde_json::from_value(value).expect("a patch view");
     tell(&rig, Heard::Patch(Box::new(stopped)), cx);
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 1)]), cx);
     tell(&rig, heard_diff(Some("p1/build#1"), diff(false)), cx);
     tell(
         &rig,
@@ -1191,9 +1196,9 @@ fn the_session_tabs_wait_ends_on_the_next_revision(cx: &mut TestAppContext) {
     tell(&rig, Heard::Patch(Box::new(moved)), cx);
     let waiting_after_the_view_moved = cx.debug_bounds("review-waiting").is_some();
 
-    tell(&rig, Heard::Asks(vec![refreshed("its diff", 1)]), cx);
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 0)]), cx);
     let waiting_on_the_same_revision = cx.debug_bounds("review-waiting").is_some();
-    tell(&rig, Heard::Asks(vec![refreshed("its diff", 2)]), cx);
+    tell(&rig, Heard::Asks(vec![refreshed("its diff", 1)]), cx);
 
     assert!(waiting_after_the_view_moved);
     assert!(waiting_on_the_same_revision);
