@@ -1140,6 +1140,7 @@ fn refreshed(scope: &str, revision: u32) -> AskView {
         json!({
             "run": "p1/build#1",
             "text": format!("review `p1/build#1`: {scope}"),
+            "scope": if scope == "the phase's diff" { "phase" } else { "run" },
             "revision": revision,
         }),
     )
