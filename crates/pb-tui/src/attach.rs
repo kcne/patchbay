@@ -2,14 +2,14 @@
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pb_client::{CallError, Client};
+use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
     ErrorData, Event, EventBody, FrameKind, Method, TerminalId, TerminalInput, TerminalResize,
     Topic,
@@ -24,6 +24,10 @@ use crate::escapes::{Modes, detach_at};
 const TICK: Duration = Duration::from_millis(10);
 /// How long a terminal that refused a key as ended has to send its last frame.
 const LAST_FRAME: Duration = Duration::from_secs(1);
+/// How long a call on the terminal may hold up the person: the first resize
+/// before the recording is drawn, the last keys before detaching. A program
+/// that stopped reading leaves it unanswered.
+const UNANSWERED: Duration = Duration::from_millis(500);
 
 /// How an attachment ended.
 #[non_exhaustive]
@@ -38,11 +42,17 @@ pub enum Left {
 /// Shows `terminal` from its first frame, then live, and types into it until
 /// the person detaches or it ends. The person's terminal is restored however
 /// this returns, a panic included.
-pub fn attach(client: &mut Client, terminal: TerminalId) -> Result<Left, TuiError> {
+///
+/// Only this loop touches the person's terminal, and it never waits for the
+/// daemon: typing and following have a thread and a connection each, so
+/// `Ctrl-\` and signals work whatever the daemon or the program does. The
+/// threads end with the process.
+pub fn attach(terminal: TerminalId) -> Result<Left, TuiError> {
     if !io::stdin().is_terminal() {
         return Err(io::Error::other("stdin is not a terminal").into());
     }
-    let resized = Arc::new(AtomicBool::new(true));
+    let (typing, following) = (connect()?, connect()?);
+    let resized = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(SIGWINCH, resized.clone())?;
     // A kill from outside detaches, so the mode is restored.
     let killed = Arc::new(AtomicBool::new(false));
@@ -54,36 +64,49 @@ pub fn attach(client: &mut Client, terminal: TerminalId) -> Result<Left, TuiErro
     enable_raw_mode()?;
     let _raw = Raw(modes.clone());
     let keys = read_keys();
-    // The size first, so what the program redraws for it is in what follows.
-    let mut ended = resize(client, terminal)?;
-    resized.store(false, Ordering::Relaxed);
-    client.subscribe(vec![Topic::Terminal(terminal)])?;
+    let (tell, news) = mpsc::channel();
+    let (typist, sized) = Typist::start(typing, terminal, tell.clone());
+    follow(following, terminal, sized, tell);
+    let mut ended: Option<Instant> = None;
     let mut out = io::stdout().lock();
     loop {
         if killed.load(Ordering::Relaxed) {
+            typist.finish();
             return Ok(Left::Detached);
         }
-        if resized.swap(false, Ordering::Relaxed) && ended.is_none() {
-            ended = resize(client, terminal)?;
+        if resized.swap(false, Ordering::Relaxed) {
+            typist.give(Typing::Size);
         }
         while let Ok(input) = keys.try_recv() {
             // The terminal is gone: nobody is there to type.
-            let Some(input) = input else {
+            let Some(mut input) = input else {
+                typist.finish();
                 return Ok(Left::Detached);
             };
             let detach = detach_at(&input);
-            let typed = &input[..detach.unwrap_or(input.len())];
-            if !typed.is_empty() && ended.is_none() {
-                let params = TerminalInput::new(terminal, BASE64.encode(typed));
-                ended = send(client, Method::TerminalInput(params))?;
+            input.truncate(detach.unwrap_or(input.len()));
+            if !input.is_empty() {
+                typist.give(Typing::Keys(input));
             }
             if detach.is_some() {
+                typist.finish();
                 return Ok(Left::Detached);
             }
         }
-        let event = client.next_event(TICK)?;
-        if let Some(how) = show(event, &modes, &mut out)? {
-            return Ok(Left::Ended(how));
+        match news.recv_timeout(TICK) {
+            Ok(News::Event(event)) => {
+                if let Some(how) = show(event, &modes, &mut out)? {
+                    return Ok(Left::Ended(how));
+                }
+                // The last frame may still be behind this one.
+                ended = ended.map(|_| Instant::now());
+            }
+            Ok(News::Ended) => ended = Some(Instant::now()),
+            Ok(News::Broke(error)) => return Err(error.into()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(CallError::Broken("the daemon hung up".to_string()).into());
+            }
         }
         if ended.is_some_and(|since| since.elapsed() > LAST_FRAME) {
             return Ok(Left::Ended("ended".to_string()));
@@ -91,13 +114,103 @@ pub fn attach(client: &mut Client, terminal: TerminalId) -> Result<Left, TuiErro
     }
 }
 
+fn connect() -> Result<Client, ConnectError> {
+    Client::connect("patchbay-attach")
+}
+
+/// What the threads that talk to the daemon tell the loop.
+enum News {
+    Event(Event),
+    /// A key or a size was refused: the terminal ended, its last frame is on
+    /// its way.
+    Ended,
+    Broke(CallError),
+}
+
+/// What goes to the terminal, in order.
+enum Typing {
+    Keys(Vec<u8>),
+    /// The person's size, as it is when its turn comes.
+    Size,
+}
+
+/// The thread that types and resizes, one call at a time.
+struct Typist {
+    typing: Sender<Typing>,
+    /// Closes when the thread is done.
+    done: Receiver<()>,
+}
+
+impl Typist {
+    /// Starts with the person's size; the receiver closes once that is
+    /// answered.
+    fn start(mut client: Client, terminal: TerminalId, tell: Sender<News>) -> (Self, Receiver<()>) {
+        let (typing, given) = mpsc::channel();
+        let (working, done) = mpsc::channel::<()>();
+        let (sizing, sized) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            let _working = working;
+            let mut news = send(&mut client, terminal, Typing::Size);
+            drop(sizing);
+            while news.is_none() {
+                let Ok(next) = given.recv() else {
+                    return;
+                };
+                news = send(&mut client, terminal, next);
+            }
+            // Nobody listens once the loop has returned.
+            if let Some(news) = news {
+                let _ = tell.send(news);
+            }
+        });
+        (Self { typing, done }, sized)
+    }
+
+    /// Nothing once the terminal ended: there is nobody to type to.
+    fn give(&self, typing: Typing) {
+        let _ = self.typing.send(typing);
+    }
+
+    /// Waits for what was typed to arrive, but not for a program that doesn't
+    /// read.
+    fn finish(self) {
+        drop(self.typing);
+        let _ = self.done.recv_timeout(UNANSWERED);
+    }
+}
+
+/// Follows `terminal` from its first frame on a thread of its own. The size
+/// first, so what the program redraws for it is in what follows.
+fn follow(mut client: Client, terminal: TerminalId, sized: Receiver<()>, tell: Sender<News>) {
+    thread::spawn(move || {
+        let _ = sized.recv_timeout(UNANSWERED);
+        let mut told = client
+            .subscribe(vec![Topic::Terminal(terminal)])
+            .map(|()| None);
+        loop {
+            let news = match told {
+                Ok(None) => None,
+                Ok(Some(event)) => Some(News::Event(event)),
+                Err(error) => {
+                    let _ = tell.send(News::Broke(error));
+                    return;
+                }
+            };
+            if news.is_some_and(|news| tell.send(news).is_err()) {
+                return;
+            }
+            told = client.next_event(Duration::from_secs(1));
+        }
+    });
+}
+
 /// Writes an event's frame to `out`; how the terminal ended, for its last one.
 fn show(
-    event: Option<Event>,
+    event: Event,
     modes: &Mutex<Modes>,
     out: &mut impl Write,
 ) -> Result<Option<String>, TuiError> {
-    let Some(EventBody::Terminal(frame)) = event.map(|event| event.body) else {
+    let EventBody::Terminal(frame) = event.body else {
         return Ok(None);
     };
     let bytes = BASE64
@@ -121,28 +234,28 @@ fn show(
     Ok(None)
 }
 
-/// Gives the terminal the person's size; nothing when it has none to give.
-fn resize(client: &mut Client, terminal: TerminalId) -> Result<Option<Instant>, CallError> {
-    match size() {
-        Ok((columns, rows)) if columns > 0 && rows > 0 => {
-            let params = TerminalResize::new(terminal, rows, columns);
-            send(client, Method::TerminalResize(params))
+/// Gives `typing` to the terminal; the news when it couldn't.
+fn send(client: &mut Client, terminal: TerminalId, typing: Typing) -> Option<News> {
+    let method = match typing {
+        Typing::Keys(keys) => {
+            Method::TerminalInput(TerminalInput::new(terminal, BASE64.encode(keys)))
         }
-        _ => Ok(None),
-    }
-}
-
-/// Calls `method` on the terminal; when it was refused as ended, the time, so
-/// the loop still reads the last frame on its way.
-fn send(client: &mut Client, method: Method) -> Result<Option<Instant>, CallError> {
+        Typing::Size => match size() {
+            Ok((columns, rows)) if columns > 0 && rows > 0 => {
+                Method::TerminalResize(TerminalResize::new(terminal, rows, columns))
+            }
+            // The person's terminal has no size to give.
+            _ => return None,
+        },
+    };
     match client.call::<serde_json::Value>(method) {
-        Ok(_) => Ok(None),
+        Ok(_) => None,
         Err(CallError::Rpc(error))
             if matches!(error.data, Some(ErrorData::TerminalEnded { .. })) =>
         {
-            Ok(Some(Instant::now()))
+            Some(News::Ended)
         }
-        Err(error) => Err(error),
+        Err(error) => Some(News::Broke(error)),
     }
 }
 

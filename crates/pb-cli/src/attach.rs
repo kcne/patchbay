@@ -1,11 +1,18 @@
 //! `patchbay attach`: picks the run whose terminal to open, and says how the
 //! attachment ended.
 
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
 use pb_client::{CallError, Client};
 use pb_proto::{ErrorData, Method, PatchList, PatchView, RunView, TerminalId, TerminalInput};
 use pb_tui::Left;
 
 use crate::{Failure, naming};
+
+/// How long the daemon has to say what a run's terminal does with typing.
+const PROBE: Duration = Duration::from_secs(1);
 
 /// Attaches to `patch`'s run `word`, else its only live interactive run.
 pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Result<(), Failure> {
@@ -14,12 +21,12 @@ pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Resul
     let view: PatchView = client.call(Method::PatchGet { patch: id })?;
     let runs: Vec<&RunView> = view.steps.iter().flat_map(|step| &step.runs).collect();
     let (run, terminal) = match word {
-        Some(word) => named(client, patch, &runs, word)?,
-        None => only_live(client, patch, &runs)?,
+        Some(word) => named(patch, &runs, word)?,
+        None => only_live(patch, &runs)?,
     };
     let key = run.key.to_string();
-    let left = pb_tui::attach(client, terminal)
-        .map_err(|error| Failure::Daemon(format!("run {key}: {error}")))?;
+    let left =
+        pb_tui::attach(terminal).map_err(|error| Failure::Daemon(format!("run {key}: {error}")))?;
     match left {
         Left::Ended(how) => eprintln!("patchbay attach: run {key} ended: {how}"),
         _ => eprintln!("patchbay attach: detached; run {key} goes on"),
@@ -29,7 +36,6 @@ pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Resul
 
 /// The run `word` names, if its terminal takes input.
 fn named<'a>(
-    client: &mut Client,
     patch: &str,
     runs: &[&'a RunView],
     word: &str,
@@ -41,11 +47,9 @@ fn named<'a>(
         )));
     };
     let Some(terminal) = run.terminal else {
-        return Err(Failure::Daemon(format!(
-            "run {word} has no terminal yet (terminal_ended)"
-        )));
+        return Err(Failure::Daemon(format!("run {word} has no terminal yet")));
     };
-    match probe(client, terminal)? {
+    match probe(terminal)? {
         Takes::Input => Ok((run, terminal)),
         Takes::Headless => Err(Failure::Daemon(headless(word))),
         Takes::Ended => Err(Failure::Daemon(format!(
@@ -55,18 +59,14 @@ fn named<'a>(
 }
 
 /// The patch's one run whose terminal takes input.
-fn only_live<'a>(
-    client: &mut Client,
-    patch: &str,
-    runs: &[&'a RunView],
-) -> Result<(&'a RunView, TerminalId), Failure> {
+fn only_live<'a>(patch: &str, runs: &[&'a RunView]) -> Result<(&'a RunView, TerminalId), Failure> {
     let mut live = Vec::new();
     let mut silent = None;
     for &run in runs {
         let Some(terminal) = run.terminal else {
             continue;
         };
-        match probe(client, terminal)? {
+        match probe(terminal)? {
             Takes::Input => live.push((run, terminal)),
             Takes::Headless => silent = Some(run),
             Takes::Ended => {}
@@ -109,18 +109,30 @@ enum Takes {
 }
 
 /// Asks the daemon by typing nothing: only it knows a headless run's terminal
-/// from a live one.
-fn probe(client: &mut Client, terminal: TerminalId) -> Result<Takes, CallError> {
+/// from a live one. A write already waiting for the program holds up the
+/// answer for good, and only a live terminal has one, so silence is a yes. The
+/// connection is the probe's own: that silence would hold up every later call.
+fn probe(terminal: TerminalId) -> Result<Takes, Failure> {
+    let mut client =
+        Client::connect("patchbay-cli").map_err(|error| Failure::Daemon(error.to_string()))?;
     let nothing = Method::TerminalInput(TerminalInput::new(terminal, ""));
-    match client.call::<serde_json::Value>(nothing) {
-        Ok(_) => Ok(Takes::Input),
-        Err(CallError::Rpc(error)) => match error.data {
+    let (tell, answer) = mpsc::channel();
+    thread::spawn(move || tell.send(client.call::<serde_json::Value>(nothing)));
+    let error = match answer.recv_timeout(PROBE) {
+        Ok(Ok(_)) | Err(RecvTimeoutError::Timeout) => return Ok(Takes::Input),
+        Ok(Err(error)) => error,
+        Err(RecvTimeoutError::Disconnected) => {
+            return Err(Failure::Daemon("the daemon hung up".to_string()));
+        }
+    };
+    match error {
+        CallError::Rpc(error) => match error.data {
             Some(ErrorData::HeadlessTerminal { .. }) => Ok(Takes::Headless),
             Some(ErrorData::TerminalEnded { .. } | ErrorData::UnknownTerminal { .. }) => {
                 Ok(Takes::Ended)
             }
-            _ => Err(CallError::Rpc(error)),
+            _ => Err(CallError::Rpc(error).into()),
         },
-        Err(error) => Err(error),
+        error => Err(error.into()),
     }
 }
