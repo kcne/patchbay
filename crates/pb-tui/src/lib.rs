@@ -1,6 +1,8 @@
 //! `patchbay tui`: the patches list and the ask queue, live, in a terminal.
 //! A person answers `next` and `review` asks and pauses or resumes patches here.
 
+mod attach;
+mod escapes;
 mod keys;
 mod output;
 mod page;
@@ -12,6 +14,8 @@ mod workflows;
 
 #[cfg(test)]
 mod fixtures;
+
+pub use attach::{Left, attach};
 
 /// Why the TUI ended with an error.
 #[non_exhaustive]
