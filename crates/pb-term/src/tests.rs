@@ -1689,8 +1689,9 @@ fn wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta, phase: gpui
 
 /// A trackpad moving the view by `lines` of a line height, back into history when positive.
 fn trackpad(cx: &mut gpui::VisualTestContext, lines: f32) {
-    let (_, height) = cx.update(|window, _| cell_size(window));
-    let delta = gpui::point(gpui::px(0.0), gpui::px(lines * f32::from(height)));
+    // Not `cell_size`, which rounds the line height to whole pixels.
+    let height = pb_theme::TERMINAL.line_height;
+    let delta = gpui::point(gpui::px(0.0), gpui::px(lines * height));
     wheel(
         cx,
         gpui::ScrollDelta::Pixels(delta),
@@ -1816,15 +1817,12 @@ fn a_program_with_the_mouse_still_gets_one_report_per_line(cx: &mut gpui::TestAp
 #[gpui::test]
 fn selection_after_a_smooth_scroll_lands_on_the_right_cells(cx: &mut gpui::TestAppContext) {
     let (pane, cx, _written) = history_pane(cx);
-    let (width, height) = cx.update(|window, _| cell_size(window));
+    let (width, _) = cx.update(|window, _| cell_size(window));
+    let height = pb_theme::TERMINAL.line_height;
     // The middle of "line N"'s first four cells, `rows` line heights below the top.
     let drag_word = |cx: &mut gpui::VisualTestContext, rows: f32| {
-        let at = |column: f32| {
-            gpui::point(
-                gpui::px(column * f32::from(width)),
-                gpui::px(rows * f32::from(height)),
-            )
-        };
+        let at =
+            |column: f32| gpui::point(gpui::px(column * f32::from(width)), gpui::px(rows * height));
         let left = gpui::MouseButton::Left;
         let plain = gpui::Modifiers::default();
         cx.simulate_mouse_down(at(0.25), left, plain);

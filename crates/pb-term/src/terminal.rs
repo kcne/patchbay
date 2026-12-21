@@ -257,6 +257,10 @@ pub struct Terminal {
     /// The last frame showed a selection, a link or scrolled-back history, so the next one
     /// rebuilds every row to drop them.
     decorated: bool,
+    /// Output was parsed since the last frame.
+    output_since_frame: bool,
+    /// How far the view is between two lines, as a part of a line further back.
+    shift: f32,
     /// Text an input method is composing, shown at the cursor.
     preedit: Option<String>,
     /// The owner hides the cursor, whatever the program asks.
@@ -304,6 +308,8 @@ impl Terminal {
             urls: None,
             cursor_hidden: false,
             decorated: false,
+            output_since_frame: false,
+            shift: 0.0,
             preedit: None,
         }
     }
@@ -322,6 +328,7 @@ impl Terminal {
         self.parser.advance(&mut self.term, &chunk);
         if !chunk.is_empty() {
             self.follow_output(anchor_line);
+            self.output_since_frame = true;
         }
 
         let clock = self.parser.sync_timeout();
@@ -330,6 +337,11 @@ impl Terminal {
         }
         if clock.deadline.get().is_some_and(|deadline| deadline <= now) {
             self.parser.stop_sync(&mut self.term);
+            self.output_since_frame = true;
+        }
+        // The alternate screen has no history to be part of a line into.
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.shift = 0.0;
         }
         self.answer_requests();
     }
@@ -392,22 +404,32 @@ impl Terminal {
         // A click without a drag leaves an empty selection: nothing to paint.
         let decorated = offset != 0 || selection.is_some() || self.hovered.is_some();
         // A selection, a hovered link or scrolled-back history are not in the emulator's
-        // damage, so while they show (and once more when they go) every row is rebuilt.
-        let damaged =
-            if self.all_dirty || self.frame.rows.len() != rows || decorated || self.decorated {
-                (0..rows).collect()
-            } else {
-                reported
-            };
+        // damage, so output under them (and their going) rebuilds every row. A view that
+        // only moved by a part of a line keeps the rows it has.
+        let output = std::mem::take(&mut self.output_since_frame);
+        let full = self.all_dirty
+            || self.frame.rows.len() != rows
+            || (decorated && output)
+            || (self.decorated && !decorated);
+        let damaged = if full { (0..rows).collect() } else { reported };
         self.term.reset_damage();
         self.all_dirty = false;
         self.decorated = decorated;
 
         self.frame.rows.resize_with(rows, Row::default);
         for &line in &damaged {
-            self.frame.rows[line] = self.build_row(line, offset, selection);
+            let grid_line = Line(line as i32 - offset as i32);
+            self.frame.rows[line] = self.build_row(grid_line, selection);
         }
         self.rebuilt = damaged;
+
+        self.frame.shift = self.shift();
+        if self.frame.shift == 0.0 {
+            self.frame.above = None;
+        } else if full || output || self.frame.above.is_none() {
+            let grid_line = Line(-(offset as i32) - 1);
+            self.frame.above = Some(self.build_row(grid_line, selection));
+        }
 
         self.frame.columns = self.size.columns;
         self.frame.foreground = self.color_at(FOREGROUND);
@@ -429,11 +451,11 @@ impl Terminal {
 
     /// The grid point under screen row `row` (0 is the top of the view) and `column`,
     /// whatever the view is scrolled to.
-    pub(crate) fn view_point(&self, row: usize, column: u16) -> Point {
+    pub(crate) fn view_point(&self, row: i32, column: u16) -> Point {
         let offset = self.term.grid().display_offset();
         let last_column = self.size.columns.saturating_sub(1);
         Point {
-            row: i32::try_from(row).unwrap_or(i32::MAX) - i32::try_from(offset).unwrap_or(0),
+            row: row - i32::try_from(offset).unwrap_or(0),
             column: column.min(last_column),
         }
     }
@@ -513,28 +535,62 @@ impl Terminal {
             .filter(|text| !text.is_empty())
     }
 
-    /// Scrolls the view back (positive) or forward; clamped; none on the alternate screen.
+    /// Scrolls the view back (positive) or forward by whole lines, onto a whole line;
+    /// clamped; none on the alternate screen.
     pub fn scroll(&mut self, lines: i32) {
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
+        self.shift = 0.0;
         self.term.scroll_display(Scroll::Delta(lines));
         self.all_dirty = true;
     }
 
-    /// Scrolls the view by `lines`, which may end between two lines.
-    pub(crate) fn scroll_by(&mut self, _lines: f32) {
-        todo!()
+    /// Scrolls the view by `lines`, which may end between two lines; clamped to the
+    /// history and the live screen; none on the alternate screen.
+    pub(crate) fn scroll_by(&mut self, lines: f32) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let offset = self.term.grid().display_offset();
+        let history = self.term.history_size();
+        let position = (offset as f32 + self.shift() + lines).clamp(0.0, history as f32);
+        let whole = position.floor();
+        let delta = whole as i32 - offset as i32;
+        if delta != 0 {
+            self.scroll(delta);
+        }
+        self.shift = position - whole;
+    }
+
+    /// Moves a view that is between two lines onto the nearer one.
+    pub(crate) fn settle(&mut self) {
+        let up = self.shift() >= 0.5;
+        self.shift = 0.0;
+        if up {
+            self.scroll(1);
+        }
+    }
+
+    /// The part of a line the view is further back than its whole lines; 0 at the top
+    /// of the history, where nothing is left to come into view.
+    pub(crate) fn shift(&self) -> f32 {
+        if self.term.grid().display_offset() < self.term.history_size() {
+            self.shift
+        } else {
+            0.0
+        }
     }
 
     /// Whether the view shows history rather than the live screen.
     pub(crate) fn scrolled_back(&self) -> bool {
-        self.term.grid().display_offset() != 0
+        self.term.grid().display_offset() != 0 || self.shift() != 0.0
     }
 
     /// Brings the live screen back into view.
     pub(crate) fn scroll_to_bottom(&mut self) {
-        if self.scrolled_back() {
+        self.shift = 0.0;
+        if self.term.grid().display_offset() != 0 {
             self.term.scroll_display(Scroll::Bottom);
             self.all_dirty = true;
         }
@@ -556,6 +612,14 @@ impl Terminal {
     /// Whether the program asked for mouse events, so clicks and drags go to it.
     pub(crate) fn wants_mouse(&self) -> bool {
         self.term.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Whether the wheel is the program's: it asked for the mouse, or it is a
+    /// full-screen one that takes the wheel as arrows.
+    pub(crate) fn takes_wheel(&self) -> bool {
+        let mode = *self.term.mode();
+        mode.intersects(TermMode::MOUSE_MODE)
+            || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
     }
 
     /// Sends a mouse event if the program asked for the mouse. False: it did not, and the
@@ -822,9 +886,8 @@ impl Terminal {
         }
     }
 
-    /// Screen row `line` while the view is `offset` lines back in the history.
-    fn build_row(&self, line: usize, offset: usize, selection: Option<SelectionRange>) -> Row {
-        let grid_line = Line(line as i32 - offset as i32);
+    /// The cells of one line of the grid; history lines are negative.
+    fn build_row(&self, grid_line: Line, selection: Option<SelectionRange>) -> Row {
         let grid_row = &self.term.grid()[grid_line];
         let cells = (0..usize::from(self.size.columns))
             .filter_map(|column| {
