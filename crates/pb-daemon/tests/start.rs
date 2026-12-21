@@ -183,7 +183,9 @@ fn event_log_replays_to_same_state() {
     let once = fold(&events);
     let twice = fold(&events);
     assert_eq!(once, twice);
-    let wants = Patch::wants(&once);
+    // The Conductor (D53) is wanted beside the ask.
+    let mut wants = Patch::wants(&once);
+    wants.retain(|want| !matches!(want, PatchWant::Conductor { .. }));
     let [PatchWant::Ask { ask }] = wants.as_slice() else {
         panic!("one ask: {wants:?}");
     };
@@ -2166,7 +2168,12 @@ fn a_failed_restore_opens_an_ask() {
         .into_iter()
         .filter(|want| matches!(want, PatchWant::Ask { .. }))
         .count();
-    assert_eq!(Patch::wants(&state).len(), asks, "only the ask is wanted");
+    // The Conductor is wanted beside it, for the patch's whole life (D53).
+    let others = Patch::wants(&state)
+        .into_iter()
+        .filter(|want| !matches!(want, PatchWant::Conductor { .. }))
+        .count();
+    assert_eq!(others, asks, "only the ask is wanted");
 }
 
 #[test]

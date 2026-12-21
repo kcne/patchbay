@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use super::{
     ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Driver, DriverKind, Effort, HandoffRef,
-    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why,
-    WorkdirSpec,
+    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SessionOf, SpawnedBy, Via, WantKind,
+    Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -243,7 +243,10 @@ enum StoredEvent {
         at: Timestamp,
     },
     SessionBound {
-        key: StoredKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<StoredKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<TerminalId>,
         session: SessionId,
         harness: HarnessId,
         version: String,
@@ -1009,14 +1012,21 @@ impl From<&PatchEvent> for StoredEvent {
                 at: *at,
             },
             PatchEvent::SessionBound {
-                key,
+                of,
                 session,
                 harness,
                 version,
                 cwd,
                 at,
             } => Self::SessionBound {
-                key: stored_key(key),
+                key: match of {
+                    SessionOf::Run(key) => Some(stored_key(key)),
+                    SessionOf::Conductor(_) => None,
+                },
+                terminal: match of {
+                    SessionOf::Run(_) => None,
+                    SessionOf::Conductor(terminal) => Some(*terminal),
+                },
                 session: session.clone(),
                 harness: harness.clone(),
                 version: version.clone(),
@@ -1229,13 +1239,23 @@ impl StoredEvent {
             },
             Self::SessionBound {
                 key,
+                terminal,
                 session,
                 harness,
                 version,
                 cwd,
                 at,
             } => PatchEvent::SessionBound {
-                key: key.0,
+                of: match (key, terminal) {
+                    (Some(key), None) => SessionOf::Run(key.0),
+                    (None, Some(terminal)) => SessionOf::Conductor(terminal),
+                    _ => {
+                        return Err(malformed(
+                            Some("SessionBound".to_string()),
+                            "exactly one of `key` and `terminal`",
+                        ));
+                    }
+                },
                 session,
                 harness,
                 version,

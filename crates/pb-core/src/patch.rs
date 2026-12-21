@@ -94,6 +94,8 @@ pub struct PatchState {
     edges: Vec<EdgeId>,
     /// The patch's own terminals, oldest first, closed ones too.
     terminals: Vec<PatchTerminal>,
+    /// The Conductor's harness session, the latest one bound (D53).
+    conductor_session: Option<SessionId>,
 }
 
 /// A terminal of the patch's own, beside its runs' (D54): never a run.
@@ -442,6 +444,16 @@ pub enum PatchCommand {
         cwd: PathBuf,
         now: Timestamp,
     },
+    /// The Conductor's harness in open `terminal` moved to `session`, such as
+    /// after `/clear`; the latest one wins.
+    ConductorSessionStarted {
+        terminal: TerminalId,
+        session: SessionId,
+        harness: HarnessId,
+        version: String,
+        cwd: PathBuf,
+        now: Timestamp,
+    },
     /// `by` reopens a closed patch whose workdir still exists; `ask` is the
     /// `next` ask it opens.
     Reopen { by: By, ask: AskId, now: Timestamp },
@@ -591,9 +603,11 @@ pub enum PatchEvent {
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// Run `key`'s harness session is `session`; its next terminal continues it.
+    /// A harness session is `session`: a run's, whose next terminal
+    /// continues it, or the Conductor's, when its harness moved it to a new
+    /// one.
     SessionBound {
-        key: RunKey,
+        of: SessionOf,
         session: SessionId,
         harness: HarnessId,
         version: String,
@@ -701,6 +715,15 @@ pub enum PatchEvent {
     TerminalClosed { terminal: TerminalId, at: Timestamp },
 }
 
+/// Whose harness session a `SessionBound` names: a run's, or the
+/// Conductor's terminal's (D54). Stored as a `key` or a `terminal`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionOf {
+    Run(RunKey),
+    Conductor(TerminalId),
+}
+
 /// What must be true now for a patch; computed, never stored (D11).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -721,6 +744,12 @@ pub enum PatchWant {
     Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
+    /// The patch's Conductor is live: in `terminal` once one is open, on
+    /// `session` once it has one (D53).
+    Conductor {
+        terminal: Option<TerminalId>,
+        session: Option<SessionId>,
+    },
     /// The closed patch's workdir is removed.
     Cleanup,
 }
@@ -901,6 +930,13 @@ pub enum PatchError {
     /// Only the Conductor's terminal carries a session.
     #[error("only the Conductor's terminal has a session")]
     SessionWithoutConductor,
+    /// The patch's Conductor is open; a patch has one at a time.
+    #[error("the patch's Conductor is already open")]
+    ConductorOpen,
+    /// A session phase's run starts in the open Conductor's terminal, as its
+    /// turn (D53), and not in this one.
+    #[error("a session phase's run starts in the Conductor's terminal, not {0}")]
+    NotConductorTerminal(TerminalId),
     /// The patch never opened this patch terminal.
     #[error("the patch has no terminal {0}")]
     UnknownTerminal(TerminalId),
@@ -1205,6 +1241,14 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
+            PatchCommand::ConductorSessionStarted {
+                terminal,
+                session,
+                harness,
+                version,
+                cwd,
+                now,
+            } => state.bind_conductor_session(*terminal, session, harness, version, cwd, *now),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
             PatchCommand::Close {
                 resolution,
@@ -1474,6 +1518,9 @@ impl PatchState {
         }
         if self.has_terminal(terminal) {
             return Err(PatchError::TerminalTaken(terminal));
+        }
+        if kind == TerminalKind::Conductor && self.open_conductor().is_some() {
+            return Err(PatchError::ConductorOpen);
         }
         Ok(vec![PatchEvent::TerminalOpened {
             terminal,
@@ -1848,6 +1895,9 @@ impl PatchState {
             RunState::Pending { .. } if self.start_failed_for(key) => {
                 Err(PatchError::NotWanted(WantKind::Run))
             }
+            RunState::Pending { .. } if !self.may_start_in(terminal) => {
+                Err(PatchError::NotConductorTerminal(terminal))
+            }
             RunState::Pending { .. } => Ok(vec![PatchEvent::TerminalStarted {
                 key: key.clone(),
                 terminal,
@@ -1859,6 +1909,65 @@ impl PatchState {
             RunState::Exited => Err(PatchError::RunIsExited(key.clone())),
             RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
         }
+    }
+
+    /// Whether a run may start in `terminal`: a session phase's runs are the
+    /// open Conductor's turns (D53). With no Conductor open, as before the
+    /// daemon opens it (#450), any terminal will do.
+    fn may_start_in(&self, terminal: TerminalId) -> bool {
+        let session_phase = self.phase.as_ref().is_some_and(|phase| phase.session);
+        match self.open_conductor() {
+            Some(tab) if session_phase => tab.terminal == terminal,
+            _ => true,
+        }
+    }
+
+    /// The Conductor's open terminal, if it has one.
+    fn open_conductor(&self) -> Option<&PatchTerminal> {
+        self.terminals
+            .iter()
+            .find(|tab| tab.kind == TerminalKind::Conductor && tab.closed.is_none())
+    }
+
+    /// The session a session phase's runs are turns of: the Conductor's, once
+    /// it has one (D53).
+    fn conductors_session(&self, session_phase: bool) -> Option<SessionId> {
+        self.conductor_session.clone().filter(|_| session_phase)
+    }
+
+    /// The Conductor's harness in open `terminal` is on `session`. The latest
+    /// binding wins (a harness may move to a new session, as `/clear` does);
+    /// the same one again changes nothing.
+    fn bind_conductor_session(
+        &self,
+        terminal: TerminalId,
+        session: &SessionId,
+        harness: &HarnessId,
+        version: &str,
+        cwd: &Path,
+        now: Timestamp,
+    ) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        match self.open_conductor() {
+            Some(tab) if tab.terminal == terminal => {}
+            _ => return Err(PatchError::UnknownTerminal(terminal)),
+        }
+        if cwd.to_str().is_none() {
+            return Err(PatchError::SessionCwdNotUtf8(cwd.to_path_buf()));
+        }
+        if self.conductor_session.as_ref() == Some(session) {
+            return Ok(vec![]);
+        }
+        Ok(vec![PatchEvent::SessionBound {
+            of: SessionOf::Conductor(terminal),
+            session: session.clone(),
+            harness: harness.clone(),
+            version: version.to_string(),
+            cwd: cwd.to_path_buf(),
+            at: now,
+        }])
     }
 
     /// Run `key`'s harness started `session`. The latest binding wins (a
@@ -1888,7 +1997,7 @@ impl PatchState {
             return Ok(vec![]);
         }
         Ok(vec![PatchEvent::SessionBound {
-            key: key.clone(),
+            of: SessionOf::Run(key.clone()),
             session: session.clone(),
             harness: harness.clone(),
             version: version.to_string(),
@@ -2249,10 +2358,14 @@ impl PatchState {
         phase: &OpenPhase,
         step: &StepId,
         by: SpawnedBy,
-        fresh: Fresh,
+        mut fresh: Fresh,
         now: Timestamp,
     ) -> Result<PatchEvent, PatchError> {
         enterable_step(&phase.workflow, step)?;
+        // A session phase's runs are the Conductor's turns, on its session.
+        if let Some(session) = self.conductors_session(phase.session) {
+            fresh.session = Some(session);
+        }
         Ok(PatchEvent::RunSpawned {
             key: RunKey::graph(phase.number, step.clone(), phase.next_run(step)),
             parent: None,
@@ -2333,13 +2446,21 @@ impl PatchState {
                 });
             }
             PatchEvent::TerminalOpened {
-                terminal, kind, at, ..
-            } => self.terminals.push(PatchTerminal {
-                terminal: *terminal,
-                kind: *kind,
-                opened: *at,
-                closed: None,
-            }),
+                terminal,
+                kind,
+                session,
+                at,
+            } => {
+                self.terminals.push(PatchTerminal {
+                    terminal: *terminal,
+                    kind: *kind,
+                    opened: *at,
+                    closed: None,
+                });
+                if session.is_some() {
+                    self.conductor_session = session.clone();
+                }
+            }
             PatchEvent::TerminalClosed { terminal, at } => {
                 if let Some(tab) = self
                     .terminals
@@ -2480,10 +2601,21 @@ impl PatchState {
                     });
                 }
             }
-            PatchEvent::SessionBound { key, session, .. } => {
+            PatchEvent::SessionBound {
+                of: SessionOf::Run(key),
+                session,
+                ..
+            } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.session = Some(session.clone());
                 }
+            }
+            PatchEvent::SessionBound {
+                of: SessionOf::Conductor(_),
+                session,
+                ..
+            } => {
+                self.conductor_session = Some(session.clone());
             }
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
@@ -2591,6 +2723,12 @@ impl PatchState {
         let mut wants = Vec::new();
         if self.wants_workdir() {
             wants.push(PatchWant::Workdir);
+        }
+        if self.workdir_ready {
+            wants.push(PatchWant::Conductor {
+                terminal: self.open_conductor().map(|tab| tab.terminal),
+                session: self.conductor_session.clone(),
+            });
         }
         for (key, run) in &self.runs {
             if !self.start_failed_for(key) {
