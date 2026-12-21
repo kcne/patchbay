@@ -1657,3 +1657,236 @@ fn x10_reports_the_last_cell_it_can() {
 
     assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 255, 35]));
 }
+
+// --- smooth scrolling (#448) ---
+
+/// A pane with 21 lines of history above a live screen of `line 21` to `line 29` and a blank row.
+fn history_pane(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<TerminalPane>,
+    &mut gpui::VisualTestContext,
+    OutputReceiver,
+) {
+    let (pane, cx, written) = pane_window(cx);
+    pane.update(cx, |pane, _| {
+        let lines: String = (0..30).map(|n| format!("line {n}\r\n")).collect();
+        show(pane.terminal_mut(), &lines);
+    });
+    let _ = replies(&written);
+    (pane, cx, written)
+}
+
+fn wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta, phase: gpui::TouchPhase) {
+    let position = cell_center(cx, 2, 2);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta,
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: phase,
+    });
+}
+
+/// A trackpad moving the view by `lines` of a line height, back into history when positive.
+fn trackpad(cx: &mut gpui::VisualTestContext, lines: f32) {
+    let (_, height) = cx.update(|window, _| cell_size(window));
+    let delta = gpui::point(gpui::px(0.0), gpui::px(lines * f32::from(height)));
+    wheel(
+        cx,
+        gpui::ScrollDelta::Pixels(delta),
+        gpui::TouchPhase::Moved,
+    );
+}
+
+/// Lets a gesture and its momentum be over.
+fn pause(cx: &mut gpui::VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+/// The lines the view is scrolled back and the part of a line on top of that.
+fn view_position(
+    pane: &gpui::Entity<TerminalPane>,
+    cx: &mut gpui::VisualTestContext,
+) -> (usize, f32) {
+    pane.update(cx, |pane, _| {
+        let frame = pane.terminal_mut().frame();
+        let offset = frame.scrollbar.map_or(0, |bar| bar.offset);
+        (offset, frame.shift)
+    })
+}
+
+fn above_text(
+    pane: &gpui::Entity<TerminalPane>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<String> {
+    pane.update(cx, |pane, _| {
+        pane.terminal_mut().frame().above.as_ref().map(Row::text)
+    })
+}
+
+#[gpui::test]
+fn a_trackpad_scroll_moves_the_view_by_pixels_not_lines(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+
+    trackpad(cx, 0.25);
+    assert_eq!(view_position(&pane, cx), (0, 0.25));
+    assert_eq!(above_text(&pane, cx).as_deref(), Some("line 20"));
+
+    trackpad(cx, 1.0);
+    assert_eq!(view_position(&pane, cx), (1, 0.25));
+    assert_eq!(above_text(&pane, cx).as_deref(), Some("line 19"));
+
+    trackpad(cx, -0.5);
+    assert_eq!(view_position(&pane, cx), (0, 0.75));
+}
+
+#[gpui::test]
+fn a_scroll_that_ends_settles_on_a_whole_line(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    let nothing = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+
+    // The fingers lift and momentum carries on: the view does not snap in between.
+    trackpad(cx, 0.75);
+    wheel(cx, nothing, gpui::TouchPhase::Ended);
+    assert_eq!(view_position(&pane, cx), (0, 0.75));
+    trackpad(cx, 0.5);
+    assert_eq!(view_position(&pane, cx), (1, 0.25));
+
+    pause(cx);
+    assert_eq!(view_position(&pane, cx), (1, 0.0));
+    assert_eq!(above_text(&pane, cx), None);
+
+    // No `Ended` at all: quiet is enough, and more than half a line rounds up.
+    trackpad(cx, 0.75);
+    pause(cx);
+    assert_eq!(view_position(&pane, cx), (2, 0.0));
+}
+
+#[gpui::test]
+fn a_mouse_wheel_still_scrolls_by_lines(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    let lines = |y| gpui::ScrollDelta::Lines(gpui::point(0.0, y));
+
+    wheel(cx, lines(3.0), gpui::TouchPhase::Moved);
+    assert_eq!(view_position(&pane, cx), (3, 0.0));
+
+    trackpad(cx, 0.25);
+    wheel(cx, lines(-1.0), gpui::TouchPhase::Moved);
+    assert_eq!(view_position(&pane, cx), (2, 0.0));
+}
+
+#[gpui::test]
+fn smooth_scroll_stops_at_the_top_of_history_and_at_the_live_bottom(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+
+    trackpad(cx, 100.5);
+    assert_eq!(view_position(&pane, cx), (21, 0.0));
+    assert_eq!(above_text(&pane, cx), None);
+    trackpad(cx, 0.25);
+    assert_eq!(view_position(&pane, cx), (21, 0.0));
+    // Nothing of the overshoot is left to unwind.
+    trackpad(cx, -0.25);
+    assert_eq!(view_position(&pane, cx), (20, 0.75));
+
+    trackpad(cx, -100.5);
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+    trackpad(cx, -0.25);
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+    trackpad(cx, 0.25);
+    assert_eq!(view_position(&pane, cx), (0, 0.25));
+}
+
+#[gpui::test]
+fn a_program_with_the_mouse_still_gets_one_report_per_line(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, written) = scrollable_pane(cx);
+
+    for _ in 0..3 {
+        trackpad(cx, 0.25);
+    }
+    assert!(replies(&written).is_empty());
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+    trackpad(cx, 0.25);
+    assert_eq!(replies(&written), ["\x1b[<64;3;3M"]);
+    trackpad(cx, -2.0);
+    assert_eq!(replies(&written), ["\x1b[<65;3;3M", "\x1b[<65;3;3M"]);
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+}
+
+#[gpui::test]
+fn selection_after_a_smooth_scroll_lands_on_the_right_cells(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    let (width, height) = cx.update(|window, _| cell_size(window));
+    // The middle of "line N"'s first four cells, `rows` line heights below the top.
+    let drag_word = |cx: &mut gpui::VisualTestContext, rows: f32| {
+        let at = |column: f32| {
+            gpui::point(
+                gpui::px(column * f32::from(width)),
+                gpui::px(rows * f32::from(height)),
+            )
+        };
+        let left = gpui::MouseButton::Left;
+        let plain = gpui::Modifiers::default();
+        cx.simulate_mouse_down(at(0.25), left, plain);
+        cx.simulate_mouse_move(at(6.75), left, plain);
+        cx.simulate_mouse_up(at(6.75), left, plain);
+    };
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        pane.update(cx, |pane, _| pane.terminal_mut().selection_text())
+    };
+
+    // Mid-gesture, one and a half lines back: screen row 0 ("line 20") is drawn half a
+    // line lower, under the lower half of "line 19".
+    trackpad(cx, 1.5);
+    drag_word(cx, 1.25);
+    assert_eq!(selected(cx).as_deref(), Some("line 20"));
+    drag_word(cx, 0.25);
+    assert_eq!(selected(cx).as_deref(), Some("line 19"));
+
+    // Settled, the rows line up with the cells again: two lines back.
+    pause(cx);
+    drag_word(cx, 0.5);
+    assert_eq!(selected(cx).as_deref(), Some("line 19"));
+}
+
+#[gpui::test]
+fn typing_during_a_smooth_scroll_returns_to_the_live_screen(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+
+    trackpad(cx, 0.25);
+    pane.update(cx, |pane, _| pane.terminal_mut().commit_text("a"));
+
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+}
+
+#[gpui::test]
+fn moving_by_a_part_of_a_line_rebuilds_no_rows(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    trackpad(cx, 3.25);
+
+    trackpad(cx, 0.25);
+
+    pane.update(cx, |pane, _| {
+        let terminal = pane.terminal_mut();
+        let _ = terminal.frame();
+        assert!(
+            terminal.rebuilt_rows().len() <= 1,
+            "{:?}",
+            terminal.rebuilt_rows()
+        );
+    });
+}
+
+#[gpui::test]
+fn output_while_scrolled_back_redraws_the_history_in_view(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    trackpad(cx, 3.25);
+
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "new\r\n"));
+
+    // Alacritty keeps the view on the same lines.
+    assert_eq!(view_position(&pane, cx), (4, 0.25));
+    assert_eq!(above_text(&pane, cx).as_deref(), Some("line 17"));
+    let top = pane.update(cx, |pane, _| pane.terminal_mut().frame().rows[0].text());
+    assert_eq!(top, "line 18");
+}

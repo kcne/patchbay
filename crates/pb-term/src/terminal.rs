@@ -281,6 +281,8 @@ impl Terminal {
             background: palette.background,
             foreground: palette.foreground,
             cursor: None,
+            shift: 0.0,
+            above: None,
             scrollbar: None,
             preedit: None,
         };
@@ -518,6 +520,11 @@ impl Terminal {
         }
         self.term.scroll_display(Scroll::Delta(lines));
         self.all_dirty = true;
+    }
+
+    /// Scrolls the view by `lines`, which may end between two lines.
+    pub(crate) fn scroll_by(&mut self, _lines: f32) {
+        todo!()
     }
 
     /// Whether the view shows history rather than the live screen.

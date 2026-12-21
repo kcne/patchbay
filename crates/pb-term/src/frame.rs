@@ -133,6 +133,11 @@ pub struct Frame {
     pub foreground: Rgb,
     /// None when the program hid it.
     pub cursor: Option<Cursor>,
+    /// How far, as a part of a line, the rows are drawn below their place while a
+    /// trackpad scrolls between two lines; 0 on a whole line.
+    pub shift: f32,
+    /// The row that comes into view at the top while `shift` is not 0.
+    pub above: Option<Row>,
     /// None when there is no history to scroll through.
     pub scrollbar: Option<Scrollbar>,
     /// Text an input method is composing; never sent to the program.
