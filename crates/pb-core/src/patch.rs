@@ -1895,6 +1895,9 @@ impl PatchState {
             RunState::Pending { .. } if self.start_failed_for(key) => {
                 Err(PatchError::NotWanted(WantKind::Run))
             }
+            RunState::Pending { .. } if !self.may_start_in(terminal) => {
+                Err(PatchError::NotConductorTerminal(terminal))
+            }
             RunState::Pending { .. } => Ok(vec![PatchEvent::TerminalStarted {
                 key: key.clone(),
                 terminal,
@@ -1905,6 +1908,17 @@ impl PatchState {
             RunState::Live { .. } => Err(PatchError::RunAlreadyLive(key.clone())),
             RunState::Exited => Err(PatchError::RunIsExited(key.clone())),
             RunState::Done => Err(PatchError::RunAlreadyDone(key.clone())),
+        }
+    }
+
+    /// Whether a run may start in `terminal`: a session phase's runs are the
+    /// open Conductor's turns (D53). With no Conductor open, as before the
+    /// daemon opens it (#450), any terminal will do.
+    fn may_start_in(&self, terminal: TerminalId) -> bool {
+        let session_phase = self.phase.as_ref().is_some_and(|phase| phase.session);
+        match self.open_conductor() {
+            Some(tab) if session_phase => tab.terminal == terminal,
+            _ => true,
         }
     }
 
