@@ -122,7 +122,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 14 cra
 | `pb-devices` | Device manifests, parameter model, device package script runner | `pb-core` | `DeviceRunner` |
 | `pb-daemon` | `patchbayd`: RPC server, patch actors, wiring | every library crate except `pb-ui`, `pb-term`, `pb-theme` | `Clock`, `IdGen`, `Keychain` |
 | `pb-client` | The connection to `patchbayd` that the CLI, the TUI and later the app share: socket, spawn, calls, pushed events, resubscribe after a break. Blocking (std socket, one reader thread) | `pb-proto` | — |
-| `pb-tui` | `patchbay tui`: the patches list and the ask queue, live, in a terminal (ratatui) | `pb-proto`, `pb-client` | — |
+| `pb-tui` | `patchbay tui`: the patches list and the ask queue, live, in a terminal (ratatui). `patchbay attach`'s passthrough: a run's terminal, raw, in the person's own | `pb-proto`, `pb-client` | — |
 | `pb-cli` | `patchbay`: hook and statusline shims (`statusline` shows the open asks, `--then-user` then the user's own line), recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `tui`, `attach`, `report`; `mcp` from v0.1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
 | `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
