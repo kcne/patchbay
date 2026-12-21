@@ -62,7 +62,7 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
     },
-    /// Opens a live run's terminal in this one; `Ctrl-\\` detaches.
+    /// Opens a live run's terminal in this one; `Ctrl-\` detaches.
     Attach {
         /// A patch's name or a unique prefix of its id.
         patch: String,
