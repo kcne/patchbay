@@ -101,7 +101,14 @@ where
     D::Want: PartialEq + Debug,
 {
     let expected: Vec<D::Want> = expected.into_iter().collect();
-    let diff = diff_lines("want", &expected, &D::wants(state));
+    let mut actual = D::wants(state);
+    // The Conductor is wanted for a patch's whole life (D53); a test that
+    // lists the runs and asks it wants leaves it out unless it names it.
+    let names_conductor = |want: &D::Want| format!("{want:?}").starts_with("Conductor");
+    if !expected.iter().any(names_conductor) {
+        actual.retain(|want| !names_conductor(want));
+    }
+    let diff = diff_lines("want", &expected, &actual);
     if !diff.is_empty() {
         panic!("wants returned other wants:\n{}", diff.join("\n"));
     }

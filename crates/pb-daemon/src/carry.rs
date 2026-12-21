@@ -1272,8 +1272,8 @@ enum RunEnd {
 /// daemon's Conductor part (#441, part 2 of #431); until then the loop skips
 /// its want.
 fn without_conductor(mut wants: Vec<PatchWant>) -> Vec<PatchWant> {
-    let _ = &mut wants;
-    todo!()
+    wants.retain(|want| !matches!(want, PatchWant::Conductor { .. }));
+    wants
 }
 
 fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Continuation>, Option<String>) {

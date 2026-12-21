@@ -15,6 +15,14 @@ use pb_core::{
 use proptest::prelude::*;
 use uuid::Uuid;
 
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &pb_core::PatchState) -> Vec<pb_core::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, pb_core::PatchWant::Conductor { .. }));
+    wants
+}
+
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -241,13 +249,16 @@ fn qa_a_later_run_that_exits_after_an_earlier_runs_ask_was_answered_gets_its_own
         ]
     );
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask(3) }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask(3) }]
+    );
 
     // impl#1 goes on as itself on its own session.
     let events = ok(Patch::decide(&state, &continue_run(3, None)));
     let state = events.iter().fold(state, Patch::evolve);
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         [PatchWant::Run {
             key: key("impl", 1),
             continuation: Some(Continuation::Session(session(2))),
@@ -272,7 +283,7 @@ fn qa_an_exited_route_step_continues_on_its_session_with_text() {
         [(Some(key("triage", 1)), Some(Why::Exited))]
     );
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         [PatchWant::Run {
             key: key("triage", 1),
             continuation: Some(Continuation::Session(session(1))),
@@ -515,14 +526,14 @@ proptest! {
             prop_assert_eq!(&stored, &log);
             let replayed = stored.iter().fold(Patch::initial(), Patch::evolve);
             prop_assert_eq!(&replayed, &state);
-            prop_assert_eq!(Patch::wants(&replayed), Patch::wants(&state));
+            prop_assert_eq!(wants_but_conductor(&replayed), wants_but_conductor(&state));
             // A finished phase waits for the next message, not for work.
             prop_assert!(
-                state.status() == Some(PatchStatus::Finished) || !Patch::wants(&state).is_empty()
+                state.status() == Some(PatchStatus::Finished) || !wants_but_conductor(&state).is_empty()
             );
 
             let id = u128::try_from(i).unwrap_or(0);
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let run = wants.iter().find_map(|want| match want {
                 PatchWant::Run { key, .. } => Some(key.clone()),
                 _ => None,

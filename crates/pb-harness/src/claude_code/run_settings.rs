@@ -98,7 +98,7 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
 
 /// `path` as one `sh` word: Claude Code runs a hook command through a shell,
 /// so a folder with a space would split it. A plain path stays as it is.
-fn shell_quoted(path: &str) -> String {
+pub(super) fn shell_quoted(path: &str) -> String {
     let plain = path
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
