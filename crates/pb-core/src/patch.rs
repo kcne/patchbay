@@ -442,6 +442,16 @@ pub enum PatchCommand {
         cwd: PathBuf,
         now: Timestamp,
     },
+    /// The Conductor's harness in open `terminal` moved to `session`, such as
+    /// after `/clear`; the latest one wins.
+    ConductorSessionStarted {
+        terminal: TerminalId,
+        session: SessionId,
+        harness: HarnessId,
+        version: String,
+        cwd: PathBuf,
+        now: Timestamp,
+    },
     /// `by` reopens a closed patch whose workdir still exists; `ask` is the
     /// `next` ask it opens.
     Reopen { by: By, ask: AskId, now: Timestamp },
@@ -591,9 +601,12 @@ pub enum PatchEvent {
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// Run `key`'s harness session is `session`; its next terminal continues it.
+    /// A harness session is `session`: run `key`'s, whose next terminal
+    /// continues it, or the Conductor's `terminal`'s, when its harness moved
+    /// it to a new one. Exactly one of `key` and `terminal`.
     SessionBound {
-        key: RunKey,
+        key: Option<RunKey>,
+        terminal: Option<TerminalId>,
         session: SessionId,
         harness: HarnessId,
         version: String,
@@ -721,6 +734,12 @@ pub enum PatchWant {
     Restore { key: RunKey, to: CommitSha },
     /// Ask `ask` is in the ask queue.
     Ask { ask: AskId },
+    /// The patch's Conductor is live: in `terminal` once one is open, on
+    /// `session` once it has one (D53).
+    Conductor {
+        terminal: Option<TerminalId>,
+        session: Option<SessionId>,
+    },
     /// The closed patch's workdir is removed.
     Cleanup,
 }
@@ -901,6 +920,9 @@ pub enum PatchError {
     /// Only the Conductor's terminal carries a session.
     #[error("only the Conductor's terminal has a session")]
     SessionWithoutConductor,
+    /// The patch's Conductor is open; a patch has one at a time.
+    #[error("the patch's Conductor is already open")]
+    ConductorOpen,
     /// The patch never opened this patch terminal.
     #[error("the patch has no terminal {0}")]
     UnknownTerminal(TerminalId),
@@ -1205,6 +1227,7 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
+            PatchCommand::ConductorSessionStarted { .. } => todo!(),
             PatchCommand::Reopen { by, ask, now } => state.reopen(*by, *ask, *now),
             PatchCommand::Close {
                 resolution,
@@ -1888,7 +1911,8 @@ impl PatchState {
             return Ok(vec![]);
         }
         Ok(vec![PatchEvent::SessionBound {
-            key: key.clone(),
+            key: Some(key.clone()),
+            terminal: None,
             session: session.clone(),
             harness: harness.clone(),
             version: version.to_string(),
@@ -2480,11 +2504,16 @@ impl PatchState {
                     });
                 }
             }
-            PatchEvent::SessionBound { key, session, .. } => {
+            PatchEvent::SessionBound {
+                key: Some(key),
+                session,
+                ..
+            } => {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.session = Some(session.clone());
                 }
             }
+            PatchEvent::SessionBound { .. } => {}
             // The run stays live; an interrupt is a record, not a transition.
             PatchEvent::Interrupted { .. } => {}
             PatchEvent::RunExited {

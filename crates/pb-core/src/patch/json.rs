@@ -243,7 +243,10 @@ enum StoredEvent {
         at: Timestamp,
     },
     SessionBound {
-        key: StoredKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<StoredKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<TerminalId>,
         session: SessionId,
         harness: HarnessId,
         version: String,
@@ -1010,13 +1013,15 @@ impl From<&PatchEvent> for StoredEvent {
             },
             PatchEvent::SessionBound {
                 key,
+                terminal,
                 session,
                 harness,
                 version,
                 cwd,
                 at,
             } => Self::SessionBound {
-                key: stored_key(key),
+                key: key.as_ref().map(stored_key),
+                terminal: *terminal,
                 session: session.clone(),
                 harness: harness.clone(),
                 version: version.clone(),
@@ -1229,13 +1234,15 @@ impl StoredEvent {
             },
             Self::SessionBound {
                 key,
+                terminal,
                 session,
                 harness,
                 version,
                 cwd,
                 at,
             } => PatchEvent::SessionBound {
-                key: key.0,
+                key: key.map(|key| key.0),
+                terminal,
                 session,
                 harness,
                 version,

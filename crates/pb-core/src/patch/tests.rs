@@ -375,7 +375,8 @@ fn live_in(id: &str, n: u32, terminal: TerminalId) -> PatchEvent {
 
 fn session_bound(id: &str, n: u32, session: SessionId) -> PatchEvent {
     PatchEvent::SessionBound {
-        key: key(id, n),
+        key: Some(key(id, n)),
+        terminal: None,
         session,
         harness: HarnessId::ClaudeCode,
         version: "2.1.0".to_string(),

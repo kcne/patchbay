@@ -643,7 +643,7 @@ impl CarriedPatch {
                 }
                 continue;
             }
-            let wants = Patch::wants(&self.state);
+            let wants = without_conductor(Patch::wants(&self.state));
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
@@ -1176,7 +1176,10 @@ impl CarriedPatch {
                 }
             }
             PatchEvent::SessionBound {
-                key, session, cwd, ..
+                key: Some(key),
+                session,
+                cwd,
+                ..
             } => {
                 self.sessions.insert(key.clone());
                 let run = self.transcripts.entry(key.clone()).or_default();
@@ -1265,6 +1268,14 @@ enum RunEnd {
 }
 
 /// The continuation and message of run `key`'s `Run` want, if the patch wants one.
+/// The wants this loop makes true. The Conductor (D53) is opened by the
+/// daemon's Conductor part (#441, part 2 of #431); until then the loop skips
+/// its want.
+fn without_conductor(mut wants: Vec<PatchWant>) -> Vec<PatchWant> {
+    let _ = &mut wants;
+    todo!()
+}
+
 fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Continuation>, Option<String>) {
     wants
         .iter()

@@ -341,7 +341,8 @@ harness = "claude-code"
                 at: at(12),
             },
             PatchEvent::SessionBound {
-                key: key(),
+                key: Some(key()),
+                terminal: None,
                 session: SessionId::new("session-1").unwrap(),
                 harness: HarnessId::ClaudeCode,
                 version: "1.0.0".to_string(),

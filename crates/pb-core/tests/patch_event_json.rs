@@ -176,7 +176,8 @@ fn session() -> SessionId {
 fn run_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::SessionBound {
-            key: graph_key("impl", 2),
+            key: Some(graph_key("impl", 2)),
+            terminal: None,
             session: session(),
             harness: HarnessId::ClaudeCode,
             version: "2.1.0".to_string(),
