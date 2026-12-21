@@ -294,33 +294,29 @@ impl Fixture {
     }
 
     /// A patch cut off just after `RunSpawned`, as a daemon killed in its
-    /// first step leaves it: the foreground `start` carried it, then died.
+    /// first step leaves it. Made before any other patch: the daemon that
+    /// starts it would carry those on too.
     fn patch_cut_off(&self, name: &str) -> String {
-        let file = self.root.join(format!("{name}.toml"));
-        let flow = "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1\nexit 1'''\n".to_string();
-        or_panic(fs::write(&file, flow), "workflow file");
-        let mut child = or_panic(
-            self.command(&["start", file.to_str().unwrap_or_default(), name])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn(),
-            "start did not run",
+        let step = self.root.join(format!("{name}.step"));
+        let flow = format!(
+            "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo $$ > {}; sleep 1\nexit 1'''\n",
+            step.display()
         );
-        let out = or_panic(child.stdout.take().ok_or("no stdout"), "stdout");
-        for line in BufReader::new(out).lines() {
-            if or_panic(line, "read line").contains("ready") {
-                break;
-            }
-        }
-        or_panic(child.kill(), "kill start");
-        or_panic(child.wait(), "wait start");
-        let dirs = or_panic(fs::read_dir(self.home.join("patches")), "patches dir");
-        let dir = or_panic(dirs.into_iter().next().ok_or("no patch"), "patch dir");
-        let patch = or_panic(dir, "patch dir")
-            .file_name()
-            .to_string_lossy()
-            .into_owned();
+        let mut daemon = self.serve();
+        let mut params = self.start_params(&flow, name);
+        params.name = Some(name.to_string());
+        let patch = or_panic(self.connect().start(params), "patch.start");
+        let pid = eventually("the step runs", || {
+            fs::read_to_string(&step)
+                .ok()
+                .filter(|pid| pid.ends_with('\n'))
+        });
+        or_panic(daemon.child.kill(), "kill serve");
+        or_panic(daemon.child.wait(), "wait serve");
+        // The killed daemon's step has no one left to end it: end its group.
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", pid.trim())])
+            .status();
         // Cut just after RunSpawned: the step's terminal never started.
         let text = or_panic(fs::read_to_string(self.log_path(&patch)), "log");
         let kept: String = text.lines().take(4).map(|l| format!("{l}\n")).collect();
@@ -1756,41 +1752,14 @@ fn a_pause_that_meets_a_log_it_cant_write_is_an_error_naming_it() {
 }
 
 #[test]
-fn pausing_a_patch_a_foreground_start_carries_is_an_error_and_it_goes_on() {
+fn pausing_a_patch_another_patchbayd_carries_is_an_error() {
     let fixture = Fixture::new();
-    let done = fixture.root.join("done");
-    let file = fixture.root.join("fg.toml");
-    let flow = format!(
-        "name = \"Check\"\nstart = \"test\"\n\n[[step]]\nid = \"test\"\nkind = \"shell\"\ncommand = '''echo ready; sleep 1; touch {}\nexit 1'''\n",
-        done.display()
-    );
-    or_panic(fs::write(&file, flow), "workflow file");
-    let mut foreground = or_panic(
-        fixture
-            .command(&["start", file.to_str().unwrap_or_default(), "fg"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn(),
-        "start did not run",
-    );
-    let out = or_panic(foreground.stdout.take().ok_or("no stdout"), "stdout");
-    let mut lines = BufReader::new(out).lines();
-    for line in lines.by_ref() {
-        if or_panic(line, "read line").contains("ready") {
-            break;
-        }
-    }
+    let patch = fixture.patch_cut_off("held");
+    // Held as another patchbayd carrying it holds it.
+    let held = or_panic(File::open(fixture.log_path(&patch)), "open log");
+    or_panic(held.lock(), "lock log");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
-    let patch = or_panic(
-        client
-            .list()
-            .first()
-            .map(|row| row.id.to_string())
-            .ok_or("not listed"),
-        "the foreground patch",
-    );
     let before = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
 
     let error = client
@@ -1804,12 +1773,7 @@ fn pausing_a_patch_a_foreground_start_carries_is_an_error_and_it_goes_on() {
         error.message
     );
     let after = or_panic(fs::read_to_string(fixture.log_path(&patch)), "log");
-    assert!(after.starts_with(&before), "the pause wrote to the log");
-    assert!(!after.contains("PatchPaused"), "{after}");
-    eventually("the foreground run goes on", || done.exists().then_some(()));
-    drop(foreground.stdin.take());
-    let _ = foreground.kill();
-    let _ = foreground.wait();
+    assert_eq!(after, before, "the pause wrote to the log");
 }
 
 #[test]

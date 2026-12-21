@@ -1,5 +1,5 @@
-//! The `PatchCommand::Answer` a person's answer makes, whether it was read
-//! from a line on stdin or came as the typed fields of `ask.answer`.
+//! The `PatchCommand::Answer` a person's answer makes, from the typed fields
+//! of `ask.answer`.
 
 use pb_core::{Action, AskId, By, Cleanup, PatchCommand, ReviewAnswer, Via};
 

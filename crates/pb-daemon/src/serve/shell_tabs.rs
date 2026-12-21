@@ -14,10 +14,10 @@ use tracing::warn;
 use super::actor::Actors;
 use super::registry::Inbox;
 use crate::carry::{Clock, Ledger};
-use crate::foreground::SystemClock;
 use crate::login_env::StepEnvironment;
 use crate::recording::Recording;
 use crate::terminal_claude::signal_number;
+use crate::world::SystemClock;
 
 /// The size a shell starts at, until the client resizes it.
 const START_SIZE: TerminalSize = TerminalSize {

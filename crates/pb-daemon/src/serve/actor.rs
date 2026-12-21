@@ -31,7 +31,6 @@ use crate::carry::{
     Carried, CarriedPatch, EventSink, Ledger, LiveAnswer, LiveCommands, LiveInterrupt, Refused,
     World, run_not_live,
 };
-use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
 use crate::hooks::Hooks;
 use crate::log::PatchLog;
@@ -43,6 +42,7 @@ use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
 use crate::terminal_claude::{ClaudeRuns, TerminalClaude};
 use crate::workflow_file::warnings;
+use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
 
 /// What every actor is given.
 #[derive(Clone)]
@@ -923,8 +923,7 @@ impl From<RpcError> for Rejected {
     }
 }
 
-/// Decides, checks and records a client's answer, as the stdin loop does
-/// from a line. A paused patch resumes unless the answer closed it.
+/// Decides, checks and records a client's answer. A paused patch resumes unless the answer closed it.
 fn record_answer(
     carried: &mut CarriedPatch,
     log: &mut PatchLog,
@@ -1154,8 +1153,8 @@ mod tests {
             [Command::Terminal(TabCommand::Open(_))]
         ));
     }
-    use crate::foreground::TerminalLines;
-    use crate::start::branch;
+    use crate::carry::Quiet;
+    use crate::start_checks::branch;
     use crate::workflow_file::load;
 
     /// A `Reporting` for a patch the log has no events of, and the notifier it shows with.
@@ -1183,7 +1182,7 @@ mod tests {
                 repo: PathBuf::from("/tmp/repo"),
                 path: PathBuf::from("/tmp/work"),
             },
-            branch: crate::start::branch(&PatchName::new("fix-login").unwrap()),
+            branch: crate::start_checks::branch(&PatchName::new("fix-login").unwrap()),
             autonomy: Autonomy::Manual,
             at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
         }
@@ -1473,7 +1472,7 @@ mod tests {
             shells: &mut Passes,
             agents: &mut ForegroundClaude::new(&environment, &ending),
             claude: Path::new("claude"),
-            events: &mut TerminalLines,
+            events: &mut Quiet,
             recordings: &Recordings::new(&data),
             run: None,
             live: None,

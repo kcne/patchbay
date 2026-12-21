@@ -901,10 +901,11 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::patchbay_beside;
+    use crate::carry::Quiet;
     use crate::carry::harness_ask::{HeldAsk, Waits};
     use crate::carry::{CarriedPatch, LiveAnswer, LiveCommands, Refused};
-    use crate::foreground::{RandomIds, SystemClock, TerminalLines};
     use crate::log::PatchLog;
+    use crate::world::{RandomIds, SystemClock};
 
     /// Clients' answers while a run is live, and what each was told.
     struct Answers {
@@ -987,7 +988,7 @@ mod tests {
         carried
             .live_ask(
                 &mut log,
-                (&mut TerminalLines, &mut RandomIds, &SystemClock),
+                (&mut Quiet, &mut RandomIds, &SystemClock),
                 (&key, TerminalId::from_uuid(uuid::Uuid::from_u128(3))),
                 (&mut held, false),
                 Some(&mut live),
