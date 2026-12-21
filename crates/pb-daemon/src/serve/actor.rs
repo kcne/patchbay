@@ -440,7 +440,10 @@ fn carry(
         ids: &mut *world.ids,
     })?;
     let mut handed_over = false;
-    let mut landed = false;
+    // A patch closed on a landed branch before a stop cut its cleanup short is
+    // forgotten once this actor finishes that cleanup, as if it had never stopped (D11).
+    let mut landed = carried.state().status() == Some(PatchStatus::Closed)
+        && closed_as_landed(&log).unwrap_or(false);
     loop {
         serve_terminals(&mut world, &mut carried, &mut log)?;
         // An actor started only for the patch's terminals carries nothing on:
@@ -780,6 +783,14 @@ fn close_if_landed(
     };
     carried.record(log, world, cmd)?;
     Ok(true)
+}
+
+/// Whether the patch's last close was on a landed branch.
+pub(super) fn closed_as_landed(log: &PatchLog) -> anyhow::Result<bool> {
+    Ok(log.read()?.iter().rev().find_map(|event| match event {
+        PatchEvent::PatchClosed { reason, .. } => Some(*reason == CloseReason::Landed),
+        _ => None,
+    }) == Some(true))
 }
 
 /// Whether the patch is closed with nothing left to make true.
