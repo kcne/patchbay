@@ -157,3 +157,24 @@ fn a_shot_has_a_fixed_size_and_scale_whatever_the_display() {
     let shot = pixels(&out.path().join("terminal/default.dark.png"));
     assert_eq!(shot.dimensions(), (2000, 1400));
 }
+
+#[test]
+fn an_entry_taller_than_its_shot_is_reported_cut_off() {
+    let out = tempfile::tempdir().expect("temp dir");
+
+    let short = gallery(&["terminal/default", "--height", "120"], out.path());
+    let stderr = String::from_utf8_lossy(&short.stderr);
+
+    assert!(short.status.success(), "{stderr}");
+    assert!(stderr.contains("terminal/default.dark.png is cut off"), "{stderr}");
+    assert!(stderr.contains("--height"), "{stderr}");
+    let shot = pixels(&out.path().join("terminal/default.dark.png"));
+    assert_eq!(shot.dimensions(), (2000, 240));
+
+    let full = gallery(&["terminal/default"], out.path());
+    assert!(
+        !String::from_utf8_lossy(&full.stderr).contains("cut off"),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+}
