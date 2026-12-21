@@ -181,3 +181,25 @@ fn an_entry_taller_than_its_shot_is_reported_cut_off() {
         String::from_utf8_lossy(&full.stderr)
     );
 }
+
+#[test]
+fn a_height_past_the_metal_limit_is_refused() {
+    let out = tempfile::tempdir().expect("temp dir");
+
+    for height in ["8193", "40000", "inf", "NaN", "0.5", "abc"] {
+        let run = gallery(&["terminal/default", "--height", height], out.path());
+
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        // Refused with a message, not aborted inside Metal (exit 134).
+        assert_eq!(run.status.code(), Some(1), "--height {height}: {stderr}");
+        assert!(stderr.contains("1 to 8192"), "--height {height}: {stderr}");
+    }
+    assert!(!out.path().join("terminal").exists());
+
+    let tallest = gallery(&["terminal/default", "--height", "8192"], out.path());
+    assert!(
+        tallest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tallest.stderr)
+    );
+}
