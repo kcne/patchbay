@@ -125,10 +125,11 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
     };
     window.paint_quad(fill(bounds, frame.background.to_hsla()));
     // Between two lines the rows sit lower; what leaves the grid is cut off.
-    let shifted = Grid {
-        origin: grid.origin + point(px(0.0), px(frame.shift * height)),
+    let lower = |shift: f32| Grid {
+        origin: grid.origin + point(px(0.0), px(shift * height)),
         ..grid
     };
+    let shifted = lower(frame.shift);
     let screen = Bounds::new(
         bounds.origin,
         size(bounds.size.width, px(frame.rows.len() as f32 * height)),
@@ -151,9 +152,7 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
             }
         }
         if let Some(preedit) = &frame.preedit {
-            // On the last row, shifting it down would cut it off.
-            let last = usize::from(preedit.row) + 1 >= frame.rows.len();
-            let at = if last { grid } else { shifted };
+            let at = lower(frame.preedit_shift(preedit));
             paint_preedit(preedit, frame, at, window, cx);
         }
     });
@@ -977,16 +976,16 @@ impl EntityInputHandler for TerminalPane {
         // The candidate window opens under the composed text, at the cursor even when the
         // program hid it.
         let frame = self.terminal.frame();
-        let (column, row) = match (&frame.preedit, frame.cursor) {
-            (Some(preedit), _) => (preedit.column, preedit.row),
-            (None, Some(cursor)) => (cursor.column, cursor.row),
+        let (column, row, shift) = match (&frame.preedit, frame.cursor) {
+            (Some(preedit), _) => (preedit.column, preedit.row, frame.preedit_shift(preedit)),
+            (None, Some(cursor)) => (cursor.column, cursor.row, frame.shift),
             (None, None) => return None,
         };
         let (width, height) = cell_metrics(window);
         let origin = self.bounds.get().origin
             + point(
                 px(f32::from(column) * width),
-                px((f32::from(row) + frame.shift) * height),
+                px((f32::from(row) + shift) * height),
             );
         Some(Bounds::new(origin, size(px(width), px(height))))
     }

@@ -144,6 +144,18 @@ pub struct Frame {
     pub preedit: Option<Preedit>,
 }
 
+impl Frame {
+    /// How far, as a part of a line, `preedit` is drawn below its place: with the rows,
+    /// but not on the last one, where it would be cut off.
+    pub(crate) fn preedit_shift(&self, preedit: &Preedit) -> f32 {
+        if usize::from(preedit.row) + 1 >= self.rows.len() {
+            0.0
+        } else {
+            self.shift
+        }
+    }
+}
+
 /// Text an input method is composing, and the cell it is drawn at: where the program's
 /// cursor is, even when the program hid it (Claude Code and every full-screen program do).
 #[derive(Debug, Clone, PartialEq, Eq)]
