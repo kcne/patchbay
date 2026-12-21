@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const PATCH: &str = "00000000-0000-4000-8000-000000000001";
+const IO_ERROR: &str = "Input/output error (os error 5)";
 const BOUND: Duration = Duration::from_secs(30);
 
 fn terminal(n: u32) -> String {
@@ -31,6 +32,9 @@ enum Kind {
     Unread,
     /// The same with a write already waiting: nothing is ever answered.
     Wedged,
+    /// Its program just died: a key gets the write's I/O error, not that the
+    /// terminal ended.
+    Dying,
     /// Its terminal hasn't opened.
     Opening,
 }
@@ -224,8 +228,14 @@ fn unanswered(runs: &[Run], params: &Value) -> bool {
 /// What `terminal.input` and `terminal.resize` answer for the run's terminal.
 fn refusal(runs: &[Run], params: &Value) -> Result<Value, Value> {
     let id = params["terminal"].as_str().unwrap_or_default();
+    let typed = params["bytes"]
+        .as_str()
+        .is_some_and(|typed| !typed.is_empty());
     let (code, kind) = match kind_of(runs, params) {
-        Some(Kind::Interactive | Kind::Unread) => return Ok(json!({})),
+        Some(Kind::Dying) if typed => {
+            return Err(json!({"code": pb_proto::code::INTERNAL_ERROR, "message": IO_ERROR}));
+        }
+        Some(Kind::Interactive | Kind::Unread | Kind::Dying) => return Ok(json!({})),
         Some(Kind::Headless) => (pb_proto::code::HEADLESS_TERMINAL, "headless_terminal"),
         _ => (pb_proto::code::TERMINAL_ENDED, "terminal_ended"),
     };
@@ -586,6 +596,63 @@ fn a_run_that_ends_while_attached_says_how() {
         "{}",
         pty.seen()
     );
+}
+
+#[test]
+fn a_run_that_dies_under_a_key_says_how_it_ended() {
+    let daemon = Daemon::new(vec![run("work", Kind::Dying)], &["ready"]);
+    let mut pty = Pty::attach(&daemon, "");
+    pty.wait_for("ready");
+
+    pty.press(b"a");
+    eventually("the key arrives", || daemon.typed() == b"a");
+    // The rest of a long recording, for longer than the last frame's wait.
+    for seq in 2..7 {
+        thread::sleep(Duration::from_millis(300));
+        let frame = json!({"seq": seq, "t": 0, "bytes_b64": base64(b".")});
+        or_panic(daemon.push.send(Push::Frame(frame)), "push");
+    }
+    daemon.done(7);
+
+    let (exit, mode) = ending(&mut pty);
+    let seen = pty.seen();
+    assert_eq!(exit, "0", "{seen}");
+    assert!(seen.contains("run p1/work#1 ended: done"), "{seen}");
+    assert_cooked(&mode);
+}
+
+#[test]
+fn a_refused_key_on_a_run_that_goes_on_is_an_error() {
+    let daemon = Daemon::new(vec![run("work", Kind::Dying)], &["ready"]);
+    let mut pty = Pty::attach(&daemon, "");
+    pty.wait_for("ready");
+
+    pty.press(b"a");
+    eventually("the key arrives", || daemon.typed() == b"a");
+    // It keeps drawing; that must not hide that typing no longer works.
+    let push = daemon.push.clone();
+    thread::spawn(move || {
+        let frame = json!({"seq": 2, "t": 0, "bytes_b64": base64(b"."), "live": true});
+        while push.send(Push::Frame(frame.clone())).is_ok() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+
+    let (exit, mode) = ending(&mut pty);
+    assert_eq!(exit, "1", "{}", pty.seen());
+    assert!(pty.seen().contains(IO_ERROR), "{}", pty.seen());
+    assert_cooked(&mode);
+}
+
+#[test]
+fn the_help_names_the_detach_key_as_it_is_typed() {
+    for args in [&["--help"][..], &["attach", "--help"]] {
+        let help = Command::new(env!("CARGO_BIN_EXE_patchbay"))
+            .args(args)
+            .output();
+        let help = String::from_utf8_lossy(&or_panic(help, "help").stdout).into_owned();
+        assert!(help.contains(r"`Ctrl-\` detaches"), "{args:?}: {help}");
+    }
 }
 
 #[test]

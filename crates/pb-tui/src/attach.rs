@@ -351,4 +351,31 @@ mod tests {
         let written = String::from_utf8_lossy(&written);
         assert!(written.contains("\x1b[?25h"), "{written:?}");
     }
+    /// The output is noted under the lock, so that is where a crash in it is.
+    #[test]
+    fn a_panic_while_output_is_noted_restores_the_terminal() {
+        let modes = Arc::new(Mutex::new(Modes::default()));
+        let out = Shared::default();
+        let written = out.clone();
+        let (tell, crashed) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = std::panic::catch_unwind(|| {
+                hook_restore(modes.clone(), move || out.clone());
+                let _noting = lock(&modes);
+                panic!("boom");
+            });
+            let _ = std::panic::take_hook();
+            let _ = tell.send(());
+        });
+
+        if crashed.recv_timeout(Duration::from_secs(10)).is_err() {
+            // A failed assertion would hang in the same hook.
+            eprintln!("the panic hook never returned");
+            std::process::abort();
+        }
+
+        let written = written.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let written = String::from_utf8_lossy(&written);
+        assert!(written.contains("\x1b[?25h"), "{written:?}");
+    }
 }
