@@ -674,7 +674,12 @@ fn a_session_runs_terminal_is_the_conductors() {
     let state = events.iter().fold(state, Patch::evolve);
 
     let next = ok(Patch::decide(&state, &started(key("session", 2), 90)));
+    let elsewhere = Patch::decide(&state, &started(key("session", 2), 77));
 
+    assert_eq!(
+        elsewhere,
+        Err(PatchError::NotConductorTerminal(terminal(77)))
+    );
     assert!(matches!(
         next.as_slice(),
         [PatchEvent::TerminalStarted { terminal, .. }] if *terminal == conductor_terminal()

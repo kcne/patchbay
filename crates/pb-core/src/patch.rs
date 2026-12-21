@@ -933,6 +933,10 @@ pub enum PatchError {
     /// The patch's Conductor is open; a patch has one at a time.
     #[error("the patch's Conductor is already open")]
     ConductorOpen,
+    /// A session phase's run starts in the open Conductor's terminal, as its
+    /// turn (D53), and not in this one.
+    #[error("a session phase's run starts in the Conductor's terminal, not {0}")]
+    NotConductorTerminal(TerminalId),
     /// The patch never opened this patch terminal.
     #[error("the patch has no terminal {0}")]
     UnknownTerminal(TerminalId),
