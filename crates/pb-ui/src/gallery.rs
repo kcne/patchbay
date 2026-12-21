@@ -164,6 +164,8 @@ fn entries() -> Vec<Entry> {
                 "comments",
                 "unsent",
                 "phase-end",
+                "session",
+                "session-headless",
             ],
             render: review_specimen,
         },

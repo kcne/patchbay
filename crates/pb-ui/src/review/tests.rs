@@ -419,6 +419,8 @@ fn the_gallery_renders_every_state_of_the_review_page(cx: &mut TestAppContext) {
         ("comments", "review-comment-old-14"),
         ("unsent", "review-unsent"),
         ("phase-end", "review-key-Continue"),
+        ("session", "session-pane"),
+        ("session-headless", "review-session-headless"),
     ] {
         let named = format!("review-page/{state}").parse().expect("an entry");
         let file = dir.path().join(state);
@@ -789,4 +791,337 @@ fn a_phase_end_opening_under_a_run_review_asks_for_the_phase_diff_once(cx: &mut 
         .filter(|call| *call == diff_call(None))
         .count();
     assert_eq!(asked, 1);
+}
+
+// The Session tab (#419): the reviewed run's terminal, to ask the agent before answering.
+
+fn terminal(n: u8) -> pb_proto::TerminalId {
+    serde_json::from_value(json!(format!("00000000-0000-0000-0001-0000000000{n:02x}")))
+        .expect("a terminal id")
+}
+
+/// `view()` with the reviewed run's terminal, or none: a headless run's.
+fn view_with_terminal(terminal_of_build: Option<u8>) -> PatchView {
+    let mut value = serde_json::to_value(view()).expect("json");
+    value["steps"][0]["runs"][0]["terminal"] =
+        json!(terminal_of_build.map(|n| terminal(n).to_string()));
+    serde_json::from_value(value).expect("a patch view")
+}
+
+/// A window on the review page of a run that has a terminal.
+fn asking(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+    let (rig, cx) = open(
+        cx,
+        vec![patch(1, "needs-you")],
+        vec![review_ask("its diff")],
+    );
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+    tell(
+        &rig,
+        Heard::Patch(Box::new(view_with_terminal(Some(1)))),
+        cx,
+    );
+    (rig, cx)
+}
+
+/// Opens the Session tab and puts focus in its terminal.
+fn into_session(rig: &Rig, cx: &mut VisualTestContext) {
+    click("review-tab-Session", cx);
+    let pane = read(rig, cx, |page, _| page.session()).expect("a session pane");
+    cx.update(|window, cx| {
+        let focus = gpui::Focusable::focus_handle(pane.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn typed(rig: &Rig) -> Vec<u8> {
+    rig.terminals
+        .try_iter()
+        .filter_map(|call| match call {
+            crate::session::TerminalCall::Input { bytes, .. } => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn frame(text: &str) -> pb_proto::Frame {
+    use base64::Engine as _;
+    serde_json::from_value(json!({
+        "seq": 1, "t": 10, "live": true,
+        "bytes_b64": base64::engine::general_purpose::STANDARD.encode(text),
+    }))
+    .expect("a frame")
+}
+
+#[gpui::test]
+fn the_session_tab_shows_the_reviewed_runs_terminal(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+
+    click("review-tab-Session", cx);
+    tell(
+        &rig,
+        Heard::Terminal {
+            terminal: terminal(1),
+            frame: frame("agent: all done"),
+        },
+        cx,
+    );
+
+    let pane = read(&rig, cx, |page, _| page.session()).expect("a session pane");
+    let screen = pane.update(cx, |pane, cx| pane.screen_text(cx));
+    assert_eq!(read(&rig, cx, |page, _| page.tab()), ReviewTab::Session);
+    assert!(cx.debug_bounds("session-pane").is_some());
+    assert!(screen.contains("agent: all done"), "{screen}");
+    assert!(cx.debug_bounds("review-bar").is_some());
+}
+
+#[gpui::test]
+fn typing_on_the_session_tab_reaches_the_run(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    let _ = typed(&rig);
+
+    // `c` and `o` are answer keys on the other tabs.
+    cx.simulate_input("why co");
+    cx.run_until_parked();
+
+    assert_eq!(typed(&rig), b"why co");
+    assert!(answers(&rig).is_empty());
+    assert_eq!(read(&rig, cx, |page, _| page.tab()), ReviewTab::Session);
+}
+
+#[gpui::test]
+fn esc_and_enter_on_the_session_tab_go_to_the_terminal(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    let _ = typed(&rig);
+
+    cx.simulate_keystrokes("escape enter");
+    cx.run_until_parked();
+
+    assert_eq!(typed(&rig), b"\x1b\r");
+    assert!(answers(&rig).is_empty());
+    assert!(page(&rig, cx).is_some(), "Esc didn't close the page");
+}
+
+#[gpui::test]
+fn answers_wait_for_the_agents_next_stop_after_a_question(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+    into_session(&rig, cx);
+
+    ask_the_agent(cx);
+
+    assert!(cx.debug_bounds("review-waiting").is_some());
+    assert!(cx.debug_bounds("review-key-Approve").is_none());
+    // The keys of the other tabs stand down too.
+    click("review-tab-Files", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(answers(&rig).is_empty());
+    assert!(cx.debug_bounds("review-waiting").is_some());
+}
+
+#[gpui::test]
+fn the_next_stop_refreshes_the_diff_and_the_handoff(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    tell(&rig, heard_diff(Some("p1/build#1"), diff(true)), cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+    let _ = calls(&rig);
+
+    // The agent answered and stopped again: the patch's view moves.
+    let mut value = serde_json::to_value(view_with_terminal(Some(1))).expect("json");
+    value["steps"][0]["runs"][0]["handoff"] = json!(true);
+    let stopped: PatchView = serde_json::from_value(value).expect("a patch view");
+    tell(&rig, Heard::Patch(Box::new(stopped)), cx);
+    tell(&rig, heard_diff(Some("p1/build#1"), diff(false)), cx);
+    tell(
+        &rig,
+        Heard::Handoff {
+            patch: patch(1, "running").id,
+            run: key("p1/build#1"),
+            result: Ok("it renames the file".into()),
+        },
+        cx,
+    );
+
+    let sent = calls(&rig);
+    assert!(sent.contains(&diff_call(Some("p1/build#1"))), "{sent:?}");
+    assert!(
+        sent.contains(&ReviewCall::Handoff {
+            patch: patch(1, "running").id,
+            run: key("p1/build#1"),
+        }),
+        "{sent:?}"
+    );
+    let (files, handoffs) = read(&rig, cx, |page, cx| {
+        (page.file_rows(), page.handoff_rows(cx))
+    });
+    assert_eq!(files.len(), 2);
+    assert_eq!(handoffs[0].text.as_deref(), Some("it renames the file"));
+    assert!(cx.debug_bounds("review-waiting").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn a_headless_reviewed_run_says_asking_needs_an_interactive_step(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    // A headless run has a terminal; the daemon refuses typing into it.
+    tell(
+        &rig,
+        Heard::Refused {
+            terminal: terminal(1),
+            code: pb_proto::code::HEADLESS_TERMINAL,
+            why: "headless".into(),
+        },
+        cx,
+    );
+
+    into_session(&rig, cx);
+    cx.simulate_input("why this?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let said = cx.debug_bounds("review-session-headless");
+    assert!(said.is_some(), "the tab says the run is headless");
+    assert!(typed(&rig).is_empty(), "a headless run takes no input");
+    // Nothing was asked, so nothing waits.
+    assert!(cx.debug_bounds("review-waiting").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn a_question_uses_no_round(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+
+    ask_the_agent(cx);
+
+    // No answer reached the daemon, so the ask stays open as it was and
+    // no `Changes` counted a round.
+    assert!(answers(&rig).is_empty());
+    let ask = read(&rig, cx, |page, _| page.ask.clone());
+    assert_eq!(ask.map(|ask| ask.id), Some(review_ask("its diff").id));
+}
+
+/// Types a question into the Session tab's terminal and sends it.
+fn ask_the_agent(cx: &mut VisualTestContext) {
+    cx.simulate_input("why this?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_run_with_no_terminal_yet_is_not_called_headless(cx: &mut TestAppContext) {
+    let (rig, cx) = open(
+        cx,
+        vec![patch(1, "needs-you")],
+        vec![review_ask("its diff")],
+    );
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+    tell(&rig, Heard::Patch(Box::new(view_with_terminal(None))), cx);
+
+    click("review-tab-Session", cx);
+
+    assert!(cx.debug_bounds("review-session-none").is_some());
+    assert!(cx.debug_bounds("review-session-headless").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn typing_that_sends_no_line_asks_nothing(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+
+    // Typed then erased, the cursor moved, an interrupt: no question went.
+    cx.simulate_input("why");
+    cx.simulate_keystrokes("backspace backspace backspace left right ctrl-c");
+    cx.run_until_parked();
+
+    assert!(!typed(&rig).is_empty(), "the keys reached the run");
+    assert!(cx.debug_bounds("review-waiting").is_none());
+    assert!(cx.debug_bounds("review-key-Approve").is_some());
+}
+
+#[gpui::test]
+fn the_rail_card_waits_for_the_agents_next_stop_too(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    let rail = crate::rail::tests::rail(&rig, cx);
+    rail.update(cx, |rail, cx| rail.press(Press::Enter, cx));
+    cx.run_until_parked();
+
+    assert!(answers(&rig).is_empty(), "the card's Approve waited");
+}
+
+#[gpui::test]
+fn the_ask_layer_waits_for_the_agents_next_stop_too(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    cx.simulate_keystrokes("cmd-k");
+    cx.run_until_parked();
+    assert!(
+        cx.read_entity(&rig.shell, |shell, _| shell.layer.is_some()),
+        "the layer opened"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(answers(&rig).is_empty(), "the layer's Approve waited");
+}
+
+#[gpui::test]
+fn a_reopened_review_page_still_waits(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    ask_the_agent(cx);
+
+    click("review-tab-Files", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(page(&rig, cx).is_none(), "the page closed");
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+
+    assert!(page(&rig, cx).is_some(), "the page opened again");
+    assert!(cx.debug_bounds("review-waiting").is_some());
+    assert!(cx.debug_bounds("review-key-Approve").is_none());
+}
+
+#[gpui::test]
+fn a_session_pane_out_of_sight_does_not_answer_queries(cx: &mut TestAppContext) {
+    let (rig, cx) = asking(cx);
+    into_session(&rig, cx);
+    let pane = read(&rig, cx, |page, _| page.session()).expect("a session pane");
+
+    // Another tab: the pane no longer draws.
+    click("review-tab-Files", cx);
+    let _ = typed(&rig);
+    pane.update(cx, |pane, cx| pane.feed(&frame("\x1b[6n"), cx));
+    cx.run_until_parked();
+    assert!(typed(&rig).is_empty(), "the hidden pane stayed quiet");
+
+    // The page closed with the Session tab showing. Until the patch page
+    // draws it again (and finds focus there), the pane stays quiet.
+    click("review-tab-Session", cx);
+    into_session(&rig, cx);
+    let _ = typed(&rig);
+    rig.shell.update(cx, |shell, cx| {
+        shell.close_review(cx);
+        pane.update(cx, |pane, cx| pane.feed(&frame("\x1b[6n"), cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        typed(&rig).is_empty(),
+        "the closed page's pane stayed quiet"
+    );
 }

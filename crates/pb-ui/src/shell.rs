@@ -21,7 +21,7 @@ use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, RailEvent};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
-use crate::session::{SessionPane, TerminalCall, picked_run};
+use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Step, Store};
 
@@ -189,6 +189,7 @@ impl Shell {
                             shell.pick_moved(cx);
                         }
                         shell.sync_pane(cx);
+                        shell.sync_review_session(cx);
                     });
                     if applied.is_err() {
                         return;
@@ -265,16 +266,38 @@ impl Shell {
             return;
         };
         let terminal = picked.terminal;
-        match self.panes.get(&terminal) {
-            Some(pane) => pane.update(cx, |pane, cx| pane.set_picked(picked, cx)),
-            None => {
-                let calls = self.terminals.clone();
-                let pane = cx.new(|cx| SessionPane::new(picked, calls, cx));
-                self.panes.insert(terminal, pane);
-            }
-        }
+        self.pane_for(picked, cx);
         self.shown = Some(terminal);
         cx.notify();
+    }
+
+    /// The session pane of `picked`'s terminal: the one the page has, else a new one.
+    fn pane_for(&mut self, picked: Picked, cx: &mut Context<'_, Self>) -> Entity<SessionPane> {
+        let terminal = picked.terminal;
+        if let Some(pane) = self.panes.get(&terminal) {
+            pane.update(cx, |pane, cx| pane.set_picked(picked, cx));
+            return pane.clone();
+        }
+        let calls = self.terminals.clone();
+        let pane = cx.new(|cx| SessionPane::new(picked, calls, cx));
+        self.panes.insert(terminal, pane.clone());
+        pane
+    }
+
+    /// Gives the review page the session pane of the run it reviews, once the
+    /// patch's view says which terminal that is; a run without one gets none.
+    fn sync_review_session(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(page) = self.review.clone() else {
+            return;
+        };
+        let (patch, reviewed) = page.read(cx).target();
+        let picked = self
+            .store
+            .read(cx)
+            .view(patch)
+            .and_then(|view| picked_run(view, None, Some(&reviewed)));
+        let pane = picked.map(|picked| self.pane_for(picked, cx));
+        page.update(cx, |page, cx| page.set_session(pane, cx));
     }
 
     /// ⏎ with nothing else taking it: into the terminal, if there is one.
@@ -289,9 +312,23 @@ impl Shell {
         }
     }
 
+    /// Focus is in a terminal: the patch page's, or the review page's Session tab.
+    fn in_terminal(&self, window: &Window, cx: &App) -> bool {
+        self.terminal_focus.contains_focused(window, cx)
+            || self
+                .review
+                .as_ref()
+                .is_some_and(|page| page.read(cx).session_focused(window, cx))
+    }
+
     /// ⌘⇧E: focus goes back to the shell, and keys are the app's again.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        window.focus(&self.focus, cx);
+        // On the review page, the page's keys come back, not the shell's.
+        let focus = match &self.review {
+            Some(page) => page.read(cx).focus_handle(cx),
+            None => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn send(&self, answer: &AskAnswer) {
@@ -335,14 +372,17 @@ impl Shell {
         let focus = page.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.review = Some(page);
+        self.sync_review_session(cx);
         cx.notify();
     }
 
     /// The patch page comes back.
-    fn close_review(&mut self, cx: &mut Context<'_, Self>) {
-        if self.review.take().is_none() {
+    pub(crate) fn close_review(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(page) = self.review.take() else {
             return;
-        }
+        };
+        // Its Session tab's pane is out of sight now.
+        page.update(cx, |page, cx| page.hide_session(cx));
         // A draft only the page kept can go.
         let answering = self.rail.read(cx).answering();
         answering.update(cx, |answering, cx| {
@@ -746,7 +786,7 @@ impl Render for Shell {
         let theme = tokens(cx);
         let tree = self.tree.clone();
         // A terminal with focus gets every key, ⏎ included.
-        let inside = self.terminal_focus.contains_focused(window, cx);
+        let inside = self.in_terminal(window, cx);
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
             .track_focus(&self.focus)
@@ -774,7 +814,7 @@ impl Render for Shell {
             }))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.layer.is_none() && !this.terminal_focus.contains_focused(window, cx) {
+                if this.layer.is_none() && !this.in_terminal(window, cx) {
                     this.rail
                         .update(cx, |rail, cx| rail.key_down(event, window, cx));
                 }

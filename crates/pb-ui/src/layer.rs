@@ -15,7 +15,7 @@ use pb_theme::Theme;
 use crate::card::{Answering, CardHost, CardView, card};
 use crate::components::{Led, Tone, identity_color};
 use crate::page::duration_text;
-use crate::rail::{Did, Form, Press, epoch_second, key_press, pressed};
+use crate::rail::{AGENT_ANSWERING, Did, Form, Press, epoch_second, key_press, pressed};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -411,6 +411,10 @@ impl CardHost for AskLayer {
         };
         let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
+            // Asked about on the review page: the agent is still changing the work.
+            Did::Send(_) if self.answering.read(cx).agent_answering(ask.id) => {
+                self.error = Some(AGENT_ANSWERING.into());
+            }
             Did::Send(answer) => {
                 self.answering.update(cx, |answering, cx| {
                     answering.send(&ask, &answer);

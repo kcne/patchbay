@@ -80,6 +80,10 @@ pub(crate) enum Did {
     Nothing,
 }
 
+/// Why a review asked about on its Session tab can't be answered yet.
+pub(crate) const AGENT_ANSWERING: &str =
+    "The agent is answering. Approve and Changes wait for its next stop.";
+
 /// A button on the card: its label, key hint and the press it stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Button {
@@ -481,6 +485,9 @@ impl AskRail {
         let (returns, back) = self.answering.update(cx, |answering, cx| {
             answering.hold("rail", kept);
             store.update(cx, |store, _| answering.intake(store, &open));
+            if answering.settle(store.read(cx)) {
+                cx.notify();
+            }
             answering.returned_since(seen)
         });
         self.seen = returns;
@@ -772,6 +779,10 @@ impl AskRail {
         };
         let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
+            // Asked about on the review page: the agent is still changing the work.
+            Did::Send(_) if self.answering.read(cx).agent_answering(ask.id) => {
+                self.error = Some(AGENT_ANSWERING.into());
+            }
             Did::Send(answer) => {
                 // The answer leaves the queue at once; a refusal brings it back.
                 self.answering.update(cx, |answering, cx| {
@@ -1004,6 +1015,7 @@ pub(crate) mod tests {
         pub(crate) shell: Entity<Shell>,
         pub(crate) answers: Receiver<AskAnswer>,
         pub(crate) reviews: Receiver<crate::review::ReviewCall>,
+        pub(crate) terminals: Receiver<crate::session::TerminalCall>,
         pub(crate) tell: Sender<Heard>,
     }
 
@@ -1022,10 +1034,12 @@ pub(crate) mod tests {
         let _ = tell.send(Heard::Asks(asks));
         let (answer, answers) = mpsc::channel();
         let (review, reviews) = mpsc::channel();
+        let (terminal, terminals) = mpsc::channel();
         let (shell, cx) = cx.add_window_view(|_, cx| {
             let mut shell = Shell::with_tree(cx, heard, None, instrument());
             shell.answers = Some(answer);
             shell.reviews = Some(review);
+            shell.terminals = Some(terminal);
             shell
         });
         cx.update(|window, cx| {
@@ -1038,6 +1052,7 @@ pub(crate) mod tests {
                 shell,
                 answers,
                 reviews,
+                terminals,
                 tell,
             },
             cx,

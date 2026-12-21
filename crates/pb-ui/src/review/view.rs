@@ -28,6 +28,7 @@ impl Render for ReviewPage {
         let body = match self.tab {
             ReviewTab::Files => self.files(&theme, window, cx),
             ReviewTab::Handoffs => self.handoff_list(&theme, cx),
+            ReviewTab::Session => self.session_tab(&theme, cx),
         };
         div()
             .id("review-page")
@@ -188,10 +189,13 @@ impl ReviewPage {
         for (tab, name) in [
             (ReviewTab::Files, "Files"),
             (ReviewTab::Handoffs, "Handoffs"),
+            (ReviewTab::Session, "Session"),
         ] {
             tabs = tabs.child(
                 choice(format!("review-tab-{name}"), self.tab == tab, theme)
-                    .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| page.set_tab(tab, cx)))
+                    .on_click(cx.listener(move |page, _: &ClickEvent, window, cx| {
+                        page.set_tab(tab, window, cx);
+                    }))
                     .child(name),
             );
         }
@@ -570,6 +574,65 @@ impl ReviewPage {
         list.into_any_element()
     }
 
+    /// The Session tab: the reviewed run's terminal, to ask the agent
+    /// something before answering. A run with no terminal to type into says so.
+    fn session_tab(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let headless = self.headless(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when_some(self.session.clone(), |tab, pane| {
+                tab.child(div().flex_1().min_h_0().child(pane))
+            })
+            .when(headless, |tab| {
+                tab.child(
+                    session_note(theme)
+                        .debug_selector(|| "review-session-headless".into())
+                        .child("This run is headless: asking the agent needs an interactive step."),
+                )
+            })
+            .when(self.session.is_none(), |tab| {
+                tab.child(
+                    session_note(theme)
+                        .debug_selector(|| "review-session-none".into())
+                        .child("This run has no terminal yet."),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Stands where the answers do while the agent answers a question. A way
+    /// out is there too: a stop that changes nothing the app is told would
+    /// leave the answers away for good.
+    fn waiting_line(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_3))
+            .child(
+                typeset(div(), pb_theme::SMALL)
+                    .debug_selector(|| "review-waiting".into())
+                    .text_color(theme.text_2)
+                    .child("The agent is answering. Approve and Changes wait for its next stop."),
+            )
+            .child(
+                div()
+                    .id("review-stop-waiting")
+                    .debug_selector(|| "review-stop-waiting".into())
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                        if let Some(ask) = page.ask.as_ref().map(|ask| ask.id) {
+                            page.answering
+                                .update(cx, |answering, _| answering.stop_waiting(ask));
+                        }
+                        page.refetch(cx);
+                        cx.notify();
+                    }))
+                    .child(Key::new("Review now").theme(theme.clone())),
+            )
+            .into_any_element()
+    }
+
     /// The ask's answers with their note, on every tab while it is open: a
     /// review's, or a phase end's. The daemon's refusal brings it back with why.
     fn bar(
@@ -585,6 +648,7 @@ impl ReviewPage {
         });
         let draft = self.draft(cx);
         let pending = self.pending(cx);
+        let waiting = self.waiting(cx);
         let mut keys = div().flex().flex_wrap().gap(px(pb_theme::SPACE_2));
         // The card's keys, less the one that opens this page.
         let answers = buttons(&ask, &self.form)
@@ -660,11 +724,26 @@ impl ReviewPage {
                                 ))
                             },
                         ))
-                        .child(keys),
+                        .child(if waiting {
+                            self.waiting_line(theme, cx)
+                        } else {
+                            keys.into_any_element()
+                        }),
                 )
                 .into_any_element(),
         )
     }
+}
+
+/// A line in the middle of the Session tab, for a run it can't show typing into.
+fn session_note(theme: &Theme) -> gpui::Div {
+    typeset(div(), pb_theme::SMALL)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(pb_theme::SPACE_3))
+        .text_color(theme.text_3)
 }
 
 #[cfg(test)]
