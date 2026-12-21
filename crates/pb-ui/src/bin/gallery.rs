@@ -1,5 +1,6 @@
 //! The component gallery: one component at a time, its states as tabs, in dark,
 //! light or both themes. `gallery rail/next` opens on that entry and state.
+//! `gallery --shots [entry[/state]...] [--out dir]` draws entries to PNG instead.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -7,6 +8,10 @@ fn main() {
     use pb_ui::gallery::{EntryName, Gallery, last_entry_path};
     use pb_ui::{skin, window};
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--shots") {
+        return shots(&args[1..]);
+    }
     // An unknown name stops here, so a screenshot script never captures the wrong thing.
     let named = match std::env::args()
         .nth(1)
@@ -36,6 +41,38 @@ fn main() {
         }
         cx.activate(true);
     });
+}
+
+/// `--shots`: draw the named entries (all if none) in both themes, then exit.
+#[cfg(target_os = "macos")]
+fn shots(args: &[String]) {
+    let mut names = Vec::new();
+    let mut out = std::path::PathBuf::from("target/shots");
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--out" {
+            match args.next() {
+                Some(dir) => out = dir.into(),
+                None => {
+                    eprintln!("--out needs a folder");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            names.push(arg.clone());
+        }
+    }
+    match pb_ui::shots::draw(&names, &out) {
+        Ok(files) => {
+            for file in files {
+                println!("{}", file.display());
+            }
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

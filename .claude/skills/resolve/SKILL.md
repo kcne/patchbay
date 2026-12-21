@@ -33,6 +33,7 @@ disable-model-invocation: true
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
    - Body: `Closes #<n>`, and no other issue number after close, fix or resolve in any form (`Fix: #232`, `fixes #232`): GitHub closes those too. Name other issues as `see #232` or `#232's`.
+   - A UI PR (it changes `pb-ui`, `pb-term` or `pb-theme` views) runs `just shots <entry>...` for each gallery entry it touches and names the PNG files under `target/shots/` in the body, dark and light; it never leaves screenshots to the owner.
    - Then **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Findings**: the ledger, one line each (fixed, with its commit; or unfixed, with its reason and issue); **Notes**: wrong findings and why; then a collapsed `<details><summary>Plan and review</summary>` block with `plan.md`'s Design notes and the qa and inspect findings, so they outlive the worktree. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 10. Run by Patchbay (`PATCHBAY_RUN` is set) with a `.work/autoship.md`: post it on the PR, `gh pr comment <pr> -F .work/autoship.md`.
 11. Write the handoff and report the PR URL.

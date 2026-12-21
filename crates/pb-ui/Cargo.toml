@@ -37,12 +37,15 @@ thiserror.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # runtime_shaders: shaders compile when the app starts, so building needs no full Xcode.
 # font-kit: without it gpui_macos renders no text.
-gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
+# test-support (here and on gpui-platform, which carries it to the Metal window):
+# `VisualTestAppContext` and `render_to_image` draw the gallery's shots off-screen.
+gpui = { workspace = true, features = ["test-support"] }
+image.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 insta.workspace = true
-image.workspace = true
 tempfile.workspace = true
 
 [lints]
