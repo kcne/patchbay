@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use super::{
     ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Driver, DriverKind, Effort, HandoffRef,
-    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SpawnedBy, Via, WantKind, Why,
-    WorkdirSpec,
+    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SessionOf, SpawnedBy, Via, WantKind,
+    Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -1012,16 +1012,21 @@ impl From<&PatchEvent> for StoredEvent {
                 at: *at,
             },
             PatchEvent::SessionBound {
-                key,
-                terminal,
+                of,
                 session,
                 harness,
                 version,
                 cwd,
                 at,
             } => Self::SessionBound {
-                key: key.as_ref().map(stored_key),
-                terminal: *terminal,
+                key: match of {
+                    SessionOf::Run(key) => Some(stored_key(key)),
+                    SessionOf::Conductor(_) => None,
+                },
+                terminal: match of {
+                    SessionOf::Run(_) => None,
+                    SessionOf::Conductor(terminal) => Some(*terminal),
+                },
                 session: session.clone(),
                 harness: harness.clone(),
                 version: version.clone(),
@@ -1241,8 +1246,16 @@ impl StoredEvent {
                 cwd,
                 at,
             } => PatchEvent::SessionBound {
-                key: key.map(|key| key.0),
-                terminal,
+                of: match (key, terminal) {
+                    (Some(key), None) => SessionOf::Run(key.0),
+                    (None, Some(terminal)) => SessionOf::Conductor(terminal),
+                    _ => {
+                        return Err(malformed(
+                            Some("SessionBound".to_string()),
+                            "exactly one of `key` and `terminal`",
+                        ));
+                    }
+                },
                 session,
                 harness,
                 version,

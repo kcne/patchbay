@@ -603,12 +603,11 @@ pub enum PatchEvent {
         restore_point: Option<CommitSha>,
         at: Timestamp,
     },
-    /// A harness session is `session`: run `key`'s, whose next terminal
-    /// continues it, or the Conductor's `terminal`'s, when its harness moved
-    /// it to a new one. Exactly one of `key` and `terminal`.
+    /// A harness session is `session`: a run's, whose next terminal
+    /// continues it, or the Conductor's, when its harness moved it to a new
+    /// one.
     SessionBound {
-        key: Option<RunKey>,
-        terminal: Option<TerminalId>,
+        of: SessionOf,
         session: SessionId,
         harness: HarnessId,
         version: String,
@@ -714,6 +713,15 @@ pub enum PatchEvent {
     /// A patch terminal closed: its tab closed, its program exited, or the
     /// patch did.
     TerminalClosed { terminal: TerminalId, at: Timestamp },
+}
+
+/// Whose harness session a `SessionBound` names: a run's, or the
+/// Conductor's terminal's (D54). Stored as a `key` or a `terminal`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionOf {
+    Run(RunKey),
+    Conductor(TerminalId),
 }
 
 /// What must be true now for a patch; computed, never stored (D11).
@@ -1935,8 +1943,7 @@ impl PatchState {
             return Ok(vec![]);
         }
         Ok(vec![PatchEvent::SessionBound {
-            key: None,
-            terminal: Some(terminal),
+            of: SessionOf::Conductor(terminal),
             session: session.clone(),
             harness: harness.clone(),
             version: version.to_string(),
@@ -1972,8 +1979,7 @@ impl PatchState {
             return Ok(vec![]);
         }
         Ok(vec![PatchEvent::SessionBound {
-            key: Some(key.clone()),
-            terminal: None,
+            of: SessionOf::Run(key.clone()),
             session: session.clone(),
             harness: harness.clone(),
             version: version.to_string(),
@@ -2578,7 +2584,7 @@ impl PatchState {
                 }
             }
             PatchEvent::SessionBound {
-                key: Some(key),
+                of: SessionOf::Run(key),
                 session,
                 ..
             } => {
@@ -2586,7 +2592,11 @@ impl PatchState {
                     run.session = Some(session.clone());
                 }
             }
-            PatchEvent::SessionBound { session, .. } => {
+            PatchEvent::SessionBound {
+                of: SessionOf::Conductor(_),
+                session,
+                ..
+            } => {
                 self.conductor_session = Some(session.clone());
             }
             // The run stays live; an interrupt is a record, not a transition.

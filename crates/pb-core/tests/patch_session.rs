@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, ActionTaken, AskId, Autonomy, Branch, Brief, By, Continuation, Decider, Driver,
     DriverKind, HarnessId, Outcome, Patch, PatchCommand, PatchError, PatchEvent, PatchId,
-    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, StepId, TerminalId,
-    TerminalKind, ValidWorkflow, Via, WantKind, WorkdirSpec, Workflow, WorkflowId,
+    PatchState, PatchWant, PhaseNumber, RunKey, RunNumber, SessionId, SessionOf, StepId,
+    TerminalId, TerminalKind, ValidWorkflow, Via, WantKind, WorkdirSpec, Workflow, WorkflowId,
 };
 use uuid::Uuid;
 
@@ -636,8 +636,7 @@ fn a_session_bound_to_the_conductor_moves_its_session() {
     assert!(matches!(
         events.as_slice(),
         [PatchEvent::SessionBound {
-            key: None,
-            terminal: Some(terminal),
+            of: SessionOf::Conductor(terminal),
             session,
             ..
         }] if *terminal == conductor_terminal() && *session == moved

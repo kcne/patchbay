@@ -18,8 +18,8 @@ use jiff::Timestamp;
 use pb_core::{
     Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
     HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, SessionId, ShellStep, SpawnedBy, Step, StepMode,
-    TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
+    PatchId, PatchState, PatchWant, RunKey, SessionId, SessionOf, ShellStep, SpawnedBy, Step,
+    StepMode, TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -1176,7 +1176,7 @@ impl CarriedPatch {
                 }
             }
             PatchEvent::SessionBound {
-                key: Some(key),
+                of: SessionOf::Run(key),
                 session,
                 cwd,
                 ..
@@ -1267,15 +1267,14 @@ enum RunEnd {
     Stopped,
 }
 
-/// The continuation and message of run `key`'s `Run` want, if the patch wants one.
 /// The wants this loop makes true. The Conductor (D53) is opened by the
-/// daemon's Conductor part (#441, part 2 of #431); until then the loop skips
-/// its want.
+/// daemon's Conductor part (#450); until then the loop skips its want.
 fn without_conductor(mut wants: Vec<PatchWant>) -> Vec<PatchWant> {
     wants.retain(|want| !matches!(want, PatchWant::Conductor { .. }));
     wants
 }
 
+/// The continuation and message of run `key`'s `Run` want, if the patch wants one.
 fn run_want(wants: &[PatchWant], key: &RunKey) -> (Option<Continuation>, Option<String>) {
     wants
         .iter()

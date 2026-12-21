@@ -11,7 +11,7 @@ use pb_core::{
     ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, Cleanup, CloseReason, CommitSha,
     Decider, Driver, DriverKind, EdgeId, Effort, EventReadError, HandoffRef, HandoffSha, HarnessId,
     LaneId, Origin, Outcome, Patch, PatchCommand, PatchEvent, PatchId, PatchName, PhaseNumber,
-    Resolution, RunKey, RunNumber, RunSegment, SessionId, SpawnedBy, StepId, TerminalId,
+    Resolution, RunKey, RunNumber, RunSegment, SessionId, SessionOf, SpawnedBy, StepId, TerminalId,
     ValidWorkflow, Via, WantKind, Why, WorkdirSpec, Workflow, WorkflowId,
 };
 
@@ -176,8 +176,7 @@ fn session() -> SessionId {
 fn run_events() -> Vec<PatchEvent> {
     vec![
         PatchEvent::SessionBound {
-            key: Some(graph_key("impl", 2)),
-            terminal: None,
+            of: SessionOf::Run(graph_key("impl", 2)),
             session: session(),
             harness: HarnessId::ClaudeCode,
             version: "2.1.0".to_string(),
@@ -1071,4 +1070,51 @@ fn qa_a_deny_by_patchbay_via_the_harness_round_trips_as_stored_json() {
 
     assert_eq!(json["via"], "harness", "in {json}");
     assert_eq!(read(json.clone()), event, "in {json}");
+}
+
+fn conductor_session_bound() -> PatchEvent {
+    PatchEvent::SessionBound {
+        of: SessionOf::Conductor(TerminalId::from_uuid(Uuid::from_u128(9))),
+        session: session(),
+        harness: HarnessId::ClaudeCode,
+        version: "2.1.0".to_string(),
+        cwd: PathBuf::from("/worktrees/rate-limit"),
+        at: at(9),
+    }
+}
+
+#[test]
+fn a_conductors_session_bound_round_trips_with_its_terminal_and_no_key() {
+    let json = conductor_session_bound().to_json();
+
+    assert!(json.get("key").is_none(), "{json}");
+    assert!(json.get("terminal").is_some(), "{json}");
+    assert_eq!(read(json), conductor_session_bound());
+}
+
+#[test]
+fn a_session_bound_with_neither_key_nor_terminal_is_malformed() {
+    let mut json = conductor_session_bound().to_json();
+    object(&mut json).remove("terminal");
+
+    let message = malformed_message(read_error(json));
+
+    assert!(
+        message.contains("`key`") && message.contains("`terminal`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_session_bound_with_both_key_and_terminal_is_malformed() {
+    let mut json = conductor_session_bound().to_json();
+    let key = run_events()[0].to_json()["key"].clone();
+    object(&mut json).insert("key".to_string(), key);
+
+    let message = malformed_message(read_error(json));
+
+    assert!(
+        message.contains("`key`") && message.contains("`terminal`"),
+        "{message}"
+    );
 }

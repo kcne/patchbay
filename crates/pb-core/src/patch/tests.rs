@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use uuid::Uuid;
 
 use super::*;
-use crate::decider::testing::given;
+use crate::decider::testing::{StandingWants, given};
 use crate::{CustomOutcome, Workflow, WorkflowId};
 
 const AGENT: &str = r#"
@@ -131,6 +131,13 @@ command = "true"
 from = "takes"
 to = "done"
 "#;
+
+/// The Conductor is wanted for an open patch's whole life (D53).
+impl StandingWants for Patch {
+    fn standing(want: &PatchWant) -> bool {
+        matches!(want, PatchWant::Conductor { .. })
+    }
+}
 
 /// What the patch wants besides its Conductor, which every open patch wants
 /// once its workdir is ready (D53) and `patch_session` tests.
@@ -383,8 +390,7 @@ fn live_in(id: &str, n: u32, terminal: TerminalId) -> PatchEvent {
 
 fn session_bound(id: &str, n: u32, session: SessionId) -> PatchEvent {
     PatchEvent::SessionBound {
-        key: Some(key(id, n)),
-        terminal: None,
+        of: SessionOf::Run(key(id, n)),
         session,
         harness: HarnessId::ClaudeCode,
         version: "2.1.0".to_string(),
@@ -950,10 +956,12 @@ proptest! {
                 events
             );
             prop_assert!(!finished || wants.is_empty(), "a finished patch wants {:?}", wants);
+            // Checked on every want: a paused patch wants no Conductor either.
+            let all_wants = Patch::wants(&state);
             prop_assert!(
-                !paused || wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
+                !paused || all_wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
                 "a paused patch wants {:?}",
-                wants
+                all_wants
             );
 
             let id = u128::try_from(i).unwrap() + 100;
