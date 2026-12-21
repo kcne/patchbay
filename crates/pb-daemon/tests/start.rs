@@ -1,7 +1,6 @@
 //! A shell patch's whole journey on a temp git repo with its own
 //! `PATCHBAY_HOME` (#127). Every test drives `patchbayd serve` over its socket
-//! (`common::Fixture`, #248, #261); the foreground's own stdin tests are in
-//! `foreground.rs`.
+//! (`common::Fixture`, #248, #261).
 
 mod common;
 
