@@ -141,3 +141,19 @@ fn an_unknown_entry_names_the_known_ones() {
     // Nothing is drawn when any name is wrong.
     assert!(!out.path().join("led").exists());
 }
+
+#[test]
+fn a_shot_has_a_fixed_size_and_scale_whatever_the_display() {
+    let out = tempfile::tempdir().expect("temp dir");
+
+    let run = gallery(&["terminal/default"], out.path());
+
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // 1000×700 logical pixels at a fixed scale of 2, on a 1× display too.
+    let shot = pixels(&out.path().join("terminal/default.dark.png"));
+    assert_eq!(shot.dimensions(), (2000, 1400));
+}
