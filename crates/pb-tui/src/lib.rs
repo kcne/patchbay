@@ -1,5 +1,6 @@
 //! `patchbay tui`: the patches list and the ask queue, live, in a terminal.
 //! A person answers `next` and `review` asks and pauses or resumes patches here.
+//! `patchbay attach` opens one run's terminal as it is.
 
 mod attach;
 mod escapes;

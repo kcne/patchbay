@@ -1312,3 +1312,34 @@ fn a_daemon_the_cli_spawns_exits_with_the_watched_process() {
 
     eventually("the spawned daemon exits", || (!alive(&pid)).then_some(()));
 }
+
+#[test]
+fn attach_types_into_a_real_runs_terminal_and_detaches() {
+    let fixture = Fixture::new();
+    // A session that stays, and says back what it is typed.
+    let claude = "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+         echo waiting\n\
+         while read -r line; do echo \"heard $line\"; done\n";
+    or_panic(
+        fs::write(fixture.root.join("claude"), claude),
+        "fake claude",
+    );
+    let patch = fixture
+        .ok(&["start", "stay", "--name", "stay"])
+        .trim()
+        .to_string();
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+
+    let mut pty = Pty::spawn(&fixture, &["attach", "stay"]);
+    pty.wait_for("waiting");
+    pty.type_line("hello");
+    pty.wait_for("heard hello");
+    pty.type_line("\u{1c}");
+    let seen = pty.finish();
+
+    assert!(seen.contains("detached"), "{seen}");
+    assert_eq!(fixture.listed(&patch)["run_state"], "live");
+}

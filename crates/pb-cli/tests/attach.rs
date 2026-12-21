@@ -179,7 +179,8 @@ fn send(writer: &Mutex<UnixStream>, line: &Value) {
 }
 
 fn event(topic: &str, frame: &Value) -> Value {
-    json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "terminal": frame}})
+    json!({"jsonrpc": "2.0", "method": "event",
+           "params": {"topic": topic, "body": {"kind": "terminal", "data": frame}}})
 }
 
 /// What `terminal.input` and `terminal.resize` answer for the run's terminal.
@@ -195,7 +196,7 @@ fn refusal(runs: &[Run], params: &Value) -> Result<Value, Value> {
         Some(Kind::Headless) => (pb_proto::code::HEADLESS_TERMINAL, "headless_terminal"),
         _ => (pb_proto::code::TERMINAL_ENDED, "terminal_ended"),
     };
-    Err(json!({"code": code, "message": kind, "data": {"type": kind, "terminal": id}}))
+    Err(json!({"code": code, "message": kind, "data": {"name": kind, "terminal": id}}))
 }
 
 fn summary() -> Value {
