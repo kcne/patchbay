@@ -29,7 +29,7 @@ paths:
 
 Tests come first, like everywhere else: view-model logic and keyboard paths with `TestAppContext`, `insta` snapshots of view models.
 
-Finish with `just lint`, `just test-touched`, `just gallery`, and screenshots of the gallery entry in dark and light for the PR.
+Finish with `just lint`, `just test-touched`, `just gallery`, and screenshots of the gallery entry in dark and light for the PR. `just shots <entry>...` draws them to `target/shots/<entry>/<state>.<dark|light>.png`, off-screen, so it also works in a patch run (screen capture does not): run it yourself, look at the images, and name the files in the PR body.
 
 ## Look and feel: Instrument
 

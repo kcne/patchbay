@@ -567,7 +567,7 @@ Agents build Patchbay through the same gates Patchbay puts on its own agents. On
 | `.claude/settings.json` | PostToolUse on `*.rs` → `cargo check -p <crate>`. Stop → `just test-since-green` must pass (a passing `test`, `test-touched` or `test-since-green` run is the worktree's green mark), or block with the failures. `env` makes nextest and cargo print only failures in Claude sessions. |
 | `.github/` | Issue form `ISSUE_TEMPLATE/task.yml` (Behaviour, Spec, Acceptance tests, Crates, Out of scope, Design reference) · labels `crate:*`, `epic`, `ui` · CI workflows (D29) · PR review agent. No PR template: the PR checklist lives in `CLAUDE.md`, and CI checks that a PR adds tests. |
 | GitHub Project | Board fields Status, Workstream, Size (D27). An issue moves to Ready when its blockers are closed. |
-| `justfile` | `test`, `test-touched`, `test-since-green`, `e2e`, `ui`, `gallery`, `gen` (tokens, schema), `lint`, `wt-new` / `wt-done` (worktree per issue in `.worktrees/`) |
+| `justfile` | `test`, `test-touched`, `test-since-green`, `e2e`, `ui`, `gallery`, `shots` (gallery entries to PNG in both themes, off-screen), `gen` (tokens, schema), `lint`, `wt-new` / `wt-done` (worktree per issue in `.worktrees/`) |
 | Dogfooding (M1+) | `.patchbay/workflows/patchbay-dev.toml`: Plan → Tests (red) → Implement → nextest, reviewed by a judge and then by you; `ship = "pr"`. Driven from Claude Code through `patchbay mcp` until the app is ready (D47). |
 
 When dogfooding, the repo's own Stop hook runs alongside Patchbay's handoff gate (D20). Both must pass for a run to finish.

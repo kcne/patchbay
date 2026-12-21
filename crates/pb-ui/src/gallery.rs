@@ -105,23 +105,23 @@ impl ThemeMode {
 }
 
 /// What a render function paints into: the state, the theme and its appearance.
-struct Specimen<'a> {
+pub(crate) struct Specimen<'a> {
     state: &'static str,
     theme: &'a Theme,
     appearance: Appearance,
 }
 
 /// One gallery entry: where it sits, what it's called, its states and how it paints.
-struct Entry {
+pub(crate) struct Entry {
     group: Group,
-    slug: &'static str,
+    pub(crate) slug: &'static str,
     name: &'static str,
-    states: &'static [&'static str],
-    render: fn(&Specimen<'_>, &mut Window, &mut App) -> AnyElement,
+    pub(crate) states: &'static [&'static str],
+    pub(crate) render: fn(&Specimen<'_>, &mut Window, &mut App) -> AnyElement,
 }
 
 /// The one list a new component adds its entry to.
-fn entries() -> Vec<Entry> {
+pub(crate) fn entries() -> Vec<Entry> {
     const DEFAULT: &[&str] = &["default"];
     let entry = |group, slug, name, render| Entry {
         group,
@@ -240,6 +240,43 @@ impl std::str::FromStr for EntryName {
             }),
             None => Err(UnknownEntry(text.into(), entry.states.join(", "))),
         }
+    }
+}
+
+/// The entries and states `--shots` draws for `names`: every state of a bare
+/// `entry`, one for `entry/state`, and all of them when none is named.
+/// Any wrong name fails the lot, so no run draws half of what was asked.
+pub(crate) fn shot_names(names: &[String]) -> Result<Vec<EntryName>, UnknownEntry> {
+    let all = || {
+        entries().into_iter().flat_map(|entry| {
+            entry.states.iter().map(move |state| EntryName {
+                slug: entry.slug,
+                state,
+            })
+        })
+    };
+    if names.is_empty() {
+        return Ok(all().collect());
+    }
+    let mut shots = Vec::new();
+    for name in names {
+        let parsed: EntryName = name.parse()?;
+        if name.contains('/') {
+            shots.push(parsed);
+        } else {
+            shots.extend(all().filter(|shot| shot.slug == parsed.slug));
+        }
+    }
+    Ok(shots)
+}
+
+impl EntryName {
+    pub(crate) fn slug(&self) -> &'static str {
+        self.slug
+    }
+
+    pub(crate) fn state(&self) -> &'static str {
+        self.state
     }
 }
 
@@ -614,33 +651,42 @@ impl Gallery {
             .flex()
             .flex_row()
             .overflow_y_scroll();
-        let render = entry.render;
         for appearance in self.mode.appearances() {
             let appearance = *appearance;
-            let pane_theme = Theme::for_appearance(appearance);
-            let name = theme_name(appearance);
-            let specimen = Specimen {
-                state,
-                theme: &pane_theme,
-                appearance,
-            };
-            let painted = render(&specimen, window, cx);
-            panes = panes.child(
-                div()
-                    .debug_selector(move || format!("gallery-{name}"))
-                    .flex_1()
-                    .min_h_full()
-                    .p(px(SPACE_6))
-                    .bg(pane_theme.bg_ground)
-                    .child(
-                        div()
-                            .debug_selector(move || format!("gallery-specimen-{name}-{state}"))
-                            .child(painted),
-                    ),
-            );
+            panes = panes.child(pane(entry.render, state, appearance, window, cx));
         }
         column.child(header).child(panes).into_any_element()
     }
+}
+
+/// One theme's pane of an entry's state: the ground, and the specimen on it.
+/// The gallery window and `--shots` both draw this, so a shot is what the gallery shows.
+pub(crate) fn pane(
+    render: fn(&Specimen<'_>, &mut Window, &mut App) -> AnyElement,
+    state: &'static str,
+    appearance: Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let pane_theme = Theme::for_appearance(appearance);
+    let name = theme_name(appearance);
+    let specimen = Specimen {
+        state,
+        theme: &pane_theme,
+        appearance,
+    };
+    let painted = render(&specimen, window, cx);
+    div()
+        .debug_selector(move || format!("gallery-{name}"))
+        .flex_1()
+        .min_h_full()
+        .p(px(SPACE_6))
+        .bg(pane_theme.bg_ground)
+        .child(
+            div()
+                .debug_selector(move || format!("gallery-specimen-{name}-{state}"))
+                .child(painted),
+        )
 }
 
 /// The cards of the right rail by name; a state shows some of them.
