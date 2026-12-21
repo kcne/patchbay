@@ -2,7 +2,7 @@
 //! JSON-RPC lines on `<data>/patchbayd.sock`, and carries on an actor of its
 //! own every open, unpaused patch, and every closed one whose workdir removal
 //! was cut short (D11: startup and recovery are the same). INT, TERM and HUP
-//! end every live run as Ctrl-C does in the foreground, then the daemon exits
+//! end every live run, then the daemon exits
 //! 0: a patch that could not be carried is listed stuck, never the daemon's
 //! exit code.
 

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use pb_core::{AgentStep, Autonomy, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use pb_harness::claude_code::{
-    self, FirstMessage, HeadlessRun, LaunchSpec, PermissionReply, PermissionRequestInput,
-    PluginFile, ReportRule, Resume, RunSettings, Signal, StepRef, StopBlock, StopInput,
-    StreamError,
+    self, ConductorRun, FirstMessage, HeadlessRun, LaunchSpec, PermissionReply,
+    PermissionRequestInput, PluginFile, ReportRule, Resume, RunSettings, Signal, StepRef,
+    StopBlock, StopInput, StreamError,
 };
 use serde_json::{Value, json};
 
@@ -1478,4 +1478,115 @@ fn every_run_asks_questions_and_only_interactive_runs_report_tools() {
         );
         assert!(headless.get(event).is_none(), "{headless}");
     }
+}
+
+// The Conductor (#441).
+
+fn conductor_run<'a>(
+    fixture: &'a Fixture,
+    resume: bool,
+    workflow: bool,
+    message: &'a str,
+) -> ConductorRun<'a> {
+    ConductorRun {
+        session: &fixture.session,
+        resume,
+        message,
+        workdir: &fixture.workdir,
+        autonomy: Autonomy::Manual,
+        model: None,
+        effort: None,
+        workflow,
+        jobs: 4,
+        claude: &fixture.claude,
+        settings: &fixture.settings,
+        socket: None,
+    }
+}
+
+fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args.iter().position(|arg| arg == flag)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn the_conductor_launches_on_a_new_session_id() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, false, "Rate-limit the API"));
+
+    assert_eq!(
+        value_after(&spec.args, "--session-id"),
+        Some(fixture.session.as_str())
+    );
+    assert!(!spec.args.contains(&"--resume".to_string()));
+    assert!(!spec.args.contains(&"-p".to_string()));
+    assert_eq!(
+        value_after(&spec.args, "--settings"),
+        Some("/runs/r1/settings.json")
+    );
+    assert_eq!(
+        &spec.args[spec.args.len() - 2..],
+        ["--", "Rate-limit the API"]
+    );
+    assert_eq!(spec.cwd, fixture.workdir);
+}
+
+#[test]
+fn the_conductor_resumes_its_session() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, true, false, ""));
+
+    assert_eq!(
+        value_after(&spec.args, "--resume"),
+        Some(fixture.session.as_str())
+    );
+    assert!(!spec.args.contains(&"--session-id".to_string()));
+    assert!(!spec.args.contains(&"--".to_string()), "no first message");
+}
+
+#[test]
+fn the_conductor_hooks_user_prompt_submit() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+    let input = RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+        mode: pb_core::StepMode::Interactive,
+    };
+
+    let settings = claude_code::conductor_settings(&input);
+
+    assert_eq!(
+        settings["hooks"]["UserPromptSubmit"],
+        json!([{"hooks": [{
+            "type": "command",
+            "command": "/opt/patchbay/patchbay hook user-prompt-submit",
+        }]}])
+    );
+    let run = claude_code::settings(&input);
+    assert_eq!(settings["hooks"]["Stop"], run["hooks"]["Stop"]);
+    assert_eq!(
+        settings["hooks"]["PermissionRequest"],
+        run["hooks"]["PermissionRequest"]
+    );
+}
+
+#[test]
+fn the_conductor_is_told_it_directs_and_does_not_edit_on_a_workflow() {
+    let fixture = Fixture::new();
+    let prompt = |workflow| {
+        let spec = claude_code::conductor(&conductor_run(&fixture, false, workflow, "x"));
+        value_after(&spec.args, "--append-system-prompt")
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    let session = prompt(false);
+    let workflow = prompt(true);
+
+    assert!(session.contains("Conductor"), "{session}");
+    assert!(workflow.contains("Conductor"), "{workflow}");
+    assert!(workflow.contains("do not edit files"), "{workflow}");
+    assert!(!session.contains("do not edit files"), "{session}");
 }

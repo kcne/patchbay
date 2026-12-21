@@ -408,7 +408,15 @@ impl PatchState {
         }
         // A resumed run that exited before its own session bound still has
         // the session it resumed. An exited run with neither starts afresh.
-        let session = match (shell, run.session.as_ref().or(run.resumes.as_ref())) {
+        // On a session phase the session is the Conductor's.
+        let conductor = self.conductors_session(self.phase()?.session);
+        let session = match (
+            shell,
+            conductor
+                .as_ref()
+                .or(run.session.as_ref())
+                .or(run.resumes.as_ref()),
+        ) {
             (true, _) => None,
             (false, Some(session)) => Some(session.clone()),
             (false, None) if run.state == RunState::Exited => None,

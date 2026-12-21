@@ -34,11 +34,11 @@ use super::terminals::RunOf;
 use super::tokens::Tokens;
 use super::{diff, opening, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
-use crate::foreground::RepoRestorePoints;
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
-use crate::start::Taken;
+use crate::start_checks::Taken;
 use crate::stop::{self, Ending};
+use crate::world::RepoRestorePoints;
 
 /// How often finished patches are checked for a merge on the remote.
 const LAND_CHECK: Duration = Duration::from_secs(5 * 60);
@@ -315,8 +315,8 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
     })
 }
 
-/// A log that can't be folded may be one another patchbayd is still
-/// writing, e.g. a `start` before its first line: that is the error to list.
+/// A log that can't be folded may be one another process is still
+/// writing, e.g. before its first line: that is the error to list.
 fn carried_elsewhere(data: &Path, patch: PatchId, error: anyhow::Error) -> anyhow::Error {
     match PatchLog::open_locked(data, patch) {
         Err(locked @ LogError::Locked { .. }) => locked.into(),

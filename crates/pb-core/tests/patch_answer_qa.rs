@@ -14,6 +14,14 @@ use pb_core::{
 use proptest::prelude::*;
 use uuid::Uuid;
 
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &pb_core::PatchState) -> Vec<pb_core::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, pb_core::PatchWant::Conductor { .. }));
+    wants
+}
+
 fn ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -217,7 +225,7 @@ fn qa_rerun_from_start_on_a_cap_ask_restores_where_the_capped_steps_latest_run_s
     let (state, log) = drive(&commands);
 
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         vec![
             PatchWant::Restore {
                 key: key("impl", 3),
@@ -232,7 +240,7 @@ fn qa_rerun_from_start_on_a_cap_ask_restores_where_the_capped_steps_latest_run_s
     );
     let back = replayed(&log);
     assert_eq!(back, state);
-    assert_eq!(Patch::wants(&back), Patch::wants(&state));
+    assert_eq!(wants_but_conductor(&back), wants_but_conductor(&state));
 }
 
 #[test]
@@ -254,7 +262,7 @@ fn qa_a_rerun_from_start_run_that_exits_and_continues_wants_no_second_restore() 
     let (state, log) = drive(&commands);
 
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
             continuation: Some(Continuation::Session(session(3))),
@@ -399,7 +407,7 @@ fn qa_continue_on_a_done_agent_run_resumes_and_its_next_exit_continues_the_sessi
     )]);
     let (state, log) = drive(&commands);
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
             continuation: Some(Continuation::Resume(session(2))),
@@ -416,7 +424,7 @@ fn qa_continue_on_a_done_agent_run_resumes_and_its_next_exit_continues_the_sessi
     ]);
     let (state, log) = drive(&commands);
     assert_eq!(
-        Patch::wants(&state),
+        wants_but_conductor(&state),
         vec![PatchWant::Run {
             key: key("impl", 3),
             continuation: Some(Continuation::Session(session(7))),
@@ -511,7 +519,7 @@ proptest! {
         let mut counter: u128 = 100;
         for (pick, second, by_person, with_restore) in picks {
             counter += 1;
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let run = wants.iter().find_map(|want| match want {
                 PatchWant::Run { key, .. } => Some(key.clone()),
                 _ => None,
@@ -614,10 +622,10 @@ proptest! {
             prop_assert!(open_asks.len() <= 1, "two next asks: {:?}", open_asks);
             let back = replayed(&log);
             prop_assert_eq!(&back, &state);
-            prop_assert_eq!(Patch::wants(&back), Patch::wants(&state));
+            prop_assert_eq!(wants_but_conductor(&back), wants_but_conductor(&state));
             // A finished phase waits for the next message, not for work.
             prop_assert!(
-                state.status() == Some(PatchStatus::Finished) || !Patch::wants(&state).is_empty()
+                state.status() == Some(PatchStatus::Finished) || !wants_but_conductor(&state).is_empty()
             );
         }
     }

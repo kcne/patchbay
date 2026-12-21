@@ -59,12 +59,6 @@ gen:
     # pb-proto's protocol schemas join schema/ in the same subcommand (#54).
     cargo xtask schema
 
-# Carry a patch in the foreground, answering its asks here: just start <workflow.toml> "<brief>" [--repo …] [--name …]
-[no-cd]
-[positional-arguments]
-start +args:
-    cargo run --quiet --manifest-path "{{justfile_directory()}}/Cargo.toml" --package pb-daemon --bin patchbayd -- start "$@"
-
 # Install patchbay and patchbayd from the main checkout, keep the ones replaced as .prev, restart the daemon
 install:
     #!/usr/bin/env bash

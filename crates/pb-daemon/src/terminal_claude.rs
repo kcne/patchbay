@@ -541,14 +541,14 @@ mod tests {
     use super::*;
     use crate::carry::{
         Carried, CarriedPatch, GatePassed, InterruptAsked, LiveAnswer, LiveCommands, LiveInterrupt,
-        Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, World,
+        Quiet, Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, World,
     };
-    use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
     use crate::hooks::{HookCall, RunToken, RunTokens};
     use crate::log::PatchLog;
     use crate::recording::Recordings;
-    use crate::start::branch;
+    use crate::start_checks::branch;
     use crate::workflow_file::load;
+    use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
 
     /// A fake answers at once; a loaded machine gets this long.
     const PATIENCE: Duration = Duration::from_secs(30);
@@ -1344,15 +1344,6 @@ mod tests {
             assert!(matches!(carried, Carried::Waits(_) | Carried::Stopped));
         }
         (log.read().expect("the log"), workdir)
-    }
-
-    /// Hears nothing.
-    struct Quiet;
-
-    impl crate::carry::EventSink for Quiet {
-        fn event(&mut self, _event: &PatchEvent) {}
-
-        fn warning(&mut self, _text: &str) {}
     }
 
     #[test]

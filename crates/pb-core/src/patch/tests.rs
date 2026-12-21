@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use uuid::Uuid;
 
 use super::*;
-use crate::decider::testing::given;
+use crate::decider::testing::{StandingWants, given};
 use crate::{CustomOutcome, Workflow, WorkflowId};
 
 const AGENT: &str = r#"
@@ -131,6 +131,21 @@ command = "true"
 from = "takes"
 to = "done"
 "#;
+
+/// The Conductor is wanted for an open patch's whole life (D53).
+impl StandingWants for Patch {
+    fn standing(want: &PatchWant) -> bool {
+        matches!(want, PatchWant::Conductor { .. })
+    }
+}
+
+/// What the patch wants besides its Conductor, which every open patch wants
+/// once its workdir is ready (D53) and `patch_session` tests.
+fn wants_but_conductor(state: &crate::PatchState) -> Vec<crate::PatchWant> {
+    let mut wants = Patch::wants(state);
+    wants.retain(|want| !matches!(want, crate::PatchWant::Conductor { .. }));
+    wants
+}
 
 fn workflow(text: &str) -> ValidWorkflow {
     let id = WorkflowId::new("test").unwrap();
@@ -375,7 +390,7 @@ fn live_in(id: &str, n: u32, terminal: TerminalId) -> PatchEvent {
 
 fn session_bound(id: &str, n: u32, session: SessionId) -> PatchEvent {
     PatchEvent::SessionBound {
-        key: key(id, n),
+        of: SessionOf::Run(key(id, n)),
         session,
         harness: HarnessId::ClaudeCode,
         version: "2.1.0".to_string(),
@@ -803,8 +818,11 @@ fn replay_equals_live_state() {
     let replayed = fold(&log);
 
     assert_eq!(replayed, live);
-    assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
-    assert_eq!(Patch::wants(&live), [PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(wants_but_conductor(&replayed), wants_but_conductor(&live));
+    assert_eq!(
+        wants_but_conductor(&live),
+        [PatchWant::Ask { ask: ask_id() }]
+    );
 }
 
 // Property: an open patch always wants something (D43).
@@ -928,7 +946,7 @@ proptest! {
                     live.remove(key);
                 }
             }
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
             let paused = state.status() == Some(PatchStatus::Paused);
             let finished = state.status() == Some(PatchStatus::Finished);
@@ -938,10 +956,12 @@ proptest! {
                 events
             );
             prop_assert!(!finished || wants.is_empty(), "a finished patch wants {:?}", wants);
+            // Checked on every want: a paused patch wants no Conductor either.
+            let all_wants = Patch::wants(&state);
             prop_assert!(
-                !paused || wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
+                !paused || all_wants.iter().all(|want| matches!(want, PatchWant::Ask { .. })),
                 "a paused patch wants {:?}",
-                wants
+                all_wants
             );
 
             let id = u128::try_from(i).unwrap() + 100;
@@ -1362,9 +1382,9 @@ fn answer_closes_the_next_ask() {
 
     assert_eq!(state.status(), Some(PatchStatus::Running));
     assert!(
-        !Patch::wants(&state).contains(&PatchWant::Ask { ask: ask_id() }),
+        !wants_but_conductor(&state).contains(&PatchWant::Ask { ask: ask_id() }),
         "{:?}",
-        Patch::wants(&state)
+        wants_but_conductor(&state)
     );
 }
 
@@ -1671,8 +1691,11 @@ fn replay_of_interrupt_exit_and_continue_equals_live_state() {
     let replayed = fold(&log);
 
     assert_eq!(replayed, live);
-    assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
-    assert_eq!(Patch::wants(&live), [PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(wants_but_conductor(&replayed), wants_but_conductor(&live));
+    assert_eq!(
+        wants_but_conductor(&live),
+        [PatchWant::Ask { ask: ask_id() }]
+    );
 }
 
 // Answering the `next` ask (#167).
@@ -1963,7 +1986,7 @@ proptest! {
             }
 
             let id = u128::try_from(i).unwrap() + 100;
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let run = wants.iter().find_map(|want| match want {
                 PatchWant::Run { key, .. } => Some(key.clone()),
                 _ => None,
@@ -2909,8 +2932,8 @@ fn replay_of_the_handoff_gate_equals_live_state() {
     let replayed = fold(&log);
 
     assert_eq!(replayed, live);
-    assert_eq!(Patch::wants(&replayed), Patch::wants(&live));
-    assert_eq!(Patch::wants(&live), [run_want("small", 1)]);
+    assert_eq!(wants_but_conductor(&replayed), wants_but_conductor(&live));
+    assert_eq!(wants_but_conductor(&live), [run_want("small", 1)]);
 }
 
 // Follow up, Close and Reopen (#163).
@@ -3628,7 +3651,7 @@ fn replay_of_follow_up_close_and_reopen_equals_live_state() {
 
     assert_eq!(replayed, live);
     assert_eq!(replayed.status(), Some(PatchStatus::Closed));
-    assert_eq!(Patch::wants(&replayed), []);
+    assert_eq!(wants_but_conductor(&replayed), []);
 }
 
 fn terminal_started_in(s: u32, id: &str) -> PatchCommand {
@@ -4333,7 +4356,7 @@ fn replay_of_a_review_equals_live_state() {
     let replayed = fold(&history);
 
     assert_eq!(replayed, live);
-    assert_eq!(Patch::wants(&replayed), [run_want("tc", 1)]);
+    assert_eq!(wants_but_conductor(&replayed), [run_want("tc", 1)]);
 }
 
 proptest! {
@@ -4808,7 +4831,7 @@ fn qa_replay_of_changes_resumed_elsewhere_equals_live_state() {
 
     assert_eq!(replayed, live);
     assert_eq!(
-        Patch::wants(&replayed),
+        wants_but_conductor(&replayed),
         [PatchWant::Ask {
             ask: later_ask_id()
         }]
@@ -5212,7 +5235,7 @@ proptest! {
                 let next_asks = state.asks.iter().filter(|open| open.kind == AskKind::Next).count();
                 prop_assert!(next_asks <= 1, "{} next asks after {:?}", next_asks, events);
                 if state.closed.is_none() {
-                    prop_assert!(!Patch::wants(&state).is_empty(), "an open patch wants nothing after {:?}", events);
+                    prop_assert!(!wants_but_conductor(&state).is_empty(), "an open patch wants nothing after {:?}", events);
                 }
                 prop_assert!(state.runs.is_empty() || state.workdir_ready, "a run before the workdir: {:?}", events);
                 prop_assert!(state.automatic_retries <= 3);
@@ -5312,7 +5335,7 @@ fn qa_go_to_step_without_text_takes_no_earlier_retrys_text() {
     let history = decided(history, &workdir_ready());
 
     assert_eq!(
-        Patch::wants(&fold(&history)),
+        wants_but_conductor(&fold(&history)),
         [PatchWant::Run {
             key: key("impl", 1),
             continuation: None,
@@ -5438,7 +5461,7 @@ fn qa_rerun_from_start_with_text_on_a_failed_workdir_wants_no_restore() {
     let history = decided(history, &workdir_ready());
 
     assert_eq!(
-        Patch::wants(&fold(&history)),
+        wants_but_conductor(&fold(&history)),
         [PatchWant::Run {
             key: key("impl", 1),
             continuation: None,
@@ -5878,7 +5901,7 @@ proptest! {
             if state.status() == Some(PatchStatus::Closed) {
                 break;
             }
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let id = u128::try_from(i).unwrap() + 100;
             let ask = AskId::from_uuid(Uuid::from_u128(id));
             let restore = wants.iter().find_map(|want| match want {
@@ -5961,7 +5984,7 @@ proptest! {
                     }
                 }
             }
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
             let finished = state.status() == Some(PatchStatus::Finished);
             prop_assert!(closed || finished || !wants.is_empty(), "no wants after {:?}", events);
@@ -6299,7 +6322,7 @@ fn qa_continue_on_an_exited_run_that_wont_start_again() {
     let mut rerun_from_start = history;
     act(&mut rerun_from_start, answer(None, from_start()));
     assert!(
-        Patch::wants(&fold(&rerun_from_start)).contains(&PatchWant::Restore {
+        wants_but_conductor(&fold(&rerun_from_start)).contains(&PatchWant::Restore {
             key: key("impl", 2),
             to: restore_point(),
         })
@@ -6321,7 +6344,7 @@ proptest! {
             if state.status() == Some(PatchStatus::Closed) {
                 break;
             }
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let id = u128::try_from(i).unwrap() + 100;
             let ask = AskId::from_uuid(Uuid::from_u128(id));
             let live = state.runs.iter().find_map(|(key, run)| match run.state {
@@ -6399,7 +6422,7 @@ proptest! {
                 }
             }
             prop_assert!(state.automatic_retries <= 3);
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             let closed = state.status() == Some(PatchStatus::Closed);
             let finished = state.status() == Some(PatchStatus::Finished);
             prop_assert!(closed || finished || !wants.is_empty(), "no wants after {:?}", events);
@@ -6612,7 +6635,7 @@ fn answer_on_a_paused_patch_waits_for_resume() {
             answer_spawned("impl", 2, 2, None, Some(session(1))),
         ]
     );
-    assert_eq!(Patch::wants(&fold(&history)), []);
+    assert_eq!(wants_but_conductor(&fold(&history)), []);
     given::<Patch>(history)
         .when(resume())
         .then([resumed_by(By::Person)])
@@ -6632,13 +6655,13 @@ fn resume_wants_what_the_patch_wanted() {
         impl_ended(),
         impl_limited(),
     ] {
-        let before = Patch::wants(&fold(&history));
+        let before = wants_but_conductor(&fold(&history));
         let mut paused_history = history;
 
         act(&mut paused_history, pause());
         act(&mut paused_history, resume());
 
-        assert_eq!(Patch::wants(&fold(&paused_history)), before);
+        assert_eq!(wants_but_conductor(&fold(&paused_history)), before);
     }
 }
 
@@ -6714,7 +6737,10 @@ fn close_ends_the_pause() {
     let state = fold(&history);
 
     assert_eq!(state.status(), Some(PatchStatus::NeedsYou));
-    assert_eq!(Patch::wants(&state), [PatchWant::Ask { ask: ask_id() }]);
+    assert_eq!(
+        wants_but_conductor(&state),
+        [PatchWant::Ask { ask: ask_id() }]
+    );
 }
 
 #[test]
@@ -6755,7 +6781,7 @@ fn paused_patch_stays_paused_after_replay() {
     let replayed = fold(&live);
 
     assert_eq!(replayed.status(), Some(PatchStatus::Paused));
-    assert_eq!(Patch::wants(&replayed), []);
+    assert_eq!(wants_but_conductor(&replayed), []);
     assert_eq!(replayed, fold(&live));
 }
 
@@ -6777,7 +6803,7 @@ proptest! {
             let command = if pausing { pause() } else { resume() };
             act(&mut history, command);
             let state = fold(&history);
-            let wants = Patch::wants(&state);
+            let wants = wants_but_conductor(&state);
             if state.status() == Some(PatchStatus::Paused) {
                 prop_assert!(only_asks(&wants), "{wants:?}");
             } else {
@@ -6821,7 +6847,7 @@ fn qa_failed_workdir_on_a_paused_patch_is_recorded() {
 
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(
-        Patch::wants(&fold(&history)),
+        wants_but_conductor(&fold(&history)),
         [PatchWant::Ask { ask: ask_id() }]
     );
 }
@@ -6840,9 +6866,9 @@ fn qa_terminal_started_on_a_paused_patch_is_recorded() {
     );
 
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(Patch::wants(&fold(&history)), []);
+    assert_eq!(wants_but_conductor(&fold(&history)), []);
     act(&mut history, resume());
-    assert_eq!(Patch::wants(&fold(&history)), [run_want("impl", 2)]);
+    assert_eq!(wants_but_conductor(&fold(&history)), [run_want("impl", 2)]);
 }
 
 #[test]
@@ -6858,9 +6884,9 @@ fn qa_workdir_ready_on_a_paused_patch_spawns_but_wants_nothing() {
         },
     );
 
-    assert_eq!(Patch::wants(&fold(&history)), []);
+    assert_eq!(wants_but_conductor(&fold(&history)), []);
     act(&mut history, resume());
-    assert_eq!(Patch::wants(&fold(&history)), [run_want("impl", 1)]);
+    assert_eq!(wants_but_conductor(&fold(&history)), [run_want("impl", 1)]);
 }
 
 #[test]
@@ -6882,10 +6908,10 @@ fn qa_person_retry_on_a_paused_patch_waits_for_resume() {
     let mut history = paused_after(run_failed(None));
     act(&mut history, answer(None, rerun()));
 
-    let paused_wants = Patch::wants(&fold(&history));
+    let paused_wants = wants_but_conductor(&fold(&history));
     assert!(only_asks(&paused_wants), "{paused_wants:?}");
     act(&mut history, resume());
-    let wants = Patch::wants(&fold(&history));
+    let wants = wants_but_conductor(&fold(&history));
     assert!(
         wants
             .iter()
@@ -6904,8 +6930,11 @@ fn qa_close_with_delete_on_a_paused_patch_wants_its_cleanup() {
     let unpaused = closed_with(impl_ended(), Cleanup::Delete);
 
     assert_eq!(fold(&paused).status(), Some(PatchStatus::Closed));
-    assert_eq!(Patch::wants(&fold(&paused)), Patch::wants(&fold(&unpaused)));
-    assert!(!Patch::wants(&fold(&paused)).is_empty());
+    assert_eq!(
+        wants_but_conductor(&fold(&paused)),
+        wants_but_conductor(&fold(&unpaused))
+    );
+    assert!(!wants_but_conductor(&fold(&paused)).is_empty());
 }
 
 #[test]
@@ -6919,7 +6948,10 @@ fn qa_reopen_of_a_patch_closed_while_paused_wants_what_a_reopened_one_does() {
     let mut unpaused = closed_with(impl_ended(), Cleanup::Keep);
     act(&mut unpaused, reopen());
 
-    assert_eq!(Patch::wants(&fold(&paused)), Patch::wants(&fold(&unpaused)));
+    assert_eq!(
+        wants_but_conductor(&fold(&paused)),
+        wants_but_conductor(&fold(&unpaused))
+    );
     assert_eq!(fold(&paused).status(), fold(&unpaused).status());
     // A pause after the reopen still takes.
     act(&mut paused, pause());
@@ -6979,9 +7011,9 @@ proptest! {
             }
             let state = fold(&paused);
             if state.status() == Some(PatchStatus::Paused) {
-                prop_assert!(only_asks(&Patch::wants(&state)));
+                prop_assert!(only_asks(&wants_but_conductor(&state)));
             } else {
-                prop_assert_eq!(Patch::wants(&state), Patch::wants(&fold(&plain)));
+                prop_assert_eq!(wants_but_conductor(&state), wants_but_conductor(&fold(&plain)));
             }
         }
     }
@@ -7608,7 +7640,7 @@ fn close_clears_every_open_ask() {
     let state = fold(&history);
     assert_eq!(state.status(), Some(PatchStatus::Closed));
     assert!(state.asks.is_empty(), "{:?}", state.asks);
-    assert_eq!(Patch::wants(&state), []);
+    assert_eq!(wants_but_conductor(&state), []);
 }
 
 #[test]
@@ -7685,7 +7717,7 @@ fn qa_close_under_review_ends_the_run_and_its_review() {
     );
     let state = fold(&history);
     assert!(state.asks.is_empty(), "{:?}", state.asks);
-    assert_eq!(Patch::wants(&state), []);
+    assert_eq!(wants_but_conductor(&state), []);
     // The review's terminal exits once the daemon ends it: stale.
     given::<Patch>(history)
         .when(exited_without_outcome("impl", 1, terminal_id()))
@@ -7722,7 +7754,7 @@ fn qa_close_without_an_ask_with_delete_wants_only_cleanup() {
         close_now(Resolution::Dropped, Cleanup::Delete),
     );
 
-    assert_eq!(Patch::wants(&fold(&history)), [PatchWant::Cleanup]);
+    assert_eq!(wants_but_conductor(&fold(&history)), [PatchWant::Cleanup]);
     given::<Patch>(history)
         .when(PatchCommand::WorkdirRemoved { now: at(7) })
         .then([PatchEvent::WorkdirRemoved { at: at(7) }]);
@@ -7775,7 +7807,7 @@ fn qa_a_closed_running_patch_reopens_and_continues_its_run() {
 
     act(&mut history, answer(None, continue_()));
 
-    let wants = Patch::wants(&fold(&history));
+    let wants = wants_but_conductor(&fold(&history));
     assert!(
         wants
             .iter()
@@ -7950,7 +7982,7 @@ proptest! {
                         prop_assert_eq!(&run.state, &RunState::Done, "{}", key);
                     }
                 }
-                let wants = Patch::wants(&live);
+                let wants = wants_but_conductor(&live);
                 let expected = if cleanup == Cleanup::Delete { vec![PatchWant::Cleanup] } else { vec![] };
                 prop_assert_eq!(wants, expected);
             }
@@ -8023,7 +8055,7 @@ fn a_success_end_finishes_the_phase_without_an_ask() {
     assert_eq!(events, [done("impl", 1, Outcome::Success)]);
     let state = fold(&history);
     assert_eq!(state.status(), Some(PatchStatus::Finished));
-    assert_eq!(Patch::wants(&state), []);
+    assert_eq!(wants_but_conductor(&state), []);
 }
 
 #[test]
@@ -8144,7 +8176,7 @@ proptest! {
         for pausing in picks {
             act(&mut history, if pausing { pause() } else { resume() });
             let state = fold(&history);
-            prop_assert!(Patch::wants(&state).is_empty(), "{:?}", Patch::wants(&state));
+            prop_assert!(wants_but_conductor(&state).is_empty(), "{:?}", wants_but_conductor(&state));
         }
     }
 }
@@ -8853,7 +8885,7 @@ fn a_patch_terminal_is_no_run_and_spends_no_cap() {
     assert_eq!(after.runs(), before.runs());
     assert_eq!(after.status(), before.status());
     assert_eq!(after.summary(), before.summary());
-    assert_eq!(Patch::wants(&after), Patch::wants(&before));
+    assert_eq!(wants_but_conductor(&after), wants_but_conductor(&before));
     let tabs = after.patch_terminals();
     assert_eq!(tabs.len(), 1);
     assert_eq!(tabs[0].kind, TerminalKind::Shell);

@@ -5,6 +5,16 @@ use std::fmt::Debug;
 
 use super::Decider;
 
+/// Wants a decider holds for a state's whole life, such as the patch's
+/// Conductor (D53): `then_wants` leaves them out unless the expected list
+/// names one, so a test lists only the wants it is about.
+pub(crate) trait StandingWants: Decider {
+    /// Whether `want` is a standing want; none by default.
+    fn standing(_want: &Self::Want) -> bool {
+        false
+    }
+}
+
 /// The state built from prior events, waiting for a command.
 pub(crate) struct Given<D: Decider> {
     state: D::State,
@@ -29,7 +39,7 @@ pub(crate) fn given<D: Decider>(events: impl IntoIterator<Item = D::Event>) -> G
     Given { state }
 }
 
-impl<D: Decider> Given<D> {
+impl<D: StandingWants> Given<D> {
     /// Runs `D::decide` for `cmd` against the given state.
     pub(crate) fn when(self, cmd: D::Command) -> When<D> {
         let result = D::decide(&self.state, &cmd);
@@ -84,7 +94,7 @@ where
     }
 }
 
-impl<D: Decider> Then<D>
+impl<D: StandingWants> Then<D>
 where
     D::Want: PartialEq + Debug,
 {
@@ -96,12 +106,16 @@ where
 }
 
 #[track_caller]
-fn assert_wants<D: Decider>(state: &D::State, expected: impl IntoIterator<Item = D::Want>)
+fn assert_wants<D: StandingWants>(state: &D::State, expected: impl IntoIterator<Item = D::Want>)
 where
     D::Want: PartialEq + Debug,
 {
     let expected: Vec<D::Want> = expected.into_iter().collect();
-    let diff = diff_lines("want", &expected, &D::wants(state));
+    let mut actual = D::wants(state);
+    if !expected.iter().any(D::standing) {
+        actual.retain(|want| !D::standing(want));
+    }
+    let diff = diff_lines("want", &expected, &actual);
     if !diff.is_empty() {
         panic!("wants returned other wants:\n{}", diff.join("\n"));
     }
@@ -155,6 +169,8 @@ mod tests {
     }
 
     const CAP: u32 = 10;
+
+    impl StandingWants for Counter {}
 
     impl Decider for Counter {
         type State = u32;
