@@ -42,6 +42,7 @@ gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 insta.workspace = true
+image.workspace = true
 tempfile.workspace = true
 
 [lints]

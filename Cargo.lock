@@ -5494,6 +5494,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "insta",
  "jiff",
  "pb-client",
