@@ -1867,11 +1867,7 @@ fn moving_by_a_part_of_a_line_rebuilds_no_rows(cx: &mut gpui::TestAppContext) {
     pane.update(cx, |pane, _| {
         let terminal = pane.terminal_mut();
         let _ = terminal.frame();
-        assert!(
-            terminal.rebuilt_rows().len() <= 1,
-            "{:?}",
-            terminal.rebuilt_rows()
-        );
+        assert_eq!(terminal.rebuilt_rows(), [0; 0]);
     });
 }
 
@@ -1887,4 +1883,42 @@ fn output_while_scrolled_back_redraws_the_history_in_view(cx: &mut gpui::TestApp
     assert_eq!(above_text(&pane, cx).as_deref(), Some("line 17"));
     let top = pane.update(cx, |pane, _| pane.terminal_mut().frame().rows[0].text());
     assert_eq!(top, "line 18");
+}
+
+#[gpui::test]
+fn the_alternate_screen_leaves_no_part_of_a_line_behind(cx: &mut gpui::TestAppContext) {
+    let (pane, cx, _written) = history_pane(cx);
+    trackpad(cx, 0.25);
+
+    // In and out before the view settles.
+    pane.update(cx, |pane, _| {
+        show(pane.terminal_mut(), "\x1b[?1049h");
+        show(pane.terminal_mut(), "\x1b[?1049l");
+    });
+
+    assert_eq!(view_position(&pane, cx), (0, 0.0));
+}
+
+#[gpui::test]
+fn the_input_method_opens_where_composed_text_is_drawn(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let (pane, cx, _written) = history_pane(cx);
+    let height = pb_theme::TERMINAL.line_height;
+    // How many line heights below the top the input method is told the text is.
+    let told = |cx: &mut gpui::VisualTestContext| {
+        let bounds = pane.update_in(cx, |pane, window, cx| {
+            pane.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            pane.bounds_for_range(0..1, gpui::Bounds::default(), window, cx)
+        });
+        f32::from(bounds.expect("the text has a place").origin.y) / height
+    };
+    trackpad(cx, 0.25);
+
+    // The last row is drawn in its place, so the text is not cut off.
+    assert_eq!(told(cx), 9.0);
+
+    // Any other row is drawn lower, with the rest of the screen.
+    pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[5;1H"));
+    assert_eq!(told(cx), 4.25);
 }
