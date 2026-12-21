@@ -587,6 +587,20 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_terminal_is_never_the_run_shown() {
+        let mut json = serde_json::to_value(live_run()).expect("json");
+        json["terminals"] = json!([
+            {"terminal": term(9), "kind": "shell", "opened": "2026-11-16T11:00:00Z"},
+        ]);
+        let with_shell: PatchView = serde_json::from_value(json).expect("a patch view");
+
+        assert_eq!(
+            picked_run(&with_shell, None, None),
+            picked_run(&live_run(), None, None)
+        );
+    }
+
+    #[test]
     fn nothing_live_shows_the_latest_run() {
         let view = view(
             vec![run(

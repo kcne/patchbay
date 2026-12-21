@@ -10,6 +10,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::ParseError;
 
+/// What runs in a terminal. A patch terminal, one of the patch's own beside
+/// its runs' (D54), is a `Shell` or the `Conductor`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalKind {
+    /// A harness: an agent or route step's run.
+    Agent,
+    /// A shell: a shell step's run, a service, or a shell tab (the person's
+    /// `$SHELL` in the workdir).
+    Shell,
+    /// The patch's Conductor's harness (D53).
+    Conductor,
+}
+
 /// What a step does when a patch enters it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

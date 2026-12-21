@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId, Via,
+    AskId, Branch, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId,
+    TerminalKind, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
-    AskView, Cleanup, DiffView, Empty, PatchClose, PatchDiff, PatchInterrupt, PatchStart,
-    PatchSummary, PatchView, RpcError, RunState, StepKind, Stuck, TerminalInput, TerminalResize,
-    Topic, code,
+    AskView, Cleanup, DiffView, Empty, ErrorData, PatchClose, PatchDiff, PatchInterrupt,
+    PatchStart, PatchSummary, PatchView, RpcError, RunState, StepKind, Stuck, TerminalClose,
+    TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::rows::Shape;
+use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
 use super::tokens::Tokens;
 use super::{diff, opening, rows, terminals};
@@ -134,6 +136,15 @@ pub(super) enum Inbox {
     TerminalInput(TerminalInput, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client resizes a terminal.
     TerminalResize(TerminalResize, oneshot::Sender<Result<Empty, RpcError>>),
+    /// A client opens a patch terminal.
+    TerminalOpen(
+        TerminalOpen,
+        oneshot::Sender<Result<TerminalOpenedResult, RpcError>>,
+    ),
+    /// A client closes a patch terminal.
+    TerminalClose(TerminalClose, oneshot::Sender<Result<Empty, RpcError>>),
+    /// A shell tab's program ended.
+    ShellExited(PatchId, TerminalId),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -206,8 +217,10 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                 }) => Found {
                     // A closed patch whose workdir removal was cut short is
                     // carried too: startup and recovery are the same (D11).
-                    carry: summary.status != PatchStatus::Paused
-                        && (summary.status != PatchStatus::Closed || !cleaned_up),
+                    // So is any patch with a patch terminal still open.
+                    carry: (summary.status != PatchStatus::Paused
+                        && (summary.status != PatchStatus::Closed || !cleaned_up))
+                        || shape.has_open_terminals(),
                     landed,
                     unreadable_closed: None,
                     summary,
@@ -334,6 +347,7 @@ enum Deferred {
     Reopen(Reply),
     Proceed(Proceeding, Reply),
     Answer(Answer, AnswerReply),
+    Terminal(TabCommand),
 }
 
 /// What the land check's fetches found: the repos with no remote to fetch
@@ -504,6 +518,9 @@ pub(super) async fn keep(
             Inbox::Diff(params, reply) => registry.diff(params, reply),
             Inbox::TerminalInput(params, reply) => registry.terminal_input(params, reply),
             Inbox::TerminalResize(params, reply) => registry.terminal_resize(params, reply),
+            Inbox::TerminalOpen(params, reply) => registry.terminal_open(params, reply),
+            Inbox::TerminalClose(params, reply) => registry.terminal_close(params, reply),
+            Inbox::ShellExited(patch, terminal) => registry.shell_exited(patch, terminal),
             Inbox::AskList(reply) => {
                 let _ = reply.send(registry.ask_list());
             }
@@ -561,14 +578,19 @@ impl Registry {
         reap(&mut self.actors);
         let ending = Ending::new();
         let (commands, received) = mpsc::unbounded_channel();
-        // A pause or a close ends the actor: what comes meanwhile waits for it.
-        let pausing = matches!(first, Some(Command::Pause(_) | Command::Close(..)));
+        // A pause, a close, or an actor started for a terminal ends: what
+        // comes meanwhile waits for it.
+        let pausing = matches!(
+            first,
+            Some(Command::Pause(_) | Command::Close(..) | Command::Terminal(_))
+        );
+        let for_terminals = matches!(first, Some(Command::Terminal(_)));
         if let Some(first) = first {
             let _ = commands.send(first);
         }
         let actor = tokio::task::spawn_blocking({
             let (tools, ending) = (self.tools.clone(), ending.clone());
-            move || actor::run(patch, &tools, ending, received, log)
+            move || actor::run(patch, &tools, ending, received, (log, for_terminals))
         });
         self.actors
             .spawn(actor::outlive(patch, actor, self.tools.inbox.clone()));
@@ -904,7 +926,7 @@ impl Registry {
             let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
-            if event["type"] != "TerminalStarted" {
+            if event["type"] != "TerminalStarted" && event["type"] != "TerminalOpened" {
                 continue;
             }
             if let Ok(terminal) = serde_json::from_value(event["terminal"].clone()) {
@@ -984,6 +1006,101 @@ impl Registry {
                 }
             }
             None => self.spawn_actor(patch, Some(Command::Proceed(proceeding, reply)), None),
+        }
+    }
+
+    /// Has `patch`'s actor open a shell tab; a client asks for no other kind.
+    fn terminal_open(
+        &mut self,
+        params: TerminalOpen,
+        reply: oneshot::Sender<Result<TerminalOpenedResult, RpcError>>,
+    ) {
+        let refusal = if params.kind != TerminalKind::Shell {
+            Some(invalid(
+                "only a shell tab is opened by a client".to_string(),
+            ))
+        } else {
+            match self.row(params.patch) {
+                Err(error) => Some(error),
+                Ok(summary) if summary.status == PatchStatus::Closed => {
+                    Some(invalid(PatchError::PatchClosed.to_string()))
+                }
+                Ok(_) => None,
+            }
+        };
+        match refusal {
+            Some(error) => drop(reply.send(Err(error))),
+            None => self.send_terminal(params.patch, TabCommand::Open(reply)),
+        }
+    }
+
+    /// Has the patch that has `terminal` close it, if it is an open shell tab.
+    fn terminal_close(
+        &mut self,
+        params: TerminalClose,
+        reply: oneshot::Sender<Result<Empty, RpcError>>,
+    ) {
+        let terminal = params.terminal;
+        let found = self.shapes.iter().find_map(|(patch, shape)| {
+            shape
+                .patch_terminal(terminal)
+                .map(|tab| (*patch, tab.kind, tab.closed.is_some()))
+        });
+        let error = match found {
+            Some((_, TerminalKind::Conductor, _)) => {
+                invalid("the Conductor's terminal isn't closed by a client".to_string())
+            }
+            Some((_, _, true)) => RpcError {
+                code: code::TERMINAL_ENDED,
+                message: format!("terminal {terminal} has ended"),
+                data: Some(ErrorData::TerminalEnded { terminal }),
+            },
+            Some((patch, _, false)) => {
+                return self.send_terminal(patch, TabCommand::Close(terminal, reply));
+            }
+            None if self.run_of(terminal) != RunOf::None => invalid(format!(
+                "terminal {terminal} is a run's: it ends with its run"
+            )),
+            None => RpcError {
+                code: code::UNKNOWN_TERMINAL,
+                message: format!("no terminal {terminal}"),
+                data: Some(ErrorData::UnknownTerminal { terminal }),
+            },
+        };
+        let _ = reply.send(Err(error));
+    }
+
+    /// Records a shell tab's own end; a stopping daemon leaves that to the next.
+    fn shell_exited(&mut self, patch: PatchId, terminal: TerminalId) {
+        let open = self
+            .shapes
+            .get(&patch)
+            .and_then(|shape| shape.patch_terminal(terminal))
+            .is_some_and(|tab| tab.closed.is_none());
+        if open && !self.stopping {
+            self.send_terminal(patch, TabCommand::Exited(terminal));
+        }
+    }
+
+    /// Sends `command` to `patch`'s actor, starting one if the patch has none.
+    fn send_terminal(&mut self, patch: PatchId, command: TabCommand) {
+        if self.stopping {
+            return command.refuse(shutting_down());
+        }
+        if let Err(error) = self.row(patch) {
+            return command.refuse(error);
+        }
+        match self.live.get(&patch) {
+            Some(live) if live.pausing => self.defer(patch, Deferred::Terminal(command)),
+            Some(live) => {
+                if let Err(mpsc::error::SendError(Command::Terminal(command))) =
+                    live.commands.send(Command::Terminal(command))
+                {
+                    self.defer(patch, Deferred::Terminal(command));
+                }
+            }
+            // A stuck patch stays listed stuck: its shell is how it gets fixed.
+            None => self.spawn_actor(patch, Some(Command::Terminal(command)), None),
         }
     }
 
@@ -1317,6 +1434,7 @@ impl Registry {
                 Deferred::Reopen(reply) => self.reopen(patch, reply),
                 Deferred::Proceed(proceeding, reply) => self.proceed(patch, proceeding, reply),
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
+                Deferred::Terminal(command) => self.send_terminal(patch, command),
             }
         }
     }
@@ -1423,6 +1541,14 @@ fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
 
 fn refuse(reply: Reply, error: RpcError) {
     let _ = reply.send(Err(error));
+}
+
+fn invalid(message: String) -> RpcError {
+    RpcError {
+        code: code::INVALID_PARAMS,
+        message,
+        data: None,
+    }
 }
 
 fn shutting_down() -> RpcError {

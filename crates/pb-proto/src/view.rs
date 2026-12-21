@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use pb_core::{
     AskId, AskKind, EdgeId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind, TerminalId,
+    TerminalKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,19 @@ pub struct PatchView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<GraphView>,
     pub asks: Vec<AskView>,
+    /// The patch's own terminals (D54), oldest first, closed ones too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<PatchTerminalView>,
+}
+
+/// A terminal of the patch's own: a shell tab or the Conductor's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchTerminalView {
+    pub terminal: TerminalId,
+    pub kind: TerminalKind,
+    pub opened: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Timestamp>,
 }
 
 /// The current phase's workflow as a graph: every edge, and the file's `[layout]`.

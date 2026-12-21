@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, RunEnd, RunRecording, ShellEnd,
-    World, exit_code, symlink_under, take_restore_point, within, write_handoff,
+    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
+    ShellEnd, World, exit_code, symlink_under, take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -264,6 +264,14 @@ impl CarriedPatch {
                             failure = Some(error);
                         } else if let Some(live) = live.as_mut() {
                             interrupts.take_from(key, &mut **live);
+                            let ledger = Ledger {
+                                carried: self,
+                                log,
+                                events: &mut *events,
+                                clock,
+                                ids: &mut *ids,
+                            };
+                            failure = live.terminals(ledger).err();
                         }
                         return;
                     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pb_core::{
     AskId, AskKind, Autonomy, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, StepId, StepKind,
-    TerminalId,
+    TerminalId, TerminalKind,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
@@ -14,8 +14,9 @@ use pb_proto::{
     PatchInterrupt, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion,
     Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary,
     RunHookParams, RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge,
-    TerminalInput, TerminalResize, Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource,
-    check_version, code, error_codes, from_line, protocol_schema, to_line,
+    TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic,
+    Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version, code, error_codes,
+    from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -102,6 +103,7 @@ fn view() -> PatchView {
             layout: BTreeMap::from([(step("impl"), [0, 40])]),
         }),
         asks: vec![ask_view()],
+        terminals: Vec::new(),
     }
 }
 
@@ -194,8 +196,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.10.0"));
-    assert!(check_version(&version("0.10.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.11.0"));
+    assert!(check_version(&version("0.11.7")).is_ok());
 }
 
 #[test]
@@ -313,6 +315,14 @@ fn every_method_round_trips() {
             "terminal.resize",
             Method::TerminalResize(TerminalResize::new(TerminalId::from_uuid(uuid(4)), 40, 120)),
         ),
+        (
+            "terminal.open",
+            Method::TerminalOpen(TerminalOpen::new(patch_id(), TerminalKind::Shell)),
+        ),
+        (
+            "terminal.close",
+            Method::TerminalClose(TerminalClose::new(TerminalId::from_uuid(uuid(4)))),
+        ),
     ];
 
     for (name, method) in methods {
@@ -335,6 +345,9 @@ fn every_method_round_trips() {
     result_round_trips(summary());
     result_round_trips(AskList {
         asks: vec![ask_view()],
+    });
+    result_round_trips(TerminalOpenedResult {
+        terminal: TerminalId::from_uuid(uuid(4)),
     });
     result_round_trips(Empty {});
 }
@@ -611,7 +624,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.10.0");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.11.0");
 }
 
 #[test]

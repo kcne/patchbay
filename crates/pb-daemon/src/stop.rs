@@ -463,6 +463,7 @@ mod tests {
             let mut shell = ForegroundShell::new(&environment, &ending);
             shell
                 .run(ShellRun {
+                    tick: &mut || {},
                     command: &command,
                     workdir: &workdir,
                     shown: &mut |_| {},

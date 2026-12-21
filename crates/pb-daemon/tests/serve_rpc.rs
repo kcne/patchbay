@@ -13,12 +13,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId};
+use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId, TerminalKind};
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
     Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchInterrupt,
     PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, RecordingLine, Request,
-    RequestId, Resolution, RpcError, RunHookParams, RunHookResult, RunState, Subscribe, Topic,
+    RequestId, Resolution, RpcError, RunHookParams, RunHookResult, RunState, Subscribe,
+    TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic,
     Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, code,
 };
 use serde_json::Value;
@@ -9157,4 +9158,532 @@ fn a_shell_run_has_no_turn_to_interrupt() {
             .contains(&"Interrupted".to_string())
     );
     or_panic(fs::write(&release, ""), "release");
+}
+
+// Patch terminals (#440, D54): shell tabs over `terminal.open`.
+
+impl Client {
+    fn open_terminal(
+        &mut self,
+        patch: PatchId,
+        kind: TerminalKind,
+    ) -> Result<TerminalId, RpcError> {
+        match self.call(Method::TerminalOpen(TerminalOpen::new(patch, kind))) {
+            Line::Response(response) => Ok(or_panic(
+                response.result_as::<TerminalOpenedResult>(),
+                "TerminalOpenedResult",
+            )
+            .terminal),
+            Line::Error(error) => Err(error.error),
+            other => panic!("terminal.open: {other:?}"),
+        }
+    }
+
+    fn shell_tab(&mut self, patch: &str) -> TerminalId {
+        or_panic(
+            self.open_terminal(patch_id(patch), TerminalKind::Shell),
+            "terminal.open",
+        )
+    }
+
+    fn empty(&mut self, method: Method) -> Result<(), RpcError> {
+        match self.call(method) {
+            Line::Response(_) => Ok(()),
+            Line::Error(error) => Err(error.error),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    fn close_terminal(&mut self, terminal: TerminalId) -> Result<(), RpcError> {
+        self.empty(Method::TerminalClose(TerminalClose::new(terminal)))
+    }
+
+    fn input(&mut self, terminal: TerminalId, text: &str) -> Result<(), RpcError> {
+        let bytes = base64::engine::general_purpose::STANDARD.encode(text);
+        self.empty(Method::TerminalInput(TerminalInput::new(terminal, bytes)))
+    }
+}
+
+/// Every frame of `terminal` from the first, on a connection of its own,
+/// until `wanted` accepts the text shown so far.
+fn frames_until(
+    fixture: &Fixture,
+    terminal: TerminalId,
+    wanted: impl Fn(&str, &pb_proto::Frame) -> bool,
+) -> Vec<pb_proto::Frame> {
+    let mut client = fixture.connect();
+    or_panic(
+        client.subscribe_since(vec![Topic::Terminal(terminal)], Some(0)),
+        "subscribe",
+    );
+    let mut text = String::new();
+    let mut frames = Vec::new();
+    loop {
+        let EventBody::Terminal(frame) = client.event().body else {
+            continue;
+        };
+        text.push_str(&shown(&frame));
+        let done = wanted(&text, &frame);
+        frames.push(frame);
+        if done {
+            return frames;
+        }
+    }
+}
+
+fn screen_with(fixture: &Fixture, terminal: TerminalId, marker: &str) -> String {
+    frames_until(fixture, terminal, |text, _| text.contains(marker))
+        .iter()
+        .map(shown)
+        .collect()
+}
+
+/// The pid of the shell in `terminal`.
+fn shell_pid(fixture: &Fixture, client: &mut Client, terminal: TerminalId) -> String {
+    or_panic(client.input(terminal, "echo pid=$$=\n"), "terminal.input");
+    let number = |text: &str| {
+        text.split("pid=")
+            .filter_map(|rest| rest.split_once('=').map(|(pid, _)| pid))
+            .find(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+            .map(str::to_string)
+    };
+    let frames = frames_until(fixture, terminal, |text, _| number(text).is_some());
+    let text: String = frames.iter().map(shown).collect();
+    number(&text).unwrap_or_default()
+}
+
+/// A patch whose one run ended with `fail`, so it waits on its `next` ask.
+fn waiting_patch(fixture: &Fixture, client: &mut Client) -> String {
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    patch
+}
+
+fn recording_of(fixture: &Fixture, terminal: TerminalId) -> Vec<RecordingLine> {
+    let path = fixture
+        .home
+        .join("recordings")
+        .join(format!("{terminal}.pbrec"));
+    or_panic(fs::read_to_string(path), "the recording")
+        .lines()
+        .map(|line| or_panic(serde_json::from_str(line), "a recording line"))
+        .collect()
+}
+
+fn events_of(fixture: &Fixture, patch: &str, kind: &str) -> usize {
+    fixture
+        .log_types(patch)
+        .iter()
+        .filter(|found| *found == kind)
+        .count()
+}
+
+fn recorded_closed(fixture: &Fixture, patch: &str) {
+    eventually("the shell tab is recorded closed", || {
+        (events_of(fixture, patch, "TerminalClosed") == 1).then_some(())
+    });
+}
+
+#[test]
+fn terminal_open_spawns_the_login_shell_in_the_workdir() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    // The host's shell is not the test's: this one is `/bin/sh` that says
+    // which arguments it got, so the tab shows whether `-l` made it a login
+    // shell. Each start sets it anew, so the login environment's read
+    // (`-l -i -c ...`) doesn't leak into the tab's.
+    let shell = fixture.root.join("login-shell");
+    or_panic(
+        fs::write(
+            &shell,
+            "#!/bin/sh\nPB_SHELL_ARGS=\"$*\"\nexport PB_SHELL_ARGS\nexec /bin/sh \"$@\"\n",
+        ),
+        "login shell",
+    );
+    or_panic(
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
+        "chmod",
+    );
+    let _daemon = fixture.serve_with(&[("SHELL", shell.as_path())]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+    // A run is live: the shell tab opens beside it, not after it.
+    eventually("the run is live", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    let workdir = client.listed(&patch).workdir;
+
+    let terminal = client.shell_tab(&patch);
+
+    or_panic(
+        client.input(
+            terminal,
+            "echo \"in=$(pwd -P)\" ar''gs=\"[$PB_SHELL_ARGS]\"\n",
+        ),
+        "terminal.input",
+    );
+    let screen = screen_with(&fixture, terminal, &format!("in={workdir} args="));
+    assert!(
+        screen.contains(&format!("in={workdir} args=[-l]")),
+        "{screen}"
+    );
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 1);
+    assert!(!fixture.log_types(&patch).contains(&"RunDone".to_string()));
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_shell_tab_opened_right_after_the_start_still_lets_the_patch_run() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_waiting_for(&fixture, &release);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+
+    // Before the new actor's first loop: it may open the tab or refuse it
+    // (no workdir yet), but it must still carry the patch.
+    let _ = client.open_terminal(patch_id(&patch), TerminalKind::Shell);
+
+    eventually("the run is live", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"SessionBound".to_string())
+            .then_some(())
+    });
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_shell_tab_opens_while_a_shell_step_runs() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow(&until_exists(&release)), "wait")),
+        "patch.start",
+    );
+    eventually("the step is running", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"TerminalStarted".to_string())
+            .then_some(())
+    });
+
+    let terminal = client.shell_tab(&patch);
+
+    or_panic(client.input(terminal, "echo mar''ker\n"), "terminal.input");
+    screen_with(&fixture, terminal, "marker");
+    assert!(!fixture.log_types(&patch).contains(&"RunDone".to_string()));
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_shell_tab_has_no_run_token() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[
+        ("PATCHBAY_TOKEN", Path::new("a-token")),
+        ("PATCHBAY_RUN", Path::new("p1/work#1")),
+    ]);
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+
+    or_panic(
+        client.input(terminal, "env; echo en''d\n"),
+        "terminal.input",
+    );
+
+    let screen = screen_with(&fixture, terminal, "\nend");
+    assert!(screen.contains("PATCHBAY_HOME="), "{screen}");
+    assert!(!screen.contains("PATCHBAY_TOKEN="), "{screen}");
+    assert!(!screen.contains("PATCHBAY_RUN="), "{screen}");
+}
+
+#[test]
+fn a_shell_tab_takes_input_and_resize() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    or_panic(client.input(terminal, "stty size\n"), "terminal.input");
+    screen_with(&fixture, terminal, "24 80");
+
+    or_panic(
+        client.empty(Method::TerminalResize(TerminalResize::new(
+            terminal, 30, 100,
+        ))),
+        "terminal.resize",
+    );
+    or_panic(client.input(terminal, "stty size\n"), "terminal.input");
+
+    screen_with(&fixture, terminal, "30 100");
+}
+
+#[test]
+fn a_shell_tab_is_recorded_and_replays_from_since_zero() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    or_panic(client.input(terminal, "echo mar''ker\n"), "terminal.input");
+    screen_with(&fixture, terminal, "marker");
+
+    let replayed = frames_until(&fixture, terminal, |text, _| text.contains("marker"));
+
+    assert_eq!(replayed[0].seq, 1);
+    assert!(!recording_of(&fixture, terminal).is_empty());
+}
+
+#[test]
+fn terminal_close_kills_the_shell_and_records_it() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    let pid = shell_pid(&fixture, &mut client, terminal);
+
+    or_panic(client.close_terminal(terminal), "terminal.close");
+
+    assert_eq!(events_of(&fixture, &patch, "TerminalClosed"), 1);
+    eventually("the shell is gone", || (!alive(&pid)).then_some(()));
+    let frames = frames_until(&fixture, terminal, |_, frame| {
+        matches!(frame.kind, Some(pb_proto::FrameKind::Exit { .. }))
+    });
+    assert!(!frames.iter().any(is_done), "{frames:?}");
+    let again = client.close_terminal(terminal).expect_err("closed");
+    assert_eq!(again.code, code::TERMINAL_ENDED);
+}
+
+#[test]
+fn a_shell_that_exits_on_its_own_is_recorded_closed() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+
+    or_panic(client.input(terminal, "exit 3\n"), "terminal.input");
+
+    recorded_closed(&fixture, &patch);
+    let lines = recording_of(&fixture, terminal);
+    assert_eq!(
+        lines.last().and_then(|line| line.frame.kind.clone()),
+        Some(pb_proto::FrameKind::Exit {
+            code: Some(3),
+            signal: None
+        })
+    );
+}
+
+#[test]
+fn closing_the_patch_kills_its_shell_tabs() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    let pid = shell_pid(&fixture, &mut client, terminal);
+
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let types = fixture.log_types(&patch);
+    let at = |kind: &str| types.iter().position(|found| found == kind);
+    assert!(at("TerminalClosed") < at("PatchClosed"), "{types:?}");
+    assert!(at("TerminalClosed").is_some(), "{types:?}");
+    eventually("the shell is gone", || (!alive(&pid)).then_some(()));
+}
+
+#[test]
+fn a_shell_tab_outlives_its_client() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    drop(client);
+
+    let mut next = fixture.connect();
+    or_panic(next.input(terminal, "echo mar''ker\n"), "terminal.input");
+
+    screen_with(&fixture, terminal, "marker");
+    assert_eq!(events_of(&fixture, &patch, "TerminalClosed"), 0);
+}
+
+#[test]
+fn a_daemon_restart_records_open_shell_tabs_closed() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    client.shell_tab(&patch);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+
+    recorded_closed(&fixture, &patch);
+}
+
+#[test]
+fn a_paused_patch_takes_a_shell_tab_stays_paused_and_loses_it_on_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    or_panic(client.pause(&patch), "patch.pause");
+
+    let terminal = client.shell_tab(&patch);
+
+    or_panic(client.input(terminal, "echo mar''ker\n"), "terminal.input");
+    screen_with(&fixture, terminal, "marker");
+    assert_eq!(client.listed(&patch).status, PatchStatus::Paused);
+    assert_eq!(events_of(&fixture, &patch, "PatchResumed"), 0);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    recorded_closed(&fixture, &patch);
+    assert_eq!(fixture.connect().listed(&patch).status, PatchStatus::Paused);
+}
+
+#[test]
+fn terminal_open_is_refused_for_an_unknown_or_closed_patch() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let unknown = client
+        .open_terminal(PatchId::from_uuid(Uuid::from_u128(1)), TerminalKind::Shell)
+        .expect_err("unknown");
+    let closed = client
+        .open_terminal(patch_id(&patch), TerminalKind::Shell)
+        .expect_err("closed");
+
+    assert_eq!(unknown.code, code::INVALID_PARAMS, "{unknown:?}");
+    assert_eq!(closed.code, code::INVALID_PARAMS, "{closed:?}");
+    assert!(closed.message.contains("closed"), "{closed:?}");
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 0);
+}
+
+#[test]
+fn terminal_open_is_refused_before_the_workdir_exists() {
+    let fixture = Fixture::new();
+    // A file where the worktrees go: no workdir can be made.
+    or_panic(fs::create_dir_all(&fixture.home), "home");
+    or_panic(fs::write(fixture.home.join("worktrees"), ""), "blocker");
+    fixture.fake(&format!("{}\n{WRITE_HANDOFF}", Fixture::init_line()));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "fix it")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+
+    let refused = client
+        .open_terminal(patch_id(&patch), TerminalKind::Shell)
+        .expect_err("no workdir");
+
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    assert!(refused.message.contains("workdir"), "{refused:?}");
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 0);
+}
+
+#[test]
+fn terminal_open_refuses_the_conductor_kind() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+
+    for kind in [TerminalKind::Conductor, TerminalKind::Agent] {
+        let refused = client
+            .open_terminal(patch_id(&patch), kind)
+            .expect_err("only shells");
+        assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    }
+
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 0);
+}
+
+#[test]
+fn terminal_close_refuses_a_runs_terminal() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let view = or_panic(client.get(&patch), "patch.get");
+    let run = view.steps[0].runs[0].terminal.expect("the run's terminal");
+
+    let refused = client.close_terminal(run).expect_err("a run's");
+    let unknown = client
+        .close_terminal(TerminalId::from_uuid(Uuid::from_u128(1)))
+        .expect_err("unknown");
+
+    assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
+    assert_eq!(unknown.code, code::UNKNOWN_TERMINAL, "{unknown:?}");
+}
+
+#[test]
+fn input_to_a_closed_shell_tab_is_terminal_ended() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let terminal = client.shell_tab(&patch);
+    or_panic(client.close_terminal(terminal), "terminal.close");
+
+    let refused = client.input(terminal, "ls\n").expect_err("ended");
+
+    assert_eq!(refused.code, code::TERMINAL_ENDED, "{refused:?}");
+}
+
+#[test]
+fn the_patch_view_lists_its_patch_terminals() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = waiting_patch(&fixture, &mut client);
+    let first = client.shell_tab(&patch);
+    let second = client.shell_tab(&patch);
+    or_panic(client.close_terminal(first), "terminal.close");
+
+    let view = or_panic(client.get(&patch), "patch.get");
+
+    let listed: Vec<_> = view
+        .terminals
+        .iter()
+        .map(|tab| (tab.terminal, tab.kind, tab.closed.is_some()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (first, TerminalKind::Shell, true),
+            (second, TerminalKind::Shell, false)
+        ]
+    );
 }

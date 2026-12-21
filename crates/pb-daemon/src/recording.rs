@@ -222,6 +222,18 @@ impl Recording {
         self.recordings.lock().remove(&self.terminal);
     }
 
+    /// A patch terminal's end: the recording's last frame, after which it is
+    /// closed.
+    pub(crate) fn exited(&self, now: Timestamp, code: Option<i32>, signal: Option<i32>) {
+        let text = match (code, signal) {
+            (Some(code), _) => format!("── exit {code}\n"),
+            (None, Some(signal)) => format!("── signal {signal}\n"),
+            (None, None) => "── ended\n".to_string(),
+        };
+        self.append(now, text.as_bytes(), Some(FrameKind::Exit { code, signal }));
+        self.recordings.lock().remove(&self.terminal);
+    }
+
     fn append(&self, now: Timestamp, text: &[u8], kind: Option<FrameKind>) {
         let mut open = self.recordings.lock();
         let Some(recording) = open.get_mut(&self.terminal) else {

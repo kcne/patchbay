@@ -21,8 +21,8 @@ pub use method::{
     AnswerAction, AskAnswer, AskList, Cleanup, DiffView, Empty, FileChange, Handoff,
     InitializeParams, InitializeResult, Method, PatchClose, PatchContinue, PatchDiff,
     PatchFollowUp, PatchInterrupt, PatchList, PatchStart, PatchStarted, Resolution, ReviewAnswer,
-    RunHookParams, RunHookResult, TerminalInput, TerminalResize, WorkflowEntry, WorkflowList,
-    WorkflowSource,
+    RunHookParams, RunHookResult, TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult,
+    TerminalResize, WorkflowEntry, WorkflowList, WorkflowSource,
 };
 pub use pb_core::{
     AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, RunKey, StepId, StepKind,
@@ -35,6 +35,6 @@ pub use subscribe::{
 };
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, build, check_version};
 pub use view::{
-    AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
-    TakenEdge,
+    AskView, EdgeView, GraphView, PatchSummary, PatchTerminalView, PatchView, RunState, RunView,
+    StepView, Stuck, TakenEdge,
 };

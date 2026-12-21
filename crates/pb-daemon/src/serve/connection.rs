@@ -499,6 +499,22 @@ async fn call(
             let done = receive.await.map_err(|_| internal())??;
             Response::new(id, &done).map_err(|_| internal())
         }
+        Method::TerminalOpen(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::TerminalOpen(params, send))
+                .map_err(|_| internal())?;
+            let opened = receive.await.map_err(|_| internal())??;
+            Response::new(id, &opened).map_err(|_| internal())
+        }
+        Method::TerminalClose(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::TerminalClose(params, send))
+                .map_err(|_| internal())?;
+            let done = receive.await.map_err(|_| internal())??;
+            Response::new(id, &done).map_err(|_| internal())
+        }
         Method::Subscribe(params) => {
             subscribe(params, (inbox, recordings), session).await?;
             Response::new(id, &Empty {}).map_err(|_| internal())

@@ -493,7 +493,7 @@ fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
 }
 
 /// The number of signal `name` (`SEGV`, `HUP`…), as this system numbers it.
-fn signal_number(name: &str) -> Option<i32> {
+pub(crate) fn signal_number(name: &str) -> Option<i32> {
     nix::sys::signal::Signal::from_str(&format!("SIG{name}"))
         .ok()
         .map(|signal| signal as i32)

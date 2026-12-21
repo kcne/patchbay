@@ -68,6 +68,37 @@
             "done"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "A patch terminal's program ended; its recording's last frame.",
+          "type": "object",
+          "properties": {
+            "exit": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "description": "The exit code, when the process exited.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "signal": {
+                  "description": "The signal that ended it, if one did.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                }
+              }
+            }
+          },
+          "required": [
+            "exit"
+          ],
+          "additionalProperties": false
         }
       ]
     },

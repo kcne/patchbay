@@ -158,6 +158,15 @@ pub enum FrameKind {
     Warning,
     /// The run ended; the recording's last frame.
     Done(RunDoneSummary),
+    /// A patch terminal's program ended; its recording's last frame.
+    Exit {
+        /// The exit code, when the process exited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        /// The signal that ended it, if one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+    },
 }
 
 /// How a run ended, as its recording's last frame tells it. Fields are

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
     ParseError, PatchId, PhaseNumber, ReviewScope, RunKey, SessionId, StepId, TerminalId,
-    ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
+    TerminalKind, ValidWorkflow, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId,
 };
 
 /// The `v` every patch event is written with and the only one read (D25);
@@ -26,7 +26,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 24] = [
+const TYPES: [&str; 26] = [
     "PatchOpened",
     "PhaseStarted",
     "WorkdirReady",
@@ -51,6 +51,8 @@ const TYPES: [&str; 24] = [
     "WorkdirRemoved",
     "ReviewRequested",
     "EffectFailed",
+    "TerminalOpened",
+    "TerminalClosed",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -377,6 +379,45 @@ enum StoredEvent {
         error: String,
         at: Timestamp,
     },
+    TerminalOpened {
+        terminal: TerminalId,
+        kind: StoredTerminalKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        at: Timestamp,
+    },
+    TerminalClosed {
+        terminal: TerminalId,
+        at: Timestamp,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredTerminalKind {
+    Agent,
+    Shell,
+    Conductor,
+}
+
+impl From<TerminalKind> for StoredTerminalKind {
+    fn from(kind: TerminalKind) -> Self {
+        match kind {
+            TerminalKind::Agent => Self::Agent,
+            TerminalKind::Shell => Self::Shell,
+            TerminalKind::Conductor => Self::Conductor,
+        }
+    }
+}
+
+impl From<StoredTerminalKind> for TerminalKind {
+    fn from(kind: StoredTerminalKind) -> Self {
+        match kind {
+            StoredTerminalKind::Agent => Self::Agent,
+            StoredTerminalKind::Shell => Self::Shell,
+            StoredTerminalKind::Conductor => Self::Conductor,
+        }
+    }
 }
 
 /// A run key as its path string, `p1/research#1/reader.2#1`.
@@ -1051,6 +1092,21 @@ impl From<&PatchEvent> for StoredEvent {
                 scope: *scope,
                 at: *at,
             },
+            PatchEvent::TerminalOpened {
+                terminal,
+                kind,
+                session,
+                at,
+            } => Self::TerminalOpened {
+                terminal: *terminal,
+                kind: (*kind).into(),
+                session: session.clone(),
+                at: *at,
+            },
+            PatchEvent::TerminalClosed { terminal, at } => Self::TerminalClosed {
+                terminal: *terminal,
+                at: *at,
+            },
         }
     }
 }
@@ -1325,6 +1381,18 @@ impl StoredEvent {
                 scope,
                 at,
             },
+            Self::TerminalOpened {
+                terminal,
+                kind,
+                session,
+                at,
+            } => PatchEvent::TerminalOpened {
+                terminal,
+                kind: kind.into(),
+                session,
+                at,
+            },
+            Self::TerminalClosed { terminal, at } => PatchEvent::TerminalClosed { terminal, at },
         };
         Ok(event)
     }

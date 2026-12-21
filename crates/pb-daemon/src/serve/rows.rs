@@ -10,8 +10,8 @@ use pb_core::{
     TerminalId, ValidWorkflow,
 };
 use pb_proto::{
-    AskView, EdgeView, GraphView, PatchSummary, PatchView, RunState, RunView, StepView, Stuck,
-    TakenEdge,
+    AskView, EdgeView, GraphView, PatchSummary, PatchTerminalView, PatchView, RunState, RunView,
+    StepView, Stuck, TakenEdge,
 };
 
 /// The Patches-list row for what the decider folded.
@@ -39,6 +39,8 @@ pub(super) struct Shape {
     steps: Vec<StepView>,
     edges_taken: Vec<TakenEdge>,
     graph: Option<GraphView>,
+    /// The patch's own terminals, oldest first.
+    terminals: Vec<PatchTerminalView>,
     /// Every run the patch spawned, in any phase, with where its valid
     /// handoff was when it ended.
     pub(super) handoffs: BTreeMap<RunKey, Option<PathBuf>>,
@@ -55,8 +57,25 @@ pub(super) struct RunPoints {
 }
 
 impl Shape {
+    /// The patch terminal `terminal`, if the patch ever opened it.
+    pub(super) fn patch_terminal(&self, terminal: TerminalId) -> Option<&PatchTerminalView> {
+        self.terminals.iter().find(|tab| tab.terminal == terminal)
+    }
+
+    /// Whether a patch terminal is open.
+    pub(super) fn has_open_terminals(&self) -> bool {
+        self.terminals.iter().any(|tab| tab.closed.is_none())
+    }
+
     /// Which run of the current phase has this terminal, and whether it ended.
     pub(super) fn run_of(&self, terminal: TerminalId) -> RunOf {
+        if let Some(tab) = self.patch_terminal(terminal) {
+            return if tab.closed.is_some() {
+                RunOf::Ended
+            } else {
+                RunOf::Live
+            };
+        }
         let run = self
             .steps
             .iter()
@@ -106,6 +125,16 @@ pub(super) fn shape(
         steps,
         edges_taken: taken_edges(workflow, state),
         graph: driver.workflow().map(graph),
+        terminals: state
+            .patch_terminals()
+            .iter()
+            .map(|tab| PatchTerminalView {
+                terminal: tab.terminal,
+                kind: tab.kind,
+                opened: tab.opened,
+                closed: tab.closed,
+            })
+            .collect(),
         handoffs: handoffs.clone(),
         restore_points: runs
             .iter()
@@ -181,6 +210,7 @@ fn run_view(run: &RunSummary) -> RunView {
 /// One patch with its steps, runs and asks.
 pub(super) fn view(summary: PatchSummary, shape: &Shape, asks: Vec<AskView>) -> PatchView {
     PatchView {
+        terminals: shape.terminals.clone(),
         summary,
         steps: shape.steps.clone(),
         edges_taken: shape.edges_taken.clone(),

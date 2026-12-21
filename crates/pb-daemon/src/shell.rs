@@ -6,8 +6,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::carry::{ShellDone, ShellEnd, ShellRun, ShellRuns};
 use crate::login_env::StepEnvironment;
@@ -15,6 +16,9 @@ use crate::stop::Ending;
 
 /// How many lines of output a shell handoff keeps (§ Runs and handoffs).
 const KEPT_LINES: usize = 200;
+
+/// How often a running step is ticked.
+const TICK: Duration = Duration::from_millis(20);
 
 /// Runs shell steps with this process's terminal as their output, in the
 /// login shell's environment.
@@ -88,7 +92,19 @@ impl ShellRuns for ForegroundShell<'_> {
                 scope.spawn(move || forward(err, Stream::Err, lines));
             }
             drop(lines);
-            for (stream, line) in received {
+            let mut ticked = Instant::now();
+            loop {
+                let received = received.recv_timeout(TICK);
+                // By the clock: a step that never stops printing is ticked too.
+                if ticked.elapsed() >= TICK {
+                    (run.tick)();
+                    ticked = Instant::now();
+                }
+                let (stream, line) = match received {
+                    Ok(line) => line,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 show(stream, &line);
                 shown(&lined(&line));
                 if tail.len() == KEPT_LINES {
@@ -231,6 +247,7 @@ mod tests {
         let mut shell = ForegroundShell::new(&environment, &ending);
 
         let done = shell.run(ShellRun {
+            tick: &mut || {},
             command: "true",
             workdir: std::path::Path::new("/no/such/workdir"),
             shown: &mut |_| {},

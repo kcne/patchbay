@@ -40,6 +40,7 @@ mod diff;
 mod opening;
 mod registry;
 mod rows;
+mod shell_tabs;
 mod terminals;
 mod tokens;
 

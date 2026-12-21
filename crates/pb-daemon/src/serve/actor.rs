@@ -24,11 +24,12 @@ use tracing::{error, info_span, warn};
 use super::asks::{self, Answer, AnswerReply, Proceeding};
 use super::registry::Inbox;
 use super::rows;
+use super::shell_tabs::{ShellTabs, TabCommand};
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
 use crate::carry::{
-    Carried, CarriedPatch, EventSink, LiveAnswer, LiveCommands, LiveInterrupt, Refused, World,
-    run_not_live,
+    Carried, CarriedPatch, EventSink, Ledger, LiveAnswer, LiveCommands, LiveInterrupt, Refused,
+    World, run_not_live,
 };
 use crate::foreground::{RandomIds, RepoRestorePoints, SystemClock};
 use crate::headless::ForegroundClaude;
@@ -80,6 +81,8 @@ pub(super) enum Command {
     Reopen(Reply),
     /// Record the next message of a finished phase, answer, and carry on.
     Proceed(Proceeding, Reply),
+    /// Open or close one of the patch's own terminals.
+    Terminal(TabCommand),
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -117,6 +120,12 @@ impl Queue<'_> {
         }
     }
 
+    /// What was taken off the receiver but not done yet; what comes after
+    /// stays on it for the next take.
+    fn held(&mut self) -> Vec<Command> {
+        mem::take(&mut self.asked)
+    }
+
     /// Takes no more commands; what raced the end, in order.
     fn close(&mut self) -> Vec<Command> {
         self.commands.close();
@@ -127,6 +136,7 @@ impl Queue<'_> {
 /// What the carry sees of the queue while a run is live (#219): only the
 /// answers, one at a time, never a command it does not own.
 struct Live<'a> {
+    tabs: &'a ShellTabs<'a>,
     queue: &'a RefCell<Queue<'a>>,
     patch: PatchId,
     inbox: &'a mpsc::UnboundedSender<Inbox>,
@@ -194,6 +204,25 @@ impl LiveCommands for Live<'_> {
     fn asks_changed(&mut self, asks: Vec<pb_proto::AskView>) {
         let _ = self.inbox.send(Inbox::Asks(self.patch, asks));
     }
+
+    fn terminals(&mut self, mut ledger: Ledger<'_>) -> anyhow::Result<()> {
+        let waiting = self.queue.borrow_mut().take();
+        let mut kept = Vec::new();
+        let mut commands = waiting.into_iter();
+        let mut done = Ok(());
+        for command in commands.by_ref() {
+            match command {
+                Command::Terminal(command) => done = self.tabs.handle(&mut ledger, command),
+                other => kept.push(other),
+            }
+            if done.is_err() {
+                break;
+            }
+        }
+        kept.extend(commands);
+        self.queue.borrow_mut().asked = kept;
+        done
+    }
 }
 
 /// Where an actor answers a client.
@@ -201,13 +230,14 @@ pub(super) type Reply = oneshot::Sender<Result<PatchSummary, RpcError>>;
 
 /// Carries `patch` until it closes, waits on an ask, is paused, or the daemon
 /// stops. A carry that fails makes this patch stuck and nothing else. Gives
-/// back the log, still locked, when the patch is left for another actor.
+/// back the log, still locked, when the patch is left for another actor. An
+/// actor started `for_terminals` only opens and closes the patch's terminals.
 pub(super) fn run(
     patch: PatchId,
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
-    log: Option<PatchLog>,
+    (log, for_terminals): (Option<PatchLog>, bool),
 ) -> Option<PatchLog> {
     let registered = Registered::new(&tools.endings, ending);
     let ending = &registered.ending;
@@ -217,7 +247,7 @@ pub(super) fn run(
     }
     // The span ends before `stuck`, which opens its own.
     let carried = info_span!("patch", id = %patch)
-        .in_scope(|| carry(patch, ending, &mut commands, tools, log));
+        .in_scope(|| carry(patch, ending, &mut commands, tools, (log, for_terminals)));
     match carried {
         Ok(log) => log,
         Err(error) => {
@@ -251,6 +281,7 @@ fn fail(command: Command, error: &str) {
         Command::Interrupt(interrupt) => {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
+        Command::Terminal(command) => command.refuse(failed(error)),
         Command::Stop => {}
     }
 }
@@ -325,7 +356,7 @@ fn carry(
     ending: &Ending,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     tools: &Actors,
-    opened: Option<PatchLog>,
+    (opened, for_terminals): (Option<PatchLog>, bool),
 ) -> anyhow::Result<Option<PatchLog>> {
     // A log handed over is still locked from its opening (#259).
     let mut log = match opened {
@@ -352,13 +383,25 @@ fn carry(
         socket: tools.data.join("patchbayd.sock"),
         tokens: Box::new(InboxTokens(tools.inbox.clone())),
     };
-    let mut events = Reporting::of(patch, &carried, tools.inbox.clone(), tools.notify.clone());
+    let mut events = Reporting::of(
+        patch,
+        &carried,
+        tools.inbox.clone(),
+        tools.notify.clone(),
+        tools.terminals.clone(),
+    );
     // The commands clients send; the carry takes the live run's answers.
     let queue = RefCell::new(Queue {
         commands,
         asked: Vec::new(),
     });
+    let tabs = ShellTabs {
+        patch,
+        environment: &environment,
+        tools,
+    };
     let mut live = Live {
+        tabs: &tabs,
         queue: &queue,
         patch,
         inbox: &tools.inbox,
@@ -389,22 +432,40 @@ fn carry(
         data: &tools.data,
         home: home.as_deref(),
     };
+    tabs.close_lost(&mut Ledger {
+        carried: &mut carried,
+        log: &mut log,
+        events: &mut *world.events,
+        clock: world.clock,
+        ids: &mut *world.ids,
+    })?;
     let mut handed_over = false;
     // A patch closed on a landed branch before a stop cut its cleanup short is
     // forgotten once this actor finishes that cleanup, as if it had never stopped (D11).
     let mut landed = carried.state().status() == Some(PatchStatus::Closed)
         && closed_as_landed(&log).unwrap_or(false);
     loop {
-        // What was asked while the last carry ran, or before this actor began.
-        let asked = queue.borrow_mut().take();
-        match answer(
+        serve_terminals(&mut world, &mut carried, &mut log)?;
+        // An actor started only for the patch's terminals carries nothing on:
+        // a stuck step must not run again because a shell was opened. Known
+        // from why it started, never from what happens to be queued (a tab
+        // opened just after a start must not keep the patch from its run).
+        if for_terminals {
+            break;
+        }
+        // What was asked while the last carry ran, or before this actor
+        // began. Held, not taken again: a terminal command that came after
+        // `serve_terminals` waits on the receiver for the next one.
+        let asked = queue.borrow_mut().held();
+        let next = answer(
             patch,
             &mut carried,
             &mut log,
             &mut world,
             &tools.inbox,
             asked,
-        )? {
+        )?;
+        match next {
             Next::Carry => {}
             Next::End => break,
             Next::HandOver => {
@@ -432,6 +493,9 @@ fn carry(
     }
     // A command that raced the end of this actor is answered, never dropped.
     let late = queue.borrow_mut().close();
+    queue.borrow_mut().asked = late;
+    serve_terminals(&mut world, &mut carried, &mut log)?;
+    let late = queue.borrow_mut().take();
     let carry_on = answer_late(
         patch,
         &mut carried,
@@ -442,6 +506,25 @@ fn carry(
     )?;
     // Kept locked for the next actor, so no forked child can take it between (#259).
     Ok((handed_over || carry_on).then_some(log))
+}
+
+/// Opens and closes the patch's terminals as asked, while no run is live; a
+/// live run's carry takes them itself.
+fn serve_terminals(
+    world: &mut World<'_>,
+    carried: &mut CarriedPatch,
+    log: &mut PatchLog,
+) -> anyhow::Result<()> {
+    let Some(live) = world.live.as_mut() else {
+        return Ok(());
+    };
+    live.terminals(Ledger {
+        carried,
+        log,
+        events: &mut *world.events,
+        clock: world.clock,
+        ids: &mut *world.ids,
+    })
 }
 
 /// Answers what raced the end of the actor. True when that left the patch
@@ -585,6 +668,12 @@ fn answer(
             }
             Command::Interrupt(interrupt) => {
                 not_live(interrupt);
+                continue;
+            }
+            // Served before anything is answered (`serve_terminals`), and
+            // never taken with the commands answered here.
+            Command::Terminal(command) => {
+                command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
             }
             Command::Stop => {
@@ -919,6 +1008,8 @@ struct Reporting {
     handoffs: BTreeMap<RunKey, Option<PathBuf>>,
     inbox: mpsc::UnboundedSender<Inbox>,
     notify: Arc<dyn Notify>,
+    /// Where a closed patch terminal is killed.
+    terminals: Arc<dyn TerminalHost>,
 }
 
 impl Reporting {
@@ -939,8 +1030,10 @@ impl Reporting {
         carried: &CarriedPatch,
         inbox: mpsc::UnboundedSender<Inbox>,
         notify: Arc<dyn Notify>,
+        terminals: Arc<dyn TerminalHost>,
     ) -> Self {
         Self {
+            terminals,
             patch,
             state: carried.state().clone(),
             driver: carried.driver().cloned(),
@@ -987,6 +1080,18 @@ impl EventSink for Reporting {
                 rows::shape(driver, &self.state, &self.handoffs),
             ));
         }
+        match event {
+            // However it was closed: the tab, its patch, or its own exit.
+            PatchEvent::TerminalClosed { terminal, .. } => {
+                if let Err(error) = self.terminals.kill(terminal) {
+                    warn!("couldn't kill terminal {terminal}: {error}");
+                }
+                return;
+            }
+            // The row says nothing of terminals, and a stuck one stays stuck.
+            PatchEvent::TerminalOpened { .. } => return,
+            _ => {}
+        }
         if let Some(folded) = self.state.summary() {
             let _ = self
                 .inbox
@@ -1026,6 +1131,29 @@ mod tests {
         assert!(queue.wait(runtime.handle()));
         assert!(matches!(&queue.take()[..], [Command::Pause(_)]));
     }
+
+    #[test]
+    fn a_terminal_command_after_the_terminals_were_served_waits_for_the_next_serving() {
+        let (client, mut commands) = mpsc::unbounded_channel();
+        let (reply, _answer) = oneshot::channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            // What `serve_terminals` left: everything but the terminals.
+            asked: vec![Command::Pause(reply)],
+        };
+        // A shell tab asked for after that serving, before the answering.
+        let (opened, _tab) = oneshot::channel();
+        client
+            .send(Command::Terminal(TabCommand::Open(opened)))
+            .expect("send");
+
+        // Answered now: only what was held, never the new terminal command.
+        assert!(matches!(&queue.held()[..], [Command::Pause(_)]));
+        assert!(matches!(
+            &queue.take()[..],
+            [Command::Terminal(TabCommand::Open(_))]
+        ));
+    }
     use crate::foreground::TerminalLines;
     use crate::start::branch;
     use crate::workflow_file::load;
@@ -1041,6 +1169,7 @@ mod tests {
             handoffs: BTreeMap::new(),
             inbox,
             notify: notify.clone(),
+            terminals: Arc::new(pb_pty::fake::FakeHost::new()),
         };
         (reporting, notify)
     }
@@ -1098,7 +1227,13 @@ mod tests {
 
         // As `carry` starts: the log is folded, and only what happens next reaches the sink.
         let carried = CarriedPatch::fold(&log).unwrap();
-        let reporting = Reporting::of(patch, &carried, inbox, notify.clone());
+        let reporting = Reporting::of(
+            patch,
+            &carried,
+            inbox,
+            notify.clone(),
+            Arc::new(pb_pty::fake::FakeHost::new()),
+        );
 
         assert!(carried.state().summary().is_some());
         assert!(notify.shown.lock().unwrap().is_empty());
@@ -1183,6 +1318,7 @@ mod tests {
             handoffs: BTreeMap::new(),
             inbox,
             notify: Arc::new(crate::notify::Silent),
+            terminals: Arc::new(pb_pty::fake::FakeHost::new()),
         };
 
         for event in &events {
