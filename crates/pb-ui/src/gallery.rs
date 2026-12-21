@@ -246,7 +246,7 @@ impl std::str::FromStr for EntryName {
 /// The entries and states `--shots` draws for `names`: every state of a bare
 /// `entry`, one for `entry/state`, and all of them when none is named.
 /// Any wrong name fails the lot, so no run draws half of what was asked.
-pub fn shot_names(names: &[String]) -> Result<Vec<EntryName>, UnknownEntry> {
+pub(crate) fn shot_names(names: &[String]) -> Result<Vec<EntryName>, UnknownEntry> {
     let all = || {
         entries().into_iter().flat_map(|entry| {
             entry.states.iter().map(move |state| EntryName {
