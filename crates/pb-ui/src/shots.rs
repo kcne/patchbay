@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, Pixels, Render, Size, VisualTestAppContext, Window,
-    div, prelude::*, px, size,
+    AnyElement, App, Context, IntoElement, Pixels, Render, Size, VisualTestAppContext, Window, div,
+    prelude::*, px, size,
 };
 use pb_theme::Appearance;
 
@@ -46,11 +46,13 @@ struct ShotView {
 
 impl Render for ShotView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(pane(self.render, self.state, self.appearance, window, cx))
+        div().size_full().flex().flex_row().child(pane(
+            self.render,
+            self.state,
+            self.appearance,
+            window,
+            cx,
+        ))
     }
 }
 
@@ -59,7 +61,7 @@ impl Render for ShotView {
 pub fn draw(names: &[String], out: &Path) -> Result<Vec<PathBuf>, ShotError> {
     let shots = shot_names(names)?;
     let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
-    cx.update(|cx| gpui_component::init(cx));
+    cx.update(gpui_component::init);
     let mut written = Vec::new();
     for shot in &shots {
         for appearance in [Appearance::Dark, Appearance::Light] {
@@ -85,7 +87,10 @@ fn draw_one(
         theme,
         reason,
     };
-    let Some(entry) = entries().into_iter().find(|entry| entry.slug == shot.slug()) else {
+    let Some(entry) = entries()
+        .into_iter()
+        .find(|entry| entry.slug == shot.slug())
+    else {
         return Err(failed("the entry is gone".into()));
     };
     cx.update(|cx| skin::set(cx, appearance));

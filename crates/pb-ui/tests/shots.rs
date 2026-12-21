@@ -1,6 +1,7 @@
 //! `gallery --shots` draws entries to PNG off-screen. The window has to be on
 //! the process's main thread, so each test runs the gallery binary as a subprocess.
 #![cfg(target_os = "macos")]
+#![allow(clippy::expect_used)] // helpers outside #[test] fns expect too
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -29,7 +30,11 @@ fn shots_writes_one_png_per_entry_state_and_theme() {
 
     let run = gallery(&["session-pane", "led"], out.path());
 
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let mut written = Vec::new();
     for entry in ["led", "session-pane"] {
         for file in std::fs::read_dir(out.path().join(entry)).expect("entry folder") {
@@ -59,7 +64,11 @@ fn a_named_state_draws_only_that_state() {
 
     let run = gallery(&["session-pane/ended"], out.path());
 
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     assert!(out.path().join("session-pane/ended.dark.png").is_file());
     assert!(out.path().join("session-pane/ended.light.png").is_file());
     assert!(!out.path().join("session-pane/live.dark.png").exists());
@@ -71,7 +80,11 @@ fn a_shot_is_not_blank_and_dark_differs_from_light() {
 
     let run = gallery(&["key"], out.path());
 
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let dark = pixels(&out.path().join("key/default.dark.png"));
     let light = pixels(&out.path().join("key/default.light.png"));
     let colours = |image: &image::RgbaImage| {
@@ -121,7 +134,10 @@ fn an_unknown_entry_names_the_known_ones() {
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("no-such-entry"), "{stderr}");
-    assert!(stderr.contains("title-bar") && stderr.contains("session-pane"), "{stderr}");
+    assert!(
+        stderr.contains("title-bar") && stderr.contains("session-pane"),
+        "{stderr}"
+    );
     // Nothing is drawn when any name is wrong.
     assert!(!out.path().join("led").exists());
 }

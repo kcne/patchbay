@@ -14,8 +14,8 @@ pub mod rail;
 pub(crate) mod review;
 pub(crate) mod session;
 pub mod shell;
-pub mod skin;
 #[cfg(target_os = "macos")]
 pub mod shots;
+pub mod skin;
 pub mod store;
 pub mod window;
