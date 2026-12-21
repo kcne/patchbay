@@ -3,7 +3,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use crate::escapes::{Modes, detach_at};
 
 /// How long the loop waits for output before it looks for keys again.
 const TICK: Duration = Duration::from_millis(10);
-/// How long a terminal that refused a key as ended has to send its last frame.
+/// How long a terminal that refused a key has to send its last frame.
 const LAST_FRAME: Duration = Duration::from_secs(1);
 /// How long a call on the terminal may hold up the person: the first resize
 /// before the recording is drawn, the last keys before detaching. A program
@@ -67,7 +67,7 @@ pub fn attach(terminal: TerminalId) -> Result<Left, TuiError> {
     let (tell, news) = mpsc::channel();
     let (typist, sized) = Typist::start(typing, terminal, tell.clone());
     follow(following, terminal, sized, tell);
-    let mut ended: Option<Instant> = None;
+    let mut refused: Option<(Instant, CallError)> = None;
     let mut out = io::stdout().lock();
     loop {
         if killed.load(Ordering::Relaxed) {
@@ -95,21 +95,32 @@ pub fn attach(terminal: TerminalId) -> Result<Left, TuiError> {
         }
         match news.recv_timeout(TICK) {
             Ok(News::Event(event)) => {
+                let replayed = matches!(&event.body, EventBody::Terminal(frame) if !frame.live);
                 if let Some(how) = show(event, &modes, &mut out)? {
                     return Ok(Left::Ended(how));
                 }
-                // The last frame may still be behind this one.
-                ended = ended.map(|_| Instant::now());
+                // The last frame may still be behind this one. A live frame
+                // says so only of a terminal known to have ended: another may
+                // draw for good and never take a key again.
+                if let Some((since, error)) = &mut refused
+                    && (replayed || is_ended(error))
+                {
+                    *since = Instant::now();
+                }
             }
-            Ok(News::Ended) => ended = Some(Instant::now()),
+            Ok(News::Refused(error)) => refused = Some((Instant::now(), error)),
             Ok(News::Broke(error)) => return Err(error.into()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(CallError::Broken("the daemon hung up".to_string()).into());
             }
         }
-        if ended.is_some_and(|since| since.elapsed() > LAST_FRAME) {
-            return Ok(Left::Ended("ended".to_string()));
+        if let Some((_, error)) = refused.take_if(|(since, _)| since.elapsed() > LAST_FRAME) {
+            return if is_ended(&error) {
+                Ok(Left::Ended("ended".to_string()))
+            } else {
+                Err(error.into())
+            };
         }
     }
 }
@@ -121,9 +132,11 @@ fn connect() -> Result<Client, ConnectError> {
 /// What the threads that talk to the daemon tell the loop.
 enum News {
     Event(Event),
-    /// A key or a size was refused: the terminal ended, its last frame is on
-    /// its way.
-    Ended,
+    /// A key or a size was refused, and no more are given. The program most
+    /// likely died: a write to it then fails before the daemon calls the
+    /// terminal ended, and its last frame is on its way.
+    Refused(CallError),
+    /// The connection broke.
     Broke(CallError),
 }
 
@@ -250,13 +263,15 @@ fn send(client: &mut Client, terminal: TerminalId, typing: Typing) -> Option<New
     };
     match client.call::<serde_json::Value>(method) {
         Ok(_) => None,
-        Err(CallError::Rpc(error))
-            if matches!(error.data, Some(ErrorData::TerminalEnded { .. })) =>
-        {
-            Some(News::Ended)
-        }
+        Err(error @ CallError::Rpc(_)) => Some(News::Refused(error)),
         Err(error) => Some(News::Broke(error)),
     }
+}
+
+/// Whether a call was refused because the terminal ended.
+fn is_ended(error: &CallError) -> bool {
+    matches!(error, CallError::Rpc(error)
+        if matches!(error.data, Some(ErrorData::TerminalEnded { .. })))
 }
 
 /// What the person types, as it comes; `None` once there is no more. The
@@ -293,8 +308,15 @@ impl Drop for Raw {
 
 /// Undoes what the output turned on, ends its line and leaves raw mode. A
 /// second call only repeats it.
+///
+/// Never waits for `modes`: a panic hook runs before the panicking thread lets
+/// go of it. What only `modes` knows is then undone by [`Raw`], once it has.
 fn restore(modes: &Mutex<Modes>, out: &mut impl Write) {
-    let mut undo = lock(modes).undo();
+    let mut undo = match modes.try_lock() {
+        Ok(modes) => modes.undo(),
+        Err(TryLockError::Poisoned(modes)) => modes.into_inner().undo(),
+        Err(TryLockError::WouldBlock) => Modes::default().undo(),
+    };
     undo.extend_from_slice(b"\r\n");
     // Nothing to do about a terminal that can't be written to.
     let _ = out.write_all(&undo).and_then(|()| out.flush());
