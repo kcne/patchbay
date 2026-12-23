@@ -432,8 +432,8 @@ impl Fixture {
             .env("PATCHBAY_HOME", &self.home)
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", self.root.join("login"))
-            // As on a machine without `claude`.
-            .env("PATCHBAY_CLAUDE", self.root.join("no-such-claude"))
+            // Only the patch's Conductor: no step's `claude` runs.
+            .env("PATCHBAY_CLAUDE", stand_in_claude(&self.root))
             // `/bin/sh` as the login shell by default, so steps don't run
             // the developer's own shell startup files.
             .env("SHELL", &self.shell)
@@ -796,6 +796,26 @@ pub fn types(log: &[Value]) -> Vec<String> {
     log.iter()
         .map(|event| event["type"].as_str().unwrap_or_default().to_string())
         .collect()
+}
+
+/// The line a fake `claude` starts with so the patch's Conductor (D53), told
+/// apart by its system prompt, is none of its calls: it says nothing and
+/// stays until it is ended.
+pub const AS_CONDUCTOR: &str =
+    "for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n";
+
+/// A `claude` in `root` that is only the Conductor; any other use of it fails.
+pub fn stand_in_claude(root: &Path) -> PathBuf {
+    let path = root.join("stand-in-claude");
+    script(
+        &path,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+             {AS_CONDUCTOR}exit 127\n"
+        ),
+    );
+    path
 }
 
 /// An executable script at `path`.

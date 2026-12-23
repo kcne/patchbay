@@ -40,7 +40,9 @@ use crate::recording::Recordings;
 use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
-use crate::terminal_claude::{ClaudeRuns, TerminalClaude};
+use crate::terminal_claude::{
+    ClaudeRuns, Conductor, ConductorTools, TerminalClaude, close_conductor,
+};
 use crate::workflow_file::warnings;
 use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
 
@@ -83,6 +85,9 @@ pub(super) enum Command {
     Proceed(Proceeding, Reply),
     /// Open or close one of the patch's own terminals.
     Terminal(TabCommand),
+    /// Something happened the actor doesn't wait on the channel for: the
+    /// Conductor's hook or exit, or time to check whether the patch landed.
+    Wake,
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -135,14 +140,15 @@ impl Queue<'_> {
 
 /// What the carry sees of the queue while a run is live (#219): only the
 /// answers, one at a time, never a command it does not own.
-struct Live<'a> {
+struct Live<'a, 'c> {
     tabs: &'a ShellTabs<'a>,
+    conductor: &'a RefCell<Conductor<'c>>,
     queue: &'a RefCell<Queue<'a>>,
     patch: PatchId,
     inbox: &'a mpsc::UnboundedSender<Inbox>,
 }
 
-impl LiveCommands for Live<'_> {
+impl LiveCommands for Live<'_, '_> {
     fn answers(
         &mut self,
         record: &mut dyn FnMut(
@@ -221,7 +227,23 @@ impl LiveCommands for Live<'_> {
         }
         kept.extend(commands);
         self.queue.borrow_mut().asked = kept;
-        done
+        done?;
+        // Borrowed while a turn of the Conductor is the live run: the turn
+        // hears it then.
+        if let Ok(mut conductor) = self.conductor.try_borrow_mut()
+            && conductor.serve(&mut ledger)?
+        {
+            self.asks_changed(ledger.carried.open_asks());
+        }
+        Ok(())
+    }
+
+    fn keep_conductor(&mut self, mut ledger: Ledger<'_>) -> anyhow::Result<bool> {
+        let changed = self.conductor.borrow_mut().keep(&mut ledger)?;
+        if changed {
+            self.asks_changed(ledger.carried.open_asks());
+        }
+        Ok(changed)
     }
 }
 
@@ -237,6 +259,7 @@ pub(super) fn run(
     tools: &Actors,
     ending: Ending,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    wake: mpsc::WeakUnboundedSender<Command>,
     (log, for_terminals): (Option<PatchLog>, bool),
 ) -> Option<PatchLog> {
     let registered = Registered::new(&tools.endings, ending);
@@ -246,8 +269,15 @@ pub(super) fn run(
         ending.end();
     }
     // The span ends before `stuck`, which opens its own.
-    let carried = info_span!("patch", id = %patch)
-        .in_scope(|| carry(patch, ending, &mut commands, tools, (log, for_terminals)));
+    let carried = info_span!("patch", id = %patch).in_scope(|| {
+        carry(
+            patch,
+            ending,
+            (&mut commands, wake),
+            tools,
+            (log, for_terminals),
+        )
+    });
     match carried {
         Ok(log) => log,
         Err(error) => {
@@ -282,7 +312,7 @@ fn fail(command: Command, error: &str) {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Terminal(command) => command.refuse(failed(error)),
-        Command::Stop => {}
+        Command::Wake | Command::Stop => {}
     }
 }
 
@@ -354,7 +384,10 @@ pub(super) fn stuck(patch: PatchId, error: String, inbox: &mpsc::UnboundedSender
 fn carry(
     patch: PatchId,
     ending: &Ending,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
+    (commands, wake): (
+        &mut mpsc::UnboundedReceiver<Command>,
+        mpsc::WeakUnboundedSender<Command>,
+    ),
     tools: &Actors,
     (opened, for_terminals): (Option<PatchLog>, bool),
 ) -> anyhow::Result<Option<PatchLog>> {
@@ -370,7 +403,8 @@ fn carry(
     let restore_points = RepoRestorePoints::of_patch(&tools.data, patch);
     let environment = StepEnvironment::new(ending);
     let named = || claude_program(std::env::var_os("PATCHBAY_CLAUDE").as_deref());
-    let program = if carried.runs_claude() {
+    // Every carried patch starts `claude`: its Conductor, if nothing else.
+    let program = if !for_terminals {
         ForegroundClaude::new(&environment, ending)
             .find()
             .unwrap_or_else(|_| named())
@@ -400,8 +434,26 @@ fn carry(
         environment: &environment,
         tools,
     };
+    let conductor = RefCell::new(Conductor::new(ConductorTools {
+        patch,
+        host: &*tools.terminals,
+        handle: tools.handle.clone(),
+        environment: &environment,
+        ending: ending.clone(),
+        hooks: hooks(),
+        home: home.clone(),
+        claude: program.clone(),
+        data: tools.data.clone(),
+        recordings: tools.recordings.clone(),
+        wake: Arc::new(move || {
+            if let Some(commands) = wake.upgrade() {
+                let _ = commands.send(Command::Wake);
+            }
+        }),
+    }));
     let mut live = Live {
         tabs: &tabs,
+        conductor: &conductor,
         queue: &queue,
         patch,
         inbox: &tools.inbox,
@@ -423,6 +475,7 @@ fn carry(
                 hooks(),
             )
             .with_home(home.clone()),
+            conductor: Some(&conductor),
         },
         claude: &program,
         events: &mut events,
@@ -483,6 +536,12 @@ fn carry(
             }
             Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
                 landed = true;
+            }
+            // Its Conductor goes on: keep hearing it.
+            Carried::Waits(_) if carried.wants_conductor() => {
+                if !queue.borrow_mut().wait(&tools.handle) {
+                    break;
+                }
             }
             Carried::Waits(_) | Carried::Stopped => break,
         }
@@ -546,6 +605,8 @@ fn answer_late(
                 not_live(interrupt);
                 None
             }
+            // Nobody is left to wake.
+            Command::Wake => None,
             other => Some(other),
         })
         .collect();
@@ -676,16 +737,29 @@ fn answer(
                 command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
             }
+            Command::Wake => continue,
             Command::Stop => {
                 next = Next::End;
                 continue;
             }
         };
-        if matches!(cmd, PatchCommand::Pause { .. }) {
+        let pauses = matches!(cmd, PatchCommand::Pause { .. });
+        if pauses {
             next = Next::End;
         }
         let summary = match carried
             .record_if_new(log, &mut *world.events, &cmd)
+            // Before the reply: a paused patch has no Conductor (D53).
+            .and_then(|()| match pauses {
+                true => close_conductor(&mut Ledger {
+                    carried,
+                    log,
+                    events: &mut *world.events,
+                    clock: world.clock,
+                    ids: &mut *world.ids,
+                }),
+                false => Ok(()),
+            })
             .and_then(|()| row(patch, carried))
         {
             Ok(summary) => summary,

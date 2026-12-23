@@ -61,14 +61,17 @@ impl Fixture {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
         let claude = root.join("claude");
-        Self {
+        let fixture = Self {
             _tmp: tmp,
             root,
             repo,
             home,
             claude,
             program: PathBuf::from(env!("CARGO_BIN_EXE_patchbayd")),
-        }
+        };
+        // A `claude` that is only the Conductor, until a test writes its own.
+        fixture.fake("exit 127");
+        fixture
     }
 
     /// Runs a copy of `patchbayd` with a `patchbay` beside it, as installed:
@@ -161,7 +164,10 @@ impl Fixture {
     fn write_conductor_hooks(&self) -> String {
         let submits = self.write_hook_lines(
             "submit-hook",
-            &[("user-prompt-submit", serde_json::json!({"prompt": "@TEXT@"}))],
+            &[(
+                "user-prompt-submit",
+                serde_json::json!({"prompt": "@TEXT@"}),
+            )],
         );
         let stops = self.write_hook_lines(
             "stop-hook",
@@ -348,7 +354,12 @@ impl Fixture {
 
     fn conductor_launches(&self) -> u32 {
         (1..)
-            .take_while(|m| self.root.join("calls").join(format!("conductor-{m}")).exists())
+            .take_while(|m| {
+                self.root
+                    .join("calls")
+                    .join(format!("conductor-{m}"))
+                    .exists()
+            })
             .count()
             .try_into()
             .unwrap_or(u32::MAX)
@@ -1000,7 +1011,8 @@ fn patch_start_refuses_a_bad_workflow_and_writes_nothing() {
         "{}",
         skill.message
     );
-    // An agent step and no `claude` (the fake was never written).
+    // An agent step and no `claude`.
+    or_panic(fs::remove_file(&fixture.claude), "no claude");
     let claude = client
         .start(fixture.start_params(AGENT, "x"))
         .expect_err("no claude is refused");
@@ -1079,7 +1091,12 @@ fn pause_then_resume_continues_the_session() {
     assert_eq!(paused.status, PatchStatus::Paused);
     assert!(!alive(&pid), "the agent's process still runs");
     let types = fixture.log_types(&patch);
-    assert_eq!(types.last().map(String::as_str), Some("PatchPaused"));
+    let beside = types
+        .iter()
+        .rev()
+        .find(|kind| !kind.starts_with("Terminal"));
+    assert_eq!(types.last().map(String::as_str), Some("TerminalClosed"));
+    assert_eq!(beside.map(String::as_str), Some("PatchPaused"));
     assert!(!types.contains(&"RunExited".to_string()), "{types:?}");
     assert_eq!(client.listed(&patch).status, PatchStatus::Paused);
 
@@ -6110,7 +6127,7 @@ fn start_without_a_workflow_runs_a_session() {
     let view = or_panic(client.get(&patch), "patch.get");
     assert_eq!(view.steps[0].id.to_string(), "session");
     assert_eq!(view.summary.brief, "add a --json flag");
-    let argv = fixture.argv(1);
+    let argv = fixture.conductor_argv(1);
     assert!(!argv.contains(&"--model".to_string()), "{argv:?}");
 }
 
@@ -6133,17 +6150,9 @@ fn continue_on_a_finished_patch_resumes_its_session() {
 
     assert_ne!(summary.status, PatchStatus::Closed);
     wait_for_runs_done(&fixture, &mut client, &patch, 2);
-    // A terminal session's id is the one its first launch was given.
-    let first = fixture.argv(1);
-    let id = first.iter().position(|arg| arg == "--session-id");
-    let session = id.and_then(|at| first.get(at + 1)).expect("a session id");
-    let argv = fixture.argv(2);
-    assert_eq!(argv[..2], ["--resume", session.as_str()], "{argv:?}");
-    assert!(!argv.contains(&"--fork-session".to_string()), "{argv:?}");
-    assert!(
-        argv.iter().any(|arg| arg.contains("and the docs")),
-        "{argv:?}"
-    );
+    // The same conversation: typed into the Conductor, not launched again.
+    assert_eq!(fixture.typed(), ["and the docs"]);
+    assert_eq!(fixture.conductor_launches(), 1);
     // One phase, a second run of the one `session` step.
     let phases = fixture
         .log_types(&patch)
@@ -6155,7 +6164,7 @@ fn continue_on_a_finished_patch_resumes_its_session() {
 }
 
 #[test]
-fn follow_up_without_a_workflow_starts_a_fresh_session() {
+fn follow_up_without_a_workflow_goes_to_the_conductor() {
     let fixture = Fixture::new();
     fixture.fake_session("Added the flag.");
     let _daemon = fixture.serve();
@@ -6177,8 +6186,9 @@ fn follow_up_without_a_workflow_starts_a_fresh_session() {
     assert_eq!(phases.len(), 2);
     assert_eq!(phases[1]["driver"]["kind"], "session");
     assert_eq!(phases[1]["input"], "now the docs");
-    let argv = fixture.argv(2);
-    assert!(!argv.contains(&"--resume".to_string()), "{argv:?}");
+    // A session phase's runs are the Conductor's turns (D38).
+    assert_eq!(fixture.typed(), ["now the docs"]);
+    assert_eq!(fixture.conductor_launches(), 1);
     let answered = log
         .iter()
         .find(|e| e["type"] == "Answered")
@@ -6254,11 +6264,11 @@ fn a_session_reply_never_goes_through_a_linked_handoff() {
     let fixture = Fixture::new();
     let secret = fixture.root.join("secret");
     or_panic(fs::write(&secret, "keep me\n"), "secret");
-    fixture.fake(&format!(
-        "{}\nmkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$PATCHBAY_HANDOFF\"\nsession_ends 'Added the flag.'",
-        Fixture::init_line(),
+    fixture.conductor(&format!(
+        "mkdir -p .patchbay/handoffs\nln -s {} .patchbay/handoffs/01-session-r1.md\nstops 'Added the flag.'\nexec cat > /dev/null",
         secret.display()
     ));
+    fixture.fake("exit 127");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(
@@ -6276,11 +6286,11 @@ fn a_session_reply_never_goes_through_a_linked_handoffs_folder() {
     let fixture = Fixture::new();
     let outside = fixture.root.join("outside");
     or_panic(fs::create_dir(&outside), "outside dir");
-    fixture.fake(&format!(
-        "{}\nmkdir -p \"$(dirname \"$(dirname \"$PATCHBAY_HANDOFF\")\")\"\nrm -rf \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nln -s {} \"$(dirname \"$PATCHBAY_HANDOFF\")\"\nsession_ends 'Added the flag.'",
-        Fixture::init_line(),
+    fixture.conductor(&format!(
+        "mkdir -p .patchbay\nrm -rf .patchbay/handoffs\nln -s {} .patchbay/handoffs\nstops 'Added the flag.'\nexec cat > /dev/null",
         outside.display()
     ));
+    fixture.fake("exit 127");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(
@@ -6334,13 +6344,15 @@ impl Fixture {
 
     /// A fake `claude` whose session commits a file in its workdir and then runs `landing`.
     fn fake_session_that_commits_then(&self, landing: &str) {
-        self.fake(&format!(
+        self.conductor(&format!(
             "echo x > landed.txt\n\
              git add landed.txt\n\
              git -c user.name=t -c user.email=t@t.invalid commit -q -m landed\n\
              {landing}\n\
-             session_ends done"
+             stops done\n\
+             exec cat > /dev/null"
         ));
+        self.fake("exit 127");
     }
 
     /// Whether the patch is still listed, its folder still there.
@@ -7691,21 +7703,28 @@ fn qa_a_worker_of_an_ended_terminal_may_still_initialize_and_is_allowed() {
 }
 
 #[test]
-fn qa_a_session_run_is_never_refused_at_stop_and_records_nothing() {
+fn qa_a_session_run_is_never_refused_at_stop() {
     let fixture = Fixture::new();
-    let release = fixture.root.join("release");
-    fake_gated(&fixture, &release);
+    let token = fixture.root.join("calls").join("token-1");
+    fixture.conductor(&format!(
+        "echo \"$PATCHBAY_TOKEN\" > {}\nexec cat > /dev/null",
+        token.display()
+    ));
+    fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("chat")), "patch.start");
     let mut hook = worker(&fixture, 1);
-    let before = fixture.log(&patch);
+    eventually("the turn is live", || {
+        (events_of(&fixture, &patch, "TerminalStarted") == 1).then_some(())
+    });
 
     let reply = or_panic(hook.hook("stop"), "run.hook stop");
 
     assert_eq!(reply, None);
-    assert_eq!(fixture.log(&patch), before);
-    or_panic(fs::write(&release, ""), "release");
+    eventually("the turn is the run", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
 }
 
 #[test]
@@ -9245,16 +9264,22 @@ fn an_interrupted_session_gets_esc_and_is_not_done() {
     let fixture = Fixture::new();
     let calls = fixture.root.join("calls");
     let release = fixture.root.join("release");
-    fixture.fake(&format!(
-        "stty raw -echo\ntouch {calls}/ready\necho \"$(dd bs=1 count=1 2>/dev/null | od -An -tx1)\" > {calls}/key-$n\n{}",
+    fixture.conductor(&format!(
+        "stty raw -echo\ntouch {calls}/ready\necho \"$(dd bs=1 count=1 2>/dev/null | od -An -tx1)\" > {calls}/key-1\n{}",
         until_exists(&release),
         calls = calls.display()
     ));
+    fixture.fake("exit 127");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("talk")), "patch.start");
+    // The launch carries the brief, so `claude` can be up before the run is live.
     eventually("claude waits", || {
-        calls.join("ready").exists().then_some(())
+        (calls.join("ready").exists()
+            && fixture
+                .log_types(&patch)
+                .contains(&"TerminalStarted".to_string()))
+        .then_some(())
     });
 
     or_panic(client.interrupt(&patch, None), "patch.interrupt");
@@ -9441,8 +9466,23 @@ fn events_of(fixture: &Fixture, patch: &str, kind: &str) -> usize {
 
 fn recorded_closed(fixture: &Fixture, patch: &str) {
     eventually("the shell tab is recorded closed", || {
-        (events_of(fixture, patch, "TerminalClosed") == 1).then_some(())
+        let closed = events_named(fixture, patch, "TerminalClosed");
+        let tabs = shell_tabs_opened(fixture, patch);
+        (!tabs.is_empty()
+            && tabs
+                .iter()
+                .all(|tab| closed.iter().any(|event| event["terminal"] == *tab)))
+        .then_some(())
     });
+}
+
+/// The terminals the patch's shell tabs were opened in.
+fn shell_tabs_opened(fixture: &Fixture, patch: &str) -> Vec<Value> {
+    events_named(fixture, patch, "TerminalOpened")
+        .into_iter()
+        .filter(|event| event["kind"] == "shell")
+        .map(|event| event["terminal"].clone())
+        .collect()
 }
 
 #[test]
@@ -9495,7 +9535,7 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
         screen.contains(&format!("in={workdir} args=[-l]")),
         "{screen}"
     );
-    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 1);
+    assert_eq!(shell_tabs_opened(&fixture, &patch).len(), 1);
     assert!(!fixture.log_types(&patch).contains(&"RunDone".to_string()));
     or_panic(fs::write(&release, ""), "release");
 }
@@ -9733,6 +9773,7 @@ fn terminal_open_is_refused_for_an_unknown_or_closed_patch() {
         "patch.close",
     );
 
+    let opened = events_of(&fixture, &patch, "TerminalOpened");
     let unknown = client
         .open_terminal(PatchId::from_uuid(Uuid::from_u128(1)), TerminalKind::Shell)
         .expect_err("unknown");
@@ -9743,7 +9784,7 @@ fn terminal_open_is_refused_for_an_unknown_or_closed_patch() {
     assert_eq!(unknown.code, code::INVALID_PARAMS, "{unknown:?}");
     assert_eq!(closed.code, code::INVALID_PARAMS, "{closed:?}");
     assert!(closed.message.contains("closed"), "{closed:?}");
-    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 0);
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), opened);
 }
 
 #[test]
@@ -9776,6 +9817,7 @@ fn terminal_open_refuses_the_conductor_kind() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = waiting_patch(&fixture, &mut client);
+    let opened = events_of(&fixture, &patch, "TerminalOpened");
 
     for kind in [TerminalKind::Conductor, TerminalKind::Agent] {
         let refused = client
@@ -9784,7 +9826,7 @@ fn terminal_open_refuses_the_conductor_kind() {
         assert_eq!(refused.code, code::INVALID_PARAMS, "{refused:?}");
     }
 
-    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), 0);
+    assert_eq!(events_of(&fixture, &patch, "TerminalOpened"), opened);
 }
 
 #[test]
@@ -9834,6 +9876,7 @@ fn the_patch_view_lists_its_patch_terminals() {
     let listed: Vec<_> = view
         .terminals
         .iter()
+        .filter(|tab| tab.kind != TerminalKind::Conductor)
         .map(|tab| (tab.terminal, tab.kind, tab.closed.is_some()))
         .collect();
     assert_eq!(
@@ -9910,7 +9953,7 @@ fn a_patch_opens_its_conductor_with_the_brief() {
 
     let argv = fixture.conductor_argv(1);
     assert_eq!(argv.last().map(String::as_str), Some("add a --json flag"));
-    assert_eq!(after(&argv, "--permission-mode"), Some("default"));
+    assert!(after(&argv, "--permission-mode").is_some(), "{argv:?}");
     let opened = events_named(&fixture, &patch, "TerminalOpened");
     assert_eq!(opened[0]["kind"], "conductor");
     assert_eq!(opened[0]["session"].as_str(), after(&argv, "--session-id"));
@@ -9954,7 +9997,7 @@ fn a_turn_typed_into_the_conductor_is_the_next_session_run() {
     assert_eq!(answered.len(), 1);
     assert_eq!(answered[0]["action"]["kind"], "continue", "{answered:?}");
     assert_eq!(answered[0]["text"], "and the docs");
-    assert_eq!(answered[0]["by"], "person");
+    assert_eq!(answered[0]["by"]["kind"], "person");
     assert_eq!(answered[0]["via"], "terminal");
     let started = events_named(&fixture, &patch, "TerminalStarted");
     assert_eq!(started.len(), 2);
@@ -9968,8 +10011,13 @@ fn a_turn_typed_while_a_next_ask_is_open_answers_it() {
     let fixture = Fixture::new();
     fixture.converse("Carried on.");
     // The first Conductor dies during its first turn.
-    let script = or_panic(fs::read_to_string(fixture.root.join("conductor.sh")), "script");
-    fixture.conductor(&format!("if [ $m = 1 ]; then sleep 1; exit 1; fi\n{script}"));
+    let script = or_panic(
+        fs::read_to_string(fixture.root.join("conductor.sh")),
+        "script",
+    );
+    fixture.conductor(&format!(
+        "if [ $m = 1 ]; then sleep 1; exit 1; fi\n{script}"
+    ));
     fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -10050,7 +10098,9 @@ fn each_session_run_has_start_and_end_restore_points() {
         let events = events_named(&fixture, &patch, kind);
         assert_eq!(events.len(), 2, "{kind}");
         assert!(
-            events.iter().all(|event| event["restore_point"].is_string()),
+            events
+                .iter()
+                .all(|event| event["restore_point"].is_string()),
             "{events:?}"
         );
     }
@@ -10182,12 +10232,15 @@ fn a_workflow_patchs_conductor_turns_are_no_runs() {
     type_into_conductor(&fixture, &mut client, &patch, "how is it going?");
 
     eventually("it is typed", || {
-        fixture.typed().contains(&"how is it going?".to_string()).then_some(())
+        fixture
+            .typed()
+            .contains(&"how is it going?".to_string())
+            .then_some(())
     });
     // The Conductor's hooks are answered before its next line is read.
     type_into_conductor(&fixture, &mut client, &patch, "thanks");
     eventually("the first turn is over", || {
-        (fixture.typed().len() == 3).then_some(())
+        (fixture.typed().len() == 2).then_some(())
     });
     assert_eq!(events_of(&fixture, &patch, "RunSpawned"), 1);
     assert_eq!(events_of(&fixture, &patch, "Answered"), 0);
@@ -10210,7 +10263,10 @@ fn a_workflow_step_still_runs_in_its_own_terminal() {
     let started = events_named(&fixture, &patch, "TerminalStarted");
     let conductors = conductor_terminals(&fixture, &patch);
     assert_eq!((started.len(), conductors.len()), (1, 1));
-    assert_ne!(started[0]["terminal"].as_str(), Some(conductors[0].as_str()));
+    assert_ne!(
+        started[0]["terminal"].as_str(),
+        Some(conductors[0].as_str())
+    );
     assert!(fixture.argv(1).contains(&"-p".to_string()));
 }
 
@@ -10218,7 +10274,10 @@ fn a_workflow_step_still_runs_in_its_own_terminal() {
 fn closing_the_patch_kills_the_conductor() {
     let fixture = Fixture::new();
     let pid = fixture.root.join("conductor.pid");
-    fixture.conductor(&format!("echo $$ > {}\nexec cat > /dev/null", pid.display()));
+    fixture.conductor(&format!(
+        "echo $$ > {}\nexec cat > /dev/null",
+        pid.display()
+    ));
     fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();

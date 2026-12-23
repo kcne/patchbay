@@ -1,6 +1,8 @@
 //! `patchbayd serve`: the real binary on a temp `PATCHBAY_HOME`, spoken to
 //! over its socket with `pb_proto` lines (#224).
 
+mod common;
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -65,6 +67,7 @@ impl Fixture {
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", &self.login)
             .env("SHELL", "/bin/sh")
+            .env("PATCHBAY_CLAUDE", common::stand_in_claude(&self.root))
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300");
         command
@@ -155,6 +158,18 @@ impl Fixture {
 
     fn log_text(&self, patch: &str) -> String {
         or_panic(fs::read_to_string(self.log_path(patch)), "log.jsonl")
+    }
+
+    /// The log without the Conductor's terminal, which a daemon that finds it
+    /// lost records closed, and opens again unless the patch is paused (D53).
+    fn log_beside_conductor(&self, patch: &str) -> String {
+        self.log_text(patch)
+            .lines()
+            .filter(|line| {
+                !line.contains("\"TerminalOpened\"") && !line.contains("\"TerminalClosed\"")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn log_types(&self, patch: &str) -> Vec<String> {
@@ -494,7 +509,7 @@ fn startup_carries_every_open_unpaused_patch() {
     for name in ["a", "b", "c"] {
         let _ = fs::remove_file(fixture.marker(name));
     }
-    let paused = fixture.log_text(&c);
+    let paused = fixture.log_beside_conductor(&c);
 
     let _daemon = fixture.serve();
 
@@ -507,7 +522,7 @@ fn startup_carries_every_open_unpaused_patch() {
         });
     }
     assert!(!fixture.marker("c").exists());
-    assert_eq!(fixture.log_text(&c), paused);
+    assert_eq!(fixture.log_beside_conductor(&c), paused);
 }
 
 #[test]
@@ -615,7 +630,10 @@ fn closed_and_paused_patches_are_listed_not_carried() {
     let closed = fixture.patch_closed("done");
     let paused = fixture.patch_cut_off("sleepy", &fixture.sleeps("sleepy"));
     fixture.pause(&paused);
-    let (closed_log, paused_log) = (fixture.log_text(&closed), fixture.log_text(&paused));
+    let (closed_log, paused_log) = (
+        fixture.log_beside_conductor(&closed),
+        fixture.log_beside_conductor(&paused),
+    );
     let _ = fs::remove_file(fixture.marker("sleepy"));
 
     let _daemon = fixture.serve();
@@ -623,8 +641,8 @@ fn closed_and_paused_patches_are_listed_not_carried() {
 
     assert_eq!(listed(&mut client, &closed).status, PatchStatus::Closed);
     assert_eq!(listed(&mut client, &paused).status, PatchStatus::Paused);
-    assert_eq!(fixture.log_text(&closed), closed_log);
-    assert_eq!(fixture.log_text(&paused), paused_log);
+    assert_eq!(fixture.log_beside_conductor(&closed), closed_log);
+    assert_eq!(fixture.log_beside_conductor(&paused), paused_log);
     assert!(!fixture.marker("sleepy").exists());
 }
 
@@ -705,7 +723,7 @@ impl Fixture {
 fn sigterm_with_a_patch_at_an_ask_exits_zero() {
     let fixture = Fixture::new();
     let patch = fixture.patch_at_an_ask("asking");
-    let before = fixture.log_text(&patch);
+    let before = fixture.log_beside_conductor(&patch);
     let mut daemon = fixture.serve();
     let mut client = fixture.connect();
     let summary = listed(&mut client, &patch);
@@ -715,7 +733,7 @@ fn sigterm_with_a_patch_at_an_ask_exits_zero() {
     daemon.signal("TERM");
 
     assert_eq!(daemon.exit_code(), Some(0), "{}", daemon.stderr());
-    assert_eq!(fixture.log_text(&patch), before);
+    assert_eq!(fixture.log_beside_conductor(&patch), before);
 }
 
 #[test]
@@ -1495,6 +1513,7 @@ fn a_login_shell_warning_is_logged_in_its_patch() {
             fixture
                 .command(&["serve"])
                 .env("SHELL", fixture.root.join("no-such-shell"))
+                .env("PATCHBAY_CLAUDE", common::stand_in_claude(&fixture.root))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(or_panic(File::create(&errors), "stderr file"))
@@ -1542,14 +1561,16 @@ fn a_daemon_that_cannot_start_says_why_in_its_log() {
 #[test]
 fn a_warning_in_a_run_is_logged_in_its_patch_then_its_run() {
     let fixture = Fixture::new();
-    let patch = fixture.patch_before_its_step("a", &fixture.sleeps("a"));
+    // A link where the handoffs' folder goes: the run warns it can't write one.
+    let patch = fixture.patch_before_its_step("a", "ln -s /tmp .patchbay");
 
     let _daemon = {
         let errors = fixture.root.join("serve.err");
         let child = or_panic(
             fixture
                 .command(&["serve"])
-                .env("SHELL", fixture.root.join("no-such-shell"))
+                .env("SHELL", "/bin/sh")
+                .env("PATCHBAY_CLAUDE", common::stand_in_claude(&fixture.root))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(or_panic(File::create(&errors), "stderr file"))
@@ -1559,11 +1580,11 @@ fn a_warning_in_a_run_is_logged_in_its_patch_then_its_run() {
         Daemon { child, errors }
     };
 
-    let line = eventually("the warning is in the log file", || {
+    let line = eventually("the run's warning is in the log file", || {
         fixture
             .log_lines()
             .into_iter()
-            .find(|line| line.to_string().contains("login shell"))
+            .find(|line| line.to_string().contains("is a symlink"))
     });
     let spans = line["spans"].as_array().cloned().unwrap_or_default();
     let names: Vec<_> = spans.iter().map(|span| span["name"].clone()).collect();

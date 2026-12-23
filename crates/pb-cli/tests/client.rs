@@ -49,11 +49,12 @@ impl Fixture {
         );
         // A session answers at once, so a started session finishes with no ask.
         let claude = root.join("claude");
-        // In a run's terminal, its hooks say the reply and that it ended.
+        // Its hooks say the reply; a run's `claude` then ends, the Conductor stays.
         let fake = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
              echo '{{\"last_assistant_message\":\"Added the flag.\"}}' | '{patchbay}' hook stop\n\
+             for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n\
              echo '{{}}' | '{patchbay}' hook session-end\n",
             patchbay = env!("CARGO_BIN_EXE_patchbay")
         );

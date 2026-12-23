@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use base64::Engine as _;
-use common::{Started, eventually, git, or_panic};
+use common::{AS_CONDUCTOR, Started, eventually, git, or_panic};
 use pb_core::PatchStatus;
 use pb_proto::RecordingLine;
 use serde_json::Value;
@@ -41,13 +41,16 @@ impl Fixture {
         or_panic(fs::create_dir(root.join("calls")), "calls dir");
         let claude = root.join("claude");
         let daemon = daemon.with_env("PATCHBAY_CLAUDE", &claude.display().to_string());
-        Self {
+        let fixture = Self {
             daemon,
             root,
             repo,
             home,
             claude,
-        }
+        };
+        // A `claude` that is only the Conductor, until a test writes its own.
+        fixture.fake("exit 127");
+        fixture
     }
 
     /// The fixture, with `key=value` in the daemon's environment.
@@ -71,6 +74,8 @@ impl Fixture {
             &self.claude,
             &format!(
                 "#!/bin/sh\n\
+                 if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+                 {AS_CONDUCTOR}\
                  n=1\n\
                  while [ -e {calls}/argv-$n ]; do n=$((n+1)); done\n\
                  for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/argv-$n\n\
@@ -978,17 +983,18 @@ fn qa_start_refuses_a_claude_that_is_not_executable() {
 }
 
 #[test]
-fn qa_shell_only_workflow_needs_no_claude() {
+fn qa_a_shell_only_patch_without_claude_is_stuck_on_its_conductor() {
     let fixture = Fixture::new();
     let missing = fixture.root.join("no-such-claude");
     let fixture = fixture.with_env("PATCHBAY_CLAUDE", &missing.display().to_string());
 
-    let output = fixture.start(
+    fixture.daemon.open(
         "name = \"Sh\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"true\"\n",
-        "",
+        "x",
     );
 
-    assert_ran(&output);
+    let stuck = eventually("the patch is stuck", || fixture.daemon.summary().stuck);
+    assert!(stuck.error.contains("Conductor"), "{}", stuck.error);
 }
 
 #[test]
@@ -1127,10 +1133,14 @@ fn shell_and_agent_steps_read_the_login_shell_once() {
 }
 
 #[test]
-fn resume_of_a_shell_only_patch_looks_for_no_claude() {
+fn resume_of_a_shell_only_patch_reads_the_login_shell_once_for_its_conductor() {
     let fixture = Fixture::new();
     let (shell, counted) = counting_shell(&fixture);
-    let mut fixture = fixture.without_env("PATCHBAY_CLAUDE");
+    fixture.fake("true");
+    let path = format!("{}:/usr/bin:/bin", fixture.root.display());
+    let mut fixture = fixture
+        .without_env("PATCHBAY_CLAUDE")
+        .with_env("PATH", &path);
     let output = fixture.start(
         "name = \"Sh\"\nstart = \"a\"\n\n[[step]]\nid = \"a\"\nkind = \"shell\"\ncommand = \"exit 1\"\n",
         "",
@@ -1144,7 +1154,7 @@ fn resume_of_a_shell_only_patch_looks_for_no_claude() {
     // Refused by the patch's actor, which has carried it as far as it goes by then.
     assert!(fixture.daemon.reply("goto nowhere").is_err());
     assert_eq!(fixture.daemon.open_asks().len(), 1);
-    assert_eq!(logins(&counted), 0, "nothing ran, so no login shell");
+    assert_eq!(logins(&counted), 1, "the Conductor's, and no step's");
 }
 
 #[test]

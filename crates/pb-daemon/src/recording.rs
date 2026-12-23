@@ -135,6 +135,17 @@ impl Recordings {
         Recording {
             recordings: self.clone(),
             terminal,
+            goes_on: false,
+        }
+    }
+
+    /// The recording of `terminal`, already begun, for one turn of it: its
+    /// done frame goes in and the recording goes on until the terminal exits.
+    pub(crate) fn turn(&self, terminal: TerminalId) -> Recording {
+        Recording {
+            recordings: self.clone(),
+            terminal,
+            goes_on: true,
         }
     }
 
@@ -198,6 +209,8 @@ impl Recordings {
 pub(crate) struct Recording {
     recordings: Recordings,
     terminal: TerminalId,
+    /// Its done frame ends a turn, not the terminal.
+    goes_on: bool,
 }
 
 impl Recording {
@@ -215,11 +228,14 @@ impl Recording {
         );
     }
 
-    /// The run's end: the recording's last frame, after which it is closed.
+    /// The run's end: the recording's last frame, after which it is closed,
+    /// unless the run was a turn of a terminal that goes on.
     pub(crate) fn done(&self, now: Timestamp, summary: RunDoneSummary) {
         let text = format!("── {}\n", done_text(&summary));
         self.append(now, text.as_bytes(), Some(FrameKind::Done(summary)));
-        self.recordings.lock().remove(&self.terminal);
+        if !self.goes_on {
+            self.recordings.lock().remove(&self.terminal);
+        }
     }
 
     /// A patch terminal's end: the recording's last frame, after which it is

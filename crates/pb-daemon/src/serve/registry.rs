@@ -588,9 +588,10 @@ impl Registry {
         if let Some(first) = first {
             let _ = commands.send(first);
         }
+        let wake = commands.downgrade();
         let actor = tokio::task::spawn_blocking({
             let (tools, ending) = (self.tools.clone(), ending.clone());
-            move || actor::run(patch, &tools, ending, received, (log, for_terminals))
+            move || actor::run(patch, &tools, ending, received, wake, (log, for_terminals))
         });
         self.actors
             .spawn(actor::outlive(patch, actor, self.tools.inbox.clone()));
@@ -1489,25 +1490,31 @@ impl Registry {
     }
 
     /// Has the actor of each patch still finished check whether it landed: one carry
-    /// of a finished patch closes it if it did, and ends either way.
+    /// of a finished patch closes it if it did. One with no actor gets one.
     fn check_landed(&mut self, patches: Vec<PatchId>) {
         self.fetching = None;
         for patch in patches {
-            if self.waits_finished(patch) && !self.stopping {
-                self.spawn_actor(patch, None, None);
+            if !self.waits_finished(patch) || self.stopping {
+                continue;
+            }
+            match self.live.get(&patch) {
+                Some(live) if !live.pausing => {
+                    let _ = live.commands.send(Command::Wake);
+                }
+                Some(_) => {}
+                None => self.spawn_actor(patch, None, None),
             }
         }
     }
 
-    /// Whether `patch` is finished with no actor on it and nothing stuck: a carry
-    /// of it would only check whether it landed.
+    /// Whether `patch` is finished with no ask and nothing stuck: a carry of it
+    /// would only check whether it landed.
     fn waits_finished(&self, patch: PatchId) -> bool {
         self.patches.get(&patch.to_string()).is_some_and(|summary| {
             summary.status == PatchStatus::Finished
                 && summary.stuck.is_none()
                 && summary.open_asks == 0
-        }) && !self.live.contains_key(&patch)
-            && !self.deferred.contains_key(&patch)
+        }) && !self.deferred.contains_key(&patch)
     }
 
     /// Forgets a patch that landed. Failing to is no loss: the closed patch stays listed.
