@@ -691,6 +691,57 @@ fn a_session_runs_terminal_is_the_conductors() {
     )));
 }
 
+/// A run can exit while the Conductor goes on, as after an API error (#450).
+#[test]
+fn a_session_run_that_exited_starts_again_in_the_same_conductor() {
+    let run = key("session", 1);
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        open_conductor(),
+        started(run.clone(), 90),
+        PatchCommand::TerminalExited {
+            exit: None,
+            key: run.clone(),
+            terminal: conductor_terminal(),
+            outcome: None,
+            handoff: None,
+            restore_point: None,
+            ask: ask(9),
+            now: at(3),
+        },
+    ]);
+    let goes_on = PatchCommand::Answer {
+        ask: ask(9),
+        choice: None,
+        text: None,
+        action: Some(Action::Continue),
+        review: None,
+        next: ask(10),
+        by: By::Person,
+        via: Via::App,
+        now: at(4),
+    };
+    let state = ok(Patch::decide(&state, &goes_on))
+        .iter()
+        .fold(state, Patch::evolve);
+
+    let again = ok(Patch::decide(&state, &started(run.clone(), 90)));
+    let state = again.iter().fold(state, Patch::evolve);
+    let ended = ok(Patch::decide(&state, &turn_ended(run, 90)));
+
+    assert!(
+        matches!(again.as_slice(), [PatchEvent::TerminalStarted { terminal, .. }] if *terminal == conductor_terminal()),
+        "{again:?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .any(|event| matches!(event, PatchEvent::RunDone { .. })),
+        "{ended:?}"
+    );
+}
+
 #[test]
 fn a_follow_up_into_a_session_runs_on_the_conductors_session() {
     let (state, _) = drive(&[
