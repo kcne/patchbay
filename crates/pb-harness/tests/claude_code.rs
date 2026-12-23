@@ -1541,7 +1541,7 @@ fn the_conductor_resumes_its_session() {
 }
 
 #[test]
-fn the_conductor_hooks_user_prompt_submit() {
+fn the_conductor_hooks_a_turns_start_and_its_failure() {
     let pb = PathBuf::from("/opt/patchbay/patchbay");
     let input = RunSettings {
         patchbay: Some(&pb),
@@ -1556,6 +1556,14 @@ fn the_conductor_hooks_user_prompt_submit() {
         json!([{"hooks": [{
             "type": "command",
             "command": "/opt/patchbay/patchbay hook user-prompt-submit",
+        }]}])
+    );
+    // An API error ends a turn with this and no `Stop`.
+    assert_eq!(
+        settings["hooks"]["StopFailure"],
+        json!([{"hooks": [{
+            "type": "command",
+            "command": "/opt/patchbay/patchbay hook stop-failure",
         }]}])
     );
     let run = claude_code::settings(&input);

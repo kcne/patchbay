@@ -118,6 +118,47 @@ fn interrupt_of(line: &[u8]) -> Option<TranscriptInterrupt> {
 mod tests {
     use super::*;
 
+    /// Lines as 2.1.357 writes them: a message taken into the turn under way,
+    /// one that got its own, and a background task's notification.
+    const QUEUE: &str = concat!(
+        r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-23T10:00:00Z","sessionId":"s","content":"also this"}"#,
+        "\n",
+        r#"{"type":"queue-operation","operation":"remove","timestamp":"2026-12-23T10:00:01Z","sessionId":"s","content":"also this"}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":"enqueue"},"timestamp":"2026-12-23T10:00:01Z"}"#,
+        "\n",
+        r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-23T10:00:02Z","sessionId":"s","content":"<task-notification>\n<task-id>b</task-id>"}"#,
+        "\n",
+        r#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-12-23T10:00:03Z","sessionId":"s"}"#,
+        "\n",
+        r#"{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-23T10:00:04Z","sessionId":"s"}"#,
+        "\n",
+        r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-23T10:00:05Z""#,
+    );
+
+    #[test]
+    fn a_transcript_tells_what_became_of_queued_messages() {
+        let told: Vec<QueueStep> = transcript_queue(QUEUE.as_bytes())
+            .into_iter()
+            .map(|change| change.step)
+            .collect();
+
+        assert_eq!(
+            told,
+            [
+                QueueStep::Queued {
+                    notification: false
+                },
+                QueueStep::TakenIn {
+                    notification: false
+                },
+                QueueStep::Queued { notification: true },
+                QueueStep::OwnTurn,
+                QueueStep::Emptied,
+            ]
+        );
+    }
+
     /// A short session: two prompts, a tool result and a meta line between
     /// them, three assistant messages (the first on two lines, as Claude
     /// Code writes one line per content block).
