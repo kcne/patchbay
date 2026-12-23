@@ -26,9 +26,6 @@ pub struct ConductorRun<'a> {
     pub model: Option<&'a str>,
     /// The session driver's effort.
     pub effort: Option<Effort>,
-    /// A workflow phase is under way: the Conductor directs and edits no
-    /// files, its step runs do.
-    pub workflow: bool,
     /// Build jobs and test threads its commands may use.
     pub jobs: u32,
     /// The `claude` program.
@@ -39,14 +36,13 @@ pub struct ConductorRun<'a> {
     pub socket: Option<&'a Path>,
 }
 
-/// What the Conductor is told it is, on every launch.
+/// What the Conductor is told it is, on every launch. One launch outlives the
+/// phases, so it says what to do in each kind.
 const ABOUT: &str = "You are this patch's Conductor: the one conversation that owns the \
 patch for its whole life. The person talks to you here. Act on the patch only \
-when the person asks.";
-
-/// Added while a workflow phase runs: its steps edit, the Conductor directs.
-const DIRECTS: &str = "A workflow is running this patch. You direct it and \
-do not edit files: its steps do the editing, each in its own terminal.";
+when the person asks. While a workflow runs this patch, you direct it and leave \
+the files to its steps, each in its own terminal. With no workflow, you do the \
+work yourself.";
 
 /// The launch spec of the Conductor: interactive Claude Code in the patch's
 /// workdir, with the hooks of an interactive run. The daemon adds its token.
@@ -68,12 +64,7 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
         "--settings",
         &run.settings.to_string_lossy(),
     ]));
-    let prompt = if run.workflow {
-        format!("{ABOUT} {DIRECTS}")
-    } else {
-        ABOUT.to_string()
-    };
-    args.extend(strings(&["--append-system-prompt", &prompt]));
+    args.extend(strings(&["--append-system-prompt", ABOUT]));
     if !run.message.trim().is_empty() {
         args.extend(strings(&["--", run.message]));
     }
