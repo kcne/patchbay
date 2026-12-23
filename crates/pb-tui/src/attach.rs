@@ -35,7 +35,7 @@ const UNANSWERED: Duration = Duration::from_millis(500);
 pub enum Left {
     /// The person pressed `Ctrl-\`; the run goes on.
     Detached,
-    /// The run's terminal ended, with what its last frame said.
+    /// The terminal ended, with what its last frame said.
     Ended(String),
 }
 
@@ -243,20 +243,28 @@ fn show(
     // A frame of the daemon's own, not the program's: plain lines.
     let line = || String::from_utf8_lossy(&bytes).trim_end().to_string();
     match frame.kind {
-        Some(FrameKind::Done(_)) if until == Until::Exit => todo!("show it as a line"),
         None => {
             let shown = lock(modes).pass(&bytes, frame.live);
             out.write_all(&shown)?;
         }
-        Some(FrameKind::Done(_) | FrameKind::Exit { .. }) => {
+        Some(ref kind) if ends(kind, until) => {
             let how = line();
             return Ok(Some(how.strip_prefix("── ").unwrap_or(&how).to_string()));
         }
-        // A warning, or a kind added later: raw mode needs the returns.
+        // A warning, a run done in a terminal that goes on, or a kind added later: raw mode needs the returns.
         Some(_) => write!(out, "\r\n{}\r\n", line().replace('\n', "\r\n"))?,
     }
     out.flush()?;
     Ok(None)
+}
+
+/// Whether a frame of `kind` is the recording's last.
+fn ends(kind: &FrameKind, until: Until) -> bool {
+    match kind {
+        FrameKind::Done(_) => until == Until::RunDone,
+        FrameKind::Exit { .. } => true,
+        _ => false,
+    }
 }
 
 /// Gives `typing` to the terminal; the news when it couldn't.

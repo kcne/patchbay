@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use pb_client::{CallError, Client};
 use pb_proto::{ErrorData, Method, PatchList, PatchView, RunView, TerminalId, TerminalInput};
-use pb_tui::Left;
+use pb_tui::{Left, Until};
 
 use crate::{Failure, naming};
 
@@ -25,7 +25,10 @@ pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Resul
         None => only_live(patch, &runs)?,
     };
     let key = run.key.to_string();
-    let left = pb_tui::attach(terminal, pb_tui::Until::RunDone)
+    // A session's runs are turns of the Conductor's terminal, which outlives them.
+    let own = view.terminals.iter().any(|tab| tab.terminal == terminal);
+    let until = if own { Until::Exit } else { Until::RunDone };
+    let left = pb_tui::attach(terminal, until)
         .map_err(|error| Failure::Daemon(format!("run {key}: {error}")))?;
     match left {
         Left::Ended(how) => eprintln!("patchbay attach: run {key} ended: {how}"),
@@ -58,14 +61,19 @@ fn named<'a>(
     }
 }
 
-/// The patch's one run whose terminal takes input.
+/// The patch's one run whose terminal takes input. Runs that share a terminal,
+/// the Conductor's turns, count once: as the latest.
 fn only_live<'a>(patch: &str, runs: &[&'a RunView]) -> Result<(&'a RunView, TerminalId), Failure> {
     let mut live = Vec::new();
     let mut silent = None;
-    for &run in runs {
+    for (at, &run) in runs.iter().enumerate() {
         let Some(terminal) = run.terminal else {
             continue;
         };
+        let again = |later: &&RunView| later.terminal == Some(terminal);
+        if runs.iter().skip(at + 1).any(again) {
+            continue;
+        }
         match probe(terminal)? {
             Takes::Input => live.push((run, terminal)),
             Takes::Headless => silent = Some(run),
