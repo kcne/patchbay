@@ -3,11 +3,18 @@
 //! What `claude` 2.1.357 does shapes this. `UserPromptSubmit` begins a turn,
 //! and one of `Stop`, `StopFailure` (an API error) or an interrupt line in the
 //! transcript ends it. A message sent during a turn fires `UserPromptSubmit`
-//! at once; the turn takes it in or it gets a turn of its own, and only the
-//! transcript's queue says which. Esc before any output leaves no trace at
-//! all, so there, and only there, a terminal that fell still says the turn is
-//! over: a `claude` at work, or showing a dialog, can be still for as long as
-//! it likes when the person asked it for less motion.
+//! at once and waits in the transcript's queue: the turn takes it in, or it
+//! leaves the queue after the turn's end, which begins the next one. All that
+//! leave it together share that turn and its one `Stop`, so nothing here
+//! counts: what happened last decides. `claude` waits for the `Stop` hook
+//! before it goes on, but not for `StopFailure`, which can come after the next
+//! turn began.
+//!
+//! Two things leave no trace. An Esc before any output ends a turn silently,
+//! and a slash command that `claude` runs itself never says that it is over.
+//! There, and only there, a terminal that fell still says so: a `claude` at
+//! work, or showing a dialog, can be still for as long as it likes when the
+//! person asked it for less motion.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,22 +23,29 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use pb_core::TerminalId;
-use pb_harness::claude_code::{QueueChange, QueueStep, TranscriptInterrupt, is_notification};
+use pb_harness::claude_code::{
+    QueueChange, QueueStep, Queued, TranscriptInterrupt, is_notification,
+};
 use pb_proto::RunHookParams;
 
 /// How long a terminal is still for an Esc in it to have ended the turn.
 const STILL: Duration = Duration::from_secs(3);
+
+/// How long the transcript may take to tell that a message sent during a turn
+/// waits: `claude` writes that line right after the message's hook.
+const TOLD_WITHIN: Duration = Duration::from_secs(1);
 
 /// What a hook says of whose turn it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Heard {
     /// The launch's own message was submitted.
     Launch,
-    /// `claude` told itself that a background task ended: nobody sent this.
+    /// The turn is one `claude` started itself as a background task ended:
+    /// nobody sent it anything.
     Notification,
     /// Any other message was submitted.
     Message,
-    /// The turn is under way: it stopped, failed, or asks.
+    /// A message's turn is under way: it stopped, failed, or asks.
     Turn,
     /// Nothing of a turn.
     Other,
@@ -43,64 +57,71 @@ pub(super) struct Talk {
     /// The launch carried a message whose turn hasn't begun.
     launching: bool,
     now: Option<UnderWay>,
-    /// The messages that wait, oldest first: whether each is a notification.
-    waiting: VecDeque<bool>,
+    /// When the last turn ended.
+    ended: Option<Timestamp>,
+    /// The last turn that answered a message was interrupted.
+    interrupted: bool,
+    /// The transcript's queue, oldest first.
+    waiting: VecDeque<Waiting>,
+    /// The messages sent during a turn that the transcript hasn't told of.
+    untold: VecDeque<Moment>,
 }
 
-/// A turn that began, and those of the messages sent during it.
-#[derive(Debug)]
-struct UnderWay {
-    /// When it was heard of, as the transcript stamps its lines.
+/// A moment, as the transcript stamps its lines and as Escs are timed.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
     at: Timestamp,
     since: Instant,
-    /// Everything sent during it.
-    all: Sent,
-    /// What a person or the daemon sent during it.
-    messages: Sent,
-    /// How many of its turns ended.
-    ended: u32,
-    /// A permission or a question waits for an answer.
-    asking: bool,
 }
 
-/// The messages sent during a turn.
-#[derive(Debug, Default)]
-struct Sent {
-    /// Those whose `UserPromptSubmit` came.
-    heard: u32,
-    /// Those the transcript told of.
-    told: u32,
-    /// Those that got a turn of their own.
-    own_turn: u32,
-}
-
-impl Sent {
-    /// Whether the last of the turns is over, after `ended` of them; none when
-    /// only the transcript can say and it hasn't.
-    fn over(&self, ended: u32, waiting: usize) -> Option<bool> {
-        if ended > self.heard {
-            Some(true)
-        } else if ended == 0 {
-            Some(false)
-        } else if self.told >= self.heard {
-            Some(waiting == 0 && ended > self.own_turn.min(self.heard))
-        } else {
-            None
-        }
-    }
-}
-
-impl UnderWay {
-    fn new() -> Self {
+impl Moment {
+    fn now() -> Self {
         Self {
             at: Timestamp::now(),
             since: Instant::now(),
-            all: Sent::default(),
-            messages: Sent::default(),
-            ended: 0,
-            asking: false,
         }
     }
+
+    /// The moment a transcript line was written at.
+    fn of(at: Timestamp) -> Self {
+        let now = Self::now();
+        let ago = Duration::try_from(now.at.duration_since(at)).unwrap_or_default();
+        Self {
+            at,
+            since: now.since.checked_sub(ago).unwrap_or(now.since),
+        }
+    }
+}
+
+/// A turn that began and isn't known to be over.
+#[derive(Debug)]
+struct UnderWay {
+    began: Moment,
+    /// What it answers. A slash command until it proves to be a prompt.
+    whose: Queued,
+    /// A permission or a question waits for an answer.
+    asking: bool,
+    /// It took a message sent during the turn before it, whose end no hook
+    /// told yet: a `StopFailure` may.
+    follows_untold: bool,
+}
+
+impl UnderWay {
+    fn new(whose: Queued, began: Moment) -> Self {
+        Self {
+            began,
+            whose,
+            asking: false,
+            follows_untold: false,
+        }
+    }
+}
+
+/// What waits in the transcript's queue.
+#[derive(Debug)]
+struct Waiting {
+    at: Timestamp,
+    what: Queued,
 }
 
 impl Talk {
@@ -117,31 +138,69 @@ impl Talk {
         self.launching
     }
 
-    /// Whether a turn that began isn't known to be over.
+    /// Whether a turn isn't known to be over, or something waits for its own.
     pub(super) fn under_way(&self) -> bool {
-        self.now.is_some()
+        self.now.is_some() || !self.waiting.is_empty() || !self.untold.is_empty()
     }
 
-    /// Takes what a hook tells. `escaped` is when an Esc was last sent.
-    pub(super) fn hear(&mut self, hook: &RunHookParams, escaped: Option<Instant>) -> Heard {
+    /// Whether every message was answered or interrupted: what is left, if
+    /// anything, is a notification's turn.
+    pub(super) fn answered(&self) -> bool {
+        self.now
+            .as_ref()
+            .is_none_or(|now| now.whose == Queued::Notification)
+            && self
+                .waiting
+                .iter()
+                .all(|waiting| waiting.what == Queued::Notification)
+            && self.untold.is_empty()
+    }
+
+    /// Whether the last turn that answered a message was interrupted.
+    pub(super) fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    /// Takes what a hook tells, after what the transcript told so far.
+    pub(super) fn hear(&mut self, hook: &RunHookParams) -> Heard {
         match hook.event.as_str() {
-            "user-prompt-submit" => self.submitted(
-                hook.payload["prompt"].as_str().is_some_and(is_notification),
-                escaped,
-            ),
-            // One that no turn is known for ends nothing.
-            "stop" | "stop-failure" => {
-                self.launching = false;
-                if let Some(now) = &mut self.now {
-                    now.ended += 1;
-                    now.asking = false;
+            "user-prompt-submit"
+                if hook.payload["prompt"].as_str().is_some_and(is_notification) =>
+            {
+                if self.now.is_none() {
+                    self.begin(Queued::Notification, Moment::now());
                 }
-                self.settle();
+                Heard::Notification
+            }
+            "user-prompt-submit" => self.submitted(),
+            "stop-failure" if self.failed_before() => Heard::Other,
+            event @ ("stop" | "stop-failure") => {
+                let notification = self.is_notifications();
+                let ended = match &self.now {
+                    // It failed at some time before now, and what waited may
+                    // have left the queue since.
+                    Some(now) if event == "stop-failure" && self.untold.is_empty() => now.began.at,
+                    _ => Timestamp::now(),
+                };
+                self.end(ended);
+                if notification {
+                    return Heard::Notification;
+                }
+                self.launching = false;
+                self.interrupted = false;
                 Heard::Turn
             }
             "permission-request" | "question" => {
+                let notification = self.is_notifications();
+                let now = self
+                    .now
+                    .get_or_insert_with(|| UnderWay::new(Queued::Message, Moment::now()));
+                now.asking = true;
+                if notification {
+                    return Heard::Notification;
+                }
+                now.whose = Queued::Message;
                 self.launching = false;
-                self.now.get_or_insert_with(UnderWay::new).asking = true;
                 Heard::Turn
             }
             "post-tool-use" | "post-tool-use-failure" => {
@@ -151,107 +210,178 @@ impl Talk {
                 Heard::Other
             }
             "session-end" => {
-                self.now = None;
+                self.end(Timestamp::now());
                 self.waiting.clear();
+                self.untold.clear();
                 Heard::Other
             }
             _ => Heard::Other,
         }
     }
 
-    fn submitted(&mut self, notification: bool, escaped: Option<Instant>) -> Heard {
-        let ended = self
-            .now
-            .as_ref()
-            .is_none_or(|now| escaped.is_some_and(|at| at > now.since));
-        if ended {
-            self.now = Some(UnderWay::new());
-        } else if let Some(now) = &mut self.now {
-            now.all.heard += 1;
-            now.messages.heard += u32::from(!notification);
+    /// A message was submitted: it begins a turn, or was sent during one.
+    fn submitted(&mut self) -> Heard {
+        match &mut self.now {
+            None => self.begin(Queued::Message, Moment::now()),
+            // The command's own, which comes as its turn begins.
+            Some(now) if now.whose == Queued::SlashCommand => now.whose = Queued::Message,
+            Some(_) => self.untold.push_back(Moment::now()),
         }
-        if notification {
-            Heard::Notification
-        } else if std::mem::take(&mut self.launching) {
+        if std::mem::take(&mut self.launching) {
             Heard::Launch
         } else {
             Heard::Message
         }
     }
 
-    /// Takes what the transcript tells. Lines older than the turn are an
-    /// earlier one's.
+    /// Whether the turn under way is a notification's alone.
+    fn is_notifications(&self) -> bool {
+        self.untold.is_empty()
+            && self
+                .now
+                .as_ref()
+                .is_some_and(|now| now.whose == Queued::Notification)
+    }
+
+    /// Whether a `StopFailure` that comes now is the turn's before this one.
+    /// Asked once: the next is this turn's.
+    fn failed_before(&mut self) -> bool {
+        self.now.as_mut().is_some_and(|now| {
+            std::mem::take(&mut now.follows_untold) && now.began.since.elapsed() < TOLD_WITHIN
+        })
+    }
+
+    fn begin(&mut self, whose: Queued, began: Moment) {
+        self.now = Some(UnderWay::new(whose, began));
+    }
+
+    fn end(&mut self, at: Timestamp) {
+        self.now = None;
+        self.ended = Some(at);
+    }
+
+    /// Takes what the transcript tells, by the time of its lines: in the file,
+    /// the `dequeue` stands before the interrupt it follows.
     pub(super) fn read(&mut self, changes: &[QueueChange], interrupts: &[TranscriptInterrupt]) {
+        let mut interrupts = interrupts.iter().peekable();
+        let mut changes = changes.to_vec();
+        changes.sort_by_key(|change| change.at);
         for change in changes {
-            let now = self.now.as_mut().filter(|now| change.at >= now.at);
-            match change.step {
-                QueueStep::Queued { notification } => {
-                    self.waiting.push_back(notification);
-                    if let Some(now) = now {
-                        now.all.told += 1;
-                        now.messages.told += u32::from(!notification);
-                    }
-                }
-                QueueStep::TakenIn { notification } => {
-                    if let Some(at) = self.waiting.iter().position(|kind| *kind == notification) {
-                        self.waiting.remove(at);
-                    }
-                }
-                QueueStep::OwnTurn => {
-                    let notification = self.waiting.pop_front().unwrap_or_default();
-                    if let Some(now) = now {
-                        now.all.own_turn += 1;
-                        now.messages.own_turn += u32::from(!notification);
-                    }
-                }
-                _ => self.waiting.clear(),
+            while let Some(interrupt) = interrupts.next_if(|line| line.at <= change.at) {
+                self.cut_off(interrupt.at);
             }
+            self.queue(change);
         }
         for interrupt in interrupts {
-            if let Some(now) = self.now.as_mut().filter(|now| interrupt.at >= now.at) {
-                now.ended += 1;
-                now.asking = false;
+            self.cut_off(interrupt.at);
+        }
+    }
+
+    /// An interrupt line written at `at` ends the turn it came in; one from
+    /// before the turn is an earlier one's.
+    fn cut_off(&mut self, at: Timestamp) {
+        if let Some(now) = self.now.as_ref().filter(|now| at > now.began.at) {
+            self.interrupted |= now.whose != Queued::Notification;
+            self.end(at);
+        }
+    }
+
+    fn queue(&mut self, change: QueueChange) {
+        let at = change.at;
+        match change.step {
+            QueueStep::Queued(what) => {
+                if what == Queued::Message
+                    && self
+                        .untold
+                        .front()
+                        .is_some_and(|sent| at >= as_stamped(sent.at))
+                {
+                    self.untold.pop_front();
+                }
+                self.waiting.push_back(Waiting { at, what });
+            }
+            QueueStep::TakenIn(what) => {
+                let found = self.waiting.iter().position(|one| one.what == what);
+                self.waiting.remove(found.unwrap_or_default());
+                if let Some(now) = &mut self.now {
+                    now.whose = together(now.whose, what);
+                }
+            }
+            QueueStep::OwnTurn => {
+                let next = self.waiting.pop_front();
+                let what = next.as_ref().map_or(Queued::Message, |next| next.what);
+                match &mut self.now {
+                    // What was sent during a turn, and what follows a command,
+                    // leaves the queue only once that is over.
+                    Some(now)
+                        if now.whose == Queued::SlashCommand
+                            || next.is_some_and(|next| next.at > now.began.at) =>
+                    {
+                        *now = UnderWay {
+                            follows_untold: now.whose != Queued::SlashCommand,
+                            ..UnderWay::new(what, Moment::of(at))
+                        };
+                    }
+                    Some(now) => now.whose = together(now.whose, what),
+                    None if self.ended.is_none_or(|ended| at >= as_stamped(ended)) => {
+                        self.begin(what, Moment::of(at));
+                    }
+                    // Its turn is over already.
+                    None => {}
+                }
+            }
+            _ => self.waiting.clear(),
+        }
+    }
+
+    /// Settles by `now` what no hook or line tells. A message sent during a
+    /// turn that the transcript never told of didn't wait: that turn was over,
+    /// and the message began the next. A terminal that drew nothing since
+    /// `drawn` ends a turn an Esc was sent in, at `escaped`, and a command that
+    /// `claude` ran itself. Never while `claude` asks.
+    pub(super) fn settle(&mut self, now: Instant, drawn: Instant, escaped: Option<Instant>) {
+        while let Some(sent) = self
+            .untold
+            .pop_front_if(|sent| now.saturating_duration_since(sent.since) >= TOLD_WITHIN)
+        {
+            match &mut self.now {
+                Some(turn) if turn.began.at < sent.at => {
+                    turn.began = sent;
+                    turn.whose = Queued::Message;
+                }
+                None if self.ended.is_none_or(|ended| ended < sent.at) => {
+                    self.begin(Queued::Message, sent);
+                }
+                _ => {}
             }
         }
-        self.settle();
-    }
-
-    /// Lets the turn go if it, and those of what was sent during it, are over.
-    fn settle(&mut self) {
-        let waiting = self.waiting.len();
-        if self
-            .now
-            .as_ref()
-            .is_some_and(|now| now.all.over(now.ended, waiting) == Some(true))
+        let Some(turn) = self.now.as_ref().filter(|turn| !turn.asking) else {
+            return;
+        };
+        let since = escaped
+            .filter(|at| *at > turn.began.since)
+            .or((turn.whose == Queued::SlashCommand).then_some(turn.began.since));
+        if self.untold.is_empty()
+            && since.is_some_and(|at| now.saturating_duration_since(at.max(drawn)) >= STILL)
         {
-            self.now = None;
+            self.interrupted |= turn.whose == Queued::Message;
+            self.end(Timestamp::now());
         }
     }
+}
 
-    /// Lets go of a turn that only a `still` terminal can tell the end of: one
-    /// an Esc was sent in, or the one a queued message may have got when the
-    /// transcript doesn't say. Never while `claude` asks.
-    pub(super) fn fell_still(&mut self, still: bool, escaped: Option<Instant>) {
-        let waiting = self.waiting.len();
-        if still
-            && self.now.as_ref().is_some_and(|now| {
-                !now.asking
-                    && (escaped.is_some_and(|at| at > now.since)
-                        || now.all.over(now.ended, waiting).is_none())
-            })
-        {
-            self.now = None;
-        }
+/// Whose turn it is that answers both.
+fn together(one: Queued, other: Queued) -> Queued {
+    match (one, other) {
+        (Queued::Notification, Queued::Notification) => Queued::Notification,
+        (Queued::SlashCommand, Queued::SlashCommand) => Queued::SlashCommand,
+        _ => Queued::Message,
     }
+}
 
-    /// Whether every message sent during the turn was answered: what is left
-    /// under way, if anything, is a notification's turn.
-    pub(super) fn answered(&self) -> bool {
-        let waiting = self.waiting.iter().filter(|kind| !**kind).count();
-        self.now
-            .as_ref()
-            .is_none_or(|now| now.messages.over(now.ended, waiting) == Some(true))
-    }
+/// `at` as a transcript line has it, whose milliseconds are whole.
+fn as_stamped(at: Timestamp) -> Timestamp {
+    Timestamp::from_millisecond(at.as_millisecond()).unwrap_or(at)
 }
 
 /// When a terminal last drew.
@@ -274,9 +404,8 @@ impl Drawn {
         self.at.store(self.millis(), Ordering::Relaxed);
     }
 
-    pub(super) fn still(&self) -> bool {
-        let drawn = Duration::from_millis(self.at.load(Ordering::Relaxed));
-        self.since.elapsed().saturating_sub(drawn) >= STILL
+    pub(super) fn last(&self) -> Instant {
+        self.since + Duration::from_millis(self.at.load(Ordering::Relaxed))
     }
 
     fn millis(&self) -> u64 {
@@ -329,39 +458,60 @@ mod tests {
     use pb_core::HarnessId;
     use serde_json::json;
 
+    const NOTE: &str = "<task-notification>\n<task-id>b</task-id>";
+
     fn hear(talk: &mut Talk, event: &str) -> Heard {
-        said(talk, event, "do it", None)
+        said(talk, event, "do it")
     }
 
-    fn said(talk: &mut Talk, event: &str, prompt: &str, escaped: Option<Instant>) -> Heard {
+    fn said(talk: &mut Talk, event: &str, prompt: &str) -> Heard {
+        // Lines have whole milliseconds, and a hook is never in the same one.
+        std::thread::sleep(Duration::from_millis(2));
         let payload = json!({"prompt": prompt});
-        talk.hear(
-            &RunHookParams::new(HarnessId::ClaudeCode, event, payload),
-            escaped,
-        )
+        let heard = talk.hear(&RunHookParams::new(HarnessId::ClaudeCode, event, payload));
+        std::thread::sleep(Duration::from_millis(2));
+        heard
     }
 
-    fn line(step: QueueStep) -> QueueChange {
+    fn line_at(at: Timestamp, step: QueueStep) -> QueueChange {
         let mut change = pb_harness::claude_code::transcript_queue(
             br#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-01-01T00:00:00Z"}"#
                 .as_slice(),
         )[0];
-        change.at = Timestamp::now();
+        change.at = as_stamped(at);
         change.step = step;
         change
     }
 
-    const QUEUED: QueueStep = QueueStep::Queued {
-        notification: false,
-    };
-    const TAKEN_IN: QueueStep = QueueStep::TakenIn {
-        notification: false,
-    };
+    /// The transcript tells of each of `steps`, now.
+    fn told(talk: &mut Talk, steps: &[QueueStep]) {
+        let now = Timestamp::now();
+        let lines: Vec<_> = steps.iter().map(|step| line_at(now, *step)).collect();
+        talk.read(&lines, &[]);
+    }
+
+    /// A message sent during a turn, as the hook and then the transcript tell.
+    fn sent_during(talk: &mut Talk) {
+        hear(talk, "user-prompt-submit");
+        told(talk, &[QUEUED]);
+    }
+
+    /// Settles `after` from now, with a terminal that last drew now.
+    fn settle(talk: &mut Talk, after: Duration, escaped: Option<Instant>) {
+        let now = Instant::now();
+        talk.settle(now + after, now, escaped);
+    }
+
+    const QUEUED: QueueStep = QueueStep::Queued(Queued::Message);
+    const COMMAND: QueueStep = QueueStep::Queued(Queued::SlashCommand);
+    const TASK: QueueStep = QueueStep::Queued(Queued::Notification);
+    const TAKEN_IN: QueueStep = QueueStep::TakenIn(Queued::Message);
+    const LEFT: QueueStep = QueueStep::OwnTurn;
 
     fn interrupt(at: Timestamp) -> TranscriptInterrupt {
         let line = format!(
             "{}\n",
-            json!({"type": "user", "timestamp": at.to_string(),
+            json!({"type": "user", "timestamp": as_stamped(at).to_string(),
                 "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
         );
         pb_harness::claude_code::transcript_interrupts(line.as_bytes())[0]
@@ -374,10 +524,211 @@ mod tests {
             assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
             assert!(talk.under_way() && !talk.launching());
 
-            hear(&mut talk, end);
+            assert_eq!(hear(&mut talk, end), Heard::Turn);
 
-            assert!(!talk.under_way(), "{end}");
+            assert!(!talk.under_way() && talk.answered(), "{end}");
         }
+    }
+
+    // The orders `claude` 2.1.357 was seen to tell things in.
+
+    #[test]
+    fn two_queued_messages_answered_together_are_one_turn() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        sent_during(&mut talk);
+
+        hear(&mut talk, "stop");
+        assert!(talk.under_way() && !talk.answered());
+        told(&mut talk, &[LEFT, LEFT]);
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way() && talk.answered());
+    }
+
+    #[test]
+    fn queued_messages_the_turn_took_in_are_over_with_it() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        sent_during(&mut talk);
+        told(&mut talk, &[TAKEN_IN, TAKEN_IN]);
+
+        hear(&mut talk, "stop");
+
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn an_esc_with_messages_queued_ends_its_turn_and_begins_theirs() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        sent_during(&mut talk);
+        let cut = Timestamp::now();
+        let left = cut + SignedDuration::from_millis(6);
+
+        // In the file the `dequeue`s stand before the interrupt.
+        talk.read(
+            &[line_at(left, LEFT), line_at(left, LEFT)],
+            &[interrupt(cut)],
+        );
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way() && !talk.interrupted());
+    }
+
+    #[test]
+    fn an_interrupt_read_after_the_turn_that_followed_it_ends_nothing() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        let cut = Timestamp::now();
+
+        talk.read(&[line_at(cut + SignedDuration::from_millis(6), LEFT)], &[]);
+        talk.read(&[], &[interrupt(cut)]);
+
+        assert!(talk.under_way() && !talk.interrupted());
+    }
+
+    #[test]
+    fn a_notifications_turn_after_a_queued_messages_is_nobodys() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        told(&mut talk, &[TASK]);
+        hear(&mut talk, "stop");
+        told(&mut talk, &[LEFT]);
+        assert!(!talk.answered());
+
+        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
+        assert!(talk.answered() && talk.under_way());
+        told(&mut talk, &[LEFT]);
+        said(&mut talk, "user-prompt-submit", NOTE);
+        assert!(talk.answered() && talk.under_way());
+
+        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn a_queued_slash_command_submits_as_its_turn_begins() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        told(&mut talk, &[COMMAND]);
+        hear(&mut talk, "stop");
+        assert!(talk.under_way() && !talk.answered());
+
+        told(&mut talk, &[LEFT]);
+        hear(&mut talk, "user-prompt-submit");
+        settle(&mut talk, STILL * 2, None);
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn a_resumed_session_with_a_task_cut_off_is_in_one_turn() {
+        let mut talk = Talk::launched(true);
+        told(&mut talk, &[TASK]);
+        told(&mut talk, &[LEFT]);
+        std::thread::sleep(Duration::from_millis(2));
+        told(&mut talk, &[QUEUED]);
+        told(&mut talk, &[LEFT]);
+
+        assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
+        settle(&mut talk, TOLD_WITHIN, None);
+        assert!(talk.under_way() && !talk.answered());
+
+        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn a_failure_heard_after_the_next_turn_began_is_the_earlier_ones() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        told(&mut talk, &[LEFT]);
+
+        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Other);
+        assert!(talk.under_way() && !talk.answered());
+
+        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Turn);
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn a_turn_that_began_before_the_earlier_failure_was_heard_goes_on() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        let left = Timestamp::now();
+
+        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Turn);
+        talk.read(&[line_at(left, LEFT)], &[]);
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn a_command_claude_ran_itself_is_over_once_the_terminal_is_still() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        told(&mut talk, &[COMMAND]);
+        hear(&mut talk, "stop");
+        told(&mut talk, &[LEFT]);
+
+        settle(&mut talk, STILL / 2, None);
+        assert!(talk.under_way());
+        settle(&mut talk, STILL, None);
+
+        assert!(!talk.under_way() && !talk.interrupted());
+    }
+
+    #[test]
+    fn a_message_after_a_command_claude_ran_itself_has_its_own_turn() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        told(&mut talk, &[COMMAND]);
+        sent_during(&mut talk);
+        hear(&mut talk, "stop");
+        told(&mut talk, &[LEFT, LEFT]);
+
+        settle(&mut talk, STILL * 2, None);
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way());
+    }
+
+    // What an Esc does, and what only stillness tells.
+
+    #[test]
+    fn an_interrupted_turn_stays_so_until_another_answers_a_message() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        hear(&mut talk, "stop");
+        told(&mut talk, &[LEFT]);
+        std::thread::sleep(Duration::from_millis(2));
+
+        talk.read(&[], &[interrupt(Timestamp::now())]);
+        assert!(!talk.under_way() && talk.interrupted());
+
+        said(&mut talk, "user-prompt-submit", NOTE);
+        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
+        assert!(talk.interrupted());
+
+        hear(&mut talk, "user-prompt-submit");
+        hear(&mut talk, "stop");
+        assert!(!talk.interrupted());
     }
 
     #[test]
@@ -386,14 +737,26 @@ mod tests {
         let before = Instant::now();
         hear(&mut talk, "user-prompt-submit");
 
-        talk.fell_still(true, None);
-        talk.fell_still(true, Some(before));
+        settle(&mut talk, STILL * 2, None);
+        settle(&mut talk, STILL * 2, Some(before));
+        settle(&mut talk, STILL / 2, Some(Instant::now()));
         assert!(talk.under_way());
 
-        talk.fell_still(false, Some(Instant::now()));
+        settle(&mut talk, STILL, Some(Instant::now()));
+        assert!(!talk.under_way() && talk.interrupted());
+    }
+
+    #[test]
+    fn an_esc_into_a_terminal_that_was_still_gets_its_time() {
+        let mut talk = Talk::default();
+        let drawn = Instant::now();
+        hear(&mut talk, "user-prompt-submit");
+        let escaped = Instant::now() + STILL * 2;
+
+        talk.settle(escaped, drawn, Some(escaped));
         assert!(talk.under_way());
 
-        talk.fell_still(true, Some(Instant::now()));
+        talk.settle(escaped + STILL, drawn, Some(escaped));
         assert!(!talk.under_way());
     }
 
@@ -404,57 +767,82 @@ mod tests {
         let escaped = Some(Instant::now());
         hear(&mut talk, "permission-request");
 
-        talk.fell_still(true, escaped);
+        settle(&mut talk, STILL * 2, escaped);
         assert!(talk.under_way());
 
         hear(&mut talk, "post-tool-use");
-        talk.fell_still(true, escaped);
+        settle(&mut talk, STILL * 2, escaped);
         assert!(!talk.under_way());
     }
 
     #[test]
-    fn a_queued_message_the_turn_took_in_is_over_with_it() {
+    fn a_queued_message_waits_however_still_the_terminal_is() {
         let mut talk = Talk::default();
         hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "user-prompt-submit");
-        talk.read(&[line(QUEUED), line(TAKEN_IN)], &[]);
-
+        sent_during(&mut talk);
         hear(&mut talk, "stop");
 
-        assert!(!talk.under_way());
+        settle(&mut talk, STILL * 2, None);
+
+        assert!(talk.under_way() && !talk.answered());
     }
 
     #[test]
-    fn a_queued_message_with_a_turn_of_its_own_keeps_it_going_however_still() {
+    fn a_message_queued_after_an_esc_that_ended_nothing_is_part_of_the_turn() {
         let mut talk = Talk::default();
         hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "user-prompt-submit");
-        talk.read(&[line(QUEUED)], &[]);
+        let escaped = Some(Instant::now());
+        sent_during(&mut talk);
+        settle(&mut talk, TOLD_WITHIN, escaped);
+
         hear(&mut talk, "stop");
-        talk.fell_still(true, None);
         assert!(talk.under_way() && !talk.answered());
 
-        talk.read(&[line(QueueStep::OwnTurn)], &[]);
-        talk.fell_still(true, None);
-        assert!(talk.under_way() && !talk.answered());
-
+        told(&mut talk, &[LEFT]);
         hear(&mut talk, "stop");
         assert!(!talk.under_way());
     }
 
     #[test]
-    fn an_interrupt_ends_its_turn_and_a_queued_message_still_gets_its_own() {
+    fn a_message_the_transcript_doesnt_tell_of_began_a_turn() {
         let mut talk = Talk::default();
         hear(&mut talk, "user-prompt-submit");
+        let escaped = Some(Instant::now());
         hear(&mut talk, "user-prompt-submit");
-        talk.read(
-            &[line(QUEUED), line(QueueStep::OwnTurn)],
-            &[interrupt(Timestamp::now())],
-        );
+        // The Esc was in the turn before it.
+        settle(&mut talk, STILL * 2, escaped);
         assert!(talk.under_way());
 
         hear(&mut talk, "stop");
         assert!(!talk.under_way());
+    }
+
+    #[test]
+    fn until_the_transcript_had_time_to_tell_a_message_may_still_wait() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        hear(&mut talk, "user-prompt-submit");
+        hear(&mut talk, "stop");
+        settle(&mut talk, Duration::ZERO, None);
+        assert!(talk.under_way() && !talk.answered());
+
+        settle(&mut talk, TOLD_WITHIN, None);
+        assert!(!talk.under_way() && talk.answered());
+    }
+
+    #[test]
+    fn a_message_sent_before_the_interrupt_was_read_keeps_its_turn() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        let cut = Timestamp::now();
+        hear(&mut talk, "user-prompt-submit");
+        talk.read(&[], &[interrupt(cut)]);
+
+        settle(&mut talk, TOLD_WITHIN, None);
+        assert!(talk.under_way() && !talk.answered());
+
+        hear(&mut talk, "stop");
+        assert!(!talk.under_way() && !talk.interrupted());
     }
 
     #[test]
@@ -471,45 +859,58 @@ mod tests {
     }
 
     #[test]
-    fn a_notifications_turn_is_nobodys_message() {
-        let note = "<task-notification>\n<task-id>b</task-id>";
+    fn a_line_read_after_its_turn_ended_begins_nothing() {
+        let mut talk = Talk::default();
+        hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
+        hear(&mut talk, "stop");
+        let left = Timestamp::now();
+        hear(&mut talk, "stop");
+
+        talk.read(&[line_at(left, LEFT)], &[]);
+
+        assert!(!talk.under_way());
+    }
+
+    // Whose turn it is.
+
+    #[test]
+    fn a_notifications_turn_before_the_launchs_message_isnt_its() {
         let mut talk = Talk::launched(true);
 
         assert_eq!(
-            said(&mut talk, "user-prompt-submit", note, None),
+            said(&mut talk, "user-prompt-submit", NOTE),
             Heard::Notification
         );
+        assert_eq!(hear(&mut talk, "permission-request"), Heard::Notification);
+        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
+        assert!(talk.launching());
 
-        assert!(talk.launching() && talk.under_way() && !talk.answered());
+        assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
+        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
     }
 
     #[test]
-    fn a_notification_queued_in_a_turn_keeps_the_conductor_busy_but_not_the_message() {
-        let notification = true;
+    fn a_message_a_notifications_turn_took_in_is_answered_by_it() {
         let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        said(&mut talk, "user-prompt-submit", "<task-notification>", None);
-        talk.read(&[line(QueueStep::Queued { notification })], &[]);
+        said(&mut talk, "user-prompt-submit", NOTE);
+        sent_during(&mut talk);
+        told(&mut talk, &[TAKEN_IN]);
+        assert!(!talk.answered());
 
-        hear(&mut talk, "stop");
-
-        assert!(talk.answered() && talk.under_way());
+        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
+        assert!(talk.answered());
     }
 
     #[test]
-    fn a_message_after_an_esc_is_a_turn_of_its_own() {
+    fn a_session_that_ended_leaves_nothing_waiting() {
         let mut talk = Talk::default();
         hear(&mut talk, "user-prompt-submit");
+        sent_during(&mut talk);
 
-        said(
-            &mut talk,
-            "user-prompt-submit",
-            "rather this",
-            Some(Instant::now()),
-        );
-        hear(&mut talk, "stop");
+        hear(&mut talk, "session-end");
 
-        assert!(!talk.under_way());
+        assert!(!talk.under_way() && talk.answered());
     }
 
     #[test]
