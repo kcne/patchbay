@@ -86,15 +86,21 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
     }
 }
 
-/// An interactive run's settings plus the `UserPromptSubmit` hook, which tells
-/// the daemon a turn started.
+/// An interactive run's settings plus the hooks that tell the daemon a turn
+/// started, and that an API error ended one: that fires no `Stop`.
 pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
     let mut file = super::settings(input);
     if let Some(patchbay) = input.patchbay {
-        file["hooks"]["UserPromptSubmit"] = json!([{"hooks": [{
-            "type": "command",
-            "command": format!("{} hook user-prompt-submit", super::run_settings::shell_quoted(&patchbay.to_string_lossy())),
-        }]}]);
+        let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
+        for (event, name) in [
+            ("UserPromptSubmit", "user-prompt-submit"),
+            ("StopFailure", "stop-failure"),
+        ] {
+            file["hooks"][event] = json!([{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook {name}"),
+            }]}]);
+        }
     }
     file
 }
