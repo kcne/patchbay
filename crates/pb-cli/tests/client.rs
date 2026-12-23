@@ -1318,10 +1318,14 @@ fn a_daemon_the_cli_spawns_exits_with_the_watched_process() {
 fn attach_types_into_a_real_runs_terminal_and_detaches() {
     let fixture = Fixture::new();
     // A session that stays, and says back what it is typed.
-    let claude = "#!/bin/sh\n\
+    let claude = format!(
+        "#!/bin/sh\n\
          if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+         echo '{{\"prompt\":\"stay\"}}' | '{}' hook user-prompt-submit\n\
          echo waiting\n\
-         while read -r line; do echo \"heard $line\"; done\n";
+         while read -r line; do echo \"heard $line\"; done\n",
+        env!("CARGO_BIN_EXE_patchbay")
+    );
     or_panic(
         fs::write(fixture.root.join("claude"), claude),
         "fake claude",
