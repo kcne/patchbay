@@ -94,14 +94,16 @@ impl Fixture {
     /// The patch's Conductor is told apart by its system prompt and is no
     /// call of `body`'s: its argv goes to `calls/conductor-$m` and it runs
     /// [`Fixture::conductor`]'s script, which by default says nothing and
-    /// stays until it is ended.
+    /// stays until it is ended. A script that begins its session, as `claude`
+    /// does at the first message, says so with `begins`; `submits` and
+    /// `stops` do it themselves.
     fn fake(&self, body: &str) {
         let calls = self.root.join("calls");
         let ending = self.write_session_ending();
         let hooks = self.write_conductor_hooks();
         let conductor = self.root.join("conductor.sh");
         if !conductor.exists() {
-            self.conductor("exec cat > /dev/null");
+            self.conductor("begins\nexec cat > /dev/null");
         }
         let text = format!(
             "#!/bin/sh\n\
@@ -112,7 +114,10 @@ impl Fixture {
              if [ \"$a\" = --append-system-prompt ]; then\n\
              m=1\n\
              while [ -e {calls}/conductor-$m ]; do m=$((m+1)); done\n\
-             for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/conductor-$m\n\
+             sid=; prev=\n\
+             for a in \"$@\"; do case \"$prev\" in --session-id|--resume) sid=$a;; esac; prev=$a; done\n\
+             for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/starting-$m\n\
+             mv {calls}/starting-$m {calls}/conductor-$m\n\
              . {conductor}\n\
              exit\n\
              fi\n\
@@ -176,7 +181,12 @@ impl Fixture {
                 serde_json::json!({"last_assistant_message": "@TEXT@"}),
             )],
         );
-        format!("submits() {{ {submits}; }}\nstops() {{ {stops}; }}")
+        // `claude` writes a session's transcript once it got a message, and
+        // only then can `--resume` find it.
+        let begins = "[ \"$sid\" ] || return 0; mkdir -p \"$HOME/.claude/projects/fake\"; : >> \"$HOME/.claude/projects/fake/$sid.jsonl\"";
+        format!(
+            "begins() {{ {begins}; }}\nsubmits() {{ begins; {submits}; }}\nstops() {{ begins; {stops}; }}"
+        )
     }
 
     /// Writes the request lines of `hooks`, and returns the command that sends
@@ -342,13 +352,11 @@ impl Fixture {
     /// Conductor launch `m`'s argv (1-based), once there is one.
     fn conductor_argv(&self, m: u32) -> Vec<String> {
         let path = self.root.join("calls").join(format!("conductor-{m}"));
-        eventually("the Conductor was launched", || {
-            fs::read(&path).ok().filter(|bytes| bytes.ends_with(&[0]))
-        })
-        .split(|byte| *byte == 0)
-        .filter(|arg| !arg.is_empty())
-        .map(|arg| String::from_utf8_lossy(arg).into_owned())
-        .collect()
+        eventually("the Conductor was launched", || fs::read(&path).ok())
+            .split(|byte| *byte == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect()
     }
 
     fn conductor_launches(&self) -> u32 {
@@ -9186,14 +9194,11 @@ fn an_interrupted_session_gets_esc_and_is_not_done() {
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("talk")), "patch.start");
-    // The launch carries the brief, so `claude` can be up before the run is live.
     eventually("claude waits", || {
-        (calls.join("ready").exists()
-            && fixture
-                .log_types(&patch)
-                .contains(&"TerminalStarted".to_string()))
-        .then_some(())
+        calls.join("ready").exists().then_some(())
     });
+    // The launch carries the brief, so `claude` can be up before the run is live.
+    turn_is_live(&mut client, &patch);
 
     or_panic(client.interrupt(&patch, None), "patch.interrupt");
 
@@ -9929,7 +9934,7 @@ fn a_turn_typed_while_a_next_ask_is_open_answers_it() {
         "script",
     );
     fixture.conductor(&format!(
-        "if [ $m = 1 ]; then sleep 1; exit 1; fi\n{script}"
+        "if [ $m = 1 ]; then submits work; exit 1; fi\n{script}"
     ));
     fixture.fake("true");
     let _daemon = fixture.serve();
@@ -10066,7 +10071,7 @@ fn a_session_run_live_at_a_restart_exits() {
 #[test]
 fn a_conductor_that_exits_opens_again_on_its_session() {
     let fixture = Fixture::new();
-    fixture.conductor("if [ $m = 1 ]; then sleep 0.5; exit 0; fi\nexec cat > /dev/null");
+    fixture.conductor("begins\n[ $m = 1 ] && exit 0\nexec cat > /dev/null");
     fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -10214,6 +10219,20 @@ fn closing_the_patch_kills_the_conductor() {
     assert_eq!(fixture.conductor_launches(), 1);
 }
 
+/// Waits until a client sees a run of the patch live: a moment after the log
+/// says it started.
+fn turn_is_live(client: &mut Client, patch: &str) {
+    eventually("the turn is live", || {
+        client.get(patch).ok().and_then(|view| {
+            view.steps
+                .iter()
+                .flat_map(|step| &step.runs)
+                .any(|run| run.state == RunState::Live)
+                .then_some(())
+        })
+    });
+}
+
 fn until_exists_then_read(file: &Path) -> String {
     eventually("the file is written", || {
         fs::read_to_string(file)
@@ -10238,15 +10257,7 @@ fn interrupt_sends_esc_to_the_conductor() {
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
     until_exists_then_read(&ready);
-    eventually("the turn is live", || {
-        client.get(&patch).ok().and_then(|view| {
-            view.steps
-                .iter()
-                .flat_map(|step| &step.runs)
-                .any(|run| run.state == RunState::Live)
-                .then_some(())
-        })
-    });
+    turn_is_live(&mut client, &patch);
 
     or_panic(client.interrupt(&patch, None), "patch.interrupt");
 
@@ -10291,7 +10302,6 @@ fn sessions_as_claude_keeps_them(fixture: &Fixture) -> String {
 }
 
 #[test]
-#[ignore = "qa: a session claude never began is --resumed forever, so the patch stays stuck"]
 fn qa_a_conductor_whose_first_launch_never_began_its_session_opens_after_resume() {
     let fixture = Fixture::new();
     let sessions = sessions_as_claude_keeps_them(&fixture);
@@ -10317,15 +10327,21 @@ fn qa_a_conductor_whose_first_launch_never_began_its_session_opens_after_resume(
 
     fixture.conductor_argv(before + 1);
     client.ask_of(&patch);
-    thread::sleep(Duration::from_millis(1500));
+    let sessions = fixture.root.clone();
+    eventually("its session begins", || {
+        fs::read_dir(&sessions)
+            .ok()?
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("session-"))
+    });
     let launches = fixture.conductor_launches();
+    assert_eq!(launches, before + 1);
     assert_eq!(client.listed(&patch).stuck, None);
     let argv = fixture.conductor_argv(launches);
     assert_eq!(argv.last().map(String::as_str), Some("check"), "{argv:?}");
 }
 
 #[test]
-#[ignore = "qa: a run's cost is the whole session's so far"]
 fn qa_each_turns_cost_is_its_own() {
     let fixture = Fixture::new();
     let cost = |file: &str, usd: f64| {
@@ -10434,7 +10450,6 @@ fn conductor_mid_turn(fixture: &Fixture, client: &mut Client) -> (String, PathBu
 }
 
 #[test]
-#[ignore = "qa: an earlier turn's Stop ends the new session run"]
 fn qa_a_follow_up_sent_while_the_conductor_is_mid_turn_ends_with_its_own_reply() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
@@ -10448,14 +10463,17 @@ fn qa_a_follow_up_sent_while_the_conductor_is_mid_turn_ends_with_its_own_reply()
             .any(|event| event["key"] == "p2/session#1")
             .then_some(())
     });
-    thread::sleep(Duration::from_millis(300));
     or_panic(fs::write(&release, ""), "release");
 
     let handoff = eventually("the follow-up's run is done", || {
         client.handoff(&patch, "p2/session#1").ok()
     });
     assert_eq!(handoff.text, "reply to the docs\n");
-    thread::sleep(Duration::from_millis(700));
+    // The next turn's hooks come after every hook of the daemon's message.
+    type_into_conductor(&fixture, &mut client, &patch, "thanks");
+    eventually("the next turn is a run", || {
+        client.handoff(&patch, "p2/session#2").ok()
+    });
     let second = events_named(&fixture, &patch, "RunSpawned")
         .iter()
         .filter(|event| {
@@ -10464,11 +10482,13 @@ fn qa_a_follow_up_sent_while_the_conductor_is_mid_turn_ends_with_its_own_reply()
                 .is_some_and(|key| key.starts_with("p2/"))
         })
         .count();
-    assert_eq!(second, 1, "the daemon's own message became a second run");
+    assert_eq!(
+        second, 2,
+        "the daemon's own message became a run of its own"
+    );
 }
 
 #[test]
-#[ignore = "qa: the Conductor keeps the workflow's do-not-edit prompt on a session phase"]
 fn qa_a_session_after_a_workflow_isnt_told_not_to_edit() {
     let fixture = Fixture::new();
     fixture.converse("Done.");
@@ -10491,7 +10511,6 @@ fn qa_a_session_after_a_workflow_isnt_told_not_to_edit() {
 }
 
 #[test]
-#[ignore = "qa: only patch.start refuses another harness; a Follow up runs claude for it"]
 fn qa_a_follow_up_with_another_harness_is_refused() {
     let fixture = Fixture::new();
     fixture.fake_session("Done.");
@@ -10590,21 +10609,24 @@ fn qa_a_turn_paused_midway_goes_on_in_the_reopened_conductor() {
 }
 
 #[test]
-#[ignore = "qa: the live step's result is thrown away"]
 fn qa_a_conductor_that_keeps_ending_mid_step_loses_no_step_result() {
     let fixture = Fixture::new();
-    let live = fixture.root.join("live");
+    let (live, over) = (fixture.root.join("live"), fixture.root.join("over"));
     fixture.conductor(&format!("{}\nexit 1", until_exists(&live)));
     fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     // The step goes on well after the Conductor ended twice.
-    let flow = shell_flow(&format!(": > {}\nsleep 3", live.display()));
+    let flow = shell_flow(&format!(": > {}\n{}", live.display(), until_exists(&over)));
 
     let patch = or_panic(
         client.start(fixture.start_params(&flow, "check")),
         "patch.start",
     );
+    eventually("the Conductor ended twice", || {
+        (events_of(&fixture, &patch, "TerminalClosed") == 2).then_some(())
+    });
+    or_panic(fs::write(&over, ""), "over");
 
     let stuck = eventually("the patch is stuck", || client.listed(&patch).stuck);
     assert!(stuck.error.contains("Conductor"), "{}", stuck.error);
@@ -10706,9 +10728,10 @@ fn qa_beside_a_live_step_the_conductors_permission_passes_to_its_own_dialog() {
 #[test]
 fn qa_an_interrupted_turn_ends_with_the_next_typed_turns_reply() {
     let fixture = Fixture::new();
-    fixture.conductor(
-        "stty raw -echo\ndd bs=1 count=1 >/dev/null 2>&1\nstty sane -echo\nread -r line\nsubmits \"$line\"\nstops 'the second reply'\nexec cat > /dev/null",
-    );
+    fixture.conductor(&format!(
+        "stty raw -echo\ndd bs=1 count=1 >/dev/null 2>&1\nstty sane -echo\n: > {}\nread -r line\nsubmits \"$line\"\nstops 'the second reply'\nexec cat > /dev/null",
+        fixture.root.join("reads").display()
+    ));
     fixture.fake("true");
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -10717,7 +10740,9 @@ fn qa_an_interrupted_turn_ends_with_the_next_typed_turns_reply() {
     eventually("the interrupt is recorded", || {
         (events_of(&fixture, &patch, "Interrupted") == 1).then_some(())
     });
-    thread::sleep(Duration::from_millis(300));
+    eventually("it reads its next line", || {
+        fixture.root.join("reads").exists().then_some(())
+    });
 
     type_into_conductor(&fixture, &mut client, &patch, "rather this");
 
@@ -10725,4 +10750,468 @@ fn qa_an_interrupted_turn_ends_with_the_next_typed_turns_reply() {
     assert_eq!(events_of(&fixture, &patch, "RunSpawned"), 1);
     let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
     assert_eq!(handoff.text, "the second reply\n");
+}
+
+// What the real `claude` 2.1.357 does with a message typed into it (#450): one
+// typed as it starts stays in its box until another Enter; one sent during a
+// turn fires `UserPromptSubmit` at once and is answered after that turn, or
+// within it; Esc and an API error end a turn with no `Stop`; and an Enter grants
+// a permission dialog.
+
+/// A shell line that puts the terminal's next message, a paste sent with
+/// Enter, in `$took` without its marks, and adds it to `calls/pasted`.
+fn takes_a_paste(fixture: &Fixture) -> String {
+    format!(
+        "stty raw -echo; took=$(perl -e '$| = 1; while (sysread(STDIN, $c, 1)) {{ $t .= $c; last if $t =~ /\\e\\[201~\\r$/ }} $t =~ s/\\e\\[20[01]~|\\r//g; print $t'); stty sane -echo; printf '%s\\n--\\n' \"$took\" >> {}",
+        fixture.root.join("calls").join("pasted").display()
+    )
+}
+
+/// The messages [`takes_a_paste`] took.
+fn pasted(fixture: &Fixture) -> Vec<String> {
+    fs::read_to_string(fixture.root.join("calls").join("pasted"))
+        .unwrap_or_default()
+        .split_terminator("\n--\n")
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_message_left_in_the_box_is_sent_with_another_enter() {
+    let fixture = Fixture::new();
+    // The Enter that came with the message did nothing.
+    fixture.conductor(
+        "submits work; stops one\nread -r line\nread -r _\nsubmits \"docs\"; stops two\nexec cat > /dev/null",
+    );
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+
+    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    let handoff = or_panic(client.handoff(&patch, "p1/session#2"), "patch.handoff");
+    assert_eq!(handoff.text, "two\n");
+}
+
+#[test]
+fn a_message_the_conductor_never_takes_ends_its_run() {
+    let fixture = Fixture::new();
+    fixture.conductor("submits work; stops one\nexec cat > /dev/null");
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+
+    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+
+    let ask = client.ask_of(&patch);
+    assert_eq!(
+        ask.run.map(|run| run.to_string()),
+        Some("p1/session#2".to_string())
+    );
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
+    assert!(
+        fixture.daemon_log().contains("didn't take the message"),
+        "{}",
+        fixture.daemon_log()
+    );
+}
+
+#[test]
+fn nothing_is_typed_into_a_conductor_mid_turn() {
+    let fixture = Fixture::new();
+    let (go, early) = (fixture.root.join("go"), fixture.root.join("early"));
+    // Mid-turn it draws, as `claude` does, and keeps what it is sent.
+    fixture.conductor(&format!(
+        "read -r line\nsubmits question\nstty raw -echo\n: > {asked}\n\
+         perl -e 'use IO::Select; $s = IO::Select->new(*STDIN); $| = 1; while (!-e $ARGV[0]) {{ print \".\"; if ($s->can_read(0.05)) {{ sysread(STDIN, $c, 99); $t .= $c }} }} print STDERR $t' {go} 2> {early}\n\
+         stty sane -echo\nstops answered\nread -r line\nsubmits docs\nstops two\nexec cat > /dev/null",
+        asked = fixture.root.join("asked").display(),
+        go = go.display(),
+        early = early.display(),
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    type_into_conductor(&fixture, &mut client, &patch, "question");
+    eventually("the Conductor is mid-turn", || {
+        fixture.root.join("asked").exists().then_some(())
+    });
+
+    follow_up_in_a_session(&mut client, &patch, "docs");
+    turn_is_live(&mut client, &patch);
+    // Past the time a turn that only fell silent is waited for.
+    let id = terminal(&conductor_terminals(&fixture, &patch)[0]);
+    eventually("it drew for four seconds more", || {
+        let frames = recording_of(&fixture, id);
+        let live = frames
+            .last()?
+            .frame
+            .t
+            .checked_sub(frames.first()?.frame.t)?;
+        (live > 4_000).then_some(())
+    });
+    or_panic(fs::write(&go, ""), "go");
+
+    let handoff = eventually("the run is done", || {
+        client.handoff(&patch, "p2/session#1").ok()
+    });
+    assert_eq!(handoff.text, "two\n");
+    assert_eq!(or_panic(fs::read_to_string(&early), "early"), "");
+}
+
+#[test]
+fn a_turn_that_ended_with_no_stop_holds_no_message_back() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "read -r line\nsubmits question\n: > {}\nread -r line\nsubmits \"docs\"\nstops two\nexec cat > /dev/null",
+        fixture.root.join("asked").display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    type_into_conductor(&fixture, &mut client, &patch, "question");
+    eventually("the person's turn began", || {
+        fixture.root.join("asked").exists().then_some(())
+    });
+
+    follow_up_in_a_session(&mut client, &patch, "docs");
+
+    let handoff = eventually("the run is done", || {
+        client.handoff(&patch, "p2/session#1").ok()
+    });
+    assert_eq!(handoff.text, "two\n");
+}
+
+#[test]
+fn a_message_the_person_queues_in_a_run_is_part_of_it() {
+    let fixture = Fixture::new();
+    let queued = fixture.root.join("queued");
+    fixture.conductor(&format!(
+        "submits work\nsubmits 'and the docs'\nstops one\n{}\nstops both\nexec cat > /dev/null",
+        until_exists(&queued)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    turn_is_live(&mut client, &patch);
+    or_panic(fs::write(&queued, ""), "queued");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "both\n");
+}
+
+#[test]
+fn a_turns_cost_counts_the_status_line_after_its_stop() {
+    let fixture = Fixture::new();
+    let cost = |file: &str, usd: f64| {
+        fixture.write_hook_lines(
+            file,
+            &[(
+                "statusline",
+                serde_json::json!({"cost": {"total_cost_usd": usd}}),
+            )],
+        )
+    };
+    // As `claude` does: 0 as it starts, and the turn's cost just after its Stop.
+    fixture.conductor(&format!(
+        "{}\nsubmits one; stops one; {}\nread -r line\nsubmits two; stops two; {}\nexec cat > /dev/null",
+        cost("cost-0", 0.0),
+        cost("cost-1", 0.25),
+        cost("cost-2", 0.75)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+
+    type_into_conductor(&fixture, &mut client, &patch, "two");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+
+    assert_eq!(turn_costs(&fixture, &patch), [Some(0.25), Some(0.5)]);
+}
+
+#[test]
+fn a_cost_counts_from_0_in_a_cleared_session() {
+    let fixture = Fixture::new();
+    let line = |file: &str, session: &str, usd: f64| {
+        fixture.write_hook_lines(
+            file,
+            &[(
+                "statusline",
+                serde_json::json!({"session_id": session, "cost": {"total_cost_usd": usd}}),
+            )],
+        )
+    };
+    let other = "99999999-9999-4999-8999-999999999999";
+    fixture.conductor(&format!(
+        "submits one; {}; stops one\nread -r line\n{}; submits two; {}; stops two\nexec cat > /dev/null",
+        line("cost-1", SESSION, 0.5),
+        line("cost-2", other, 0.0),
+        line("cost-3", other, 0.25)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+
+    type_into_conductor(&fixture, &mut client, &patch, "two");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+
+    assert_eq!(turn_costs(&fixture, &patch), [Some(0.5), Some(0.25)]);
+}
+
+/// The cost each `done` frame of the first Conductor's recording tells.
+fn turn_costs(fixture: &Fixture, patch: &str) -> Vec<Option<f64>> {
+    let id = terminal(&conductor_terminals(fixture, patch)[0]);
+    recording_of(fixture, id)
+        .iter()
+        .filter_map(|line| match &line.frame.kind {
+            Some(pb_proto::FrameKind::Done(summary)) => Some(summary.cost_usd),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rerun_with_no_note_is_told_the_brief() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; exit 1; }}\n{}\nsubmits again; stops done\nexec cat > /dev/null",
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    fixture.conductor_argv(2);
+
+    or_panic(
+        client.answer(ask.id, AnswerAction::Rerun { from_start: false }),
+        "Rerun",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    let told = pasted(&fixture);
+    assert!(told[0].contains("add a --json flag"), "{told:?}");
+    assert!(!told[0].contains("where you left off"), "{told:?}");
+}
+
+#[test]
+fn a_blank_continue_on_a_cut_off_run_carries_on() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; exit 1; }}\n{}\nsubmits again; stops done\nexec cat > /dev/null",
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    let ask = client.ask_of(&patch);
+    fixture.conductor_argv(2);
+
+    or_panic(client.answer(ask.id, continue_on()), "Continue");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    assert_eq!(pasted(&fixture), [pb_harness::claude_code::CARRY_ON]);
+}
+
+#[test]
+fn a_blank_follow_up_from_a_workflow_is_told_its_handoff() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "submits check; stops 'On it.'\n{}\nsubmits next; stops done\nexec cat > /dev/null",
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("echo it is broken"), "check")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+
+    or_panic(
+        client.answer(ask.id, AnswerAction::FollowUp { workflow: None }),
+        "a blank Follow up",
+    );
+
+    eventually("the session run is done", || {
+        client.handoff(&patch, "p2/session#1").ok()
+    });
+    let told = pasted(&fixture);
+    assert!(told[0].contains("it is broken"), "{told:?}");
+}
+
+#[test]
+fn a_rerun_from_start_reaches_the_conductor_after_the_workdir_is_put_back() {
+    let fixture = Fixture::new();
+    let live = fixture.root.join("live");
+    let left = fixture.root.join("left");
+    // The first turn leaves a file behind, once its start restore point is taken.
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; {}; echo x > junk.txt; exit 1; }}\n\
+         [ $m = 2 ] && exec cat > /dev/null\n\
+         {}\nls junk.txt > {} 2>/dev/null\nsubmits again; stops done\nexec cat > /dev/null",
+        until_exists(&live),
+        takes_a_paste(&fixture),
+        left.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    turn_is_live(&mut client, &patch);
+    or_panic(fs::write(&live, ""), "live");
+    let ask = client.ask_of(&patch);
+    fixture.conductor_argv(2);
+    or_panic(client.pause(&patch), "patch.pause");
+
+    or_panic(
+        client.answer(ask.id, AnswerAction::Rerun { from_start: true }),
+        "Rerun from start",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    let argv = fixture.conductor_argv(3);
+    assert!(!argv.contains(&"--".to_string()), "{argv:?}");
+    let told = pasted(&fixture);
+    assert!(told[0].contains("add a --json flag"), "{told:?}");
+    assert!(told[0].contains("put back"), "{told:?}");
+    assert_eq!(or_panic(fs::read_to_string(&left), "left"), "");
+}
+
+/// Waits until the patch's actor has done all it had to: it answers a terminal
+/// command only between its carries, so two of them have a whole one between.
+fn actor_went_round(client: &mut Client, patch: &str) {
+    for _ in 0..2 {
+        or_panic(
+            client.open_terminal(patch_id(patch), TerminalKind::Shell),
+            "a shell tab",
+        );
+    }
+}
+
+#[test]
+fn a_finished_patch_isnt_checked_for_landing_at_every_hook() {
+    let fixture = Fixture::new();
+    let (go, sent) = (fixture.root.join("go"), fixture.root.join("sent"));
+    let status = fixture.write_hook_lines("status", &[("statusline", serde_json::json!({}))]);
+    fixture.conductor(&format!(
+        "submits work\necho x > work.txt; git add work.txt; git -c user.name=t -c user.email=t@t.invalid commit -q -m work\nstops done\n{}\n{status}\n{status}\n{status}\n: > {}\nexec cat > /dev/null",
+        until_exists(&go),
+        sent.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+    actor_went_round(&mut client, &patch);
+    // With no default branch the repo can't say whether the branch landed: a
+    // warning at each check.
+    git(&fixture.repo, &["checkout", "-q", "--detach"]);
+    git(&fixture.repo, &["branch", "-q", "-m", "main", "trunk"]);
+    let warned = || {
+        fixture
+            .daemon_log()
+            .matches("couldn't tell if the patch landed")
+            .count()
+    };
+    let before = warned();
+
+    or_panic(fs::write(&go, ""), "go");
+    eventually("the hooks are answered", || sent.exists().then_some(()));
+    actor_went_round(&mut client, &patch);
+
+    assert_eq!(warned(), before);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+}
+
+#[test]
+fn a_landed_patch_isnt_closed_under_the_conductors_turn() {
+    let fixture = Fixture::new();
+    let (asked, release) = (fixture.root.join("asked"), fixture.root.join("release"));
+    let kept = fixture.root.join("kept");
+    fixture.conductor(&format!(
+        "submits check\n: > {}\n{}\n[ -e landed.txt ] && : > {}\nstops done\nexec cat > /dev/null",
+        asked.display(),
+        until_exists(&release),
+        kept.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    // The step lands its work on `main` while the Conductor still answers.
+    let flow = format!(
+        "name = \"Land\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = '''{}\necho x > landed.txt\ngit add landed.txt\ngit -c user.name=t -c user.email=t@t.invalid commit -q -m landed\ngit -C {} merge -q --ff-only \"$(git rev-parse HEAD)\"'''\n",
+        until_exists(&asked),
+        fixture.repo.display()
+    );
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "land it")),
+        "patch.start",
+    );
+    eventually("the step is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    actor_went_round(&mut client, &patch);
+
+    or_panic(fs::write(&release, ""), "release");
+
+    eventually("it closes once the turn is over", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert!(kept.exists(), "the workdir went under the Conductor");
+}
+
+#[test]
+fn an_exit_after_clear_isnt_called_the_sessions_end() {
+    let fixture = Fixture::new();
+    let cleared = fixture.write_hook_lines(
+        "cleared",
+        &[
+            ("session-end", serde_json::json!({"reason": "clear"})),
+            (
+                "user-prompt-submit",
+                serde_json::json!({"prompt": "afresh", "session_id": SESSION}),
+            ),
+        ],
+    );
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ stops one; read -r line; {cleared}; exit 0; }}\nexec cat > /dev/null"
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+
+    type_into_conductor(&fixture, &mut client, &patch, "afresh");
+
+    client.ask_of(&patch);
+    let log = fixture.daemon_log();
+    assert!(log.contains("exited during the turn"), "{log}");
 }

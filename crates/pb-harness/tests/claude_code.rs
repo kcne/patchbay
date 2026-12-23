@@ -1482,12 +1482,7 @@ fn every_run_asks_questions_and_only_interactive_runs_report_tools() {
 
 // The Conductor (#441).
 
-fn conductor_run<'a>(
-    fixture: &'a Fixture,
-    resume: bool,
-    workflow: bool,
-    message: &'a str,
-) -> ConductorRun<'a> {
+fn conductor_run<'a>(fixture: &'a Fixture, resume: bool, message: &'a str) -> ConductorRun<'a> {
     ConductorRun {
         session: &fixture.session,
         resume,
@@ -1496,7 +1491,6 @@ fn conductor_run<'a>(
         autonomy: Autonomy::Manual,
         model: None,
         effort: None,
-        workflow,
         jobs: 4,
         claude: &fixture.claude,
         settings: &fixture.settings,
@@ -1513,7 +1507,7 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn the_conductor_launches_on_a_new_session_id() {
     let fixture = Fixture::new();
 
-    let spec = claude_code::conductor(&conductor_run(&fixture, false, false, "Rate-limit the API"));
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "Rate-limit the API"));
 
     assert_eq!(
         value_after(&spec.args, "--session-id"),
@@ -1536,7 +1530,7 @@ fn the_conductor_launches_on_a_new_session_id() {
 fn the_conductor_resumes_its_session() {
     let fixture = Fixture::new();
 
-    let spec = claude_code::conductor(&conductor_run(&fixture, true, false, ""));
+    let spec = claude_code::conductor(&conductor_run(&fixture, true, ""));
 
     assert_eq!(
         value_after(&spec.args, "--resume"),
@@ -1572,21 +1566,19 @@ fn the_conductor_hooks_user_prompt_submit() {
     );
 }
 
+/// One launch outlives the phases: the prompt holds in every one (#450).
 #[test]
-fn the_conductor_is_told_it_directs_and_does_not_edit_on_a_workflow() {
+fn the_conductor_is_told_who_edits_in_each_kind_of_phase() {
     let fixture = Fixture::new();
-    let prompt = |workflow| {
-        let spec = claude_code::conductor(&conductor_run(&fixture, false, workflow, "x"));
-        value_after(&spec.args, "--append-system-prompt")
-            .unwrap_or_default()
-            .to_string()
-    };
 
-    let session = prompt(false);
-    let workflow = prompt(true);
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
 
-    assert!(session.contains("Conductor"), "{session}");
-    assert!(workflow.contains("Conductor"), "{workflow}");
-    assert!(workflow.contains("do not edit files"), "{workflow}");
-    assert!(!session.contains("do not edit files"), "{session}");
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    assert!(prompt.contains("Conductor"), "{prompt}");
+    assert!(prompt.contains("While a workflow runs"), "{prompt}");
+    assert!(prompt.contains("leave the files to its steps"), "{prompt}");
+    assert!(
+        prompt.contains("With no workflow, you do the work"),
+        "{prompt}"
+    );
 }
