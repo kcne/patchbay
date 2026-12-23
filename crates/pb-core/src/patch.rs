@@ -1888,7 +1888,8 @@ impl PatchState {
     }
 
     /// The daemon started `terminal` for run `key`. The same terminal again,
-    /// or one the run had before, changes nothing (D11); another one is
+    /// or one the run had before, changes nothing (D11), but for the open
+    /// Conductor's, where a session run's next turn starts; another one is
     /// rejected while the run is live, and an exited run starts none until
     /// it is continued, nor a run a `failed(...)` ask holds back.
     fn start_terminal(
@@ -1899,7 +1900,11 @@ impl PatchState {
         now: Timestamp,
     ) -> Result<Vec<PatchEvent>, PatchError> {
         let run = self.run(key)?;
-        if run.left.contains(&terminal) {
+        // The Conductor's terminal outlives a run that exits in it, and the
+        // run's next turn is in it again.
+        let turns_again =
+            matches!(run.state, RunState::Pending { .. }) && self.conducts_in(terminal);
+        if run.left.contains(&terminal) && !turns_again {
             return Ok(vec![]);
         }
         match run.state {
@@ -1923,14 +1928,23 @@ impl PatchState {
     }
 
     /// Whether a run may start in `terminal`: a session phase's runs are the
-    /// open Conductor's turns (D53). With no Conductor open, as before the
-    /// daemon opens it (#450), any terminal will do.
+    /// open Conductor's turns (D53). With no Conductor open, as where a patch
+    /// is carried with no daemon to keep one, any terminal will do.
     fn may_start_in(&self, terminal: TerminalId) -> bool {
-        let session_phase = self.phase.as_ref().is_some_and(|phase| phase.session);
-        match self.open_conductor() {
-            Some(tab) if session_phase => tab.terminal == terminal,
-            _ => true,
-        }
+        !self.in_session_phase() || self.open_conductor().is_none() || self.conducts_in(terminal)
+    }
+
+    /// Whether the current phase's runs are turns in `terminal`, the open
+    /// Conductor's.
+    fn conducts_in(&self, terminal: TerminalId) -> bool {
+        self.in_session_phase()
+            && self
+                .open_conductor()
+                .is_some_and(|tab| tab.terminal == terminal)
+    }
+
+    fn in_session_phase(&self) -> bool {
+        self.phase.as_ref().is_some_and(|phase| phase.session)
     }
 
     /// The Conductor's open terminal, if it has one.
@@ -2832,6 +2846,7 @@ impl Run {
         if !matches!(self.state, RunState::Pending { open: Some(open), .. } if open == terminal) {
             self.leave_terminal();
         }
+        self.left.retain(|left| *left != terminal);
         self.state = RunState::Live { terminal };
     }
 
