@@ -4,6 +4,7 @@
 //! carries the runs as its turns; anywhere else it is a conversation beside
 //! the steps, and records nothing but itself.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,30 +17,27 @@ use pb_core::{
     Action, AskKind, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchId, PatchWant,
     SessionId, StepMode, TerminalId, TerminalKind, Via,
 };
-use pb_harness::claude_code::{ConductorRun, RunSettings, Signal, conductor, conductor_settings};
+use pb_harness::claude_code::{ConductorRun, RunSettings, conductor, conductor_settings};
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use super::{
-    ESC, HOOK_POLL, START_SIZE, Tail, claude_version, not_sent, signal_number, transcript_path,
-    usage,
-};
+use self::turn::{Drawn, Talk};
+use super::{START_SIZE, claude_version, has_transcript, signal_number};
 use crate::carry::agent::{patchbay_binary, run_jobs};
-use crate::carry::{AgentDone, AgentSignal, Clock, Ledger, ResultLine, ShellEnd, Turn};
+use crate::carry::{Clock, Ledger};
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::recording::{Recording, Recordings};
 use crate::stop::Ending;
 use crate::world::SystemClock;
 
+mod turn;
+
 /// A Conductor that ends this soon after it opened ended quickly; twice in a
 /// row leaves the patch stuck.
 const QUICK_END: Duration = Duration::from_secs(10);
-
-/// What Claude Code takes between a paste and the Enter that sends it.
-const BEFORE_ENTER: Duration = Duration::from_millis(100);
 
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 3] = ["PATCHBAY_TOKEN", "PATCHBAY_RUN", "PATCHBAY_HANDOFF"];
@@ -67,6 +65,10 @@ pub(crate) struct Conductor<'a> {
     open: Option<Open>,
     /// How many times in a row it ended quickly.
     quick_ends: u32,
+    /// Why it can't be kept open, while a step beside it runs on.
+    failure: Option<anyhow::Error>,
+    /// The sessions a turn was heard of in.
+    heard: HashSet<String>,
 }
 
 /// An open Conductor.
@@ -81,6 +83,16 @@ struct Open {
     /// The workdir it runs in.
     cwd: PathBuf,
     under_way: Option<UnderWay>,
+    /// The turn it is in, a run's or not.
+    talk: Option<Talk>,
+    /// When its terminal last drew.
+    drawn: Drawn,
+    /// It was told the brief, in this session or the one it resumed.
+    briefed: bool,
+    /// A turn was heard of in its session.
+    heard: bool,
+    /// What arrived and is still to be heard.
+    kept: Option<Event>,
     /// How its program ended, once it has: `None` inside when the terminal
     /// didn't say.
     exit: Option<Option<ExitReport>>,
@@ -104,13 +116,29 @@ enum UnderWay {
     Typed(oneshot::Sender<Result<RunHookResult, pb_proto::RpcError>>),
 }
 
+impl Open {
+    /// What arrived, waiting up to `wait` for it.
+    fn next_event(&mut self, wait: Duration) -> Option<Event> {
+        self.kept
+            .take()
+            .or_else(|| self.events.recv_timeout(wait).ok())
+    }
+}
+
 impl<'a> Conductor<'a> {
     pub(crate) fn new(tools: ConductorTools<'a>) -> Self {
         Self {
             tools,
             open: None,
             quick_ends: 0,
+            failure: None,
+            heard: HashSet::new(),
         }
+    }
+
+    /// Whether it is in a turn, a run's or not.
+    pub(crate) fn busy(&mut self) -> bool {
+        self.open.as_mut().is_some_and(Open::busy)
     }
 
     /// Its terminal, while it is open.
@@ -121,13 +149,30 @@ impl<'a> Conductor<'a> {
     /// Makes the `Conductor` want true: hears the open one, then opens one if
     /// the patch wants it and none is live. Whether that recorded anything.
     pub(crate) fn keep(&mut self, ledger: &mut Ledger<'_>) -> anyhow::Result<bool> {
+        if let Some(failure) = self.failure.take() {
+            return Err(failure);
+        }
         let changed = self.serve(ledger)?;
         Ok(self.open_if_wanted(ledger)? || changed)
     }
 
+    /// Hears the open Conductor beside what the patch does. One that can't be
+    /// kept open is no reason to lose a live step's result, so that waits for
+    /// [`Self::keep`], and no other opens until then. Whether that recorded
+    /// anything.
+    pub(crate) fn serve_beside(&mut self, ledger: &mut Ledger<'_>) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        self.serve(ledger).unwrap_or_else(|error| {
+            self.failure = Some(error);
+            true
+        })
+    }
+
     /// Hears what arrived from the open Conductor; one that ended is recorded
     /// closed and opened again. Whether that recorded anything.
-    pub(crate) fn serve(&mut self, ledger: &mut Ledger<'_>) -> anyhow::Result<bool> {
+    fn serve(&mut self, ledger: &mut Ledger<'_>) -> anyhow::Result<bool> {
         let Some(open) = &mut self.open else {
             return Ok(false);
         };
@@ -156,10 +201,10 @@ impl<'a> Conductor<'a> {
             if open.under_way.is_some() {
                 break;
             }
-            match open.events.try_recv() {
-                Ok(Event::Hook(call)) => changed |= self.hear(ledger, call)?,
-                Ok(Event::Exited(report)) => open.exit = Some(report),
-                Err(_) => break,
+            match open.next_event(Duration::ZERO) {
+                Some(Event::Hook(call)) => changed |= self.hear(ledger, call)?,
+                Some(Event::Exited(report)) => open.exit = Some(report),
+                None => break,
             }
         }
         Ok(self.bind_session(ledger)? || changed)
@@ -175,6 +220,9 @@ impl<'a> Conductor<'a> {
     /// Lets the open one go: its token and, if it still runs, its program.
     fn forget(&mut self) {
         if let Some(open) = self.open.take() {
+            if open.heard {
+                self.heard.insert(open.session.as_str().to_string());
+            }
             self.tools.hooks.tokens.retire(&open.token);
             // One that already ended is the goal.
             let _ = self.tools.host.kill(&open.terminal);
@@ -202,9 +250,22 @@ impl<'a> Conductor<'a> {
         Ok(())
     }
 
+    /// Whether `claude` has `session` to resume: it keeps one only once it got
+    /// a message, and refuses `--resume` of any other.
+    fn resumable(&self, ledger: &Ledger<'_>, session: &SessionId) -> bool {
+        self.heard.contains(session.as_str())
+            || ledger.carried.ended_in(session)
+            || has_transcript(
+                self.tools.environment.get(),
+                self.tools.home.as_deref(),
+                session.as_str(),
+            )
+    }
+
     /// Opens a Conductor if the patch wants one and none is live: on its
-    /// session if it has one, with the message of the session run that waits
-    /// for it, or the brief the first time.
+    /// session if `claude` has it, with the message of the session run that
+    /// waits for it, or the brief the first time. A run whose workdir is still
+    /// to be put back is told by its turn, once it is.
     fn open_if_wanted(&mut self, ledger: &mut Ledger<'_>) -> anyhow::Result<bool> {
         if self.open.is_some() || self.tools.ending.asked() {
             return Ok(false);
@@ -219,25 +280,31 @@ impl<'a> Conductor<'a> {
         }) else {
             return Ok(false);
         };
-        let resume = session.is_some();
         let session = match session {
             Some(session) => session,
             None => ledger.ids.session()?,
         };
+        let resume = self.resumable(ledger, &session);
+        let restores = wants
+            .iter()
+            .any(|want| matches!(want, PatchWant::Restore { .. }));
         let run = wants.iter().find_map(|want| match want {
-            PatchWant::Run {
-                continuation,
-                message,
-                ..
-            } if ledger.carried.in_session() => Some((continuation.clone(), message.clone())),
+            PatchWant::Run { key, message, .. } if ledger.carried.in_session() && !restores => {
+                Some((key.clone(), message.clone()))
+            }
             _ => None,
         });
         let launched = run.is_some();
+        let brief = ledger.carried.brief_text();
         let message = match run {
-            Some((continuation, message)) => {
-                ledger.carried.turn_message(continuation.as_ref(), message)
+            Some((key, message)) => {
+                let events = &mut *ledger.events;
+                let message = ledger
+                    .carried
+                    .turn_message(&key, message, &mut |text| events.warning(text));
+                told(resume, &brief, &message)
             }
-            None if !resume => ledger.carried.turn_message(None, None),
+            None if !resume && !restores => brief,
             None => String::new(),
         };
         self.open(ledger, (session, resume), &message, launched)?;
@@ -254,9 +321,9 @@ impl<'a> Conductor<'a> {
     ) -> anyhow::Result<()> {
         let workdir = ledger.workdir().context("the patch has no workdir")?;
         let settings = self.write_settings()?;
-        let (model, effort, workflow) = match ledger.carried.driver() {
-            Some(Driver::Session { model, effort, .. }) => (model.clone(), *effort, false),
-            _ => (None, None, true),
+        let (model, effort) = match ledger.carried.driver() {
+            Some(Driver::Session { model, effort, .. }) => (model.clone(), *effort),
+            _ => (None, None),
         };
         let autonomy = ledger
             .carried
@@ -270,7 +337,6 @@ impl<'a> Conductor<'a> {
             autonomy,
             model: model.as_deref(),
             effort,
-            workflow,
             jobs: run_jobs(),
             claude: &self.tools.claude,
             settings: &settings,
@@ -314,6 +380,7 @@ impl<'a> Conductor<'a> {
             self.tools.recordings.remove(terminal);
             opened?.context("couldn't open the Conductor's terminal")?;
         }
+        let drawn = Drawn::new();
         let spawned = self.tools.host.spawn(
             terminal,
             TerminalSpec {
@@ -334,6 +401,11 @@ impl<'a> Conductor<'a> {
             opened: Instant::now(),
             cwd: spec.cwd.clone(),
             under_way: launched.then_some(UnderWay::Launched),
+            talk: (!message.is_empty()).then_some(Talk::LAUNCHED),
+            drawn: drawn.clone(),
+            briefed: resume || !message.is_empty(),
+            heard: false,
+            kept: None,
             exit: None,
             session_ended: false,
             cost_usd: None,
@@ -341,7 +413,7 @@ impl<'a> Conductor<'a> {
         });
         match spawned {
             Ok(output) => {
-                self.follow(output, recording, sender);
+                self.follow(output, (recording, drawn), sender);
                 Ok(())
             }
             Err(error) => {
@@ -393,14 +465,22 @@ impl<'a> Conductor<'a> {
     }
 
     /// Records the terminal's output until its program ends.
-    fn follow(&self, mut output: Subscription, recording: Recording, events: Sender<Event>) {
+    fn follow(
+        &self,
+        mut output: Subscription,
+        (recording, drawn): (Recording, Drawn),
+        events: Sender<Event>,
+    ) {
         let wake = Arc::clone(&self.tools.wake);
         self.tools.handle.spawn(async move {
             let clock = SystemClock;
             let mut ended = None;
             while let Some(chunk) = output.next().await {
                 match chunk {
-                    Output::Bytes(bytes) => recording.output(clock.now(), &bytes),
+                    Output::Bytes(bytes) => {
+                        drawn.now();
+                        recording.output(clock.now(), &bytes);
+                    }
                     Output::Exited(report) => ended = Some(report),
                     _ => {}
                 }
@@ -518,111 +598,6 @@ impl<'a> Conductor<'a> {
             }
         }
     }
-
-    /// One session run as a turn: types its message, unless the turn is under
-    /// way, and hears the Conductor until its `Stop`. The Conductor stays.
-    pub(crate) fn turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
-        let end = self.run_turn(turn, on);
-        AgentDone { end }
-    }
-
-    fn run_turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> ShellEnd {
-        let host = self.tools.host;
-        let home = self.tools.home.clone();
-        let Some(open) = &mut self.open else {
-            return ShellEnd::NotStarted("the Conductor isn't open".to_string());
-        };
-        let transcript_of = |open: &Open| {
-            open.transcript.clone().or_else(|| {
-                Some(transcript_path(
-                    home.as_ref()?,
-                    &open.cwd,
-                    open.session.as_str(),
-                ))
-            })
-        };
-        let started_on = transcript_of(open);
-        let offset = started_on
-            .as_deref()
-            .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
-        let mut tail = Tail::from(started_on.as_deref(), offset);
-        on(AgentSignal::Spawned);
-        on(AgentSignal::Stream(Signal::SessionStarted {
-            session: open.session.clone(),
-            version: open.version.clone(),
-        }));
-        let mut reply = None;
-        let end = match open.under_way.take() {
-            Some(UnderWay::Launched) => None,
-            Some(UnderWay::Typed(hook)) => {
-                let _ = hook.send(Ok(RunHookResult::new(None)));
-                None
-            }
-            None => type_in(host, open.terminal, &turn.message)
-                .err()
-                .map(|error| {
-                    ShellEnd::Unread(format!("couldn't type into the Conductor: {error}"))
-                }),
-        };
-        let end = loop {
-            if let Some(end) = end.clone() {
-                break end;
-            }
-            if self.tools.ending.asked() {
-                break ShellEnd::Stopped;
-            }
-            match open.events.recv_timeout(HOOK_POLL) {
-                Ok(Event::Hook(call)) => {
-                    note(open, &call.params);
-                    let stopped = call.params.event == "stop";
-                    if stopped {
-                        reply = call.params.payload["last_assistant_message"]
-                            .as_str()
-                            .map(str::to_string);
-                    }
-                    match call.params.event.as_str() {
-                        "statusline" | "session-end" | "user-prompt-submit" => {
-                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                        }
-                        _ => on(AgentSignal::Hook(call)),
-                    }
-                    if stopped {
-                        break ShellEnd::Exit(0);
-                    }
-                }
-                Ok(Event::Exited(report)) => {
-                    let end = exit_of(report.as_ref(), open.session_ended);
-                    open.exit = Some(report);
-                    break end;
-                }
-                Err(_) => {}
-            }
-            if tail.due()
-                && let Some(path) = transcript_of(open)
-            {
-                tail.read(&path, on);
-            }
-            on(AgentSignal::Tick);
-            if turn.interrupt.take() {
-                let sent = host.write(&open.terminal, &[ESC]);
-                on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
-            }
-        };
-        let path = transcript_of(open);
-        if let Some(path) = &path {
-            tail.read(path, on);
-        }
-        let used = usage(path.as_deref(), offset, on);
-        on(AgentSignal::Result(ResultLine {
-            duration_ms: None,
-            cost_usd: open.cost_usd,
-            turns: Some(used.turns),
-            input_tokens: Some(used.input_tokens),
-            output_tokens: Some(used.output_tokens),
-            reply,
-        }));
-        end
-    }
 }
 
 impl Drop for Conductor<'_> {
@@ -657,7 +632,16 @@ fn run_wanted(ledger: &Ledger<'_>) -> bool {
         .any(|want| matches!(want, PatchWant::Run { .. }))
 }
 
-/// Keeps what any hook of the Conductor's tells of its session.
+/// What a Conductor is told: `message`, after the brief when it never got it.
+fn told(briefed: bool, brief: &str, message: &str) -> String {
+    if briefed || message.contains(brief) {
+        message.to_string()
+    } else {
+        format!("{brief}\n\n{message}")
+    }
+}
+
+/// Keeps what any hook of the Conductor's tells of its session and its turn.
 fn note(open: &mut Open, hook: &RunHookParams) {
     let payload = &hook.payload;
     if let Some(path) = payload["transcript_path"].as_str() {
@@ -666,8 +650,13 @@ fn note(open: &mut Open, hook: &RunHookParams) {
     if let Some(session) = payload["session_id"]
         .as_str()
         .and_then(|id| SessionId::new(id).ok())
+        && session != open.session
     {
+        // `/clear` ended the old one and counts its cost from 0.
         open.session = session;
+        open.session_ended = false;
+        open.heard = false;
+        open.cost_usd = None;
     }
     match hook.event.as_str() {
         "statusline" => {
@@ -675,38 +664,18 @@ fn note(open: &mut Open, hook: &RunHookParams) {
                 open.cost_usd = Some(cost);
             }
         }
-        "session-end" => open.session_ended = true,
+        "user-prompt-submit" => {
+            open.heard = true;
+            open.talk = Some(Talk::submitted(open.talk));
+        }
+        "stop" => {
+            open.heard = true;
+            open.talk = Talk::stopped(open.talk);
+        }
+        "session-end" => {
+            open.session_ended = true;
+            open.talk = None;
+        }
         _ => {}
-    }
-}
-
-/// Types `message` into `terminal` as a paste, then sends it with Enter.
-fn type_in(
-    host: &dyn TerminalHost,
-    terminal: TerminalId,
-    message: &str,
-) -> Result<(), pb_pty::Error> {
-    // An Esc in the message would end the paste early.
-    let message = message.replace(char::from(ESC), "");
-    host.write(&terminal, format!("\x1b[200~{message}\x1b[201~").as_bytes())?;
-    thread::sleep(BEFORE_ENTER);
-    host.write(&terminal, b"\r")
-}
-
-/// How a turn whose Conductor ended comes to an end: never a clean one, since
-/// no `Stop` came.
-fn exit_of(report: Option<&ExitReport>, session_ended: bool) -> ShellEnd {
-    match report {
-        Some(ExitReport::Code(code)) if *code != 0 => {
-            ShellEnd::Exit(i32::try_from(*code).unwrap_or(i32::MAX))
-        }
-        Some(ExitReport::Signal(name)) => match signal_number(name) {
-            Some(number) => ShellEnd::Signal(number),
-            None => ShellEnd::Unread(format!("ended by signal {name}")),
-        },
-        _ if session_ended => {
-            ShellEnd::Unread("the Conductor's session ended during the turn".to_string())
-        }
-        _ => ShellEnd::Unread("the Conductor exited during the turn".to_string()),
     }
 }

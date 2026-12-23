@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 use crate::carry::CarriedPatch;
 use crate::skills::skills_present;
+use crate::start_checks::claude_only;
 use crate::workflow_file::parse;
 
 /// A client's answer, with the surface it came through.
@@ -96,6 +97,7 @@ pub(super) fn action(
             };
             let workflow = parse(&workflow.text, &workflow.path)
                 .map_err(|error| refused(error.to_string()))?;
+            claude_only(&workflow).map_err(refused)?;
             let repo = carried
                 .repo()
                 .map_err(|error| refused(format!("{error:#}")))?;

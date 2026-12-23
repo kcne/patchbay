@@ -45,7 +45,7 @@ pub(crate) fn check(
     (environment, ending): (&StepEnvironment, &Ending),
 ) -> Result<PathBuf, StartError> {
     let repo = repo_top_level(repo)?;
-    claude_only(workflow)?;
+    claude_only(workflow).map_err(StartError::Invalid)?;
     let home = user_home();
     skills_present(workflow, None, &repo, home.as_deref())?;
     // Found now, so a workflow that can't run is refused before it opens; after
@@ -59,7 +59,7 @@ pub(crate) fn check(
 }
 
 /// Refuses a step of another harness: the daemon only drives Claude Code yet.
-fn claude_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
+pub(crate) fn claude_only(workflow: &ValidWorkflow) -> Result<(), String> {
     for step in &workflow.workflow().steps {
         let harness = match step {
             Step::Agent(step) => &step.harness,
@@ -67,11 +67,11 @@ fn claude_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
             _ => continue,
         };
         if *harness != HarnessId::ClaudeCode {
-            return Err(StartError::Invalid(format!(
+            return Err(format!(
                 "step `{}`: harness `{}` isn't supported yet, only claude-code",
                 step.id(),
                 String::from(harness.clone())
-            )));
+            ));
         }
     }
     Ok(())
