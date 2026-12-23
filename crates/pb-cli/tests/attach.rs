@@ -37,6 +37,9 @@ enum Kind {
     Dying,
     /// Its terminal hasn't opened.
     Opening,
+    /// A turn of the Conductor: every one is in the first run's terminal,
+    /// which is the patch's own.
+    Turn,
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +105,13 @@ impl Daemon {
     fn done(&self, seq: u64) {
         let frame = json!({"seq": seq, "t": 0, "bytes_b64": base64("── done\n".as_bytes()),
                            "kind": {"done": {"duration_ms": 1}}, "live": true});
+        or_panic(self.push.send(Push::Frame(frame)), "push");
+    }
+
+    /// Ends a patch terminal's recording, as its program's exit does.
+    fn exited(&self, seq: u64) {
+        let frame = json!({"seq": seq, "t": 0, "bytes_b64": base64("── exit 0\n".as_bytes()),
+                           "kind": {"exit": {"code": 0}}, "live": true});
         or_panic(self.push.send(Push::Frame(frame)), "push");
     }
 
@@ -235,7 +245,7 @@ fn refusal(runs: &[Run], params: &Value) -> Result<Value, Value> {
         Some(Kind::Dying) if typed => {
             return Err(json!({"code": pb_proto::code::INTERNAL_ERROR, "message": IO_ERROR}));
         }
-        Some(Kind::Interactive | Kind::Unread | Kind::Dying) => return Ok(json!({})),
+        Some(Kind::Interactive | Kind::Unread | Kind::Dying | Kind::Turn) => return Ok(json!({})),
         Some(Kind::Headless) => (pb_proto::code::HEADLESS_TERMINAL, "headless_terminal"),
         _ => (pb_proto::code::TERMINAL_ENDED, "terminal_ended"),
     };
@@ -258,13 +268,24 @@ fn view(runs: &[Run]) -> Value {
             } else {
                 "live"
             };
-            let terminal = (run.kind != Kind::Opening).then(|| terminal(n));
+            let (at, number) = if run.kind == Kind::Turn {
+                (1, n)
+            } else {
+                (n, 1)
+            };
+            let terminal = (run.kind != Kind::Opening).then(|| terminal(at));
             json!({"id": run.step, "kind": "agent", "max_runs": 3, "runs": [{
-                "key": format!("p1/{}#1", run.step), "state": state, "outcome": null,
+                "key": format!("p1/{}#{number}", run.step), "state": state, "outcome": null,
                 "runs_used": 1, "terminal": terminal, "handoff": false}]})
         })
         .collect();
-    json!({"summary": summary(), "steps": steps, "edges_taken": [], "asks": []})
+    let terminals = if runs.iter().any(|run| run.kind == Kind::Turn) {
+        json!([{"terminal": terminal(1), "kind": "conductor", "opened": "2026-01-01T00:00:00Z"}])
+    } else {
+        json!([])
+    };
+    json!({"summary": summary(), "steps": steps, "edges_taken": [], "asks": [],
+           "terminals": terminals})
 }
 
 /// `patchbay attach fix …` under `script`: the terminal is first given 30x100
@@ -778,4 +799,39 @@ fn or_panic<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
         Ok(value) => value,
         Err(error) => panic!("{what}: {error:?}"),
     }
+}
+
+/// A session's runs are the turns of one terminal, the Conductor's (D53).
+#[test]
+fn the_conductors_terminal_is_one_however_many_turns_it_had() {
+    let daemon = Daemon::new(
+        vec![run("session", Kind::Turn), run("session", Kind::Turn)],
+        &["ready"],
+    );
+    let mut pty = Pty::attach(&daemon, "");
+
+    pty.wait_for("ready");
+
+    let subscribed = daemon.calls("subscribe");
+    assert_eq!(
+        subscribed[0]["topics"][0],
+        format!("terminal:{}", terminal(1))
+    );
+}
+
+#[test]
+fn attached_to_the_conductor_a_turns_end_is_a_line_and_its_exit_the_end() {
+    let daemon = Daemon::new(vec![run("session", Kind::Turn)], &["ready"]);
+    let mut pty = Pty::attach(&daemon, "");
+    pty.wait_for("ready");
+
+    daemon.done(2);
+    pty.wait_for("── done");
+    daemon.output(3, "the next turn");
+    pty.wait_for("the next turn");
+    daemon.exited(4);
+
+    let (exit, _) = ending(&mut pty);
+    assert_eq!(exit, "0", "{}", pty.seen());
+    assert!(pty.seen().contains("ended: exit 0"), "{}", pty.seen());
 }

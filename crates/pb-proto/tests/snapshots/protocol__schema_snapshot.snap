@@ -368,7 +368,7 @@ expression: protocol_schema()
           ]
         },
         {
-          "description": "Starts the next phase from the patch's newest handoff: the workflow\nnamed, else a fresh session. Result: `PatchSummary`.",
+          "description": "Starts the next phase from the patch's newest handoff: the workflow\nnamed, else a session on the patch's Conductor (D53). Result:\n`PatchSummary`.",
           "type": "object",
           "properties": {
             "method": {
@@ -770,7 +770,7 @@ expression: protocol_schema()
           "$ref": "#/$defs/PatchId"
         },
         "workflow": {
-          "description": "Else a fresh session.",
+          "description": "Else a session on the patch's Conductor.",
           "anyOf": [
             {
               "$ref": "#/$defs/WorkflowSource"
@@ -915,7 +915,7 @@ expression: protocol_schema()
           "type": "object",
           "properties": {
             "workflow": {
-              "description": "Else a fresh session.",
+              "description": "Else a session on the patch's Conductor.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/WorkflowSource"
@@ -1929,7 +1929,7 @@ expression: protocol_schema()
           "const": "warning"
         },
         {
-          "description": "The run ended; the recording's last frame.",
+          "description": "A run ended: the last frame of a step's recording. A patch terminal's\n(D54) goes on past it, until its `exit`: a session's runs are all turns\nof the Conductor's.",
           "type": "object",
           "properties": {
             "done": {

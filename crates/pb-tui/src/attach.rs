@@ -39,6 +39,16 @@ pub enum Left {
     Ended(String),
 }
 
+/// What ends a terminal's recording.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// Its run: a step's terminal ends with it.
+    RunDone,
+    /// Its program: a patch terminal goes on past the runs done in it.
+    Exit,
+}
+
 /// Shows `terminal` from its first frame, then live, and types into it until
 /// the person detaches or it ends. The person's terminal is restored however
 /// this returns, a panic included.
@@ -47,7 +57,7 @@ pub enum Left {
 /// daemon: typing and following have a thread and a connection each, so
 /// `Ctrl-\` and signals work whatever the daemon or the program does. The
 /// threads end with the process.
-pub fn attach(terminal: TerminalId) -> Result<Left, TuiError> {
+pub fn attach(terminal: TerminalId, until: Until) -> Result<Left, TuiError> {
     if !io::stdin().is_terminal() {
         return Err(io::Error::other("stdin is not a terminal").into());
     }
@@ -96,7 +106,7 @@ pub fn attach(terminal: TerminalId) -> Result<Left, TuiError> {
         match news.recv_timeout(TICK) {
             Ok(News::Event(event)) => {
                 let replayed = matches!(&event.body, EventBody::Terminal(frame) if !frame.live);
-                if let Some(how) = show(event, &modes, &mut out)? {
+                if let Some(how) = show(event, until, &modes, &mut out)? {
                     return Ok(Left::Ended(how));
                 }
                 // The last frame may still be behind this one. A live frame
@@ -220,6 +230,7 @@ fn follow(mut client: Client, terminal: TerminalId, sized: Receiver<()>, tell: S
 /// Writes an event's frame to `out`; how the terminal ended, for its last one.
 fn show(
     event: Event,
+    until: Until,
     modes: &Mutex<Modes>,
     out: &mut impl Write,
 ) -> Result<Option<String>, TuiError> {
@@ -232,6 +243,7 @@ fn show(
     // A frame of the daemon's own, not the program's: plain lines.
     let line = || String::from_utf8_lossy(&bytes).trim_end().to_string();
     match frame.kind {
+        Some(FrameKind::Done(_)) if until == Until::Exit => todo!("show it as a line"),
         None => {
             let shown = lock(modes).pass(&bytes, frame.live);
             out.write_all(&shown)?;
@@ -357,6 +369,30 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    fn done_frame() -> Event {
+        let frame = serde_json::json!({"topic": "terminal:00000000-0000-4000-8000-000000000001",
+            "body": {"kind": "terminal", "data": {"seq": 1, "t": 0,
+                "bytes_b64": BASE64.encode("── done\n"), "kind": {"done": {"duration_ms": 1}}}}});
+        match serde_json::from_value(frame) {
+            Ok(event) => event,
+            Err(error) => panic!("a done frame: {error}"),
+        }
+    }
+
+    #[test]
+    fn a_done_frame_ends_a_steps_terminal_and_is_a_line_in_a_patchs() {
+        let modes = Mutex::new(Modes::default());
+        let mut out = Vec::new();
+
+        let step = show(done_frame(), Until::RunDone, &modes, &mut out);
+        assert_eq!(step.ok().flatten().as_deref(), Some("done"));
+        assert!(out.is_empty(), "{out:?}");
+
+        let patch = show(done_frame(), Until::Exit, &modes, &mut out);
+        assert_eq!(patch.ok(), Some(None));
+        assert_eq!(String::from_utf8_lossy(&out), "\r\n── done\r\n");
     }
 
     #[test]

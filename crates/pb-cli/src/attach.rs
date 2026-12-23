@@ -25,8 +25,8 @@ pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Resul
         None => only_live(patch, &runs)?,
     };
     let key = run.key.to_string();
-    let left =
-        pb_tui::attach(terminal).map_err(|error| Failure::Daemon(format!("run {key}: {error}")))?;
+    let left = pb_tui::attach(terminal, pb_tui::Until::RunDone)
+        .map_err(|error| Failure::Daemon(format!("run {key}: {error}")))?;
     match left {
         Left::Ended(how) => eprintln!("patchbay attach: run {key} ended: {how}"),
         _ => eprintln!("patchbay attach: detached; run {key} goes on"),

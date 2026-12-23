@@ -16,7 +16,7 @@ mod workflows;
 #[cfg(test)]
 mod fixtures;
 
-pub use attach::{Left, attach};
+pub use attach::{Left, Until, attach};
 
 /// Why the TUI ended with an error.
 #[non_exhaustive]
