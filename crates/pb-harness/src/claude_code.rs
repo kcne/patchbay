@@ -20,7 +20,7 @@ pub use question::{
     question_text,
 };
 pub use transcript::{
-    QueueChange, QueueStep, TranscriptInterrupt, TranscriptUsage, is_notification,
+    QueueChange, QueueStep, Queued, TranscriptInterrupt, TranscriptUsage, is_notification,
     transcript_interrupts, transcript_queue, transcript_usage,
 };
 

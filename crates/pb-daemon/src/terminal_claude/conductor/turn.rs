@@ -134,8 +134,9 @@ impl Conductor<'_> {
                     }
                 }
             }
-            // What was queued during the turn may have been answered in it.
-            if open.talk.answered() {
+            // The turn of its last message decides: an interrupted one leaves the
+            // run live, for the next message.
+            if open.talk.answered() && !open.talk.interrupted() {
                 match ended.take() {
                     Some(Ended::Stop) => break ShellEnd::Exit(0),
                     Some(Ended::Failure(why)) => {
@@ -154,14 +155,16 @@ impl Conductor<'_> {
                     // Before it, an earlier turn's: the person is in it, and it
                     // is no run.
                     let own = matches!(message, Message::Taken);
+                    // A turn `claude` started itself answers no message of the run's.
+                    let answers = own && heard == Heard::Turn;
                     let text = &call.params.payload["last_assistant_message"];
                     match call.params.event.as_str() {
-                        "stop" if own => {
+                        "stop" if answers => {
                             ended = Some(Ended::Stop);
                             reply = text.as_str().map(str::to_string);
                             on(AgentSignal::Hook(call));
                         }
-                        "stop-failure" if own => {
+                        "stop-failure" if answers => {
                             let why = text.as_str().unwrap_or("an API error");
                             ended = Some(Ended::Failure(why.to_string()));
                             let _ = call.reply.send(Ok(RunHookResult::new(None)));
@@ -173,7 +176,7 @@ impl Conductor<'_> {
                             }
                             let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         }
-                        "session-end" | "user-prompt-submit" => {
+                        "session-end" | "user-prompt-submit" | "stop" | "stop-failure" => {
                             let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         }
                         _ if own => on(AgentSignal::Hook(call)),

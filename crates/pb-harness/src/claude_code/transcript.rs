@@ -124,21 +124,58 @@ pub struct QueueChange {
     pub step: QueueStep,
 }
 
-/// What happened to a message sent during a turn.
+/// What happened to the messages that wait.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueStep {
-    /// It waits. A `notification` is a background task's, which nobody sent.
-    Queued { notification: bool },
-    /// The turn under way took it in.
-    TakenIn { notification: bool },
-    /// The one that waited longest starts a turn of its own.
+    /// One waits.
+    Queued(Queued),
+    /// The turn under way took one in.
+    TakenIn(Queued),
+    /// The one that waited longest left the queue once the turn before it was
+    /// over. Several that waited are answered in one turn, with a line each. A
+    /// slash command that Claude Code runs itself, as `/compact`, takes no
+    /// turn at all.
     OwnTurn,
     /// None waits any more, as when they go back into the input box.
     Emptied,
 }
 
-/// The queue's changes in the whole lines of `reader`, oldest first.
+/// What waits.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// A message. Its `UserPromptSubmit` came as it was sent.
+    Message,
+    /// A slash command. Its `UserPromptSubmit` comes only once it left the
+    /// queue, and only if it is a prompt for the model.
+    SlashCommand,
+    /// A background task ended, which nobody sent.
+    Notification,
+}
+
+impl Queued {
+    /// A line with no `content` is a message.
+    fn of(content: Option<&str>) -> Self {
+        let text = content.unwrap_or_default().trim_start();
+        // A path has a second slash in its first word; a command hasn't.
+        let command = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|name| !name.contains('/'));
+        if is_notification(text) {
+            Self::Notification
+        } else if command {
+            Self::SlashCommand
+        } else {
+            Self::Message
+        }
+    }
+}
+
+/// The queue's changes in the whole lines of `reader`, as they stand in it.
+/// Their times tell the order: Claude Code writes a `dequeue` before the line
+/// of the interrupt that came first.
 pub fn transcript_queue(reader: impl BufRead) -> Vec<QueueChange> {
     reader
         .split(b'\n')
@@ -153,10 +190,10 @@ fn queue_change_of(line: &[u8]) -> Option<QueueChange> {
     if entry["type"] != "queue-operation" {
         return None;
     }
-    let notification = entry["content"].as_str().is_some_and(is_notification);
+    let queued = Queued::of(entry["content"].as_str());
     let step = match entry["operation"].as_str()? {
-        "enqueue" => QueueStep::Queued { notification },
-        "remove" => QueueStep::TakenIn { notification },
+        "enqueue" => QueueStep::Queued(queued),
+        "remove" => QueueStep::TakenIn(queued),
         "dequeue" => QueueStep::OwnTurn,
         // Any other takes messages back out.
         _ => QueueStep::Emptied,
@@ -206,17 +243,24 @@ mod tests {
         assert_eq!(
             told,
             [
-                QueueStep::Queued {
-                    notification: false
-                },
-                QueueStep::TakenIn {
-                    notification: false
-                },
-                QueueStep::Queued { notification: true },
+                QueueStep::Queued(Queued::Message),
+                QueueStep::TakenIn(Queued::Message),
+                QueueStep::Queued(Queued::Notification),
                 QueueStep::OwnTurn,
                 QueueStep::Emptied,
             ]
         );
+    }
+
+    #[test]
+    fn a_slash_command_is_told_from_a_message() {
+        for command in ["/compact", "/export x.txt", "/plugin:tidy up"] {
+            assert_eq!(Queued::of(Some(command)), Queued::SlashCommand, "{command}");
+        }
+        for message in ["also this", "/tmp/a.txt is wrong", "a /compact", "/", ""] {
+            assert_eq!(Queued::of(Some(message)), Queued::Message, "{message}");
+        }
+        assert_eq!(Queued::of(None), Queued::Message);
     }
 
     /// A short session: two prompts, a tool result and a meta line between

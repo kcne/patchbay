@@ -152,8 +152,11 @@ impl Open {
         if self.tail.due() {
             self.read_transcript();
         }
-        self.talk
-            .fell_still(self.drawn.still(), self.escapes.last(self.terminal));
+        self.talk.settle(
+            Instant::now(),
+            self.drawn.last(),
+            self.escapes.last(self.terminal),
+        );
         self.talk.under_way() || (self.talk.launching() && !self.overdue())
     }
 
@@ -738,6 +741,7 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
 }
 
 /// Keeps what any hook of the Conductor's tells of its session and its turn.
+/// What the transcript told before a turn's hook is taken first.
 /// What it told of the turn.
 fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
     let payload = &hook.payload;
@@ -762,10 +766,13 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
                 open.cost_usd = Some(cost);
             }
         }
-        "user-prompt-submit" | "stop" => open.heard = true,
+        "user-prompt-submit" | "stop" => {
+            open.heard = true;
+            open.read_transcript();
+        }
+        "stop-failure" => open.read_transcript(),
         "session-end" => open.session_ended = true,
         _ => {}
     }
-    let escaped = open.escapes.last(open.terminal);
-    open.talk.hear(hook, escaped)
+    open.talk.hear(hook)
 }
