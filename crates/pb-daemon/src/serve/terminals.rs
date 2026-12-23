@@ -6,6 +6,8 @@ use pb_core::TerminalId;
 use pb_proto::{ErrorData, RpcError, code};
 use pb_pty::{Error, TerminalHost, TerminalSize};
 
+use crate::terminal_claude::Escapes;
+
 /// Which run of a patch has a terminal, as its patch's view says. The host
 /// knows only live interactive runs' terminals, so this tells what a terminal
 /// it doesn't know is: a headless run's, an ended run's, or none at all.
@@ -19,9 +21,9 @@ pub(super) enum RunOf {
     Ended,
 }
 
-/// Types `bytes_b64` (base64) into `terminal`.
+/// Types `bytes_b64` (base64) into `terminal`, and notes an Esc in `escapes`.
 pub(super) fn input(
-    host: &dyn TerminalHost,
+    (host, escapes): (&dyn TerminalHost, &Escapes),
     run: RunOf,
     terminal: TerminalId,
     bytes_b64: &str,
@@ -34,7 +36,9 @@ pub(super) fn input(
         .decode(bytes_b64)
         .map_err(|error| invalid(format!("`bytes` is not base64: {error}")))?;
     host.write(&terminal, &bytes)
-        .map_err(|error| refusal(error, run, terminal))
+        .map_err(|error| refusal(error, run, terminal))?;
+    escapes.sent(terminal, &bytes);
+    Ok(())
 }
 
 /// Gives `terminal` `size`, at least one row and one column. The last
@@ -137,7 +141,13 @@ mod tests {
         let host = FakeHost::new();
         running(&host, id(1));
 
-        input(&host, RunOf::Live, id(1), &typed("ls\r")).expect("typed");
+        input(
+            (&host, &Escapes::default()),
+            RunOf::Live,
+            id(1),
+            &typed("ls\r"),
+        )
+        .expect("typed");
 
         assert!(host.calls().contains(&Call::Write {
             id: id(1),
@@ -151,7 +161,13 @@ mod tests {
         running(&host, id(1));
         host.exit(&id(1), ExitReport::Code(0));
 
-        let error = input(&host, RunOf::Live, id(1), &typed("ls\r")).expect_err("refused");
+        let error = input(
+            (&host, &Escapes::default()),
+            RunOf::Live,
+            id(1),
+            &typed("ls\r"),
+        )
+        .expect_err("refused");
 
         assert_eq!(error.code, code::TERMINAL_ENDED);
         assert_eq!(
@@ -164,7 +180,13 @@ mod tests {
     fn input_to_a_headless_runs_terminal_is_refused() {
         let host = FakeHost::new();
 
-        let error = input(&host, RunOf::Live, id(2), &typed("ls\r")).expect_err("refused");
+        let error = input(
+            (&host, &Escapes::default()),
+            RunOf::Live,
+            id(2),
+            &typed("ls\r"),
+        )
+        .expect_err("refused");
 
         assert_eq!(error.code, code::HEADLESS_TERMINAL);
         assert_eq!(
@@ -177,7 +199,13 @@ mod tests {
     fn input_to_an_unknown_terminal_is_refused() {
         let host = FakeHost::new();
 
-        let error = input(&host, RunOf::None, id(3), &typed("ls\r")).expect_err("refused");
+        let error = input(
+            (&host, &Escapes::default()),
+            RunOf::None,
+            id(3),
+            &typed("ls\r"),
+        )
+        .expect_err("refused");
 
         assert_eq!(error.code, code::UNKNOWN_TERMINAL);
     }
@@ -187,7 +215,13 @@ mod tests {
         let host = FakeHost::new();
         running(&host, id(1));
 
-        let error = input(&host, RunOf::Live, id(1), "not base64!").expect_err("refused");
+        let error = input(
+            (&host, &Escapes::default()),
+            RunOf::Live,
+            id(1),
+            "not base64!",
+        )
+        .expect_err("refused");
 
         assert_eq!(error.code, code::INVALID_PARAMS);
         assert!(!host.calls().iter().any(|c| matches!(c, Call::Write { .. })));
@@ -235,7 +269,13 @@ mod tests {
     fn input_to_an_ended_runs_terminal_the_host_forgot_is_refused_as_ended() {
         let host = FakeHost::new();
 
-        let error = input(&host, RunOf::Ended, id(4), &typed("ls\r")).expect_err("refused");
+        let error = input(
+            (&host, &Escapes::default()),
+            RunOf::Ended,
+            id(4),
+            &typed("ls\r"),
+        )
+        .expect_err("refused");
 
         assert_eq!(error.code, code::TERMINAL_ENDED);
         assert_eq!(

@@ -1,226 +1,183 @@
 //! A session run as a turn of the Conductor (D53): its message is typed once
-//! the Conductor is idle, and the run ends when the turn does.
+//! the Conductor is idle, the run starts as its turn begins, and it ends when
+//! the turn does.
 //!
-//! What `claude` 2.1.357 does shapes this. A message sent during a turn fires
-//! `UserPromptSubmit` at once and is answered in that turn or right after it,
-//! so a `Stop` says nothing about whose turn ended: only a message typed into
-//! an idle Conductor has a turn of its own. An Enter alone grants an open
-//! permission dialog, so none is sent under a turn. And Esc or an API error
-//! ends a turn with no `Stop`, but a `claude` at work, or asking, redraws its
-//! terminal more than once a second, and an idle one doesn't.
+//! A message is typed only into an idle Conductor: one sent during a turn may
+//! be answered in it, and an Enter alone grants an open permission dialog.
+//! Until its turn begins the run waits, as pending as before, so a message
+//! that a pause, an exit or a login screen keeps from being taken isn't lost.
 
 use std::fs;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use pb_core::{SessionId, TerminalId};
 use pb_harness::claude_code::Signal;
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, TerminalHost};
 
-use super::super::{ESC, HOOK_POLL, Tail, not_sent, signal_number, transcript_path, usage};
+use super::super::{ESC, HOOK_POLL, not_sent, signal_number, usage};
+use super::talk::Heard;
 use super::{Conductor, Event, Open, UnderWay, note, told};
-use crate::carry::{AgentDone, AgentSignal, ResultLine, ShellEnd, Turn};
-use crate::stop::delay;
+use crate::carry::{AgentDone, AgentSignal, NotSent, ResultLine, ShellEnd, Turn};
 
 /// What Claude Code takes between a paste and the Enter that sends it.
 const BEFORE_ENTER: Duration = Duration::from_millis(100);
-
-/// How long a turn's terminal is still for the turn to be over.
-const STILL: Duration = Duration::from_secs(3);
 
 /// How long after an Enter that sent nothing, as while `claude` starts,
 /// another is sent.
 const ENTER_AGAIN: Duration = Duration::from_secs(2);
 
-/// How long the Conductor gets to take a message: one that resumes a long
-/// session is slow to start.
-const TAKEN_WITHIN: Duration = Duration::from_secs(30);
-
 /// How long after a `Stop` its status line, with the turn's cost, may come.
 const COST_WITHIN: Duration = Duration::from_secs(1);
 
-/// The turn the Conductor is in, a run's or not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Talk {
-    /// Its `UserPromptSubmit` came. The launch's message hasn't one yet.
-    begun: bool,
-    /// Another message came during it, which may get a turn of its own.
-    queued: bool,
-}
-
-impl Talk {
-    /// The turn of the launch's own message.
-    pub(super) const LAUNCHED: Self = Self {
-        begun: false,
-        queued: false,
-    };
-
-    /// The turn under way once a message is submitted during `now`.
-    pub(super) fn submitted(now: Option<Self>) -> Self {
-        Self {
-            begun: true,
-            queued: now.is_some_and(|talk| talk.begun),
-        }
-    }
-
-    /// The turn that may be under way after `now`'s `Stop`: the one of what was
-    /// queued, which no hook announces.
-    pub(super) fn stopped(now: Option<Self>) -> Option<Self> {
-        now.filter(|talk| talk.queued).map(|_| Self {
-            begun: true,
-            queued: false,
-        })
-    }
-}
-
-/// When a terminal last drew.
-#[derive(Debug, Clone)]
-pub(super) struct Drawn {
-    since: Instant,
-    at: Arc<AtomicU64>,
-}
-
-impl Drawn {
-    pub(super) fn new() -> Self {
-        Self {
-            since: Instant::now(),
-            at: Arc::new(AtomicU64::new(0)),
-        }
-    }
-
-    /// It drew now.
-    pub(super) fn now(&self) {
-        self.at.store(self.millis(), Ordering::Relaxed);
-    }
-
-    fn still(&self) -> bool {
-        let drawn = Duration::from_millis(self.at.load(Ordering::Relaxed));
-        self.since.elapsed().saturating_sub(drawn) >= STILL
-    }
-
-    fn millis(&self) -> u64 {
-        u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
-impl Open {
-    /// Whether it is in a turn. One whose terminal fell still is over.
-    pub(super) fn busy(&mut self) -> bool {
-        if self.talk.is_some_and(|talk| talk.begun) && self.drawn.still() {
-            self.talk = None;
-        }
-        self.talk.is_some()
-    }
-}
-
 /// How far the run's message is.
 enum Message {
+    /// It was the launch's argument.
+    Launched,
     /// It waits for the Conductor to be idle.
     Waits,
     /// It was typed at `at`; the last Enter was sent at `entered`.
     Typed { at: Instant, entered: Instant },
-    /// Its turn began.
+    /// Its turn began: the run is live.
     Taken,
+}
+
+impl Message {
+    /// Whether what a hook told begins the message's turn. A notification's
+    /// turn is never the message's.
+    fn begins(&self, heard: Heard) -> bool {
+        match self {
+            Self::Launched => matches!(heard, Heard::Launch | Heard::Turn),
+            Self::Typed { .. } => heard == Heard::Message,
+            Self::Waits | Self::Taken => false,
+        }
+    }
 }
 
 /// What a run's use is counted from: the session's own at its turn's start.
 struct Start {
+    at: Timestamp,
     session: SessionId,
-    cost_usd: f64,
-    /// The transcript the turn began on, and where it ended then.
+    /// None in a resumed session that hasn't told what it cost before.
+    cost_usd: Option<f64>,
+    /// Where the transcript ended.
     offset: u64,
-    tail: Tail,
+}
+
+impl Start {
+    fn of(open: &Open) -> Self {
+        Self {
+            at: Timestamp::now(),
+            session: open.session.clone(),
+            cost_usd: open.cost_usd.or((!open.resumed).then_some(0.0)),
+            offset: open
+                .transcript_path()
+                .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len())),
+        }
+    }
+}
+
+/// How the turn under way ended, once a hook told.
+enum Ended {
+    Stop,
+    /// An API error, as `claude` words it.
+    Failure(String),
 }
 
 impl Conductor<'_> {
     /// One session run as a turn: types its message, unless the turn is under
     /// way, and hears the Conductor until the turn ends. The Conductor stays.
-    pub(crate) fn turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
-        let end = self.run_turn(turn, on);
-        AgentDone { end }
+    /// None when the Conductor ended before the turn began: the run still
+    /// waits, with its message.
+    pub(crate) fn turn(
+        &mut self,
+        turn: Turn,
+        on: &mut dyn FnMut(AgentSignal),
+    ) -> Option<AgentDone> {
+        self.run_turn(turn, on).map(|end| AgentDone { end })
     }
 
-    fn run_turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> ShellEnd {
+    fn run_turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> Option<ShellEnd> {
         let host = self.tools.host;
-        let home = self.tools.home.clone();
         let Some(open) = &mut self.open else {
-            return ShellEnd::NotStarted("the Conductor isn't open".to_string());
+            return Some(ShellEnd::NotStarted("the Conductor isn't open".to_string()));
         };
-        let transcript_of = |open: &Open| {
-            open.transcript.clone().or_else(|| {
-                Some(transcript_path(
-                    home.as_ref()?,
-                    &open.cwd,
-                    open.session.as_str(),
-                ))
-            })
-        };
-        let start_of = |open: &Open| {
-            let path = transcript_of(open);
-            let offset = path
-                .as_deref()
-                .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
-            Start {
-                session: open.session.clone(),
-                cost_usd: open.cost_usd.unwrap_or_default(),
-                offset,
-                tail: Tail::from(path.as_deref(), offset),
-            }
-        };
-        let taken_within = delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN);
-        let mut start = start_of(open);
-        on(AgentSignal::Spawned);
-        on(AgentSignal::Stream(Signal::SessionStarted {
-            session: open.session.clone(),
-            version: open.version.clone(),
-        }));
+        let mut start = Start::of(open);
         let mut message = match open.under_way.take() {
-            Some(UnderWay::Launched) => Message::Taken,
+            Some(UnderWay::Launched) => {
+                on(AgentSignal::Starting);
+                Message::Launched
+            }
             Some(UnderWay::Typed(hook)) => {
+                on(AgentSignal::Starting);
+                open.begins(on);
                 let _ = hook.send(Ok(RunHookResult::new(None)));
                 Message::Taken
             }
             None => Message::Waits,
         };
         let mut reply = None;
-        let mut stopped = false;
+        let mut ended: Option<Ended> = None;
         let end = loop {
+            let taken = matches!(message, Message::Taken);
             if self.tools.ending.asked() {
                 break ShellEnd::Stopped;
             }
+            // Reads the transcript too.
+            let busy = open.busy();
+            if taken {
+                for line in open.interrupts.drain(..) {
+                    if line.at >= start.at {
+                        on(AgentSignal::TranscriptInterrupted(line));
+                    }
+                }
+            }
             // What was queued during the turn may have been answered in it.
-            if stopped && !open.busy() {
-                break ShellEnd::Exit(0);
+            if open.talk.answered() {
+                match ended.take() {
+                    Some(Ended::Stop) => break ShellEnd::Exit(0),
+                    Some(Ended::Failure(why)) => {
+                        break ShellEnd::Unread(format!("the turn failed: {why}"));
+                    }
+                    None => {}
+                }
             }
             match open.next_event(HOOK_POLL) {
                 Some(Event::Hook(call)) => {
-                    note(open, &call.params);
-                    let event = call.params.event.as_str();
-                    match message {
-                        Message::Taken => {
-                            if event == "stop" {
-                                stopped = true;
-                                reply = call.params.payload["last_assistant_message"]
-                                    .as_str()
-                                    .map(str::to_string);
-                            }
-                            if matches!(event, "statusline" | "session-end" | "user-prompt-submit")
-                            {
-                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                            } else {
-                                on(AgentSignal::Hook(call));
-                            }
+                    let heard = note(open, &call.params);
+                    if message.begins(heard) {
+                        open.begins(on);
+                        message = Message::Taken;
+                    }
+                    // Before it, an earlier turn's: the person is in it, and it
+                    // is no run.
+                    let own = matches!(message, Message::Taken);
+                    let text = &call.params.payload["last_assistant_message"];
+                    match call.params.event.as_str() {
+                        "stop" if own => {
+                            ended = Some(Ended::Stop);
+                            reply = text.as_str().map(str::to_string);
+                            on(AgentSignal::Hook(call));
                         }
-                        // An earlier turn's: the person is in it, and it is no run.
-                        Message::Waits | Message::Typed { .. } => {
-                            if event == "user-prompt-submit"
-                                && matches!(message, Message::Typed { .. })
-                            {
-                                message = Message::Taken;
+                        "stop-failure" if own => {
+                            let why = text.as_str().unwrap_or("an API error");
+                            ended = Some(Ended::Failure(why.to_string()));
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                        "statusline" => {
+                            // A resumed session's first says what it cost before.
+                            if ended.is_none() && open.session == start.session {
+                                start.cost_usd = start.cost_usd.or(open.cost_usd);
                             }
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                        "session-end" | "user-prompt-submit" => {
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                        _ if own => on(AgentSignal::Hook(call)),
+                        _ => {
                             let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         }
                     }
@@ -228,14 +185,26 @@ impl Conductor<'_> {
                 Some(Event::Exited(report)) => {
                     let end = exit_of(report.as_ref(), open.session_ended);
                     open.exit = Some(report);
+                    if !taken {
+                        return None;
+                    }
                     break end;
                 }
                 None => match message {
-                    Message::Waits if !open.busy() => {
-                        start = start_of(open);
+                    Message::Launched | Message::Waits if open.overdue() => {
+                        // An Enter could answer a login or trust screen.
+                        break ShellEnd::NotStarted(
+                            "the Conductor hasn't begun its first turn: look at its terminal, \
+                             which may ask to log in or to trust the folder"
+                                .to_string(),
+                        );
+                    }
+                    Message::Waits if !busy => {
+                        start = Start::of(open);
+                        on(AgentSignal::Starting);
                         let text = open.told(&turn);
                         if let Err(error) = type_in(host, open.terminal, &text) {
-                            break ShellEnd::Unread(format!(
+                            break ShellEnd::NotStarted(format!(
                                 "couldn't type into the Conductor: {error}"
                             ));
                         }
@@ -245,11 +214,18 @@ impl Conductor<'_> {
                             entered: now,
                         };
                     }
-                    Message::Typed { at, .. } if at.elapsed() >= taken_within => {
-                        break ShellEnd::Unread(
-                            "the Conductor didn't take the message; it may still be in its input \
-                             box"
-                            .to_string(),
+                    // Under a turn `claude` started meanwhile it waits.
+                    Message::Typed { entered, .. } if busy => {
+                        message = Message::Typed {
+                            at: Instant::now(),
+                            entered,
+                        };
+                    }
+                    Message::Typed { at, .. } if at.elapsed() >= open.taken_within => {
+                        break ShellEnd::NotStarted(
+                            "the Conductor didn't take the message: look at its terminal, where \
+                             it may still be in the input box"
+                                .to_string(),
                         );
                     }
                     Message::Typed { at, entered } if entered.elapsed() >= ENTER_AGAIN => {
@@ -263,46 +239,40 @@ impl Conductor<'_> {
                     _ => {}
                 },
             }
-            if matches!(message, Message::Taken)
-                && start.tail.due()
-                && let Some(path) = transcript_of(open)
-            {
-                let mut interrupted = false;
-                start.tail.read(&path, &mut |signal| {
-                    interrupted |= matches!(signal, AgentSignal::TranscriptInterrupted(_));
-                    on(signal);
-                });
-                if interrupted {
-                    open.talk = None;
-                }
-            }
             on(AgentSignal::Tick);
             if turn.interrupt.take() {
-                let sent = host.write(&open.terminal, &[ESC]);
-                // The turn it ends sends no `Stop`.
-                if sent.is_ok() {
-                    open.talk = None;
-                }
-                on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+                // Before the run's own turn, it is the earlier one that ends.
+                let sent = if matches!(message, Message::Taken) || open.talk.under_way() {
+                    open.escapes.sent(open.terminal, &[ESC]);
+                    host.write(&open.terminal, &[ESC]).map_err(not_sent)
+                } else {
+                    Err(NotSent::Ended)
+                };
+                on(AgentSignal::InterruptSent(sent));
             }
         };
+        if !matches!(message, Message::Taken) {
+            return Some(end);
+        }
         if end == ShellEnd::Exit(0) {
             open.hear_the_cost();
         }
-        let path = transcript_of(open);
-        if let Some(path) = &path {
-            start.tail.read(path, on);
+        open.read_transcript();
+        for line in open.interrupts.drain(..) {
+            if line.at >= start.at {
+                on(AgentSignal::TranscriptInterrupted(line));
+            }
         }
         // A session moved to during the turn is the turn's own.
         let moved = open.session != start.session;
-        let used = usage(path.as_deref(), if moved { 0 } else { start.offset }, on);
-        let cost_usd = open.cost_usd.map(|total| {
-            if moved || total < start.cost_usd {
-                total
-            } else {
-                total - start.cost_usd
-            }
-        });
+        let offset = if moved { 0 } else { start.offset };
+        let used = usage(open.transcript_path().as_deref(), offset, on);
+        let cost_usd = match (open.cost_usd, start.cost_usd) {
+            (Some(total), _) if moved => Some(total),
+            (Some(total), Some(before)) if total < before => Some(total),
+            (Some(total), Some(before)) => Some(total - before),
+            _ => None,
+        };
         on(AgentSignal::Result(ResultLine {
             duration_ms: None,
             cost_usd,
@@ -311,11 +281,20 @@ impl Conductor<'_> {
             output_tokens: Some(used.output_tokens),
             reply,
         }));
-        end
+        Some(end)
     }
 }
 
 impl Open {
+    /// Tells `on` that the run's turn began.
+    fn begins(&self, on: &mut dyn FnMut(AgentSignal)) {
+        on(AgentSignal::Spawned);
+        on(AgentSignal::Stream(Signal::SessionStarted {
+            session: self.session.clone(),
+            version: self.version.clone(),
+        }));
+    }
+
     /// What `turn` is told: its message, after the brief when the Conductor
     /// never got it.
     fn told(&mut self, turn: &Turn) -> String {

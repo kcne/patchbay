@@ -147,6 +147,14 @@ impl CarriedPatch {
             return Ok(false);
         }
         interrupts.sent = true;
+        // The turn it cut short came before the run's own: that one is no run,
+        // and the run, which waited for it, goes next.
+        if !self.live.contains_key(key) {
+            for interrupt in waiting {
+                let _ = interrupt.reply.send(Ok(()));
+            }
+            return Ok(false);
+        }
         let at = hook_world.clock.now();
         if !self.record_interrupted(log, &mut *hook_world.events, key, at)? {
             refuse(waiting, &NotSent::Ended);

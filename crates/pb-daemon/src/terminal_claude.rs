@@ -37,7 +37,7 @@ use crate::stop::Ending;
 
 mod conductor;
 
-pub(crate) use conductor::{Conductor, ConductorTools, close_conductor};
+pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor};
 
 /// Runs agent and route steps in terminals, in exactly the login shell's
 /// environment, with the step env and token on top.
@@ -107,12 +107,18 @@ impl AgentRuns for ClaudeRuns<'_, '_> {
         self.conductor?.try_borrow().ok()?.terminal()
     }
 
-    fn turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+    fn turn_waits(&self) -> bool {
+        self.conductor
+            .and_then(|conductor| conductor.try_borrow().ok())
+            .is_some_and(|conductor| conductor.turn_waits())
+    }
+
+    fn turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> Option<AgentDone> {
         match self.conductor {
             Some(conductor) => conductor.borrow_mut().turn(turn, on),
-            None => AgentDone {
+            None => Some(AgentDone {
                 end: ShellEnd::NotStarted("there is no Conductor here".to_string()),
-            },
+            }),
         }
     }
 }
@@ -168,6 +174,16 @@ impl Tail {
 
     /// Tells `on` of each interrupt appended to `path` since the last read.
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
+        let lines = self.appended(path, &mut |text| on(AgentSignal::Warned(text)));
+        for line in transcript_interrupts(lines.as_slice()) {
+            if line.at >= self.launched {
+                on(AgentSignal::TranscriptInterrupted(line));
+            }
+        }
+    }
+
+    /// The whole lines appended to `path` since the last read.
+    fn appended(&mut self, path: &Path, warn: &mut dyn FnMut(String)) -> Vec<u8> {
         self.read = Instant::now();
         let offset = self.offsets.entry(session_file(path)).or_default();
         let mut appended = Vec::new();
@@ -179,23 +195,20 @@ impl Tail {
             // Claude Code writes the file at the first message.
             if error.kind() != io::ErrorKind::NotFound && !self.warned {
                 self.warned = true;
-                on(AgentSignal::Warned(format!(
+                warn(format!(
                     "couldn't read the transcript {}: {error}",
                     path.display()
-                )));
+                ));
             }
-            return;
+            return Vec::new();
         }
         let whole = appended
             .iter()
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |end| end + 1);
-        for line in transcript_interrupts(&appended[..whole]) {
-            if line.at >= self.launched {
-                on(AgentSignal::TranscriptInterrupted(line));
-            }
-        }
+        appended.truncate(whole);
         *offset += u64::try_from(whole).unwrap_or(0);
+        appended
     }
 }
 
@@ -537,24 +550,27 @@ pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf
 
 /// Whether Claude Code kept a transcript of `session`, in any folder: it names
 /// one by the session's id. In `CLAUDE_CONFIG_DIR` where `environment` sets it.
+/// None if nobody can look.
 fn has_transcript(
     environment: &[(OsString, OsString)],
     home: Option<&Path>,
     session: &str,
-) -> bool {
+) -> Option<bool> {
     let set = environment
         .iter()
         .find(|(name, value)| name == "CLAUDE_CONFIG_DIR" && !value.is_empty())
         .map(|(_, value)| PathBuf::from(value));
-    let Some(config) = set.or_else(|| Some(home?.join(".claude"))) else {
-        return false;
-    };
+    let config = set.or_else(|| Some(home?.join(".claude")))?;
     let file = format!("{session}.jsonl");
-    fs::read_dir(config.join("projects")).is_ok_and(|folders| {
-        folders
-            .flatten()
-            .any(|folder| folder.path().join(&file).is_file())
-    })
+    match fs::read_dir(config.join("projects")) {
+        Ok(folders) => Some(
+            folders
+                .flatten()
+                .any(|folder| folder.path().join(&file).is_file()),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]
