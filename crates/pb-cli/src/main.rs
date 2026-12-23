@@ -3,6 +3,7 @@
 //! records a run's outcome.
 
 mod answer;
+mod attach;
 mod daemon;
 mod hook;
 mod mcp;
@@ -60,6 +61,13 @@ enum Command {
         /// What to answer, as the foreground reads it.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
+    },
+    /// Opens a live run's terminal in this one; `Ctrl-\` detaches.
+    Attach {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+        /// A run key, as `p1/build#1`; needed when several runs are live.
+        run: Option<String>,
     },
     /// The patches and the ask queue, live, full-screen.
     Tui,
@@ -179,6 +187,9 @@ fn main() -> ExitCode {
         Command::Answer { yes, ask, line } => talk("answer", |client| {
             let (line, yes_in_line) = answer::take_yes(line);
             answer::run(client, &ask, &line, yes || yes_in_line)
+        }),
+        Command::Attach { patch, run } => talk("attach", |client| {
+            attach::run(client, &patch, run.as_deref())
         }),
         Command::Tui => match pb_tui::run() {
             Ok(()) => ExitCode::SUCCESS,

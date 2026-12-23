@@ -1,6 +1,6 @@
 [package]
 name = "pb-tui"
-description = "patchbay tui: the patches list and the ask queue, live, in a terminal."
+description = "patchbay tui and attach: patches, asks and a run's terminal, in a terminal."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,8 @@ pb-client.workspace = true
 # `unstable-rendered-line-info` for `Paragraph::line_count`: a long note scrolls to its end.
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 serde_json.workspace = true
+# `attach` hears SIGWINCH and the signals that would leave the terminal raw.
+signal-hook.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

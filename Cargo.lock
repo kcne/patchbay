@@ -5485,6 +5485,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "signal-hook 0.4.5",
  "thiserror 2.0.21",
 ]
 
