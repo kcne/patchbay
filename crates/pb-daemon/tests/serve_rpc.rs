@@ -11957,7 +11957,7 @@ fn a_message_never_taken_is_sent_again_on_a_blank_continue() {
 
 /// Shell functions for a Conductor's script: `named` tells the daemon where
 /// the session's transcript is, and `queue <operation> [text]` appends a
-/// `queue-operation` line to it.
+/// `queue-operation` line to it, `interrupted` the line of a person's Esc.
 fn queues(fixture: &Fixture) -> String {
     let named = fixture.write_hook_lines(
         "named",
@@ -11969,11 +11969,13 @@ fn queues(fixture: &Fixture) -> String {
         )],
     );
     let line = r#"perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf "{\"type\":\"queue-operation\",\"operation\":\"%s\",\"timestamp\":\"%s.%03dZ\",\"content\":\"%s\"}\n", $ARGV[0], strftime("%Y-%m-%dT%H:%M:%S", gmtime $t), ($t - int $t) * 1000, $ARGV[1]' "$1" "$2" >> "$HOME/.claude/projects/fake/$sid.jsonl""#;
-    format!("tells() {{ {named}; }}\nnamed() {{ tells \"$sid\"; }}\nqueue() {{ {line}; }}")
+    let cut = r#"perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf "{\"type\":\"user\",\"timestamp\":\"%s.%03dZ\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $t), ($t - int $t) * 1000' >> "$HOME/.claude/projects/fake/$sid.jsonl""#;
+    format!(
+        "tells() {{ {named}; }}\nnamed() {{ tells \"$sid\"; }}\nqueue() {{ {line}; }}\ninterrupted() {{ {cut}; }}"
+    )
 }
 
 #[test]
-#[ignore = "qa: messages answered in one turn count as a turn each, so the run never ends"]
 fn qa_two_messages_queued_in_a_run_that_share_a_turn_end_it() {
     let fixture = Fixture::new();
     // `claude` answers all that waits in one turn: two `dequeue`s, one `Stop`.
@@ -11995,7 +11997,6 @@ fn qa_two_messages_queued_in_a_run_that_share_a_turn_end_it() {
 }
 
 #[test]
-#[ignore = "qa: messages answered in one turn count as a turn each, so the Follow up never goes"]
 fn qa_a_follow_up_goes_after_two_queued_messages_that_shared_a_turn() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
@@ -12020,7 +12021,6 @@ fn qa_a_follow_up_goes_after_two_queued_messages_that_shared_a_turn() {
 }
 
 #[test]
-#[ignore = "qa: an Esc that ended no turn makes the next message a new turn, so the run ends early"]
 fn qa_a_message_queued_after_an_esc_that_only_closed_a_dialog_is_part_of_the_run() {
     let fixture = Fixture::new();
     let (ready, escaped, release) = (
@@ -12162,7 +12162,6 @@ fn qa_a_turn_typed_after_an_api_error_answers_the_runs_ask() {
 }
 
 #[test]
-#[ignore = "qa: the queued command's turn is taken for the waiting message's"]
 fn qa_a_slash_command_queued_before_a_waiting_message_isnt_taken_for_it() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
@@ -12192,4 +12191,140 @@ fn qa_a_slash_command_queued_before_a_waiting_message_isnt_taken_for_it() {
         client.handoff(&patch, "p2/session#1").ok()
     });
     assert_eq!(handoff.text, "two\n");
+}
+
+/// A session run whose queued message got a turn of its own, which `then`
+/// goes on with; a message typed later is answered with `last`.
+fn queued_message_in_its_own_turn(fixture: &Fixture, then: &str) {
+    fixture.conductor(&format!(
+        "{}\nsubmits work; named\nqueue enqueue second; submits second\nstops one\n\
+         queue dequeue\n{then}\nread -r line\nsubmits \"$line\"; stops last\nexec cat > /dev/null",
+        queues(fixture)
+    ));
+    fixture.fake("true");
+}
+
+/// The run waits after an interrupt, and the next message ends it.
+fn next_message_ends_the_run(fixture: &Fixture, client: &mut Client, patch: &str) {
+    conductor_fell_still(fixture, patch);
+    actor_went_round(client, patch);
+    assert_eq!(runs_done(fixture, patch), 0, "done though interrupted");
+
+    type_into_conductor(fixture, client, patch, "rather this");
+
+    wait_for_runs_done(fixture, client, patch, 1);
+    let handoff = or_panic(client.handoff(patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "last\n");
+}
+
+#[test]
+fn an_esc_in_a_queued_messages_turn_keeps_the_run_live() {
+    let fixture = Fixture::new();
+    queued_message_in_its_own_turn(&fixture, "interrupted");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    eventually("the interrupt is recorded", || {
+        (events_of(&fixture, &patch, "Interrupted") == 1).then_some(())
+    });
+
+    next_message_ends_the_run(&fixture, &mut client, &patch);
+}
+
+#[test]
+fn patch_interrupt_in_a_queued_messages_turn_keeps_the_run_live() {
+    let fixture = Fixture::new();
+    let ready = fixture.root.join("ready");
+    queued_message_in_its_own_turn(
+        &fixture,
+        &format!(
+            "stty raw -echo; : > {}\ndd bs=1 count=1 > /dev/null 2>&1; stty sane -echo; interrupted",
+            ready.display()
+        ),
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    eventually("the second turn is on", || ready.exists().then_some(()));
+    turn_is_live(&mut client, &patch);
+
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    next_message_ends_the_run(&fixture, &mut client, &patch);
+    assert_eq!(events_of(&fixture, &patch, "Interrupted"), 1);
+}
+
+#[test]
+fn a_background_tasks_turn_before_the_launchs_message_isnt_the_runs() {
+    let fixture = Fixture::new();
+    let (told, release) = (fixture.root.join("told"), fixture.root.join("release"));
+    fixture.conductor(&format!(
+        "submits '<task-notification>'; stops noted\n: > {}\n{}\n\
+         submits work; stops one\nexec cat > /dev/null",
+        told.display(),
+        until_exists(&release)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    eventually("the task's turn is over", || told.exists().then_some(()));
+    actor_went_round(&mut client, &patch);
+    assert_eq!(events_of(&fixture, &patch, "TerminalStarted"), 0);
+    or_panic(fs::write(&release, ""), "release");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "one\n");
+    assert_eq!(persons_answers(&fixture, &patch), Vec::<Value>::new());
+}
+
+#[test]
+fn a_queued_message_is_answered_after_an_api_error_told_late() {
+    let fixture = Fixture::new();
+    let failed = fixture.write_hook_lines(
+        "failed",
+        &[(
+            "stop-failure",
+            serde_json::json!({"last_assistant_message": "API Error: 529"}),
+        )],
+    );
+    // `claude` doesn't wait for the `StopFailure` hook before it goes on.
+    fixture.conductor(&format!(
+        "{}\nsubmits work; named\nqueue enqueue second; submits second\n\
+         queue dequeue; {failed}\nsleep 0.5\nstops both\nexec cat > /dev/null",
+        queues(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "both\n");
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+}
+
+#[test]
+fn a_queued_command_claude_runs_itself_ends_the_run_with_the_last_reply() {
+    let fixture = Fixture::new();
+    // `/compact` leaves the queue, and no hook ever tells of it.
+    fixture.conductor(&format!(
+        "{}\nsubmits work; named\nqueue enqueue /compact\nstops one\nqueue dequeue\n\
+         exec cat > /dev/null",
+        queues(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "one\n");
 }
