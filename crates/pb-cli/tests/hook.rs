@@ -404,3 +404,25 @@ fn a_session_end_hook_goes_to_the_daemon_as_run_hook() {
     assert_eq!(seen[1]["params"]["event"], "session-end");
     assert_eq!(seen[1]["params"]["payload"], payload);
 }
+
+/// A turn typed into the Conductor starts with this hook (D53).
+#[test]
+fn a_user_prompt_submit_hook_goes_to_the_daemon_as_run_hook() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": null})));
+    let payload = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1",
+                         "prompt": "now the docs"});
+
+    let output = hook(
+        "user-prompt-submit",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "", "it must add nothing to the turn");
+    let seen = seen_after(daemon);
+    assert_eq!(seen[1]["method"], "run.hook");
+    assert_eq!(seen[1]["params"]["event"], "user-prompt-submit");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}
