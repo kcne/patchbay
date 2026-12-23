@@ -194,6 +194,12 @@ pub(crate) fn entries() -> Vec<Entry> {
             render: layer_specimen,
         },
         entry(Group::Terminal, "terminal", "Terminal", terminal_specimen),
+        entry(
+            Group::Terminal,
+            "scrollback",
+            "Scrollback",
+            scrollback_specimen,
+        ),
         Entry {
             group: Group::Terminal,
             slug: "session-pane",
@@ -1170,6 +1176,55 @@ fn terminal_specimen(s: &Specimen<'_>, window: &mut Window, _: &mut App) -> AnyE
         .into_any_element()
 }
 
+/// A live terminal pane over a long history, to try scrolling on.
+fn scrollback_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let appearance = s.appearance;
+    let (cell_width, cell_height) = pb_term::cell_size(window);
+    let key = format!("scrollback-{}", theme_name(appearance));
+    let pane = window.use_keyed_state(key, cx, |_, cx| {
+        let terminal = scrollback_terminal(appearance, cell_width, cell_height);
+        pb_term::TerminalPane::new(terminal, cx)
+    });
+    div()
+        .w_full()
+        .h(px(f32::from(TERMINAL_ROWS) * pb_theme::TERMINAL.line_height))
+        .child(pane)
+        .into_any_element()
+}
+
+/// The history of the scrollback specimen: as many lines as a terminal keeps.
+const SCROLLBACK_LINES: u16 = 10_000;
+
+/// A terminal filled with numbered lines, every tenth one coloured so a scroll shows.
+fn scrollback_terminal(
+    appearance: Appearance,
+    cell_width: u16,
+    cell_height: u16,
+) -> pb_term::Terminal {
+    let palette = match appearance {
+        Appearance::Dark => pb_theme::Terminal::dark(),
+        _ => pb_theme::Terminal::light(),
+    };
+    let (output, _replies) = pb_term::output();
+    let size = pb_term::GridSize {
+        columns: 72,
+        rows: TERMINAL_ROWS,
+        cell_width,
+        cell_height,
+    };
+    let mut terminal = pb_term::Terminal::new(size, &palette, output);
+    let lines: String = (1..=SCROLLBACK_LINES + TERMINAL_ROWS)
+        .map(|n| {
+            let color = if n % 10 == 0 { "\x1b[32m" } else { "" };
+            format!("\r\n{color}line {n}: the quick brown fox jumps over the lazy dog\x1b[0m")
+        })
+        .collect();
+    terminal.feed(lines.as_bytes());
+    // Well under what one tick parses.
+    terminal.tick(std::time::Instant::now());
+    terminal
+}
+
 /// The session pane as the patch page shows it: a live run has no line under
 /// it; an ended or headless run says why it takes no typing.
 fn session_specimen(s: &Specimen<'_>, window: &mut Window, _: &mut App) -> AnyElement {
@@ -1692,6 +1747,15 @@ mod tests {
             let rows = f32::from(bounds.size.height) / pb_theme::TERMINAL.line_height;
             assert!(rows >= 18.0, "{theme}: only {rows} rows tall");
         }
+    }
+
+    #[test]
+    fn the_scrollback_specimen_has_a_long_history() {
+        let mut terminal = scrollback_terminal(Appearance::Dark, 8, 16);
+
+        let history = terminal.frame().scrollbar.map(|bar| bar.history);
+
+        assert_eq!(history, Some(usize::from(SCROLLBACK_LINES)));
     }
 
     #[test]

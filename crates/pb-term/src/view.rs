@@ -3,17 +3,18 @@
 
 use std::cell::Cell as Slot;
 use std::rc::Rc;
+use std::time::Duration;
 
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    RenderOnce, ScrollWheelEvent, SharedString, Size, Styled, Subscription, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline,
-    point, px, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Render, RenderOnce, ScrollDelta, ScrollWheelEvent, SharedString,
+    Size, Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline, point, px, size,
 };
 
 use crate::frame::{
@@ -26,6 +27,9 @@ use pb_theme::{
     OPACITY_TERM_FAINT, SIZE_TERM_ADVANCE, SIZE_TERM_BAR as BAR, SIZE_TERM_DASH,
     SIZE_TERM_DASH_GAP, SIZE_TERM_LINE as LINE,
 };
+
+/// How long a trackpad is quiet before the view settles on a whole line.
+const SETTLE_AFTER: Duration = Duration::from_millis(150);
 
 /// The pixel size of one cell, rounded for the program's size queries.
 pub fn cell_size(window: &Window) -> (u16, u16) {
@@ -120,27 +124,51 @@ fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
         height,
     };
     window.paint_quad(fill(bounds, frame.background.to_hsla()));
-    for (row, line) in frame.rows.iter().enumerate() {
-        paint_backgrounds(&line.cells, row, grid, window);
-        for cell in &line.cells {
-            paint_blocks(cell, row, grid, window);
+    // Between two lines the rows sit lower; what leaves the grid is cut off.
+    let lower = |shift: f32| Grid {
+        origin: grid.origin + point(px(0.0), px(shift * height)),
+        ..grid
+    };
+    let shifted = lower(frame.shift);
+    let screen = Bounds::new(
+        bounds.origin,
+        size(bounds.size.width, px(frame.rows.len() as f32 * height)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: screen }), |window| {
+        if let Some(line) = &frame.above {
+            let above = Grid {
+                origin: shifted.origin - point(px(0.0), px(height)),
+                ..grid
+            };
+            paint_row(&line.cells, 0, above, window, cx);
         }
-        paint_text(&line.cells, row, grid, window, cx);
-        for cell in &line.cells {
-            paint_lines(cell, row, grid, window);
+        for (row, line) in frame.rows.iter().enumerate() {
+            paint_row(&line.cells, row, shifted, window, cx);
         }
-    }
+        if let Some(cursor) = frame.cursor {
+            paint_cursor(cursor, shifted, window);
+            if cursor.shape == CursorShape::Block {
+                paint_under_block_cursor(frame, cursor, shifted, window, cx);
+            }
+        }
+        if let Some(preedit) = &frame.preedit {
+            let at = lower(frame.preedit_shift(preedit));
+            paint_preedit(preedit, frame, at, window, cx);
+        }
+    });
     if let Some(scrollbar) = frame.scrollbar {
-        paint_scrollbar(scrollbar, frame.foreground, bounds, window);
+        paint_scrollbar(scrollbar, frame.shift, frame.foreground, bounds, window);
     }
-    if let Some(cursor) = frame.cursor {
-        paint_cursor(cursor, grid, window);
-        if cursor.shape == CursorShape::Block {
-            paint_under_block_cursor(frame, cursor, grid, window, cx);
-        }
+}
+
+fn paint_row(cells: &[Cell], row: usize, grid: Grid, window: &mut Window, cx: &mut App) {
+    paint_backgrounds(cells, row, grid, window);
+    for cell in cells {
+        paint_blocks(cell, row, grid, window);
     }
-    if let Some(preedit) = &frame.preedit {
-        paint_preedit(preedit, frame, grid, window, cx);
+    paint_text(cells, row, grid, window, cx);
+    for cell in cells {
+        paint_lines(cell, row, grid, window);
     }
 }
 
@@ -350,14 +378,21 @@ fn paint_underline(
 }
 
 /// A thin thumb along the right edge while the view is scrolled back: bottom is the live screen.
-fn paint_scrollbar(bar: Scrollbar, color: Rgb, bounds: Bounds<Pixels>, window: &mut Window) {
-    if bar.offset == 0 || bar.history == 0 {
+fn paint_scrollbar(
+    bar: Scrollbar,
+    shift: f32,
+    color: Rgb,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let offset = bar.offset as f32 + shift;
+    if offset == 0.0 || bar.history == 0 {
         return;
     }
     let track = f32::from(bounds.size.height);
     let total = (bar.history + bar.rows) as f32;
     let thumb = (track * bar.rows as f32 / total).max(BAR * 4.0).min(track);
-    let behind = (bar.history - bar.offset.min(bar.history)) as f32 / bar.history as f32;
+    let behind = 1.0 - (offset / bar.history as f32).min(1.0);
     let top = (track - thumb) * behind;
     let width = BAR * 2.0;
     let at = bounds.origin + point(bounds.size.width - px(width), px(top));
@@ -428,8 +463,11 @@ pub struct TerminalPane {
     hovering: bool,
     /// The hovered link opens, so the pointer is a hand.
     over_link: bool,
-    /// Part of a line the trackpad has scrolled, so slow scrolls still add up.
+    /// Part of a line the wheel has moved that is not yet a whole one: a mouse wheel and
+    /// a program's wheel reports go by lines, so slow scrolls still add up.
     scroll_fraction: f32,
+    /// Waits for a trackpad gesture and its momentum to be over, then settles the view.
+    settle: Option<Task<()>>,
     /// The button the program has seen go down, so its release is reported too.
     reporting: Option<MouseButton>,
     /// The length in UTF-16 units of the text being composed, for the input method.
@@ -454,6 +492,7 @@ impl TerminalPane {
             hovering: false,
             over_link: false,
             scroll_fraction: 0.0,
+            settle: None,
             reporting: None,
             preedit_len: None,
             reported_cell: None,
@@ -484,7 +523,17 @@ impl TerminalPane {
     /// The cell under `position`, clamped to the grid.
     fn point_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Point {
         let (column, row) = self.cell_at(position, window);
-        self.terminal.view_point(usize::from(row), column)
+        // Between two lines the rows are drawn lower, and the one above shows at the top.
+        let shift = self.terminal.shift();
+        let row = if shift == 0.0 {
+            i32::from(row)
+        } else {
+            let (_, height) = cell_metrics(window);
+            let down = f32::from(position.y - self.bounds.get().origin.y) / height;
+            let last = i32::from(self.terminal.size().rows) - 1;
+            ((down - shift).floor() as i32).clamp(-1, last)
+        };
+        self.terminal.view_point(row, column)
     }
 
     /// The column and view row under `position`, clamped to the grid.
@@ -649,6 +698,16 @@ impl TerminalPane {
         } else {
             f32::from(delta.y)
         };
+        // A trackpad moves the scrollback by pixels; Shift keeps it from the program.
+        let pixels = matches!(event.delta, ScrollDelta::Pixels(_));
+        if pixels && (event.modifiers.shift || !self.terminal.takes_wheel()) {
+            self.scroll_fraction = 0.0;
+            self.terminal.scroll_by(moved / height);
+            self.settle_when_quiet(cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         self.scroll_fraction += moved / height;
         let lines = self.scroll_fraction.trunc();
         self.scroll_fraction -= lines;
@@ -684,7 +743,21 @@ impl TerminalPane {
         } else {
             self.terminal.scroll(lines);
         }
+        cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Settles the view on a whole line once no scroll has come for a short while. The
+    /// end of a gesture is no sign of this: momentum follows it.
+    fn settle_when_quiet(&mut self, cx: &mut Context<'_, Self>) {
+        self.settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE_AFTER).await;
+            // A pane that is gone has nothing to settle.
+            let _ = this.update(cx, |this, cx| {
+                this.terminal.settle();
+                cx.notify();
+            });
+        }));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -903,14 +976,17 @@ impl EntityInputHandler for TerminalPane {
         // The candidate window opens under the composed text, at the cursor even when the
         // program hid it.
         let frame = self.terminal.frame();
-        let (column, row) = match (&frame.preedit, frame.cursor) {
-            (Some(preedit), _) => (preedit.column, preedit.row),
-            (None, Some(cursor)) => (cursor.column, cursor.row),
+        let (column, row, shift) = match (&frame.preedit, frame.cursor) {
+            (Some(preedit), _) => (preedit.column, preedit.row, frame.preedit_shift(preedit)),
+            (None, Some(cursor)) => (cursor.column, cursor.row, frame.shift),
             (None, None) => return None,
         };
         let (width, height) = cell_metrics(window);
         let origin = self.bounds.get().origin
-            + point(px(f32::from(column) * width), px(f32::from(row) * height));
+            + point(
+                px(f32::from(column) * width),
+                px((f32::from(row) + shift) * height),
+            );
         Some(Bounds::new(origin, size(px(width), px(height))))
     }
 

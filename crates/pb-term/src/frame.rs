@@ -133,10 +133,27 @@ pub struct Frame {
     pub foreground: Rgb,
     /// None when the program hid it.
     pub cursor: Option<Cursor>,
+    /// How far, as a part of a line, the rows are drawn below their place while a
+    /// trackpad scrolls between two lines; 0 on a whole line.
+    pub shift: f32,
+    /// The row that comes into view at the top while `shift` is not 0.
+    pub above: Option<Row>,
     /// None when there is no history to scroll through.
     pub scrollbar: Option<Scrollbar>,
     /// Text an input method is composing; never sent to the program.
     pub preedit: Option<Preedit>,
+}
+
+impl Frame {
+    /// How far, as a part of a line, `preedit` is drawn below its place: with the rows,
+    /// but not on the last one, where it would be cut off.
+    pub(crate) fn preedit_shift(&self, preedit: &Preedit) -> f32 {
+        if usize::from(preedit.row) + 1 >= self.rows.len() {
+            0.0
+        } else {
+            self.shift
+        }
+    }
 }
 
 /// Text an input method is composing, and the cell it is drawn at: where the program's
