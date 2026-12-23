@@ -85,9 +85,11 @@ pub(super) enum Command {
     Proceed(Proceeding, Reply),
     /// Open or close one of the patch's own terminals.
     Terminal(TabCommand),
-    /// Something happened the actor doesn't wait on the channel for: the
-    /// Conductor's hook or exit, or time to check whether the patch landed.
+    /// The Conductor's hook or exit arrived, which the actor doesn't wait on
+    /// the channel for.
     Wake,
+    /// Check whether the patch landed, once its Conductor is idle.
+    CheckLanded,
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
 }
@@ -231,7 +233,7 @@ impl LiveCommands for Live<'_, '_> {
         // Borrowed while a turn of the Conductor is the live run: the turn
         // hears it then.
         if let Ok(mut conductor) = self.conductor.try_borrow_mut()
-            && conductor.serve(&mut ledger)?
+            && conductor.serve_beside(&mut ledger)
         {
             self.asks_changed(ledger.carried.open_asks());
         }
@@ -312,7 +314,7 @@ fn fail(command: Command, error: &str) {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Terminal(command) => command.refuse(failed(error)),
-        Command::Wake | Command::Stop => {}
+        Command::Wake | Command::CheckLanded | Command::Stop => {}
     }
 }
 
@@ -497,6 +499,10 @@ fn carry(
     // forgotten once this actor finishes that cleanup, as if it had never stopped (D11).
     let mut landed = carried.state().status() == Some(PatchStatus::Closed)
         && closed_as_landed(&log).unwrap_or(false);
+    // Checked as the actor starts, when the phase finishes and when asked: it
+    // runs git, so never at each of the Conductor's hooks.
+    let mut check_landed = true;
+    let mut finishes = carried.finishes();
     loop {
         serve_terminals(&mut world, &mut carried, &mut log)?;
         // An actor started only for the patch's terminals carries nothing on:
@@ -510,6 +516,9 @@ fn carry(
         // began. Held, not taken again: a terminal command that came after
         // `serve_terminals` waits on the receiver for the next one.
         let asked = queue.borrow_mut().held();
+        check_landed |= asked
+            .iter()
+            .any(|command| matches!(command, Command::CheckLanded));
         let next = answer(
             patch,
             &mut carried,
@@ -528,13 +537,21 @@ fn carry(
         }
         let carry = carried.carry(&mut log, &mut world)?;
         report_asks(patch, &carried, &tools.inbox);
+        check_landed |= carried.finishes() > finishes;
+        finishes = carried.finishes();
+        // Closing deletes the workdir, which a turn under way may be using.
+        let check_now = check_landed && !conductor.borrow_mut().busy();
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
                 if !queue.borrow_mut().wait(&tools.handle) {
                     break;
                 }
             }
-            Carried::Waits(_) if close_if_landed(&mut carried, &mut log, &mut world)? => {
+            Carried::Waits(_)
+                if check_now
+                    && mem::take(&mut check_landed)
+                    && close_if_landed(&mut carried, &mut log, &mut world)? =>
+            {
                 landed = true;
             }
             // Its Conductor goes on: keep hearing it.
@@ -606,7 +623,7 @@ fn answer_late(
                 None
             }
             // Nobody is left to wake.
-            Command::Wake => None,
+            Command::Wake | Command::CheckLanded => None,
             other => Some(other),
         })
         .collect();
@@ -737,7 +754,8 @@ fn answer(
                 command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
             }
-            Command::Wake => continue,
+            // The carry loop saw it.
+            Command::Wake | Command::CheckLanded => continue,
             Command::Stop => {
                 next = Next::End;
                 continue;
@@ -834,7 +852,7 @@ fn close_if_landed(
     log: &mut PatchLog,
     world: &mut World<'_>,
 ) -> anyhow::Result<bool> {
-    if carried.state().status() != Some(PatchStatus::Finished) {
+    if !carried.is_finished() {
         return Ok(false);
     }
     // A repo that can't say leaves the patch finished: closing is the person's call then.

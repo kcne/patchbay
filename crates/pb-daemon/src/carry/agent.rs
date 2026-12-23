@@ -81,12 +81,13 @@ impl CarriedPatch {
         let seq = *self.seqs.get(key).context("the run was never spawned")?;
         let handoff = handoff_path(&workdir, seq, key);
         // A session phase's run is a turn of the open Conductor: no launch.
+        let brief = self.brief_text();
         let conductor = world.agents.turn_terminal().filter(|_| self.session);
         let _running;
         let mut launch = None;
         let mut turn = None;
         if conductor.is_some() {
-            turn = Some(self.turn_message(continuation.as_ref(), message));
+            turn = Some(self.turn_message(key, message, &mut |text| world.warn(text)));
         } else {
             let plugin = match self.write_plugin(world, key, step) {
                 Ok(plugin) => plugin,
@@ -379,6 +380,7 @@ impl CarriedPatch {
             (None, turn) => agents.turn(
                 Turn {
                     message: turn.unwrap_or_default(),
+                    brief,
                     interrupt,
                 },
                 &mut on,
@@ -633,16 +635,21 @@ impl CarriedPatch {
     /// way could quote a file from outside the workdir.
     fn previous_handoff(&self, world: &mut World<'_>) -> Option<String> {
         let handoff = self.last_handoff.as_ref()?;
+        self.handoff_text(&handoff.path, &mut |text| world.warn(text))
+    }
+
+    /// The text of the handoff at `path`, unless a link is in its way.
+    pub(super) fn handoff_text(&self, path: &Path, warn: &mut dyn FnMut(&str)) -> Option<String> {
         let workdir = self.workdir.as_ref()?;
-        if let Some(link) = symlink_under(workdir, &handoff.path) {
-            world.warn(&format!(
+        if let Some(link) = symlink_under(workdir, path) {
+            warn(&format!(
                 "handoff {}: {} is a symlink; not quoted",
-                within(workdir, &handoff.path),
+                within(workdir, path),
                 within(workdir, &link)
             ));
             return None;
         }
-        fs::read_to_string(&handoff.path).ok()
+        fs::read_to_string(path).ok()
     }
 
     /// A clean exit: the handoff file and any report for this run go to the

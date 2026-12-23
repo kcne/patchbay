@@ -16,10 +16,11 @@ use tracing::info_span;
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation, Decider, Driver,
-    HandoffRef, HandoffSha, Outcome, ParseError, Patch, PatchCommand, PatchError, PatchEvent,
-    PatchId, PatchState, PatchWant, RunKey, SessionId, SessionOf, ShellStep, SpawnedBy, Step,
-    StepMode, TerminalId, ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
+    Action, ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation,
+    Decider, Driver, HandoffRef, HandoffSha, Origin, Outcome, ParseError, Patch, PatchCommand,
+    PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, RunKey, SessionId,
+    SessionOf, ShellStep, SpawnedBy, Step, StepMode, TerminalId, ValidWorkflow, Via, WantKind, Why,
+    WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -168,6 +169,8 @@ pub(crate) struct AgentRun {
 pub(crate) struct Turn {
     /// What it is told, unless its turn is already under way.
     pub(crate) message: String,
+    /// The patch's brief, which a Conductor that never got it is told first.
+    pub(crate) brief: String,
     /// Set while a client's interrupt waits to be sent.
     pub(crate) interrupt: InterruptAsked,
 }
@@ -360,6 +363,11 @@ pub(crate) struct ShellDone {
 /// What `patch.resume` tells a run whose turn Patchbay's stop cut off.
 const STOPPED_MESSAGE: &str = "Patchbay was stopped during your turn; carry on where you left off.";
 
+/// What a turn is told first when the workdir was put back for it: the
+/// conversation remembers files as they were.
+const PUT_BACK: &str = "The workdir was put back to how it was when this step last started, so \
+what you changed since is gone.";
+
 /// How a shell process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShellEnd {
@@ -535,6 +543,16 @@ struct RunTranscript {
     interrupted: Option<Timestamp>,
 }
 
+/// Why a session phase's new run is a turn of its own, and not the person's
+/// next message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewTurn {
+    /// It starts the phase.
+    Phase,
+    /// Rerun, the workdir put back first when `from_start`.
+    Rerun { from_start: bool },
+}
+
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
 #[derive(Default)]
 pub(crate) struct CarriedPatch {
@@ -546,6 +564,19 @@ pub(crate) struct CarriedPatch {
     driver: Option<Driver>,
     /// The current phase is a session: its runs' handoff is their last reply.
     session: bool,
+    /// How many times the patch became finished.
+    finishes: usize,
+    /// The current phase's Follow up text.
+    input: Option<String>,
+    /// What the current phase starts from.
+    origin: Option<Origin>,
+    /// The action of the latest answer, until a run it spawns.
+    answered: Option<ActionTaken>,
+    /// A session phase's runs that haven't started, but for those that go on
+    /// from an earlier turn.
+    new_turns: BTreeMap<RunKey, NewTurn>,
+    /// The sessions a run ended in: `claude` can resume those.
+    ended_in: BTreeSet<String>,
     plan: Option<WorkdirPlan>,
     workdir: Option<PathBuf>,
     /// The commit the workdir's branch was made from.
@@ -969,27 +1000,80 @@ impl CarriedPatch {
         }
     }
 
-    /// What a turn of the Conductor is told: the run's message; with none,
-    /// to carry on, or the brief when its session hasn't started on it.
+    /// What the Conductor is told as run `key`: the run's message. With none,
+    /// a new turn gets what its phase starts from and any other carries on;
+    /// a Rerun from start says that the files changed under the conversation.
     pub(crate) fn turn_message(
         &self,
-        continuation: Option<&Continuation>,
+        key: &RunKey,
         message: Option<String>,
+        warn: &mut dyn FnMut(&str),
     ) -> String {
-        match (message, continuation) {
-            (Some(message), _) => message,
-            (None, Some(_)) => CARRY_ON.to_string(),
-            (None, None) => self
-                .brief
-                .as_ref()
-                .map(|brief| brief.as_str().to_string())
-                .unwrap_or_default(),
+        let new = self.new_turns.get(key);
+        let again = match new {
+            Some(NewTurn::Rerun { .. }) if message.is_none() => {
+                Some(format!("Do this again:\n\n{}", self.phase_message(warn)))
+            }
+            _ => None,
+        };
+        let text = match (message.or(again), new) {
+            (Some(text), _) => text,
+            (None, Some(_)) => self.phase_message(warn),
+            (None, None) => CARRY_ON.to_string(),
+        };
+        if new == Some(&NewTurn::Rerun { from_start: true }) {
+            format!("{PUT_BACK}\n\n{text}")
+        } else {
+            text
         }
+    }
+
+    /// What the current phase starts from: its Follow up text, else the
+    /// handoff it began on, else the brief.
+    fn phase_message(&self, warn: &mut dyn FnMut(&str)) -> String {
+        if let Some(input) = &self.input {
+            return input.clone();
+        }
+        let handoff = match &self.origin {
+            Some(Origin::Handoff { run }) => self
+                .handoffs
+                .get(run)
+                .and_then(Option::as_deref)
+                .and_then(|path| self.handoff_text(path, warn)),
+            _ => None,
+        };
+        match handoff {
+            Some(handoff) => format!("Previous handoff:\n\n{handoff}"),
+            None => self.brief_text(),
+        }
+    }
+
+    /// The patch's brief; empty before it opens.
+    pub(crate) fn brief_text(&self) -> String {
+        self.brief
+            .as_ref()
+            .map(|brief| brief.as_str().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Whether a run ended in `session`, so `claude` has it to resume.
+    pub(crate) fn ended_in(&self, session: &SessionId) -> bool {
+        self.ended_in.contains(session.as_str())
     }
 
     /// The patch's autonomy, once it is open.
     pub(crate) fn autonomy(&self) -> Option<Autonomy> {
         self.autonomy
+    }
+
+    /// Whether its phase ended with nothing left to do.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.state.status() == Some(PatchStatus::Finished)
+    }
+
+    /// How many times the patch became finished.
+    pub(crate) fn finishes(&self) -> usize {
+        self.finishes
     }
 
     /// Whether the current phase is a session.
@@ -1268,7 +1352,11 @@ impl CarriedPatch {
 
     /// Folds one event into the decider's state and the daemon's view.
     fn apply(&mut self, event: &PatchEvent) {
+        let finished = self.is_finished();
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
+        if self.is_finished() && !finished {
+            self.finishes += 1;
+        }
         if let PatchEvent::ReviewRequested { key, scope, .. } = event {
             let stops = self.reviews.get(key).map_or(0, |(_, stops)| *stops);
             self.reviews.insert(key.clone(), (*scope, stops + 1));
@@ -1298,7 +1386,14 @@ impl CarriedPatch {
                     _ => None,
                 };
             }
-            PatchEvent::PhaseStarted { driver, .. } => {
+            PatchEvent::PhaseStarted {
+                driver,
+                input,
+                origin,
+                ..
+            } => {
+                self.input = input.clone();
+                self.origin = Some(origin.clone());
                 self.workflow = Some(driver.graph());
                 self.session = matches!(driver, Driver::Session { .. });
                 self.driver = Some(driver.clone());
@@ -1316,6 +1411,15 @@ impl CarriedPatch {
             } => {
                 self.seqs.insert(key.clone(), *seq);
                 self.handoffs.insert(key.clone(), None);
+                let new = match self.answered.take() {
+                    // On a run with no session to go on in, Continue starts it.
+                    Some(ActionTaken::Continue) if session.is_some() => None,
+                    Some(ActionTaken::Rerun { from_start }) => Some(NewTurn::Rerun { from_start }),
+                    _ => Some(NewTurn::Phase),
+                };
+                if let Some(new) = new.filter(|_| self.session) {
+                    self.new_turns.insert(key.clone(), new);
+                }
                 if session.is_some() {
                     self.transcripts.entry(key.clone()).or_default().session = session.clone();
                     self.sessions.insert(key.clone());
@@ -1340,6 +1444,7 @@ impl CarriedPatch {
                 key, terminal, at, ..
             } => {
                 self.live.insert(key.clone(), *terminal);
+                self.new_turns.remove(key);
                 let run = self.transcripts.entry(key.clone()).or_default();
                 run.started = Some(*at);
                 run.interrupted = None;
@@ -1358,6 +1463,12 @@ impl CarriedPatch {
                 self.paused.extend(self.live.keys().cloned());
             }
             PatchEvent::RunDone { key, handoff, .. } => {
+                let session = self
+                    .transcripts
+                    .get(key)
+                    .and_then(|run| run.session.clone());
+                self.ended_in
+                    .extend(session.map(|session| session.as_str().to_string()));
                 self.live.remove(key);
                 self.paused.remove(key);
                 self.close_harness_ask(key);
@@ -1400,8 +1511,11 @@ impl CarriedPatch {
                 }
                 self.asks.insert(*ask, view);
             }
-            PatchEvent::Answered { ask: Some(ask), .. } => {
-                self.asks.remove(ask);
+            PatchEvent::Answered { ask, action, .. } => {
+                self.answered = action.clone();
+                if let Some(ask) = ask {
+                    self.asks.remove(ask);
+                }
             }
             _ => {}
         }

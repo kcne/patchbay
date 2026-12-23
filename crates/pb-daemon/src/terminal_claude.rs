@@ -535,6 +535,28 @@ pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf
         .join(format!("{session}.jsonl"))
 }
 
+/// Whether Claude Code kept a transcript of `session`, in any folder: it names
+/// one by the session's id. In `CLAUDE_CONFIG_DIR` where `environment` sets it.
+fn has_transcript(
+    environment: &[(OsString, OsString)],
+    home: Option<&Path>,
+    session: &str,
+) -> bool {
+    let set = environment
+        .iter()
+        .find(|(name, value)| name == "CLAUDE_CONFIG_DIR" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(value));
+    let Some(config) = set.or_else(|| Some(home?.join(".claude"))) else {
+        return false;
+    };
+    let file = format!("{session}.jsonl");
+    fs::read_dir(config.join("projects")).is_ok_and(|folders| {
+        folders
+            .flatten()
+            .any(|folder| folder.path().join(&file).is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

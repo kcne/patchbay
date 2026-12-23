@@ -1499,7 +1499,7 @@ impl Registry {
             }
             match self.live.get(&patch) {
                 Some(live) if !live.pausing => {
-                    let _ = live.commands.send(Command::Wake);
+                    let _ = live.commands.send(Command::CheckLanded);
                 }
                 Some(_) => {}
                 None => self.spawn_actor(patch, None, None),
