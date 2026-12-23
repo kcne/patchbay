@@ -156,7 +156,9 @@ pub struct Frame {
 pub enum FrameKind {
     /// A warning about the run, also in the daemon's log.
     Warning,
-    /// The run ended; the recording's last frame.
+    /// A run ended: the last frame of a step's recording. A patch terminal's
+    /// (D54) goes on past it, until its `exit`: a session's runs are all turns
+    /// of the Conductor's.
     Done(RunDoneSummary),
     /// A patch terminal's program ended; its recording's last frame.
     Exit {

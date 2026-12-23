@@ -90,7 +90,8 @@ pub enum Method {
     #[serde(rename = "patch.continue")]
     PatchContinue(PatchContinue),
     /// Starts the next phase from the patch's newest handoff: the workflow
-    /// named, else a fresh session. Result: `PatchSummary`.
+    /// named, else a session on the patch's Conductor (D53). Result:
+    /// `PatchSummary`.
     #[serde(rename = "patch.follow_up")]
     PatchFollowUp(PatchFollowUp),
     /// Sends the harness's own interrupt to a patch's live agent runs (D37):
@@ -420,7 +421,7 @@ pub struct PatchContinue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatchFollowUp {
     pub patch: PatchId,
-    /// Else a fresh session.
+    /// Else a session on the patch's Conductor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<WorkflowSource>,
     pub text: String,
@@ -489,7 +490,7 @@ pub enum AnswerAction {
         step: StepId,
     },
     FollowUp {
-        /// Else a fresh session.
+        /// Else a session on the patch's Conductor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workflow: Option<WorkflowSource>,
     },
