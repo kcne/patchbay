@@ -758,7 +758,12 @@ impl Registry {
             .steps
             .iter()
             .flat_map(|step| step.runs.iter().map(move |live| (step.kind, live)))
-            .filter(|(_, live)| live.state == RunState::Live)
+            // A pending one may wait for a turn of the Conductor's, which its
+            // actor knows of, and which is what there is to interrupt.
+            .filter(|(kind, live)| {
+                live.state == RunState::Live
+                    || (live.state == RunState::Pending && *kind != StepKind::Shell)
+            })
             .filter(|(_, live)| run.is_none_or(|run| live.key == *run))
             .peekable();
         if live.peek().is_none() {
@@ -1139,8 +1144,9 @@ impl Registry {
         reply: oneshot::Sender<Result<Empty, RpcError>>,
     ) {
         let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
+        let escapes = self.tools.escapes.clone();
         tokio::task::spawn_blocking(move || {
-            let typed = terminals::input(&*host, run, params.terminal, &params.bytes);
+            let typed = terminals::input((&*host, &escapes), run, params.terminal, &params.bytes);
             let _ = reply.send(typed.map(|()| Empty {}));
         });
     }
@@ -1766,6 +1772,7 @@ mod tests {
                 endings: crate::stop::Endings::default(),
                 handle: tokio::runtime::Handle::current(),
                 terminals,
+                escapes: crate::terminal_claude::Escapes::default(),
                 notify: Arc::new(crate::notify::Silent),
             },
             tokens: Tokens::default(),

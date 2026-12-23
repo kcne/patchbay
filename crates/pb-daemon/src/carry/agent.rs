@@ -28,7 +28,8 @@ use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
 use super::{
     AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
-    ShellEnd, Turn, World, exit_code, symlink_under, take_restore_point, within, write_handoff,
+    ShellEnd, Turn, World, exit_code, symlink_under, take_point, take_restore_point, within,
+    write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -117,11 +118,20 @@ impl CarriedPatch {
             run: key.clone(),
             at,
         };
-        let start_point = take_restore_point(world, &points, &point(RunBoundary::Start));
+        // A turn's is taken right before its message goes: an earlier turn may
+        // still be changing files.
+        let mut start_point = match conductor {
+            Some(_) => None,
+            None => take_restore_point(world, &points, &point(RunBoundary::Start)),
+        };
         let terminal = conductor.unwrap_or_else(|| world.ids.terminal());
         let mode = self.run_mode(step, conductor.is_some());
 
-        refuse_late(world.live.as_deref_mut());
+        // Where the run waits for the Conductor's earlier turn, that turn is
+        // what there is to interrupt.
+        if !world.agents.turn_waits() || conductor.is_none() {
+            refuse_late(world.live.as_deref_mut());
+        }
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
         let mut limit: Option<Timestamp> = None;
@@ -301,6 +311,12 @@ impl CarriedPatch {
                     }
                     return;
                 }
+                AgentSignal::Starting => {
+                    start_point = take_point(&points, &point(RunBoundary::Start), &mut |text| {
+                        events.warning(text);
+                    });
+                    return;
+                }
                 AgentSignal::Shown(text) => {
                     if let Some(run) = run_recording {
                         run.recording.output(now, &text);
@@ -366,7 +382,7 @@ impl CarriedPatch {
             }
         };
         let done = match (launch, turn) {
-            (Some((spec, session)), _) => agents.run(
+            (Some((spec, session)), _) => Some(agents.run(
                 AgentRun {
                     spec,
                     mode,
@@ -376,7 +392,7 @@ impl CarriedPatch {
                     interrupt,
                 },
                 &mut on,
-            ),
+            )),
             (None, turn) => agents.turn(
                 Turn {
                     message: turn.unwrap_or_default(),
@@ -388,12 +404,15 @@ impl CarriedPatch {
         };
         interrupts.refuse_waiting();
         refuse_late(world.live.as_deref_mut());
-        if let Some(run) = &mut world.run {
+        if let (Some(run), Some(done)) = (&mut world.run, &done) {
             run.end = Some(done.end.clone());
         }
         if let Some(error) = failure {
             return Err(error);
         }
+        let Some(done) = done else {
+            return Ok(RunEnd::Ended);
+        };
         // The limit wins over how the process ended: its handoff, report and
         // exit code count for nothing. Recorded once the process is gone, so
         // the run's end restore point is there to take. A stop still stops

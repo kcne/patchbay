@@ -91,12 +91,20 @@ pub(crate) trait AgentRuns {
         None
     }
 
-    /// Runs one turn of the Conductor, as `run` does a process: `Spawned`,
-    /// then what happens until the turn ends.
-    fn turn(&mut self, _turn: Turn, _on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
-        AgentDone {
+    /// Whether the next turn's message is still to be typed, once the
+    /// Conductor is idle.
+    fn turn_waits(&self) -> bool {
+        false
+    }
+
+    /// Runs one turn of the Conductor, as `run` does a process: `Starting`
+    /// before its message goes, `Spawned` as the turn begins, then what
+    /// happens until it ends. None if the Conductor ended before that: the
+    /// run still waits for its turn.
+    fn turn(&mut self, _turn: Turn, _on: &mut dyn FnMut(AgentSignal)) -> Option<AgentDone> {
+        Some(AgentDone {
             end: ShellEnd::NotStarted("there is no Conductor here".to_string()),
-        }
+        })
     }
 
     /// The socket the runs' hooks reach the daemon on; none where no daemon listens.
@@ -228,6 +236,9 @@ impl GatePassed {
 /// What happens while `claude` runs.
 #[derive(Debug)]
 pub(crate) enum AgentSignal {
+    /// The Conductor is about to be told the run's message, or was launched
+    /// with it: the workdir is as the turn finds it.
+    Starting,
     /// The process started: the run has a terminal from here on.
     Spawned,
     /// A `stream-json` line Patchbay uses.
@@ -1081,6 +1092,11 @@ impl CarriedPatch {
         self.session
     }
 
+    /// Whether a workflow phase is under way: started, and not finished.
+    pub(crate) fn in_workflow(&self) -> bool {
+        self.driver.is_some() && !self.session && !self.is_finished()
+    }
+
     /// Whether the patch wants its Conductor, open or not.
     pub(crate) fn wants_conductor(&self) -> bool {
         Patch::wants(&self.state)
@@ -1560,12 +1576,21 @@ fn take_restore_point(
     points: &Result<Box<dyn RestorePoints>, GitError>,
     name: &RestorePointName,
 ) -> Option<CommitSha> {
+    take_point(points, name, &mut |text| world.warn(text))
+}
+
+/// The restore point `name`, taken now; none, with a warning, if it can't be.
+fn take_point(
+    points: &Result<Box<dyn RestorePoints>, GitError>,
+    name: &RestorePointName,
+    warn: &mut dyn FnMut(&str),
+) -> Option<CommitSha> {
     let taken = match points {
         Ok(points) => points.take(name).map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
     };
     taken
-        .map_err(|error| world.warn(&format!("restore point {name}: {error}")))
+        .map_err(|error| warn(&format!("restore point {name}: {error}")))
         .ok()
 }
 

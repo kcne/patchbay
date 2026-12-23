@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
@@ -41,7 +42,7 @@ use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
 use crate::terminal_claude::{
-    ClaudeRuns, Conductor, ConductorTools, TerminalClaude, close_conductor,
+    ClaudeRuns, Conductor, ConductorTools, Escapes, TerminalClaude, close_conductor,
 };
 use crate::workflow_file::warnings;
 use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
@@ -59,9 +60,15 @@ pub(super) struct Actors {
     pub(super) recordings: Recordings,
     /// The terminals of every patch's interactive runs.
     pub(super) terminals: Arc<dyn TerminalHost>,
+    /// The Escs sent to them.
+    pub(super) escapes: Escapes,
     /// Tells a person an ask opened.
     pub(super) notify: Arc<dyn Notify>,
 }
+
+/// How often a landed check held back by a turn of the Conductor's looks
+/// whether that turn is over.
+const CHECK_LANDED_AGAIN: Duration = Duration::from_secs(1);
 
 /// What a client asks of a patch's actor.
 pub(super) enum Command {
@@ -115,15 +122,28 @@ impl Queue<'_> {
     /// answered first: waiting on the channel would leave its client
     /// hanging. The daemon's stop is a command too.
     fn wait(&mut self, handle: &Handle) -> bool {
+        self.wait_at_most(handle, None)
+    }
+
+    /// Waits as [`Self::wait`] does, no longer than `at_most` if given.
+    fn wait_at_most(&mut self, handle: &Handle, at_most: Option<Duration>) -> bool {
         if !self.asked.is_empty() {
             return true;
         }
-        match handle.block_on(self.commands.recv()) {
-            Some(command) => {
+        let command = handle.block_on(async {
+            match at_most {
+                Some(at_most) => tokio::time::timeout(at_most, self.commands.recv()).await,
+                None => Ok(self.commands.recv().await),
+            }
+        });
+        match command {
+            Ok(Some(command)) => {
                 self.asked.push(command);
                 true
             }
-            None => false,
+            Ok(None) => false,
+            // Nothing was asked in that time.
+            Err(_) => true,
         }
     }
 
@@ -447,6 +467,7 @@ fn carry(
         claude: program.clone(),
         data: tools.data.clone(),
         recordings: tools.recordings.clone(),
+        escapes: tools.escapes.clone(),
         wake: Arc::new(move || {
             if let Some(commands) = wake.upgrade() {
                 let _ = commands.send(Command::Wake);
@@ -554,9 +575,11 @@ fn carry(
             {
                 landed = true;
             }
-            // Its Conductor goes on: keep hearing it.
+            // Its Conductor goes on: keep hearing it. A turn can end with no
+            // hook to wake this for the check it holds back.
             Carried::Waits(_) if carried.wants_conductor() => {
-                if !queue.borrow_mut().wait(&tools.handle) {
+                let at_most = check_landed.then_some(CHECK_LANDED_AGAIN);
+                if !queue.borrow_mut().wait_at_most(&tools.handle, at_most) {
                     break;
                 }
             }

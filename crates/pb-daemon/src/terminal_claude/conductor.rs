@@ -4,7 +4,7 @@
 //! carries the runs as its turns; anywhere else it is a conversation beside
 //! the steps, and records nothing but itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,27 +17,36 @@ use pb_core::{
     Action, AskKind, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchId, PatchWant,
     SessionId, StepMode, TerminalId, TerminalKind, Via,
 };
-use pb_harness::claude_code::{ConductorRun, RunSettings, conductor, conductor_settings};
+use pb_harness::claude_code::{
+    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings,
+    transcript_interrupts, transcript_queue,
+};
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use self::turn::{Drawn, Talk};
-use super::{START_SIZE, claude_version, has_transcript, signal_number};
+pub(crate) use self::talk::Escapes;
+use self::talk::{Drawn, Heard, Talk};
+use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
 use crate::carry::{Clock, Ledger};
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::recording::{Recording, Recordings};
-use crate::stop::Ending;
+use crate::stop::{Ending, delay};
 use crate::world::SystemClock;
 
+mod talk;
 mod turn;
 
 /// A Conductor that ends this soon after it opened ended quickly; twice in a
 /// row leaves the patch stuck.
 const QUICK_END: Duration = Duration::from_secs(10);
+
+/// How long the Conductor gets to take a message: one that resumes a long
+/// session is slow to start.
+const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 3] = ["PATCHBAY_TOKEN", "PATCHBAY_RUN", "PATCHBAY_HANDOFF"];
@@ -55,6 +64,8 @@ pub(crate) struct ConductorTools<'a> {
     /// App Support, where its settings file goes.
     pub(crate) data: PathBuf,
     pub(crate) recordings: Recordings,
+    /// The Escs sent to it.
+    pub(crate) escapes: Escapes,
     /// Wakes the actor when something arrives while it waits.
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -69,6 +80,8 @@ pub(crate) struct Conductor<'a> {
     failure: Option<anyhow::Error>,
     /// The sessions a turn was heard of in.
     heard: HashSet<String>,
+    /// What each session cost when its Conductor ended.
+    costs: HashMap<String, f64>,
 }
 
 /// An open Conductor.
@@ -84,9 +97,12 @@ struct Open {
     cwd: PathBuf,
     under_way: Option<UnderWay>,
     /// The turn it is in, a run's or not.
-    talk: Option<Talk>,
+    talk: Talk,
+    /// How long it gets to take a message.
+    taken_within: Duration,
     /// When its terminal last drew.
     drawn: Drawn,
+    escapes: Escapes,
     /// It was told the brief, in this session or the one it resumed.
     briefed: bool,
     /// A turn was heard of in its session.
@@ -98,8 +114,15 @@ struct Open {
     exit: Option<Option<ExitReport>>,
     /// `SessionEnd` ran: the session ended on purpose.
     session_ended: bool,
+    /// It is on a session an earlier Conductor had, whose cost goes on.
+    resumed: bool,
     cost_usd: Option<f64>,
+    home: Option<PathBuf>,
+    /// The transcript, as a hook named it.
     transcript: Option<PathBuf>,
+    tail: Tail,
+    /// The interrupts the transcript told of, for the run that is live.
+    interrupts: Vec<TranscriptInterrupt>,
 }
 
 /// What arrives from an open Conductor.
@@ -123,6 +146,45 @@ impl Open {
             .take()
             .or_else(|| self.events.recv_timeout(wait).ok())
     }
+
+    /// Whether it is in a turn, or still has the time to begin its launch's.
+    fn busy(&mut self) -> bool {
+        if self.tail.due() {
+            self.read_transcript();
+        }
+        self.talk
+            .fell_still(self.drawn.still(), self.escapes.last(self.terminal));
+        self.talk.under_way() || (self.talk.launching() && !self.overdue())
+    }
+
+    /// Whether the launch's message should have begun its turn by now: a login
+    /// or trust screen may be in its way.
+    fn overdue(&self) -> bool {
+        self.talk.launching() && self.opened.elapsed() >= self.taken_within
+    }
+
+    /// Its session's transcript: the file a hook named, else where Claude Code
+    /// keeps it.
+    fn transcript_path(&self) -> Option<PathBuf> {
+        self.transcript.clone().or_else(|| {
+            let home = self.home.as_ref()?;
+            Some(transcript_path(home, &self.cwd, self.session.as_str()))
+        })
+    }
+
+    /// Hears what the transcript told since the last read.
+    fn read_transcript(&mut self) {
+        let Some(path) = self.transcript_path() else {
+            return;
+        };
+        let lines = self
+            .tail
+            .appended(&path, &mut |text| tracing::warn!("{text}"));
+        let interrupts = transcript_interrupts(lines.as_slice());
+        self.talk
+            .read(&transcript_queue(lines.as_slice()), &interrupts);
+        self.interrupts.extend(interrupts);
+    }
 }
 
 impl<'a> Conductor<'a> {
@@ -133,12 +195,21 @@ impl<'a> Conductor<'a> {
             quick_ends: 0,
             failure: None,
             heard: HashSet::new(),
+            costs: HashMap::new(),
         }
     }
 
     /// Whether it is in a turn, a run's or not.
     pub(crate) fn busy(&mut self) -> bool {
         self.open.as_mut().is_some_and(Open::busy)
+    }
+
+    /// Whether a run's message is still to be typed: its turn isn't the
+    /// launch's nor one the person began.
+    pub(crate) fn turn_waits(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.under_way.is_none())
     }
 
     /// Its terminal, while it is open.
@@ -223,6 +294,10 @@ impl<'a> Conductor<'a> {
             if open.heard {
                 self.heard.insert(open.session.as_str().to_string());
             }
+            if let Some(cost) = open.cost_usd {
+                self.costs.insert(open.session.as_str().to_string(), cost);
+            }
+            self.tools.escapes.forget(open.terminal);
             self.tools.hooks.tokens.retire(&open.token);
             // One that already ended is the goal.
             let _ = self.tools.host.kill(&open.terminal);
@@ -251,21 +326,25 @@ impl<'a> Conductor<'a> {
     }
 
     /// Whether `claude` has `session` to resume: it keeps one only once it got
-    /// a message, and refuses `--resume` of any other.
+    /// a message, deletes it when it is old, and refuses `--resume` of any
+    /// other. Its transcript decides, or what was heard where nobody can look.
     fn resumable(&self, ledger: &Ledger<'_>, session: &SessionId) -> bool {
-        self.heard.contains(session.as_str())
-            || ledger.carried.ended_in(session)
-            || has_transcript(
-                self.tools.environment.get(),
-                self.tools.home.as_deref(),
-                session.as_str(),
-            )
+        has_transcript(
+            self.tools.environment.get(),
+            self.tools.home.as_deref(),
+            session.as_str(),
+        )
+        .unwrap_or_else(|| {
+            self.heard.contains(session.as_str()) || ledger.carried.ended_in(session)
+        })
     }
 
     /// Opens a Conductor if the patch wants one and none is live: on its
     /// session if `claude` has it, with the message of the session run that
-    /// waits for it, or the brief the first time. A run whose workdir is still
-    /// to be put back is told by its turn, once it is.
+    /// waits for it, or with the brief while a workflow it directs is under
+    /// way. Any other opens with no message: nobody asked it for anything, and
+    /// a session's finished work isn't to be done again. A run whose workdir
+    /// is still to be put back is told by its turn, once it is.
     fn open_if_wanted(&mut self, ledger: &mut Ledger<'_>) -> anyhow::Result<bool> {
         if self.open.is_some() || self.tools.ending.asked() {
             return Ok(false);
@@ -304,7 +383,7 @@ impl<'a> Conductor<'a> {
                     .turn_message(&key, message, &mut |text| events.warning(text));
                 told(resume, &brief, &message)
             }
-            None if !resume && !restores => brief,
+            None if !resume && !restores && ledger.carried.in_workflow() => brief,
             None => String::new(),
         };
         self.open(ledger, (session, resume), &message, launched)?;
@@ -381,6 +460,17 @@ impl<'a> Conductor<'a> {
             opened?.context("couldn't open the Conductor's terminal")?;
         }
         let drawn = Drawn::new();
+        let cost_usd = self.costs.get(session.as_str()).copied().filter(|_| resume);
+        // From where it ends now: what an earlier Conductor did is over.
+        let kept = self
+            .tools
+            .home
+            .as_deref()
+            .map(|home| transcript_path(home, &spec.cwd, session.as_str()));
+        let length = kept
+            .as_deref()
+            .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
+        let tail = Tail::from(kept.as_deref(), length);
         let spawned = self.tools.host.spawn(
             terminal,
             TerminalSpec {
@@ -401,15 +491,21 @@ impl<'a> Conductor<'a> {
             opened: Instant::now(),
             cwd: spec.cwd.clone(),
             under_way: launched.then_some(UnderWay::Launched),
-            talk: (!message.is_empty()).then_some(Talk::LAUNCHED),
+            talk: Talk::launched(!message.is_empty()),
+            taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN),
             drawn: drawn.clone(),
+            escapes: self.tools.escapes.clone(),
             briefed: resume || !message.is_empty(),
             heard: false,
             kept: None,
             exit: None,
             session_ended: false,
-            cost_usd: None,
+            resumed: resume,
+            cost_usd,
+            home: self.tools.home.clone(),
             transcript: None,
+            tail,
+            interrupts: Vec::new(),
         });
         match spawned {
             Ok(output) => {
@@ -504,14 +600,14 @@ impl<'a> Conductor<'a> {
         let Some(open) = &mut self.open else {
             return Ok(false);
         };
-        note(open, &call.params);
-        if call.params.event != "user-prompt-submit" {
-            let _ = call.reply.send(Ok(RunHookResult::new(None)));
-            return Ok(false);
-        }
-        // On a session phase with no run live, what the person typed is what
-        // `patch.continue` would record.
-        if !ledger.carried.in_session() || run_wanted(ledger) {
+        // The launch's own message is the daemon's, and a background task's
+        // notification is nobody's: only what the person typed is theirs. On a
+        // session phase with no run live, it is what `patch.continue` would
+        // record.
+        if note(open, &call.params) != Heard::Message
+            || !ledger.carried.in_session()
+            || run_wanted(ledger)
+        {
             let _ = call.reply.send(Ok(RunHookResult::new(None)));
             return Ok(false);
         }
@@ -642,7 +738,8 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
 }
 
 /// Keeps what any hook of the Conductor's tells of its session and its turn.
-fn note(open: &mut Open, hook: &RunHookParams) {
+/// What it told of the turn.
+fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
     let payload = &hook.payload;
     if let Some(path) = payload["transcript_path"].as_str() {
         open.transcript = Some(PathBuf::from(path));
@@ -656,6 +753,7 @@ fn note(open: &mut Open, hook: &RunHookParams) {
         open.session = session;
         open.session_ended = false;
         open.heard = false;
+        open.resumed = false;
         open.cost_usd = None;
     }
     match hook.event.as_str() {
@@ -664,18 +762,10 @@ fn note(open: &mut Open, hook: &RunHookParams) {
                 open.cost_usd = Some(cost);
             }
         }
-        "user-prompt-submit" => {
-            open.heard = true;
-            open.talk = Some(Talk::submitted(open.talk));
-        }
-        "stop" => {
-            open.heard = true;
-            open.talk = Talk::stopped(open.talk);
-        }
-        "session-end" => {
-            open.session_ended = true;
-            open.talk = None;
-        }
+        "user-prompt-submit" | "stop" => open.heard = true,
+        "session-end" => open.session_ended = true,
         _ => {}
     }
+    let escaped = open.escapes.last(open.terminal);
+    open.talk.hear(hook, escaped)
 }
