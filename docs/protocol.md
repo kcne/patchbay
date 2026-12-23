@@ -22,7 +22,7 @@ Protocol version 0.11.0. JSON-RPC 2.0, one JSON object per line. Every connectio
 | `patch.forget` | `{patch}` | Forgets a closed patch whose workdir is gone: its log, recordings and restore points are removed. Result: `Empty`. |
 | `patch.continue` | `PatchContinue` | The next message of a finished phase, with no ask: Continue with a text. Result: `PatchSummary`. |
 | `patch.follow_up` | `PatchFollowUp` | Starts the next phase from the patch's newest handoff: the workflow named, else a session on the patch's Conductor (D53). Result: `PatchSummary`. |
-| `patch.interrupt` | `PatchInterrupt` | Sends the harness's own interrupt to a patch's live agent runs (D37): the turn ends and the run stays live; a headless run's process ends. Result: `Empty`. |
+| `patch.interrupt` | `PatchInterrupt` | Sends the harness's own interrupt to a patch's live agent runs (D37): the turn ends and the run stays live; a headless run's process ends. A session run that waits for an earlier turn of the Conductor ends that turn, which records nothing. Result: `Empty`. |
 | `ask.list` | none | The open asks. Result: `AskList`. |
 | `ask.answer` | `AskAnswer` | Answers an ask. Result: `Empty`. |
 | `subscribe` | `Subscribe` | Starts pushing `event` notifications. Result: `Empty`. |

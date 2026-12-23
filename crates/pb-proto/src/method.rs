@@ -95,7 +95,9 @@ pub enum Method {
     #[serde(rename = "patch.follow_up")]
     PatchFollowUp(PatchFollowUp),
     /// Sends the harness's own interrupt to a patch's live agent runs (D37):
-    /// the turn ends and the run stays live; a headless run's process ends.
+    /// the turn ends and the run stays live; a headless run's process ends. A
+    /// session run that waits for an earlier turn of the Conductor ends that
+    /// turn, which records nothing.
     /// Result: `Empty`.
     #[serde(rename = "patch.interrupt")]
     PatchInterrupt(PatchInterrupt),

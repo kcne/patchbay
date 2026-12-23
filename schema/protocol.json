@@ -381,7 +381,7 @@
           ]
         },
         {
-          "description": "Sends the harness's own interrupt to a patch's live agent runs (D37):\nthe turn ends and the run stays live; a headless run's process ends.\nResult: `Empty`.",
+          "description": "Sends the harness's own interrupt to a patch's live agent runs (D37):\nthe turn ends and the run stays live; a headless run's process ends. A\nsession run that waits for an earlier turn of the Conductor ends that\nturn, which records nothing.\nResult: `Empty`.",
           "type": "object",
           "properties": {
             "method": {
