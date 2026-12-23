@@ -102,7 +102,7 @@ to = "check"
     // if its Stop ended the run.
     e2e.finish_patch(&workflow);
 
-    e2e.assert_no_claude_left();
+    e2e.assert_only_the_conductor_is_left();
     let report = e2e.report();
     assert_eq!((report.served, report.refused), (4, Vec::new()));
 }
@@ -239,18 +239,30 @@ impl E2e {
         });
     }
 
-    /// Every `claude` of this run has the temp dir on its command line.
-    fn assert_no_claude_left(&self) {
-        let mine = format!("claude.*{}", self.root.display());
-        self.wait_until("the terminal's claude ends", || {
-            let found = ok(Command::new("pgrep").args(["-f", &mine]).output());
-            // 1 is "none found"; 2 or 3 mean pgrep couldn't look.
-            match found.status.code() {
-                Some(0) => false,
-                Some(1) => true,
-                _ => self.fail(&format!("pgrep failed: {found:?}")),
-            }
-        });
+    /// A step's `claude` ends with its step; the patch's Conductor stays (D53).
+    /// Each has its own settings file, in the temp dir, on its command line.
+    fn assert_only_the_conductor_is_left(&self) {
+        self.wait_until("the step's claude ends", || !self.claude_runs("runs/"));
+        assert!(
+            self.claude_runs("conductor/settings.json"),
+            "the Conductor is gone"
+        );
+    }
+
+    /// Whether a `claude` of this test runs with a file under `folder` of its
+    /// patch's.
+    fn claude_runs(&self, folder: &str) -> bool {
+        let mine = format!(
+            "claude.*{}/data/patches/[^/]*/{folder}",
+            self.root.display()
+        );
+        let found = ok(Command::new("pgrep").args(["-f", &mine]).output());
+        // 1 is "none found"; 2 or 3 mean pgrep couldn't look.
+        match found.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => self.fail(&format!("pgrep failed: {found:?}")),
+        }
     }
 
     /// Stops the mock and says what it served.
