@@ -426,3 +426,23 @@ fn a_user_prompt_submit_hook_goes_to_the_daemon_as_run_hook() {
     assert_eq!(seen[1]["params"]["event"], "user-prompt-submit");
     assert_eq!(seen[1]["params"]["payload"], payload);
 }
+
+/// An API error ended the Conductor's turn (#450).
+#[test]
+fn a_stop_failure_hook_goes_to_the_daemon_as_run_hook() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": null})));
+    let payload = json!({"hook_event_name": "StopFailure", "session_id": "s1",
+                         "error": "unknown", "last_assistant_message": "API Error: 400"});
+
+    let output = hook(
+        "stop-failure",
+        &payload.to_string(),
+        Some(&daemon.socket),
+        Some(TOKEN),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let seen = seen_after(daemon);
+    assert_eq!(seen[1]["params"]["event"], "stop-failure");
+    assert_eq!(seen[1]["params"]["payload"], payload);
+}
