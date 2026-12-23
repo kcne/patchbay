@@ -28,6 +28,8 @@ pub enum HookEvent {
     SessionEnd,
     /// A message was submitted to the Conductor: a turn starts (D53).
     UserPromptSubmit,
+    /// An API error ended the Conductor's turn, with no `Stop` (D53).
+    StopFailure,
 }
 
 impl HookEvent {
@@ -41,6 +43,7 @@ impl HookEvent {
             Self::PostToolUse => "post-tool-use",
             Self::PostToolUseFailure => "post-tool-use-failure",
             Self::UserPromptSubmit => "user-prompt-submit",
+            Self::StopFailure => "stop-failure",
         }
     }
 }

@@ -114,6 +114,66 @@ fn interrupt_of(line: &[u8]) -> Option<TranscriptInterrupt> {
     })
 }
 
+/// A change to the messages that wait while Claude Code is in a turn.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueChange {
+    /// When Claude Code wrote the line.
+    pub at: Timestamp,
+    /// What happened.
+    pub step: QueueStep,
+}
+
+/// What happened to a message sent during a turn.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueStep {
+    /// It waits. A `notification` is a background task's, which nobody sent.
+    Queued { notification: bool },
+    /// The turn under way took it in.
+    TakenIn { notification: bool },
+    /// The one that waited longest starts a turn of its own.
+    OwnTurn,
+    /// None waits any more, as when they go back into the input box.
+    Emptied,
+}
+
+/// The queue's changes in the whole lines of `reader`, oldest first.
+pub fn transcript_queue(reader: impl BufRead) -> Vec<QueueChange> {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| queue_change_of(&line))
+        .collect()
+}
+
+/// The change a transcript line tells of. A line cut mid-write doesn't parse.
+fn queue_change_of(line: &[u8]) -> Option<QueueChange> {
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    if entry["type"] != "queue-operation" {
+        return None;
+    }
+    let notification = entry["content"].as_str().is_some_and(is_notification);
+    let step = match entry["operation"].as_str()? {
+        "enqueue" => QueueStep::Queued { notification },
+        "remove" => QueueStep::TakenIn { notification },
+        "dequeue" => QueueStep::OwnTurn,
+        // Any other takes messages back out.
+        _ => QueueStep::Emptied,
+    };
+    Some(QueueChange {
+        at: entry["timestamp"].as_str()?.parse().ok()?,
+        step,
+    })
+}
+
+/// Whether `prompt` is Claude Code telling itself that a background task
+/// ended: it starts a turn with it, and fires `UserPromptSubmit`, though
+/// nobody sent anything.
+pub fn is_notification(prompt: &str) -> bool {
+    prompt.trim_start().starts_with("<task-notification>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
