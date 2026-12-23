@@ -56,11 +56,12 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\n\
                  for a in \"$@\"; do\n\
-                 [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && exit 1\n\
+                 [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && {{ echo '{{\"prompt\":\"x\"}}' | '{}' hook user-prompt-submit; exit 1; }}\n\
                  [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null\n\
                  done\n\
                  exit 1\n",
-                root.join("conductor-failed").display()
+                root.join("conductor-failed").display(),
+                env!("CARGO_BIN_EXE_patchbay")
             ),
         );
         Self {
