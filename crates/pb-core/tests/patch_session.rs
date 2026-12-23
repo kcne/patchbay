@@ -743,6 +743,54 @@ fn a_session_run_that_exited_starts_again_in_the_same_conductor() {
 }
 
 #[test]
+fn qa_an_exit_told_twice_doesnt_end_the_session_runs_next_turn() {
+    let run = key("session", 1);
+    let exited = |n, second| PatchCommand::TerminalExited {
+        exit: None,
+        key: run.clone(),
+        terminal: conductor_terminal(),
+        outcome: None,
+        handoff: None,
+        restore_point: None,
+        ask: ask(n),
+        now: at(second),
+    };
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        open_conductor(),
+        started(run.clone(), 90),
+        exited(9, 3),
+        PatchCommand::Answer {
+            ask: ask(9),
+            choice: None,
+            text: None,
+            action: Some(Action::Continue),
+            review: None,
+            next: ask(10),
+            by: By::Person,
+            via: Via::App,
+            now: at(4),
+        },
+    ]);
+
+    // Late, of the turn before: the run waits for its next one.
+    let late = Patch::decide(&state, &exited(11, 5)).unwrap_or_default();
+    let state = late.iter().fold(state, Patch::evolve);
+    let begun = ok(Patch::decide(&state, &started(run.clone(), 90)));
+    let state = begun.iter().fold(state, Patch::evolve);
+    // The daemon says it started twice.
+    let twice = ok(Patch::decide(&state, &started(run.clone(), 90)));
+
+    assert_eq!(late, []);
+    assert!(
+        matches!(begun.as_slice(), [PatchEvent::TerminalStarted { .. }]),
+        "{begun:?}"
+    );
+    assert_eq!(twice, []);
+}
+
+#[test]
 fn a_follow_up_into_a_session_runs_on_the_conductors_session() {
     let (state, _) = drive(&[
         open(claude()),
