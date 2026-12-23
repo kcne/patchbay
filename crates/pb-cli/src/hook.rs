@@ -26,6 +26,8 @@ pub enum HookEvent {
     PostToolUseFailure,
     /// The session ended; an interactive run's terminal that ends without it crashed.
     SessionEnd,
+    /// A message was submitted to the Conductor: a turn starts (D53).
+    UserPromptSubmit,
 }
 
 impl HookEvent {
@@ -38,6 +40,7 @@ impl HookEvent {
             Self::Question => "question",
             Self::PostToolUse => "post-tool-use",
             Self::PostToolUseFailure => "post-tool-use-failure",
+            Self::UserPromptSubmit => "user-prompt-submit",
         }
     }
 }
