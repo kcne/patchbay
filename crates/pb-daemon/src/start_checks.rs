@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pb_core::{Branch, PatchName, ValidWorkflow};
+use pb_core::{Branch, HarnessId, PatchName, Step, ValidWorkflow};
 use pb_git::{Git, GitCli, GitError, branch_name_is_valid, default_worktree_path, top_level};
 
 use crate::headless::ForegroundClaude;
@@ -45,6 +45,7 @@ pub(crate) fn check(
     (environment, ending): (&StepEnvironment, &Ending),
 ) -> Result<PathBuf, StartError> {
     let repo = repo_top_level(repo)?;
+    claude_only(workflow)?;
     let home = user_home();
     skills_present(workflow, None, &repo, home.as_deref())?;
     // Found now, so a workflow that can't run is refused before it opens; after
@@ -55,6 +56,25 @@ pub(crate) fn check(
             .map_err(StartError::Invalid)?;
     }
     Ok(repo)
+}
+
+/// Refuses a step of another harness: the daemon only drives Claude Code yet.
+fn claude_only(workflow: &ValidWorkflow) -> Result<(), StartError> {
+    for step in &workflow.workflow().steps {
+        let harness = match step {
+            Step::Agent(step) => &step.harness,
+            Step::Route(step) => &step.harness,
+            _ => continue,
+        };
+        if *harness != HarnessId::ClaudeCode {
+            return Err(StartError::Invalid(format!(
+                "step `{}`: harness `{}` isn't supported yet, only claude-code",
+                step.id(),
+                String::from(harness.clone())
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The top level of the repo `repo` is in; a folder that isn't there or isn't

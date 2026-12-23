@@ -87,20 +87,22 @@ impl ShellTabs<'_> {
     }
 
     /// Records every open patch terminal the host doesn't know as closed: a
-    /// daemon before this one had it, and it ended with that daemon.
+    /// daemon before this one had it, and it ended with that daemon. An open
+    /// Conductor's is always one: an actor before this one had it.
     pub(super) fn close_lost(&self, ledger: &mut Ledger<'_>) -> anyhow::Result<()> {
         let lost: Vec<TerminalId> = ledger
             .state()
             .patch_terminals()
             .iter()
             .filter(|tab| tab.closed.is_none())
-            .map(|tab| tab.terminal)
-            .filter(|terminal| {
-                matches!(
-                    self.tools.terminals.subscribe(terminal),
-                    Err(Error::Unknown(_))
-                )
+            .filter(|tab| {
+                tab.kind == TerminalKind::Conductor
+                    || matches!(
+                        self.tools.terminals.subscribe(&tab.terminal),
+                        Err(Error::Unknown(_))
+                    )
             })
+            .map(|tab| tab.terminal)
             .collect();
         for terminal in lost {
             close(ledger, terminal)?.ok();

@@ -8,6 +8,7 @@
 //! before the terminal starts. A client's interrupt is Esc typed into it;
 //! the person's own is read from the transcript as it is written (#410).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -20,17 +21,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use pb_core::StepMode;
+use pb_core::{StepMode, TerminalId};
 use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_interrupts, transcript_usage};
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
 use tokio::runtime::Handle;
 
-use crate::carry::{AgentDone, AgentRun, AgentRuns, AgentSignal, NotSent, ResultLine, ShellEnd};
+use crate::carry::{
+    AgentDone, AgentRun, AgentRuns, AgentSignal, NotSent, ResultLine, ShellEnd, Turn,
+};
 use crate::headless::ForegroundClaude;
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::stop::Ending;
+
+mod conductor;
+
+pub(crate) use conductor::{Conductor, ConductorTools, close_conductor};
 
 /// Runs agent and route steps in terminals, in exactly the login shell's
 /// environment, with the step env and token on top.
@@ -72,12 +79,15 @@ impl<'a> TerminalClaude<'a> {
 
 /// A patch's agent runs: each goes where its step's `mode` says, piped for
 /// headless and in a terminal for interactive.
-pub(crate) struct ClaudeRuns<'a> {
+pub(crate) struct ClaudeRuns<'a, 'c> {
     pub(crate) headless: ForegroundClaude<'a>,
     pub(crate) terminal: TerminalClaude<'a>,
+    /// The patch's Conductor, whose turns a session phase's runs are; none
+    /// where nothing keeps one.
+    pub(crate) conductor: Option<&'a RefCell<Conductor<'c>>>,
 }
 
-impl AgentRuns for ClaudeRuns<'_> {
+impl AgentRuns for ClaudeRuns<'_, '_> {
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
         match run.mode {
             StepMode::Interactive => self.terminal.run(run, on),
@@ -87,6 +97,23 @@ impl AgentRuns for ClaudeRuns<'_> {
 
     fn socket(&self) -> Option<PathBuf> {
         self.terminal.socket()
+    }
+
+    fn conducts(&self) -> bool {
+        self.conductor.is_some()
+    }
+
+    fn turn_terminal(&self) -> Option<TerminalId> {
+        self.conductor?.try_borrow().ok()?.terminal()
+    }
+
+    fn turn(&mut self, turn: Turn, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        match self.conductor {
+            Some(conductor) => conductor.borrow_mut().turn(turn, on),
+            None => AgentDone {
+                end: ShellEnd::NotStarted("there is no Conductor here".to_string()),
+            },
+        }
     }
 }
 
@@ -355,7 +382,8 @@ impl TerminalClaude<'_> {
         {
             tail.read(&path, on);
         }
-        let usage = self.usage(&spec.cwd, session.as_str(), &told, launch_offset, on);
+        let path = self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref());
+        let usage = usage(path.as_deref(), launch_offset, on);
         on(AgentSignal::Result(ResultLine {
             duration_ms: None,
             cost_usd: told.cost_usd,
@@ -382,35 +410,28 @@ impl TerminalClaude<'_> {
                 .map(|home| transcript_path(home, cwd, session))
         })
     }
+}
 
-    /// What the run's own lines of the transcript say it used: those after
-    /// `offset`, where the file ended when the run launched.
-    fn usage(
-        &self,
-        cwd: &Path,
-        session: &str,
-        told: &Told,
-        offset: u64,
-        on: &mut dyn FnMut(AgentSignal),
-    ) -> TranscriptUsage {
-        let Some(path) = self.transcript_of(cwd, session, told.transcript.as_deref()) else {
-            on(AgentSignal::Warned(
-                "no transcript to count the run's turns and tokens from".to_string(),
-            ));
-            return TranscriptUsage::default();
-        };
-        let read = fs::File::open(&path).and_then(|mut file| {
-            file.seek(SeekFrom::Start(offset))?;
-            Ok(transcript_usage(BufReader::new(file)))
-        });
-        read.unwrap_or_else(|error| {
-            on(AgentSignal::Warned(format!(
-                "couldn't read the transcript {}: {error}",
-                path.display()
-            )));
-            TranscriptUsage::default()
-        })
-    }
+/// What a run's own lines of the transcript at `path` say it used: those after
+/// `offset`, where the file ended when the run started.
+fn usage(path: Option<&Path>, offset: u64, on: &mut dyn FnMut(AgentSignal)) -> TranscriptUsage {
+    let Some(path) = path else {
+        on(AgentSignal::Warned(
+            "no transcript to count the run's turns and tokens from".to_string(),
+        ));
+        return TranscriptUsage::default();
+    };
+    let read = fs::File::open(path).and_then(|mut file| {
+        file.seek(SeekFrom::Start(offset))?;
+        Ok(transcript_usage(BufReader::new(file)))
+    });
+    read.unwrap_or_else(|error| {
+        on(AgentSignal::Warned(format!(
+            "couldn't read the transcript {}: {error}",
+            path.display()
+        )));
+        TranscriptUsage::default()
+    })
 }
 
 /// Why a terminal didn't take the Esc.
@@ -1424,6 +1445,7 @@ mod tests {
                 &rig.ending,
                 hooks,
             ),
+            conductor: None,
         };
         let mut run = rig.run(&["-c", "exit 3"]);
         run.mode = StepMode::Headless;

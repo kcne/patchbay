@@ -25,7 +25,7 @@ use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
     common_dir, remove_restore_points,
 };
-use pb_harness::claude_code::{LaunchSpec, Signal, TranscriptInterrupt};
+use pb_harness::claude_code::{CARRY_ON, LaunchSpec, Signal, TranscriptInterrupt};
 use pb_proto::{RpcError, RunDoneSummary, RunEnded};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -35,9 +35,8 @@ use crate::hooks::HookCall;
 use crate::log::PatchLog;
 use crate::recording::{Recording, Recordings};
 use crate::stop::Ending;
-use crate::workflow_file::runs_claude;
 
-mod agent;
+pub(crate) mod agent;
 #[cfg(test)]
 mod carried_tests;
 mod harness_ask;
@@ -80,6 +79,24 @@ pub(crate) trait AgentRuns {
     /// Starts `run.spec` and waits for it to end, calling `on` for `Spawned`
     /// once it runs and for each stream line Patchbay uses as it arrives.
     fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone;
+
+    /// Whether a session phase's runs are turns of the patch's Conductor.
+    fn conducts(&self) -> bool {
+        false
+    }
+
+    /// The open Conductor's terminal, which its turns run in.
+    fn turn_terminal(&self) -> Option<TerminalId> {
+        None
+    }
+
+    /// Runs one turn of the Conductor, as `run` does a process: `Spawned`,
+    /// then what happens until the turn ends.
+    fn turn(&mut self, _turn: Turn, _on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+        AgentDone {
+            end: ShellEnd::NotStarted("there is no Conductor here".to_string()),
+        }
+    }
 
     /// The socket the runs' hooks reach the daemon on; none where no daemon listens.
     fn socket(&self) -> Option<PathBuf> {
@@ -144,6 +161,14 @@ pub(crate) struct AgentRun {
     /// handoff: an interactive run's terminal then ends (D14).
     pub(crate) gate: GatePassed,
     /// Set while a client's interrupt waits for the run's process to be sent it.
+    pub(crate) interrupt: InterruptAsked,
+}
+
+/// One session run as a turn of the Conductor (D53).
+pub(crate) struct Turn {
+    /// What it is told, unless its turn is already under way.
+    pub(crate) message: String,
+    /// Set while a client's interrupt waits to be sent.
     pub(crate) interrupt: InterruptAsked,
 }
 
@@ -270,6 +295,11 @@ pub(crate) trait LiveCommands {
     /// never makes wait.
     fn terminals(&mut self, _ledger: Ledger<'_>) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    /// Makes the patch's `Conductor` want true; whether that recorded anything.
+    fn keep_conductor(&mut self, _ledger: Ledger<'_>) -> anyhow::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -549,11 +579,6 @@ pub(crate) struct CarriedPatch {
 }
 
 impl CarriedPatch {
-    /// Whether the patch's workflow has steps `claude` runs.
-    pub(crate) fn runs_claude(&self) -> bool {
-        self.workflow.as_ref().is_some_and(runs_claude)
-    }
-
     /// The driver of the current phase.
     pub(crate) fn driver(&self) -> Option<&Driver> {
         self.driver.as_ref()
@@ -673,7 +698,19 @@ impl CarriedPatch {
                 }
                 continue;
             }
-            let wants = without_conductor(Patch::wants(&self.state));
+            if let Some(live) = world.live.as_mut() {
+                let ledger = Ledger {
+                    carried: self,
+                    log,
+                    events: &mut *world.events,
+                    clock: world.clock,
+                    ids: &mut *world.ids,
+                };
+                if live.keep_conductor(ledger)? {
+                    continue;
+                }
+            }
+            let wants = beside_conductor(Patch::wants(&self.state));
             let waits = wants
                 .iter()
                 .any(|want| matches!(want, PatchWant::Ask { .. }));
@@ -893,7 +930,7 @@ impl CarriedPatch {
         let step = self.step(&key)?;
         let agent = matches!(step, Step::Agent(_) | Step::Route(_))
             && (paused
-                || (agent::step_mode(&step) == StepMode::Headless
+                || (self.run_mode(&step, world.agents.conducts()) == StepMode::Headless
                     && !self.interrupted_in_terminal(&key)));
         if agent
             && self
@@ -904,6 +941,51 @@ impl CarriedPatch {
             self.carry_on(log, world, &key, ask)?;
         }
         Ok(true)
+    }
+
+    /// Where `step`'s run runs: a session's is a turn of the Conductor's
+    /// terminal where there is one, whatever its step says.
+    fn run_mode(&self, step: &Step, conducts: bool) -> StepMode {
+        if self.session && conducts {
+            StepMode::Interactive
+        } else {
+            agent::step_mode(step)
+        }
+    }
+
+    /// What a turn of the Conductor is told: the run's message; with none,
+    /// to carry on, or the brief when its session hasn't started on it.
+    pub(crate) fn turn_message(
+        &self,
+        continuation: Option<&Continuation>,
+        message: Option<String>,
+    ) -> String {
+        match (message, continuation) {
+            (Some(message), _) => message,
+            (None, Some(_)) => CARRY_ON.to_string(),
+            (None, None) => self
+                .brief
+                .as_ref()
+                .map(|brief| brief.as_str().to_string())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The patch's autonomy, once it is open.
+    pub(crate) fn autonomy(&self) -> Option<Autonomy> {
+        self.autonomy
+    }
+
+    /// Whether the current phase is a session.
+    pub(crate) fn in_session(&self) -> bool {
+        self.session
+    }
+
+    /// Whether the patch wants its Conductor, open or not.
+    pub(crate) fn wants_conductor(&self) -> bool {
+        Patch::wants(&self.state)
+            .iter()
+            .any(|want| matches!(want, PatchWant::Conductor { .. }))
     }
 
     /// Whether run `key` was interrupted since its latest terminal started.
@@ -1310,9 +1392,9 @@ enum RunEnd {
     Stopped,
 }
 
-/// The wants this loop makes true. The Conductor (D53) is opened by the
-/// daemon's Conductor part (#450); until then the loop skips its want.
-fn without_conductor(mut wants: Vec<PatchWant>) -> Vec<PatchWant> {
+/// The wants this loop makes true one at a time. The Conductor (D53) is kept
+/// beside them, by [`LiveCommands::keep_conductor`].
+fn beside_conductor(mut wants: Vec<PatchWant>) -> Vec<PatchWant> {
     wants.retain(|want| !matches!(want, PatchWant::Conductor { .. }));
     wants
 }

@@ -12,6 +12,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+/// An executable script at `path`.
+fn executable(path: &std::path::Path, text: &str) {
+    or_panic(fs::write(path, text), "fake claude");
+    or_panic(
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
+        "fake claude mode",
+    );
+}
+
 /// A temp dir holding `repo/` (a git repo with one commit), `home/` (the
 /// `PATCHBAY_HOME`) and `login/` (the `HOME` the daemon sees). Short paths: a
 /// socket's path is at most 104 bytes on macOS.
@@ -38,13 +47,28 @@ impl Fixture {
             fs::create_dir_all(repo.join(".patchbay/workflows")),
             "workflows dir",
         );
+        // An agent step's `claude` that fails at once, so no real session runs.
+        // As the patch's Conductor, told apart by its system prompt, it fails
+        // the first time, which ends a session run, and stays after that.
+        let claude = root.join("failing-claude");
+        executable(
+            &claude,
+            &format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do\n\
+                 [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && exit 1\n\
+                 [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null\n\
+                 done\n\
+                 exit 1\n",
+                root.join("conductor-failed").display()
+            ),
+        );
         Self {
             _tmp: tmp,
             root,
             repo,
             home,
-            // An agent step's `claude` that fails at once, so no real session runs.
-            claude: PathBuf::from("/usr/bin/false"),
+            claude,
         }
     }
 
@@ -52,19 +76,16 @@ impl Fixture {
     fn finishing() -> Self {
         let mut fixture = Self::new();
         let claude = fixture.root.join("claude");
-        // In a run's terminal, its hooks say the reply and that it ended.
+        // Its hooks say the reply; a run's `claude` then ends, the Conductor stays.
         let fake = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
              echo '{{\"last_assistant_message\":\"Added the flag.\"}}' | '{patchbay}' hook stop\n\
+             for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n\
              echo '{{}}' | '{patchbay}' hook session-end\n",
             patchbay = env!("CARGO_BIN_EXE_patchbay")
         );
-        or_panic(fs::write(&claude, fake), "fake claude");
-        or_panic(
-            fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
-            "fake claude mode",
-        );
+        executable(&claude, &fake);
         fixture.claude = claude;
         fixture
     }

@@ -322,9 +322,15 @@ fn qa_ctrl_c_while_reading_the_login_environment_exits_0() {
     fixture.signal("INT");
 
     assert_eq!(fixture.exit_code_within(Duration::from_secs(3)), Some(0));
+    // The Conductor read it, so the step never started: the next daemon runs it.
     fixture.recover();
-    fixture.answer_open("continue\n");
     let log = fixture.log();
+    assert_eq!(
+        of_type(&log, "TerminalStarted").len(),
+        1,
+        "{:?}",
+        types(&log)
+    );
     assert_eq!(of_type(&log, "RunDone").len(), 1, "{:?}", types(&log));
 }
 

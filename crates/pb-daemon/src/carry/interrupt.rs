@@ -12,7 +12,6 @@ use pb_core::{By, PatchCommand, RunKey, StepMode, Via};
 use pb_harness::claude_code::{TranscriptInterrupt, transcript_interrupts};
 use pb_proto::{ErrorData, RpcError, code};
 
-use super::agent::step_mode;
 use super::harness_ask::{HeldAsk, HookWorld};
 use super::{CarriedPatch, EventSink, InterruptAsked, LiveCommands, LiveInterrupt, NotSent, World};
 use crate::log::PatchLog;
@@ -231,7 +230,7 @@ impl CarriedPatch {
         world: &mut World<'_>,
         key: &RunKey,
     ) -> anyhow::Result<()> {
-        if step_mode(&self.step(key)?) != StepMode::Interactive {
+        if self.run_mode(&self.step(key)?, world.agents.conducts()) != StepMode::Interactive {
             return Ok(());
         }
         let Some(run) = self.transcripts.get(key).cloned() else {

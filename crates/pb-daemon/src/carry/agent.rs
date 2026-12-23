@@ -28,7 +28,7 @@ use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
 use super::{
     AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
-    ShellEnd, World, exit_code, symlink_under, take_restore_point, within, write_handoff,
+    ShellEnd, Turn, World, exit_code, symlink_under, take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -54,7 +54,7 @@ impl Drop for Running {
 }
 
 /// The run's share of the cores: its build jobs and test threads.
-fn run_jobs() -> u32 {
+pub(crate) fn run_jobs() -> u32 {
     let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
     jobs_for(
         u32::try_from(cores).unwrap_or(u32::MAX),
@@ -80,27 +80,36 @@ impl CarriedPatch {
         let workdir = self.workdir.clone().context("the patch has no workdir")?;
         let seq = *self.seqs.get(key).context("the run was never spawned")?;
         let handoff = handoff_path(&workdir, seq, key);
-        let plugin = match self.write_plugin(world, key, step) {
-            Ok(plugin) => plugin,
-            Err(error) => {
-                self.fail_run(log, world, format!("{error:#}"))?;
-                return Ok(RunEnd::Ended);
-            }
-        };
-        let settings = match self.write_settings(world, key, step) {
-            Ok(settings) => settings,
-            Err(error) => {
-                self.fail_run(log, world, format!("{error:#}"))?;
-                return Ok(RunEnd::Ended);
-            }
-        };
-        let _running = Running::enter();
-        let (spec, session) = self.launch_spec(
-            world,
-            (key, step),
-            (&continuation, message),
-            (&handoff, plugin.as_deref(), &settings),
-        )?;
+        // A session phase's run is a turn of the open Conductor: no launch.
+        let conductor = world.agents.turn_terminal().filter(|_| self.session);
+        let _running;
+        let mut launch = None;
+        let mut turn = None;
+        if conductor.is_some() {
+            turn = Some(self.turn_message(continuation.as_ref(), message));
+        } else {
+            let plugin = match self.write_plugin(world, key, step) {
+                Ok(plugin) => plugin,
+                Err(error) => {
+                    self.fail_run(log, world, format!("{error:#}"))?;
+                    return Ok(RunEnd::Ended);
+                }
+            };
+            let settings = match self.write_settings(world, key, step) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    self.fail_run(log, world, format!("{error:#}"))?;
+                    return Ok(RunEnd::Ended);
+                }
+            };
+            _running = Running::enter();
+            launch = Some(self.launch_spec(
+                world,
+                (key, step),
+                (&continuation, message),
+                (&handoff, plugin.as_deref(), &settings),
+            )?);
+        }
         let points = world.restore_points.open(&workdir);
         let point = |at| RestorePointName {
             patch,
@@ -108,8 +117,8 @@ impl CarriedPatch {
             at,
         };
         let start_point = take_restore_point(world, &points, &point(RunBoundary::Start));
-        let terminal = world.ids.terminal();
-        let mode = step_mode(step);
+        let terminal = conductor.unwrap_or_else(|| world.ids.terminal());
+        let mode = self.run_mode(step, conductor.is_some());
 
         refuse_late(world.live.as_deref_mut());
         let mut spawned = false;
@@ -126,110 +135,89 @@ impl CarriedPatch {
         let gate = GatePassed::default();
         let mut interrupts = Interrupts::default();
         let terminal_run = mode == StepMode::Interactive;
-        let done = world.agents.run(
-            AgentRun {
-                spec,
-                mode,
-                terminal,
-                session,
-                gate: gate.clone(),
-                interrupt: interrupts.asked.clone(),
-            },
-            &mut |signal| {
-                let now = clock.now();
-                match signal {
-                    AgentSignal::Hook(call) => {
-                        let asks = asks_the_person(&call.params.event);
-                        if asks {
-                            // A new request can come before a tick saw the old hook go,
-                            // and settles it: no reason is waited for any more.
-                            if let Some(held) = held.as_mut() {
-                                held.reason_may_follow = false;
+        let agents = &mut *world.agents;
+        let (interrupt, passed) = (interrupts.asked.clone(), gate.clone());
+        let mut on = |signal| {
+            let now = clock.now();
+            match signal {
+                AgentSignal::Hook(call) => {
+                    let asks = asks_the_person(&call.params.event);
+                    if asks {
+                        // A new request can come before a tick saw the old hook go,
+                        // and settles it: no reason is waited for any more.
+                        if let Some(held) = held.as_mut() {
+                            held.reason_may_follow = false;
+                        }
+                        match self.release_gone_hook(
+                            log,
+                            (&mut *events, clock),
+                            (key, terminal),
+                            (&mut held, ending.asked()),
+                        ) {
+                            Ok(true) => {
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
                             }
-                            match self.release_gone_hook(
-                                log,
-                                (&mut *events, clock),
-                                (key, terminal),
-                                (&mut held, ending.asked()),
-                            ) {
+                            Ok(false) => {}
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                            }
+                        }
+                    }
+                    let hook_world = HookWorld {
+                        clock,
+                        ids: &mut *ids,
+                        events: &mut *events,
+                    };
+                    if asks && failure.is_some() {
+                        // The run reports a failure once it ends: an ask held now
+                        // would keep claude waiting on its hook until it times out.
+                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        return;
+                    }
+                    if asks {
+                        match self.open_harness_ask(log, hook_world, (key, terminal), &call.params)
+                        {
+                            Ok(Some((ask, waits))) => {
+                                held = Some(HeldAsk {
+                                    ask,
+                                    waits,
+                                    reply: call.reply,
+                                    reason_may_follow: terminal_run,
+                                    gone: None,
+                                });
+                                if let Some(live) = live.as_mut() {
+                                    live.asks_changed(self.open_asks());
+                                }
+                            }
+                            Ok(None) => {
+                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                            }
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                                let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                            }
+                        }
+                        return;
+                    }
+                    if says_a_tool_ran(&call.params.event) {
+                        if failure.is_none() {
+                            match self.tool_ran(log, hook_world, &call.params.payload, &mut held) {
                                 Ok(true) => {
                                     if let Some(live) = live.as_mut() {
                                         live.asks_changed(self.open_asks());
                                     }
                                 }
                                 Ok(false) => {}
-                                Err(error) => {
-                                    failure.get_or_insert(error);
-                                }
+                                Err(error) => failure = Some(error),
                             }
                         }
-                        let hook_world = HookWorld {
-                            clock,
-                            ids: &mut *ids,
-                            events: &mut *events,
-                        };
-                        if asks && failure.is_some() {
-                            // The run reports a failure once it ends: an ask held now
-                            // would keep claude waiting on its hook until it times out.
-                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                            return;
-                        }
-                        if asks {
-                            match self.open_harness_ask(
-                                log,
-                                hook_world,
-                                (key, terminal),
-                                &call.params,
-                            ) {
-                                Ok(Some((ask, waits))) => {
-                                    held = Some(HeldAsk {
-                                        ask,
-                                        waits,
-                                        reply: call.reply,
-                                        reason_may_follow: terminal_run,
-                                        gone: None,
-                                    });
-                                    if let Some(live) = live.as_mut() {
-                                        live.asks_changed(self.open_asks());
-                                    }
-                                }
-                                Ok(None) => {
-                                    let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                                }
-                                Err(error) => {
-                                    failure.get_or_insert(error);
-                                    let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                                }
-                            }
-                            return;
-                        }
-                        if says_a_tool_ran(&call.params.event) {
-                            if failure.is_none() {
-                                match self.tool_ran(
-                                    log,
-                                    hook_world,
-                                    &call.params.payload,
-                                    &mut held,
-                                ) {
-                                    Ok(true) => {
-                                        if let Some(live) = live.as_mut() {
-                                            live.asks_changed(self.open_asks());
-                                        }
-                                    }
-                                    Ok(false) => {}
-                                    Err(error) => failure = Some(error),
-                                }
-                            }
-                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
-                            return;
-                        }
-                        let reply = match self.hook(
-                            log,
-                            hook_world,
-                            (key, terminal),
-                            &handoff,
-                            &call.params,
-                        ) {
+                        let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        return;
+                    }
+                    let reply =
+                        match self.hook(log, hook_world, (key, terminal), &handoff, &call.params) {
                             Ok(Gated::Passed) => {
                                 gate.pass();
                                 None
@@ -241,140 +229,161 @@ impl CarriedPatch {
                                 None
                             }
                         };
-                        let _ = call.reply.send(Ok(RunHookResult::new(reply)));
-                        return;
-                    }
-                    AgentSignal::Tick => {
-                        if failure.is_some() {
-                            // Nothing more is recorded; let a held hook go, no decision,
-                            // so claude carries on and the run can end and report.
-                            if let Some(held) = held.take() {
-                                let _ = held.reply.send(Ok(RunHookResult::new(None)));
-                            }
-                            return;
-                        }
-                        let result = self.live_ask(
-                            log,
-                            (&mut *events, &mut *ids, clock),
-                            (key, terminal),
-                            (&mut held, ending.asked()),
-                            live.as_mut().map(|live| &mut **live),
-                        );
-                        if let Err(error) = result {
-                            failure = Some(error);
-                        } else if let Some(live) = live.as_mut() {
-                            interrupts.take_from(key, &mut **live);
-                            let ledger = Ledger {
-                                carried: self,
-                                log,
-                                events: &mut *events,
-                                clock,
-                                ids: &mut *ids,
-                            };
-                            failure = live.terminals(ledger).err();
-                        }
-                        return;
-                    }
-                    AgentSignal::InterruptSent(_) | AgentSignal::TranscriptInterrupted(_) => {
-                        if failure.is_some() {
-                            return;
-                        }
-                        let hook_world = HookWorld {
-                            clock,
-                            ids: &mut *ids,
-                            events: &mut *events,
-                        };
-                        let changed = match signal {
-                            AgentSignal::InterruptSent(sent) => self.interrupt_sent(
-                                log,
-                                hook_world,
-                                key,
-                                (&mut interrupts, &mut held, !terminal_run),
-                                sent,
-                            ),
-                            AgentSignal::TranscriptInterrupted(line) => self
-                                .transcript_interrupted(
-                                    log,
-                                    hook_world,
-                                    key,
-                                    (&mut interrupts, &mut held),
-                                    line,
-                                ),
-                            _ => Ok(false),
-                        };
-                        match changed {
-                            Ok(true) => {
-                                if let Some(live) = live.as_mut() {
-                                    live.asks_changed(self.open_asks());
-                                }
-                            }
-                            Ok(false) => {}
-                            Err(error) => failure = Some(error),
-                        }
-                        return;
-                    }
-                    AgentSignal::Shown(text) => {
-                        if let Some(run) = run_recording {
-                            run.recording.output(now, &text);
-                        }
-                        return;
-                    }
-                    AgentSignal::Result(result) => {
-                        if let Some(run) = run_recording {
-                            run.result = Some(result);
-                        }
-                        return;
-                    }
-                    AgentSignal::Warned(text) => {
-                        let text = format!("{key}: {text}");
-                        events.warning(&text);
-                        if let Some(run) = run_recording {
-                            run.recording.warning(now, &text);
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-                if failure.is_some() {
+                    let _ = call.reply.send(Ok(RunHookResult::new(reply)));
                     return;
                 }
-                let cmd = match signal {
-                    AgentSignal::Spawned => {
-                        spawned = true;
-                        *run_recording = Some(RunRecording {
-                            recording: recordings.begin(terminal, now),
-                            began: now,
-                            result: None,
-                            end: None,
-                        });
-                        PatchCommand::TerminalStarted {
-                            key: key.clone(),
-                            terminal,
-                            restore_point: start_point.clone(),
-                            now,
+                AgentSignal::Tick => {
+                    if failure.is_some() {
+                        // Nothing more is recorded; let a held hook go, no decision,
+                        // so claude carries on and the run can end and report.
+                        if let Some(held) = held.take() {
+                            let _ = held.reply.send(Ok(RunHookResult::new(None)));
                         }
-                    }
-                    AgentSignal::Stream(Signal::SessionStarted { session, version }) => {
-                        PatchCommand::SessionStarted {
-                            key: key.clone(),
-                            session,
-                            harness: HarnessId::ClaudeCode,
-                            version,
-                            cwd: workdir.clone(),
-                            now,
-                        }
-                    }
-                    AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
-                        limit = Some(resets_at);
                         return;
                     }
-                    _ => return,
-                };
-                if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
-                    failure = Some(error);
+                    let result = self.live_ask(
+                        log,
+                        (&mut *events, &mut *ids, clock),
+                        (key, terminal),
+                        (&mut held, ending.asked()),
+                        live.as_mut().map(|live| &mut **live),
+                    );
+                    if let Err(error) = result {
+                        failure = Some(error);
+                    } else if let Some(live) = live.as_mut() {
+                        interrupts.take_from(key, &mut **live);
+                        let ledger = Ledger {
+                            carried: self,
+                            log,
+                            events: &mut *events,
+                            clock,
+                            ids: &mut *ids,
+                        };
+                        failure = live.terminals(ledger).err();
+                    }
+                    return;
                 }
-            },
-        );
+                AgentSignal::InterruptSent(_) | AgentSignal::TranscriptInterrupted(_) => {
+                    if failure.is_some() {
+                        return;
+                    }
+                    let hook_world = HookWorld {
+                        clock,
+                        ids: &mut *ids,
+                        events: &mut *events,
+                    };
+                    let changed = match signal {
+                        AgentSignal::InterruptSent(sent) => self.interrupt_sent(
+                            log,
+                            hook_world,
+                            key,
+                            (&mut interrupts, &mut held, !terminal_run),
+                            sent,
+                        ),
+                        AgentSignal::TranscriptInterrupted(line) => self.transcript_interrupted(
+                            log,
+                            hook_world,
+                            key,
+                            (&mut interrupts, &mut held),
+                            line,
+                        ),
+                        _ => Ok(false),
+                    };
+                    match changed {
+                        Ok(true) => {
+                            if let Some(live) = live.as_mut() {
+                                live.asks_changed(self.open_asks());
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => failure = Some(error),
+                    }
+                    return;
+                }
+                AgentSignal::Shown(text) => {
+                    if let Some(run) = run_recording {
+                        run.recording.output(now, &text);
+                    }
+                    return;
+                }
+                AgentSignal::Result(result) => {
+                    if let Some(run) = run_recording {
+                        run.result = Some(result);
+                    }
+                    return;
+                }
+                AgentSignal::Warned(text) => {
+                    let text = format!("{key}: {text}");
+                    events.warning(&text);
+                    if let Some(run) = run_recording {
+                        run.recording.warning(now, &text);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            if failure.is_some() {
+                return;
+            }
+            let cmd = match signal {
+                AgentSignal::Spawned => {
+                    spawned = true;
+                    *run_recording = Some(RunRecording {
+                        recording: match conductor {
+                            Some(_) => recordings.turn(terminal),
+                            None => recordings.begin(terminal, now),
+                        },
+                        began: now,
+                        result: None,
+                        end: None,
+                    });
+                    PatchCommand::TerminalStarted {
+                        key: key.clone(),
+                        terminal,
+                        restore_point: start_point.clone(),
+                        now,
+                    }
+                }
+                AgentSignal::Stream(Signal::SessionStarted { session, version }) => {
+                    PatchCommand::SessionStarted {
+                        key: key.clone(),
+                        session,
+                        harness: HarnessId::ClaudeCode,
+                        version,
+                        cwd: workdir.clone(),
+                        now,
+                    }
+                }
+                AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
+                    limit = Some(resets_at);
+                    return;
+                }
+                _ => return,
+            };
+            if let Err(error) = self.record_if_new(log, &mut *events, &cmd) {
+                failure = Some(error);
+            }
+        };
+        let done = match (launch, turn) {
+            (Some((spec, session)), _) => agents.run(
+                AgentRun {
+                    spec,
+                    mode,
+                    terminal,
+                    session,
+                    gate: passed,
+                    interrupt,
+                },
+                &mut on,
+            ),
+            (None, turn) => agents.turn(
+                Turn {
+                    message: turn.unwrap_or_default(),
+                    interrupt,
+                },
+                &mut on,
+            ),
+        };
         interrupts.refuse_waiting();
         refuse_late(world.live.as_deref_mut());
         if let Some(run) = &mut world.run {
@@ -845,7 +854,7 @@ fn read_handoff(warn: &mut dyn FnMut(&str), workdir: &Path, path: &Path) -> Opti
 /// The `patchbay` binary the run's hooks call: beside `patchbayd`, as
 /// `just install` and `cargo build` leave them. None, with a warning, where
 /// it is missing: the run then has no hooks and its exit does the gate.
-fn patchbay_binary() -> Option<PathBuf> {
+pub(crate) fn patchbay_binary() -> Option<PathBuf> {
     static WARNED: AtomicBool = AtomicBool::new(false);
     let exe = std::env::current_exe().ok()?;
     patchbay_beside(&exe, &WARNED, &mut |text| tracing::warn!("{text}"))
