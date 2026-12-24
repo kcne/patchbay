@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    KeyDownEvent, Keystroke, Modifiers, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
+use gpui_component::input::{Copy, Paste};
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, PatchId, PatchView, RunKey, RunState,
 };
@@ -412,6 +414,18 @@ fn head<T: CardHost>(
         .into_any_element()
 }
 
+fn command_key(key: &str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::command(),
+            key: key.into(),
+            key_char: None,
+        },
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
 pub(crate) fn draft_box<T: CardHost>(
     prefix: &'static str,
     draft: &str,
@@ -437,6 +451,13 @@ pub(crate) fn draft_box<T: CardHost>(
                 host.draft_key(event, window, cx)
             }),
         )
+        // Edit → Copy and Paste do what ⌘C and ⌘V do here.
+        .on_action(cx.listener(|host: &mut T, _: &Copy, window, cx| {
+            host.draft_key(&command_key("c"), window, cx);
+        }))
+        .on_action(cx.listener(|host: &mut T, _: &Paste, window, cx| {
+            host.draft_key(&command_key("v"), window, cx);
+        }))
         .min_h(px(pb_theme::SIZE_CONTROL))
         .px(px(pb_theme::SPACE_2))
         .py(px(pb_theme::SPACE_1))

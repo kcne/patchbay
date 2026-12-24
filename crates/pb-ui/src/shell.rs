@@ -13,7 +13,8 @@ use gpui::{
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
-    PatchFollowUp, PatchId, PatchInterrupt, PatchSummary, Resolution, RunKey, StepId, TerminalId,
+    PatchFollowUp, PatchId, PatchInterrupt, PatchStatus, PatchSummary, Resolution, RunKey, StepId,
+    TerminalId,
 };
 use pb_theme::{Appearance, Theme};
 
@@ -89,6 +90,10 @@ pub struct Shell {
     /// The theme picked from View; `None` follows macOS.
     theme_choice: Option<Appearance>,
     pub(crate) focus: FocusHandle,
+    /// Has the focus once what the person typed in went away by itself. The
+    /// menu and the ⌘ keys work from here; the ask keys and ⏎ wait until the
+    /// person clicks or moves the focus: what they type was meant elsewhere.
+    adrift: FocusHandle,
     pub(crate) rail: Entity<AskRail>,
     /// The ask queue layer (⌘K), while it is open.
     pub(crate) layer: Option<Entity<crate::layer::AskLayer>>,
@@ -167,7 +172,12 @@ impl Shell {
             for pane in shell.panes.values() {
                 pane.update(cx, |pane, _| pane.hidden());
             }
-            window.focus(&shell.home_focus(cx), cx);
+            let to = if shell.is_covered() {
+                shell.home_focus(cx)
+            } else {
+                shell.adrift.clone()
+            };
+            window.focus(&to, cx);
         })
         .detach();
         cx.on_release(|shell, cx| shell.save_pending(cx)).detach();
@@ -261,6 +271,7 @@ impl Shell {
             menu_shown: None,
             theme_choice: None,
             focus: cx.focus_handle(),
+            adrift: cx.focus_handle(),
             rail,
             layer: None,
             terminal_focus: cx.focus_handle(),
@@ -426,6 +437,9 @@ impl Shell {
 
     /// ⏎ with nothing else taking it: into the terminal, if the person sees one.
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.adrift.is_focused(window) {
+            return;
+        }
         // A card with the focus, a dialog and the queue have ⏎ for themselves.
         let on_card = self
             .rails_in_front(cx)
@@ -920,6 +934,16 @@ impl Shell {
             .any(|ask| ask.kind == AskKind::Next && answering.is_sent(ask.id))
     }
 
+    /// `patch` is finished and nothing sent moves it on, so it takes the next
+    /// message without an ask.
+    fn waits(&self, patch: PatchId, cx: &App) -> bool {
+        let patches = &self.store.read(cx).patches;
+        !self.next_is_answered(patch, cx)
+            && patches
+                .iter()
+                .any(|one| one.id == patch && one.status == PatchStatus::Finished)
+    }
+
     /// What applies to the open patch, less what an answer on its way rules out.
     fn menu_state(&self, cx: &App) -> MenuState {
         let store = self.store.read(cx);
@@ -1181,13 +1205,13 @@ impl Shell {
         let answered = match &choice {
             Choice::Rerun { .. } => ask.is_none(),
             Choice::GoTo(step) => ask.as_ref().is_none_or(|ask| !ask.steps.contains(step)),
-            Choice::FollowUp => patch.is_some_and(|patch| self.next_is_answered(patch, cx)),
+            Choice::FollowUp => ask.is_none() && patch.is_some_and(|patch| !self.waits(patch, cx)),
             _ => false,
         };
         // The dialog stays, with what was typed.
         if answered && let Some(sheet) = &self.sheet {
             sheet.update(cx, |sheet, cx| {
-                sheet.say("Its ask was answered meanwhile, so nothing was sent.", cx);
+                sheet.say("The patch moved on meanwhile, so nothing was sent.", cx);
             });
             return;
         }
@@ -1256,10 +1280,17 @@ impl Shell {
                     "Delete anyway".to_string(),
                     Choice::DeleteAnyway(close.resolution),
                 )];
+                // It can open long after the close: it says which patch it is about.
+                let patches = &self.store.read(cx).patches;
+                let name = patches
+                    .iter()
+                    .find(|patch| patch.id == close.patch)
+                    .map_or("The patch", |patch| &patch.name);
+                let title = format!("{name} has unfinished work");
                 let patch = Some(close.patch);
                 let sheet = cx.new(|cx| {
-                    Sheet::new("The workdir has unfinished work", patch, choices, cx)
-                        .body(why)
+                    Sheet::new(title, patch, choices, cx)
+                        .body("Deleting the workdir loses that work for good.")
                         .guarded()
                 });
                 self.open_sheet(sheet, window, cx);
@@ -1488,6 +1519,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.layer.is_none()
                     && this.sheet.is_none()
+                    && !this.adrift.is_focused(window)
                     && !this.in_terminal(window, cx)
                     && let Some(rail) = this.keyed_rail(window, cx)
                 {
@@ -1509,6 +1541,7 @@ impl Render for Shell {
             )
             .children(self.notice_line(&theme, cx))
             .child(div().flex_1().min_h(px(0.0)).child(self.dock.area.clone()))
+            .child(div().track_focus(&self.adrift))
             .children(self.layer.clone().map(deferred))
             .children(self.sheet.clone().map(deferred))
     }

@@ -9,8 +9,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Task, Window, div, relative,
 };
 use pb_proto::{
-    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, Resolution, ReviewAnswer,
-    RunKey, StepId,
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, PatchStatus, Resolution,
+    ReviewAnswer, RunKey, StepId,
 };
 use pb_theme::Theme;
 
@@ -531,7 +531,7 @@ impl AskRail {
             return;
         }
         if let Some(at) = self.at
-            && !open.contains(&at)
+            && (!open.contains(&at) || self.patch_left(cx))
             && let Some(ask) = self.shown.take()
         {
             self.gone = Some(Gone {
@@ -572,6 +572,23 @@ impl AskRail {
         }
         self.land(&queue);
         cx.notify();
+    }
+
+    /// The patch of the ask the card is on left the list, and the filter went
+    /// to another one by itself. Its ask closes too, but can be heard later:
+    /// without this, a note being typed would go on in the next patch's ask.
+    fn patch_left(&self, cx: &App) -> bool {
+        let Some(patch) = self.shown.as_ref().map(|ask| ask.patch) else {
+            return false;
+        };
+        let filter = self.filter(cx);
+        filter.is_some_and(|filter| filter != patch)
+            && !self
+                .store
+                .read(cx)
+                .patches
+                .iter()
+                .any(|one| one.id == patch && one.status != PatchStatus::Closed)
     }
 
     /// The rows of the Runs section of the picked patch, at the rail's clock.
