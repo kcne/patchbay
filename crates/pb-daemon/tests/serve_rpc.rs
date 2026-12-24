@@ -230,7 +230,7 @@ impl Fixture {
         or_panic(fs::write(&path, lines), "the hook lines");
         let send = "use IO::Socket::UNIX; $s = IO::Socket::UNIX->new(Peer => $ENV{PATCHBAY_SOCKET}) or die; while (<STDIN>) { print $s $_; defined(<$s>) or die }";
         format!(
-            "sed \"s/@TOKEN@/$PATCHBAY_TOKEN/; s/@TEXT@/$1/; s/@SID@/$sid/\" {} | perl -e '{send}'",
+            "sed \"s/@TOKEN@/$PATCHBAY_TOKEN/; s/@TEXT@/$1/; s/@SID@/$sid/g\" {} | perl -e '{send}'",
             path.display()
         )
     }
@@ -12342,9 +12342,7 @@ fn qa_an_api_error_in_a_queued_commands_turn_leaves_the_message_behind_it_to_the
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
 
-    eventually("the run ended", || {
-        (runs_done(&fixture, &patch) + events_of(&fixture, &patch, "RunExited") > 0).then_some(())
-    });
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
 
     assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
     let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
@@ -12475,7 +12473,6 @@ fn follow_up_goes_after(fixture: &Fixture, script: &str) {
 }
 
 #[test]
-#[ignore = "qa: a prompt a UserPromptSubmit hook blocks counts as a turn that never ends"]
 fn qa_a_follow_up_goes_after_a_prompt_that_the_repos_own_hook_blocked() {
     let fixture = Fixture::new();
     // `claude` puts the prompt back into the input box: no turn, no `Stop`.
@@ -12486,7 +12483,6 @@ fn qa_a_follow_up_goes_after_a_prompt_that_the_repos_own_hook_blocked() {
 }
 
 #[test]
-#[ignore = "qa: what an old session left queued counts as waiting for ever"]
 fn qa_a_follow_up_goes_after_a_resume_into_a_session_that_left_something_queued() {
     let fixture = Fixture::new();
     // That session's `claude` was killed with a message in its queue, which
@@ -12508,4 +12504,161 @@ fn qa_a_follow_up_goes_after_a_resume_into_a_session_with_an_empty_queue() {
 printf '%s\n' '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-01-01T00:00:00.000Z","content":"old"}' '{"type":"queue-operation","operation":"dequeue","timestamp":"2026-01-01T00:00:01.000Z"}' '{"type":"user","message":{"content":"old"},"timestamp":"2026-01-01T00:00:01.100Z"}' '{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-01-01T00:00:02.000Z"}' >> "$HOME/.claude/projects/fake/$sid.jsonl"
 named"#,
     );
+}
+
+// A Conductor that changes its session, and a message a hook refuses (#450).
+
+/// Shell functions for a Conductor's script: `session_ended` sends its
+/// `SessionEnd`, `costs <usd>` a status line of the session `$sid`, and
+/// `used <tokens> <time>` writes an API answer to its transcript.
+fn sessions(fixture: &Fixture) -> String {
+    let transcript = fixture.transcript();
+    let ended = fixture.write_hook_lines(
+        "ended",
+        &[(
+            "session-end",
+            serde_json::json!({"session_id": "@SID@", "transcript_path": transcript}),
+        )],
+    );
+    let costs = fixture.write_hook_lines(
+        "costs",
+        &[(
+            "statusline",
+            serde_json::json!({"session_id": "@SID@", "transcript_path": transcript,
+                "cost": {"total_cost_usd": 12345.0}}),
+        )],
+    );
+    let costs = costs.replace("sed \"", "sed \"s/12345.0/$1/; ");
+    format!(
+        "session_ended() {{ {ended}; }}\ncosts() {{ {costs}; }}\n\
+         used() {{ printf '{{\"type\":\"assistant\",\"timestamp\":\"%s\",\"message\":{{\"id\":\"m%s\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":%s}}}}}}\\n' \"$2\" \"$1\" \"$1\" >> \"$HOME/.claude/projects/fake/$sid.jsonl\"; }}"
+    )
+}
+
+/// What the `done` frame of the patch's only Conductor's first run counts.
+fn used_by_the_run(fixture: &Fixture, patch: &str) -> (Option<f64>, Option<u32>, Option<u64>) {
+    let id = terminal(&conductor_terminals(fixture, patch)[0]);
+    recording_of(fixture, id)
+        .iter()
+        .find_map(|line| match &line.frame.kind {
+            Some(pb_proto::FrameKind::Done(done)) => {
+                Some((done.cost_usd, done.turns, done.output_tokens))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no done frame"))
+}
+
+#[test]
+fn a_clear_queued_while_the_stop_hooks_run_ends_the_run_with_its_use() {
+    // 2.1.358 mostly writes the summary first; `SessionEnd` can come before it.
+    for end in [
+        "hooks_ran; queue dequeue; sleep 0.6; session_ended",
+        "hooks_ran; queue dequeue; session_ended",
+        "queue dequeue; session_ended; hooks_ran",
+    ] {
+        let fixture = Fixture::new();
+        fixture.conductor(&format!(
+            "{}\n{}\nsubmits work; costs 0.25; used 30 2030-01-01T00:00:00Z\nstopping one\n\
+             queue enqueue /clear\n{end}\n\
+             sid=99999999-9999-4999-8999-999999999999; begins; costs 0\nexec cat > /dev/null",
+            queues(&fixture),
+            sessions(&fixture)
+        ));
+        fixture.fake("true");
+        let _daemon = fixture.serve();
+        let mut client = fixture.connect();
+        let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+        wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+        let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+        assert_eq!(handoff.text, "one\n", "{end}");
+        assert_eq!(
+            used_by_the_run(&fixture, &patch),
+            (Some(0.25), Some(1), Some(30)),
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_resumes_an_old_session_counts_only_its_own_use() {
+    let fixture = Fixture::new();
+    // An Esc, then `/resume`, whose first status line has the old cost.
+    fixture.conductor(&format!(
+        "{}\n{}\nsubmits work; costs 0.25; used 30 2030-01-01T00:00:00Z; interrupted; sleep 0.5\n\
+         session_ended\nsid=99999999-9999-4999-8999-999999999999; begins\n\
+         used 7777 2026-01-01T00:00:00Z; costs 5\n\
+         submits more; used 40 2030-01-01T00:00:00Z; costs 5.5; stops two\nexec cat > /dev/null",
+        queues(&fixture),
+        sessions(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    assert_eq!(
+        used_by_the_run(&fixture, &patch),
+        (Some(0.75), Some(2), Some(70))
+    );
+}
+
+/// The line of a prompt that a `UserPromptSubmit` hook blocks.
+const REFUSES: &str = r#"writes '"type":"system","subtype":"informational","content":"UserPromptSubmit operation blocked by hook:\\nno secrets","promptSubmitEnding":{"ending":{"kind":"blocked_by_hook","reason":"no secrets"},"promptKept":false}'"#;
+
+/// The run ends with an ask, and the log says why the message got no turn.
+fn ends_refused(fixture: &Fixture, client: &mut Client, patch: &str) {
+    client.ask_of(patch);
+
+    assert_eq!(events_of(fixture, patch, "RunExited"), 1);
+    let log = fixture.daemon_log();
+    assert!(log.contains("refused the message: no secrets"), "{log}");
+}
+
+#[test]
+fn a_typed_message_that_a_hook_refuses_ends_its_run_with_an_ask() {
+    // `claude` may write the line before Patchbay's hook is heard.
+    for submits in [
+        format!("submits secret; {REFUSES}"),
+        format!("{REFUSES}; submits secret"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.conductor(&format!(
+            "submits work; stops one\nread -r line\n{submits}\nexec cat > /dev/null"
+        ));
+        fixture.fake("true");
+        let _daemon = fixture.serve();
+        let mut client = fixture.connect();
+        let patch = finished_session(&fixture, &mut client);
+
+        type_into_conductor(&fixture, &mut client, &patch, "secret");
+
+        ends_refused(&fixture, &mut client, &patch);
+    }
+}
+
+#[test]
+fn a_message_of_the_daemons_that_a_hook_refuses_ends_its_run_with_an_ask() {
+    for submits in [
+        format!("submits secret; {REFUSES}"),
+        format!("{REFUSES}; submits secret"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.conductor(&format!(
+            "submits work; stops one\n{}\n{submits}\nexec cat > /dev/null",
+            takes_a_paste(&fixture)
+        ));
+        fixture.fake("true");
+        let _daemon = fixture.serve();
+        let mut client = fixture.connect();
+        let patch = finished_session(&fixture, &mut client);
+
+        or_panic(client.continue_with(&patch, "secret"), "patch.continue");
+
+        ends_refused(&fixture, &mut client, &patch);
+    }
 }
