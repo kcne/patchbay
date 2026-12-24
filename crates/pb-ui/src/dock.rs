@@ -1093,6 +1093,8 @@ mod tests {
             shell.show_refusal(&call, "2 files changed".into(), true, window, cx);
         });
         cx.simulate_keystrokes("enter");
+        assert_eq!(sent.try_iter().count(), 0, "⏎ alone deletes nothing");
+        cx.simulate_keystrokes("cmd-enter");
 
         let again: Vec<Method> = sent.try_iter().collect();
         assert!(
@@ -1481,5 +1483,418 @@ mod tests {
             assert_eq!(shown(&again, cx, "rail"), Some(one));
             assert_eq!(shown(&again, cx, "patch-page"), Some(one));
         }
+    }
+
+    /// `open`, with the link's end of the channel kept, so the daemon can speak.
+    fn open_told<'a>(
+        cx: &'a mut TestAppContext,
+        path: Option<&Path>,
+        patches: Vec<PatchSummary>,
+    ) -> (Entity<Shell>, mpsc::Sender<Heard>, Cx<'a>) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            crate::shell::bind_keys(cx);
+        });
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(patches));
+        let path = path.map(Path::to_path_buf);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, path));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        (shell, tell, cx)
+    }
+
+    /// The daemon says `item`, and the shell hears it.
+    fn say(tell: &mpsc::Sender<Heard>, item: Heard, cx: Cx<'_>) {
+        let _ = tell.send(item);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
+    fn permission(n: u8, of: u8) -> pb_proto::AskView {
+        crate::store::tests::ask(n, of, "permission")
+    }
+
+    fn answers_of(shell: &Entity<Shell>, cx: Cx<'_>) -> mpsc::Receiver<pb_proto::AskAnswer> {
+        let (answer, answers) = mpsc::channel();
+        do_in(shell, cx, |shell, _, _| shell.answers = Some(answer));
+        answers
+    }
+
+    /// Brings the instance `id` to the front of its tabs.
+    fn to_front(shell: &Entity<Shell>, cx: Cx<'_>, id: &str) {
+        do_in(shell, cx, |shell, window, cx| {
+            let panel = shell.dock.panel_id(id).expect("a panel");
+            shell.dock.area.update(cx, |area, cx| {
+                area.select_panel(panel, window, cx);
+            });
+        });
+    }
+
+    fn unfinished_close() -> Heard {
+        Heard::CommandRefused {
+            call: Box::new(Method::PatchClose(pb_proto::PatchClose {
+                patch: patch(1, "finished").id,
+                resolution: pb_proto::Resolution::Done,
+                cleanup: pb_proto::Cleanup::Delete,
+                confirm: false,
+            })),
+            why: crate::store::Refusal {
+                why: "2 files changed".into(),
+                unfinished: true,
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn enter_never_answers_an_ask_on_a_rail_behind_a_tab(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.move_widget("rail", Place::Centre, window, cx);
+        });
+        to_front(&shell, cx, "patch-page");
+        assert_eq!(bounds(cx, "widget-rail"), None, "behind the page");
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+
+        cx.simulate_keystrokes("enter d");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+    }
+
+    #[gpui::test]
+    fn the_ask_keys_go_to_the_rail_in_front(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.move_widget("rail", Place::Centre, window, cx);
+            let id = shell.add_widget(Kind::Rail, window, cx);
+            let two = patch(2, "running").id;
+            shell.set_scope(&id, Scope::Pinned { patch: two }, cx);
+        });
+        to_front(&shell, cx, "patch-page");
+        say(
+            &tell,
+            Heard::Asks(vec![permission(1, 1), permission(2, 2)]),
+            cx,
+        );
+
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [permission(2, 2).id]);
+    }
+
+    #[gpui::test]
+    fn the_queue_stays_closed_while_a_dialog_is_open(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        cx.dispatch_action(crate::menus::About);
+        drawn(cx, "sheet");
+
+        cx.simulate_keystrokes("cmd-k");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| shell.read(cx).layer.is_none()));
+        cx.simulate_keystrokes("enter");
+
+        assert_eq!(answers.try_iter().count(), 0);
+        assert_eq!(bounds(cx, "sheet"), None, "⏎ was the dialog's");
+    }
+
+    #[gpui::test]
+    fn a_dialog_opened_over_the_queue_closes_it(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        cx.simulate_keystrokes("cmd-k");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| shell.read(cx).layer.is_some()));
+
+        cx.dispatch_action(crate::menus::About);
+        drawn(cx, "sheet");
+        assert!(cx.update(|_, cx| shell.read(cx).layer.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+
+        let pick = cx.update(|_, cx| shell.read(cx).store.read(cx).pick);
+        assert_eq!(pick, Some(patch(1, "running").id), "the shell has the keys");
+    }
+
+    #[gpui::test]
+    fn a_dialog_keeps_its_keys_from_the_apps_shortcuts(cx: &mut TestAppContext) {
+        let (_shell, _tell, cx) = open_told(cx, None, patches());
+        for keys in ["cmd-left", "cmd-shift-e"] {
+            cx.dispatch_action(crate::menus::About);
+            drawn(cx, "sheet");
+
+            cx.simulate_keystrokes(keys);
+            cx.dispatch_action(crate::menus::ToggleRail);
+            cx.simulate_keystrokes("escape");
+
+            assert_eq!(bounds(cx, "sheet"), None, "Esc after {keys}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_waits_for_the_open_dialog(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("half a tho");
+
+        say(&tell, unfinished_close(), cx);
+        cx.simulate_input("ught");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let first: Vec<Method> = sent.try_iter().collect();
+        let [Method::PatchFollowUp(params)] = first.as_slice() else {
+            panic!("the follow-up: {first:?}");
+        };
+        assert_eq!(params.text, "half a thought");
+        drawn(cx, "sheet");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.try_iter().count(), 0, "⏎ deletes nothing");
+        cx.simulate_keystrokes("cmd-enter");
+        let last: Vec<Method> = sent.try_iter().collect();
+        assert!(matches!(last.as_slice(), [Method::PatchClose(close)] if close.confirm));
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_waits_for_the_ask_queue(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        cx.simulate_keystrokes("cmd-k");
+
+        say(&tell, unfinished_close(), cx);
+        assert!(cx.update(|_, cx| shell.read(cx).layer.is_some()));
+        assert_eq!(bounds(cx, "sheet"), None);
+        cx.simulate_keystrokes("cmd-k");
+
+        drawn(cx, "sheet");
+    }
+
+    #[gpui::test]
+    fn a_removed_rail_lets_go_of_a_closed_asks_draft(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        type_in(&shell, cx, "rail");
+
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.remove_widget("rail", window, cx);
+        });
+        assert_eq!(draft(&shell, cx, 1, 1), "no", "the ask is still open");
+        say(&tell, Heard::Asks(Vec::new()), cx);
+
+        assert_eq!(draft(&shell, cx, 1, 1), "");
+    }
+
+    #[gpui::test]
+    fn a_reset_lets_go_of_the_dropped_rails_draft(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        pick(&shell, cx, 1);
+        do_in(&shell, cx, |shell, window, cx| {
+            let id = shell.add_widget(Kind::Rail, window, cx);
+            let two = patch(2, "running").id;
+            shell.set_scope(&id, Scope::Pinned { patch: two }, cx);
+        });
+        say(&tell, Heard::Asks(vec![permission(2, 2)]), cx);
+        type_in(&shell, cx, "rail-2");
+
+        cx.dispatch_action(crate::menus::ResetLayout);
+        cx.run_until_parked();
+        say(&tell, Heard::Asks(Vec::new()), cx);
+
+        assert_eq!(draft(&shell, cx, 2, 2), "");
+    }
+
+    fn type_in(shell: &Entity<Shell>, cx: Cx<'_>, rail: &str) {
+        do_in(shell, cx, |shell, window, cx| {
+            let rail = shell.rail_of(rail, cx);
+            rail.update(cx, |rail, cx| rail.focus_draft(window, cx));
+        });
+        cx.simulate_keystrokes("n o");
+        cx.run_until_parked();
+    }
+
+    fn draft(shell: &Entity<Shell>, cx: Cx<'_>, n: u8, of: u8) -> String {
+        cx.update(|_, cx| {
+            let answering = shell.read(cx).rail.read(cx).answering();
+            answering.read(cx).draft(permission(n, of).id)
+        })
+    }
+
+    #[gpui::test]
+    fn a_menu_answer_refused_after_its_ask_closed_is_said(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let _answers = answers_of(&shell, cx);
+        let next = crate::store::tests::ask(1, 1, "next");
+        let id = next.id;
+        cx.dispatch_action(crate::menus::ToggleRail);
+        say(&tell, Heard::Asks(vec![next]), cx);
+        pick(&shell, cx, 1);
+        cx.dispatch_action(ContinuePatch);
+        cx.run_until_parked();
+
+        say(&tell, Heard::Asks(Vec::new()), cx);
+        let why = crate::store::Refusal {
+            why: "already answered".into(),
+            unfinished: false,
+        };
+        let refused = Heard::Answered {
+            ask: id,
+            result: Err(why),
+        };
+        say(&tell, refused, cx);
+
+        let notice = cx.update(|_, cx| shell.read(cx).notice().map(str::to_string));
+        assert_eq!(notice.as_deref(), Some("already answered"));
+    }
+
+    #[gpui::test]
+    fn a_refusal_its_rail_shows_is_not_said_twice(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let _answers = answers_of(&shell, cx);
+        let next = crate::store::tests::ask(1, 1, "next");
+        let id = next.id;
+        say(&tell, Heard::Asks(vec![next]), cx);
+        pick(&shell, cx, 1);
+        cx.dispatch_action(ContinuePatch);
+        cx.run_until_parked();
+
+        let why = crate::store::Refusal {
+            why: "a live run refuses".into(),
+            unfinished: false,
+        };
+        let refused = Heard::Answered {
+            ask: id,
+            result: Err(why),
+        };
+        say(&tell, refused, cx);
+
+        assert!(cx.update(|_, cx| shell.read(cx).notice().is_none()));
+        let rail = cx.update(|_, cx| shell.read(cx).rail.read(cx).said(cx));
+        assert_eq!(rail.as_deref(), Some("a live run refuses"));
+    }
+
+    #[gpui::test]
+    fn a_follow_up_typed_while_its_ask_was_answered_stays_in_the_dialog(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let answers = answers_of(&shell, cx);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next]), cx);
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+        cx.dispatch_action(ContinuePatch);
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+        assert_eq!(sent.try_iter().count(), 0, "nothing on top of the answer");
+        drawn(cx, "sheet");
+    }
+
+    #[gpui::test]
+    fn a_layout_that_cant_be_kept_aside_is_never_written_over(cx: &mut TestAppContext) {
+        let (dir, path) = folder();
+        std::fs::write(&path, "{nope").expect("write");
+        // A folder with something in it, where the backup goes.
+        std::fs::create_dir_all(dir.path().join("layout.json.bak/x")).expect("a folder");
+
+        let (shell, cx) = open(cx, Some(&path), patches());
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.move_widget("patches", Place::Bottom, window, cx);
+            shell.save_now(cx);
+        });
+
+        let kept = || std::fs::read_to_string(&path).expect("the file");
+        assert_eq!(kept(), "{nope");
+        let notice = cx.update(|_, cx| shell.read(cx).notice().map(str::to_string));
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains("won't be saved")),
+            "{notice:?}"
+        );
+        // Reset layout is the person's word that the old file can go.
+        cx.dispatch_action(crate::menus::ResetLayout);
+        cx.run_until_parked();
+        do_in(&shell, cx, |shell, _, cx| shell.save_now(cx));
+        assert_ne!(kept(), "{nope");
+    }
+
+    #[gpui::test]
+    fn a_patch_page_opened_again_gets_the_most_room(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx, None, patches());
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.remove_widget("patch-page", window, cx);
+        });
+
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+
+        let page = drawn(cx, "widget-patch-page").size.width;
+        assert!(page > drawn(cx, "widget-patches").size.width);
+        assert!(page > drawn(cx, "widget-rail").size.width);
+    }
+
+    #[gpui::test]
+    fn a_new_widget_leaves_the_other_tabs_as_they_were(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx, None, patches());
+        do_in(&shell, cx, |shell, window, cx| {
+            for id in ["patches", "rail"] {
+                shell.move_widget(id, Place::Centre, window, cx);
+            }
+        });
+        to_front(&shell, cx, "patch-page");
+        drawn(cx, "widget-patch-page");
+
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.add_widget(Kind::Patches, window, cx);
+        });
+
+        drawn(cx, "widget-patches-2");
+        drawn(cx, "widget-patch-page");
+    }
+
+    #[gpui::test]
+    fn a_review_shows_the_hidden_page_and_leaves_the_others(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx, None, patches());
+        let one = patch(1, "running").id;
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        do_in(&shell, cx, |shell, window, cx| {
+            let id = shell.add_widget(Kind::PatchPage, window, cx);
+            shell.set_scope(&id, Scope::Pinned { patch: one }, cx);
+            shell.move_widget(&id, Place::Bottom, window, cx);
+        });
+        assert_eq!(bounds(cx, "widget-patch-page"), None);
+
+        let rail = cx.update(|_, cx| shell.read(cx).rail.clone());
+        let run = serde_json::from_value(serde_json::json!("p1/impl#1")).expect("a run key");
+        cx.update(|_, cx| {
+            rail.update(cx, |_, cx| {
+                cx.emit(crate::rail::RailEvent::Review(one, run));
+            });
+        });
+        cx.run_until_parked();
+
+        drawn(cx, "widget-patch-page");
+        drawn(cx, "widget-patch-page-2");
     }
 }

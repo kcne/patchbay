@@ -297,6 +297,12 @@ impl Shell {
         self.shown
     }
 
+    /// The session pane of `terminal`.
+    #[cfg(test)]
+    pub(crate) fn pane_of(&self, terminal: TerminalId) -> Option<Entity<SessionPane>> {
+        self.panes.get(&terminal).cloned()
+    }
+
     /// The session pane showing now.
     pub(crate) fn session_pane(&self) -> Option<Entity<SessionPane>> {
         self.panes.get(&self.shown?).cloned()

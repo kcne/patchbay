@@ -1135,4 +1135,128 @@ mod tests {
 
         assert!(cx.debug_bounds("widget-rail").is_none());
     }
+
+    fn focus_shell(rig: &Rig, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let focus = rig.shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        settle(cx);
+    }
+
+    fn in_terminal(rig: &Rig, cx: &mut VisualTestContext) -> bool {
+        let pane = cx.read_entity(&rig.shell, |shell, _| shell.pane_of(term(1)));
+        let Some(pane) = pane else { return false };
+        cx.update(|window, cx| pane.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
+    #[gpui::test]
+    fn enter_goes_into_the_terminal_of_the_only_page_even_pinned(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let one = patch(1, "running").id;
+        rig.shell.update_in(cx, |shell, _, cx| {
+            shell.set_scope(
+                "patch-page",
+                crate::layout::Scope::Pinned { patch: one },
+                cx,
+            );
+            shell.go_home(cx);
+        });
+        focus_shell(&rig, cx);
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+
+        assert!(in_terminal(&rig, cx));
+    }
+
+    #[gpui::test]
+    fn a_page_in_front_draws_the_terminal_the_page_behind_it_has(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+
+        cx.dispatch_action(crate::menus::AddPatchPage);
+        settle(cx);
+
+        assert!(cx.debug_bounds("widget-patch-page").is_none(), "behind");
+        assert!(cx.debug_bounds("session-pane").is_some());
+        focus_shell(&rig, cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(in_terminal(&rig, cx));
+    }
+
+    #[gpui::test]
+    fn a_dialog_gives_the_terminal_its_keys_back(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        cx.dispatch_action(crate::menus::About);
+        settle(cx);
+        assert!(!in_terminal(&rig, cx));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+
+        assert!(in_terminal(&rig, cx));
+        assert!(typed(&rig).is_empty(), "Esc was the dialog's");
+    }
+
+    #[gpui::test]
+    fn a_dialog_whose_terminal_left_gives_the_shell_the_keys(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+        cx.dispatch_action(crate::menus::About);
+        settle(cx);
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        settle(cx);
+
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        settle(cx);
+
+        assert!(cx.debug_bounds("sheet").is_none());
+        assert!(cx.debug_bounds("widget-patch-page").is_some());
+    }
+
+    #[gpui::test]
+    fn the_terminal_wears_the_theme_the_app_is_painted_in(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let pane = pane(&rig, cx);
+        for (pick, theme) in [
+            (
+                &crate::menus::ThemeLight as &dyn gpui::Action,
+                Appearance::Light,
+            ),
+            (&crate::menus::ThemeDark, Appearance::Dark),
+        ] {
+            cx.update(|window, cx| window.dispatch_action(pick.boxed_clone(), cx));
+            settle(cx);
+
+            let worn = pane.read_with(cx, |pane, _| pane.appearance);
+            assert_eq!(worn, Some(theme));
+        }
+    }
+
+    #[gpui::test]
+    fn the_edit_menu_copies_from_and_pastes_into_the_terminal(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        tell_frame(&rig, live_frame(1, "hello"), cx);
+        let area = cx.debug_bounds("session-pane").expect("the pane");
+        let start = area.origin + point(gpui::px(1.0), gpui::px(5.0));
+        let end = start + point(gpui::px(300.0), gpui::px(0.0));
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(start, left, Modifiers::none());
+        cx.simulate_mouse_move(end, left, Modifiers::none());
+        cx.simulate_mouse_up(end, left, Modifiers::none());
+        focus_pane(&rig, cx);
+
+        cx.dispatch_action(gpui_component::input::Copy);
+        settle(cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref().map(str::trim_end), Some("hello"));
+        cx.dispatch_action(gpui_component::input::Paste);
+        settle(cx);
+
+        assert_eq!(String::from_utf8_lossy(&typed(&rig)).trim_end(), "hello");
+    }
 }
