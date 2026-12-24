@@ -152,6 +152,9 @@ pub enum TurnStep {
     Failed,
     /// An interrupt ended the turn.
     Interrupted,
+    /// A `UserPromptSubmit` hook refused a message: it gets no turn. It can
+    /// stand here before Patchbay's own hook tells of that message.
+    Refused,
 }
 
 /// What happened to the messages that wait.
@@ -262,7 +265,25 @@ fn user_step_of(entry: &Value) -> Option<TurnStep> {
     (!result).then_some(TurnStep::Began)
 }
 
+/// Why the last message that a `UserPromptSubmit` hook refused in the whole
+/// lines of `reader` was, in the hook's words.
+pub fn transcript_refusal(reader: impl BufRead) -> Option<String> {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| {
+            let entry: Value = serde_json::from_slice(&line).ok()?;
+            let reason = entry["promptSubmitEnding"]["ending"]["reason"].as_str()?;
+            Some(reason.trim().to_string())
+        })
+        .last()
+}
+
 fn system_step_of(entry: &Value) -> Option<TurnStep> {
+    // `blocked_by_hook`, or `stopped_by_hook` for its `"continue": false`.
+    if entry["promptSubmitEnding"]["ending"].is_object() {
+        return Some(TurnStep::Refused);
+    }
     let more = entry["hookAdditionalContext"]
         .as_array()
         .is_some_and(|context| !context.is_empty());
@@ -368,6 +389,30 @@ mod tests {
             step(json!({"type": "system", "subtype": "informational", "content": "Hi"})),
             None
         );
+    }
+
+    #[test]
+    fn a_transcript_tells_that_a_hook_refused_a_message_and_why() {
+        let refused = |kind: &str, reason: &str| {
+            json!({"type": "system", "subtype": "informational",
+                "content": "UserPromptSubmit operation blocked by hook",
+                "timestamp": "2026-12-24T10:00:00Z",
+                "promptSubmitEnding": {"ending": {"kind": kind, "reason": reason}}})
+        };
+        for kind in ["blocked_by_hook", "stopped_by_hook"] {
+            assert_eq!(step(refused(kind, "no")), Some(TurnStep::Refused));
+        }
+
+        let lines = format!(
+            "{}\n{}\n{{}}\n",
+            refused("blocked_by_hook", "no secrets"),
+            refused("stopped_by_hook", "enough\n")
+        );
+        assert_eq!(
+            transcript_refusal(lines.as_bytes()),
+            Some("enough".to_string())
+        );
+        assert_eq!(transcript_refusal(SESSION.as_bytes()), None);
     }
 
     #[test]

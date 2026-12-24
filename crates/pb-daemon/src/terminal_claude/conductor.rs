@@ -13,13 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use jiff::Timestamp;
 use pb_core::{
     Action, AskKind, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchId, PatchWant,
     SessionId, StepMode, TerminalId, TerminalKind, Via,
 };
 use pb_harness::claude_code::{
     ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings,
-    transcript_interrupts, transcript_turns,
+    transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
 };
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
@@ -123,6 +124,39 @@ struct Open {
     tail: Tail,
     /// The interrupts the transcript told of, for the run that is live.
     interrupts: Vec<TranscriptInterrupt>,
+    /// Why a hook refused the last message that one did.
+    refusal: Option<String>,
+    /// When it opened, or its last session ended. An older line in a transcript
+    /// is of an earlier `claude`, whose session this one took up.
+    since: Timestamp,
+    /// What its run uses.
+    used: Used,
+}
+
+/// What a run has used so far, over the sessions it moved through.
+#[derive(Debug, Default)]
+struct Used {
+    /// Where the run's part of the session's transcript starts.
+    offset: u64,
+    /// What the session had cost before. None while a resumed one hasn't told.
+    cost_before: Option<f64>,
+    /// The transcripts of the sessions it left, and where its part starts.
+    left: Vec<(PathBuf, u64)>,
+    /// What those sessions cost it.
+    cost_left: f64,
+}
+
+impl Used {
+    /// What the session under way cost the run, when that cost `total`.
+    fn cost_of(&self, total: Option<f64>) -> Option<f64> {
+        let (total, before) = (total?, self.cost_before?);
+        // One that counts from 0 again.
+        Some(if total < before {
+            total
+        } else {
+            total - before
+        })
+    }
 }
 
 /// What arrives from an open Conductor.
@@ -183,10 +217,49 @@ impl Open {
         let lines = self
             .tail
             .appended(&path, &mut |text| tracing::warn!("{text}"));
-        self.talk
-            .read(&transcript_turns(lines.as_slice()), Moment::now());
-        self.interrupts
-            .extend(transcript_interrupts(lines.as_slice()));
+        let mut turns = transcript_turns(lines.as_slice());
+        turns.retain(|line| line.at >= self.since);
+        self.talk.read(&turns, Moment::now());
+        self.interrupts.extend(
+            transcript_interrupts(lines.as_slice())
+                .into_iter()
+                .filter(|line| line.at >= self.since),
+        );
+        if let Some(why) = transcript_refusal(lines.as_slice()) {
+            self.refusal = Some(why);
+        }
+    }
+
+    /// It is on `session` now, by `/clear` or `/resume`, and left the
+    /// transcript `from`.
+    fn moves(&mut self, session: SessionId, from: Option<PathBuf>) {
+        self.used.cost_left += self.used.cost_of(self.cost_usd).unwrap_or(0.0);
+        self.session = session;
+        self.session_ended = false;
+        self.heard = false;
+        self.cost_usd = None;
+        self.resumed = false;
+        let to = self.transcript_path();
+        if to != from {
+            if let Some(from) = from {
+                self.used.left.push((from, self.used.offset));
+            }
+            // What an earlier `claude` used there isn't the run's.
+            let (length, used) = to.as_deref().map_or((0, false), |path| {
+                let kept = fs::read(path).unwrap_or_default();
+                let used = transcript_usage(kept.as_slice()).turns > 0;
+                (u64::try_from(kept.len()).unwrap_or(0), used)
+            });
+            self.resumed = used;
+            // It may be back in one it left.
+            let known = self
+                .used
+                .left
+                .iter()
+                .position(|(left, _)| Some(left) == to.as_ref());
+            self.used.offset = known.map_or(length, |at| self.used.left.remove(at).1);
+        }
+        self.used.cost_before = (!self.resumed).then_some(0.0);
     }
 }
 
@@ -474,6 +547,7 @@ impl<'a> Conductor<'a> {
             .as_deref()
             .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
         let tail = Tail::from(kept.as_deref(), length);
+        let since = tail.launched;
         let spawned = self.tools.host.spawn(
             terminal,
             TerminalSpec {
@@ -509,6 +583,9 @@ impl<'a> Conductor<'a> {
             transcript: None,
             tail,
             interrupts: Vec::new(),
+            refusal: None,
+            since,
+            used: Used::default(),
         });
         match spawned {
             Ok(output) => {
@@ -745,20 +822,21 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
 /// turn.
 fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
     let payload = &hook.payload;
+    let before = open.transcript_path();
     if let Some(path) = payload["transcript_path"].as_str() {
-        open.transcript = Some(PathBuf::from(path));
+        let path = Some(PathBuf::from(path));
+        if path != before {
+            // What it still says of the turn, before it is left.
+            open.read_transcript();
+        }
+        open.transcript = path;
     }
     if let Some(session) = payload["session_id"]
         .as_str()
         .and_then(|id| SessionId::new(id).ok())
         && session != open.session
     {
-        // `/clear` ended the old one and counts its cost from 0.
-        open.session = session;
-        open.session_ended = false;
-        open.heard = false;
-        open.resumed = false;
-        open.cost_usd = None;
+        open.moves(session, before);
     }
     match hook.event.as_str() {
         "statusline" => {
@@ -771,7 +849,11 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
             open.read_transcript();
         }
         "stop-failure" => open.read_transcript(),
-        "session-end" => open.session_ended = true,
+        "session-end" => {
+            open.session_ended = true;
+            open.read_transcript();
+            open.since = Timestamp::now();
+        }
         _ => {}
     }
     open.talk.hear(hook, Moment::now())

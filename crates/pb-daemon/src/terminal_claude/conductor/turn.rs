@@ -12,14 +12,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use pb_core::{SessionId, TerminalId};
+use pb_core::TerminalId;
 use pb_harness::claude_code::Signal;
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, TerminalHost};
 
 use super::super::{ESC, HOOK_POLL, not_sent, signal_number, usage};
 use super::talk::Heard;
-use super::{Conductor, Event, Open, UnderWay, note, told};
+use super::{Conductor, Event, Open, UnderWay, Used, note, told};
 use crate::carry::{AgentDone, AgentSignal, NotSent, ResultLine, ShellEnd, Turn};
 
 /// What Claude Code takes between a paste and the Enter that sends it.
@@ -56,29 +56,6 @@ impl Message {
     }
 }
 
-/// What a run's use is counted from: the session's own at its turn's start.
-struct Start {
-    at: Timestamp,
-    session: SessionId,
-    /// None in a resumed session that hasn't told what it cost before.
-    cost_usd: Option<f64>,
-    /// Where the transcript ended.
-    offset: u64,
-}
-
-impl Start {
-    fn of(open: &Open) -> Self {
-        Self {
-            at: Timestamp::now(),
-            session: open.session.clone(),
-            cost_usd: open.cost_usd.or((!open.resumed).then_some(0.0)),
-            offset: open
-                .transcript_path()
-                .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len())),
-        }
-    }
-}
-
 /// How the turn under way ends, once a hook told.
 enum Ended {
     /// It stopped. Until [`Talk`](super::talk::Talk) says that it is over, a
@@ -106,7 +83,7 @@ impl Conductor<'_> {
         let Some(open) = &mut self.open else {
             return Some(ShellEnd::NotStarted("the Conductor isn't open".to_string()));
         };
-        let mut start = Start::of(open);
+        let mut start = open.counts();
         let mut message = match open.under_way.take() {
             Some(UnderWay::Launched) => {
                 on(AgentSignal::Starting);
@@ -131,7 +108,7 @@ impl Conductor<'_> {
             let busy = open.busy();
             if taken {
                 for line in open.interrupts.drain(..) {
-                    if line.at >= start.at {
+                    if line.at >= start {
                         on(AgentSignal::TranscriptInterrupted(line));
                     }
                 }
@@ -139,6 +116,12 @@ impl Conductor<'_> {
             // The turn of its last message decides: an interrupted one leaves the
             // run live, for the next message.
             if open.talk.answered() && !open.talk.interrupted() {
+                if taken && ended.is_none() && open.talk.refused() {
+                    let why = open.refusal.take().unwrap_or_default();
+                    break ShellEnd::Unread(format!(
+                        "a UserPromptSubmit hook refused the message: {why}"
+                    ));
+                }
                 match ended.take() {
                     Some(Ended::Stop) => break ShellEnd::Exit(0),
                     Some(Ended::Failure(why)) => {
@@ -156,8 +139,9 @@ impl Conductor<'_> {
                     open.kept = event;
                     continue;
                 }
-                // The turn went on after its `Stop`, and is cut off now.
-                if !event.as_ref().is_some_and(Event::submits) && !open.talk.stopping() {
+                // The turn went on after its `Stop`, or a message was next, and
+                // is cut off now.
+                if !event.as_ref().is_some_and(Event::submits) && open.talk.owes_an_answer() {
                     ended = None;
                 }
             }
@@ -187,8 +171,8 @@ impl Conductor<'_> {
                         }
                         "statusline" => {
                             // A resumed session's first says what it cost before.
-                            if ended.is_none() && open.session == start.session {
-                                start.cost_usd = start.cost_usd.or(open.cost_usd);
+                            if ended.is_none() {
+                                open.used.cost_before = open.used.cost_before.or(open.cost_usd);
                             }
                             let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         }
@@ -219,7 +203,7 @@ impl Conductor<'_> {
                         );
                     }
                     Message::Waits if !busy => {
-                        start = Start::of(open);
+                        start = open.counts();
                         on(AgentSignal::Starting);
                         let text = open.told(&turn);
                         if let Err(error) = type_in(host, open.terminal, &text) {
@@ -278,20 +262,22 @@ impl Conductor<'_> {
         }
         open.read_transcript();
         for line in open.interrupts.drain(..) {
-            if line.at >= start.at {
+            if line.at >= start {
                 on(AgentSignal::TranscriptInterrupted(line));
             }
         }
-        // A session moved to during the turn is the turn's own.
-        let moved = open.session != start.session;
-        let offset = if moved { 0 } else { start.offset };
-        let used = usage(open.transcript_path().as_deref(), offset, on);
-        let cost_usd = match (open.cost_usd, start.cost_usd) {
-            (Some(total), _) if moved => Some(total),
-            (Some(total), Some(before)) if total < before => Some(total),
-            (Some(total), Some(before)) => Some(total - before),
-            _ => None,
-        };
+        let mut used = usage(open.transcript_path().as_deref(), open.used.offset, on);
+        // One that got no message has no transcript.
+        for (path, offset) in open.used.left.iter().filter(|(path, _)| path.exists()) {
+            let left = usage(Some(path), *offset, on);
+            used.turns += left.turns;
+            used.input_tokens += left.input_tokens;
+            used.output_tokens += left.output_tokens;
+        }
+        let cost_usd = open
+            .used
+            .cost_of(open.cost_usd)
+            .map(|cost| cost + open.used.cost_left);
         on(AgentSignal::Result(ResultLine {
             duration_ms: None,
             cost_usd,
@@ -320,8 +306,21 @@ impl Event {
 }
 
 impl Open {
+    /// Counts what a run uses from now on. Its start.
+    fn counts(&mut self) -> Timestamp {
+        self.used = Used {
+            offset: self
+                .transcript_path()
+                .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len())),
+            cost_before: self.cost_usd.or((!self.resumed).then_some(0.0)),
+            ..Used::default()
+        };
+        Timestamp::now()
+    }
+
     /// Tells `on` that the run's turn began.
-    fn begins(&self, on: &mut dyn FnMut(AgentSignal)) {
+    fn begins(&mut self, on: &mut dyn FnMut(AgentSignal)) {
+        self.talk.run_begins();
         on(AgentSignal::Spawned);
         on(AgentSignal::Stream(Signal::SessionStarted {
             session: self.session.clone(),
