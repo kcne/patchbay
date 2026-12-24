@@ -17,6 +17,9 @@
 //! lines' times don't tell which came first. Their order does: what ended the
 //! turn before stands above the line with which the next one begins.
 //!
+//! A `UserPromptSubmit` hook of the repo's can refuse a message, which then gets
+//! no turn. The transcript tells, before Patchbay's hook is heard or after.
+//!
 //! Some things leave no trace. An Esc before any output ends a turn silently,
 //! a slash command that `claude` runs itself never says that it is over, and a
 //! message can leave the queue at an Esc and get no turn. There, and where the
@@ -72,6 +75,10 @@ pub(super) struct Talk {
     waiting: VecDeque<Waiting>,
     /// The messages sent during a turn that the transcript hasn't told of.
     untold: VecDeque<Moment>,
+    /// When a message was refused, while it isn't known which.
+    refusal: Option<Moment>,
+    /// The last message was refused, so no turn answers it.
+    refused: bool,
 }
 
 /// A moment, as the transcript stamps its lines and as Escs are timed.
@@ -262,14 +269,33 @@ impl Talk {
             && self.untold.is_empty()
     }
 
-    /// Whether the turn under way stopped, and waits for its `Stop` hooks.
-    pub(super) fn stopping(&self) -> bool {
-        self.now.as_ref().is_some_and(|turn| turn.stopping)
-    }
-
     /// Whether the last turn that answered a message was interrupted.
     pub(super) fn interrupted(&self) -> bool {
         self.interrupted
+    }
+
+    /// Whether the last message was refused, and got no turn.
+    pub(super) fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// Whether a message still waits for its answer, or for the rest of it: not
+    /// when its turn stopped, nor for a command that `claude` runs itself.
+    pub(super) fn owes_an_answer(&self) -> bool {
+        self.now
+            .as_ref()
+            .is_some_and(|turn| turn.whose == Queued::Message && !turn.stopping)
+            || self
+                .waiting
+                .iter()
+                .any(|waiting| waiting.what == Queued::Message)
+            || !self.untold.is_empty()
+    }
+
+    /// A run begins with the message submitted last: how an earlier one ended
+    /// is nothing to it.
+    pub(super) fn run_begins(&mut self) {
+        self.interrupted = false;
     }
 
     /// Takes what a hook tells `now`, after what the transcript told so far.
@@ -278,7 +304,13 @@ impl Talk {
             "user-prompt-submit"
                 if hook.payload["prompt"].as_str().is_some_and(is_notification) =>
             {
+                let refused = self.takes_refusal(now);
                 match &mut self.now {
+                    _ if refused => {
+                        if self.is_notifications() {
+                            self.end(now);
+                        }
+                    }
                     Some(turn) => turn.acts(),
                     None => self.begin(UnderWay::new(Queued::Notification, now)),
                 }
@@ -320,7 +352,19 @@ impl Talk {
     /// A message was submitted: it begins a turn, or was sent during one.
     fn submitted(&mut self, now: Moment) -> Heard {
         let launch = std::mem::take(&mut self.launching);
+        self.refused = false;
+        let refused = self.takes_refusal(now);
         match &mut self.now {
+            _ if refused => {
+                let command = self
+                    .now
+                    .as_ref()
+                    .is_some_and(|turn| turn.whose == Queued::SlashCommand);
+                if command {
+                    self.end(now);
+                }
+                self.refused = self.now.is_none();
+            }
             None => self.begin(UnderWay::new(Queued::Message, now)),
             // In a resumed session it may have left the queue already.
             Some(turn) if launch && turn.whose == Queued::Message => {}
@@ -335,6 +379,26 @@ impl Talk {
             Heard::Launch
         } else {
             Heard::Message
+        }
+    }
+
+    /// Whether the message submitted `now` is one the transcript told already
+    /// that a hook refused.
+    fn takes_refusal(&mut self, now: Moment) -> bool {
+        self.refusal
+            .take()
+            .is_some_and(|at| now.since.saturating_duration_since(at.since) < STILL)
+    }
+
+    /// A message was refused at `at`: the last one sent during a turn, or one
+    /// that `submitted` or `settle` finds.
+    fn refuses(&mut self, at: Moment) {
+        if self
+            .untold
+            .pop_back_if(|sent| at.at >= as_stamped(sent.at))
+            .is_none()
+        {
+            self.refusal = Some(at);
         }
     }
 
@@ -425,7 +489,20 @@ impl Talk {
                 self.queue(step, written);
                 continue;
             }
+            if line.step == TurnStep::Refused {
+                self.refuses(written);
+                continue;
+            }
             let Some(turn) = &mut self.now else {
+                // A turn no hook told of, as a `!command`'s, whose `Stop` is
+                // still to be heard.
+                if line.step == TurnStep::Blocked
+                    && self.ended.is_none_or(|ended| line.at > ended.at)
+                {
+                    let mut turn = UnderWay::new(Queued::Message, written);
+                    turn.blocked = true;
+                    self.begin(turn);
+                }
                 continue;
             };
             if line.step == TurnStep::Began {
@@ -549,6 +626,24 @@ impl Talk {
         if let Some((cut, whose)) = never_began {
             self.interrupted |= whose != Queued::Notification;
             self.end(cut);
+        }
+        // No other message came that it could be of.
+        if let Some(at) = self.refusal
+            && self.now.is_some()
+            && passed(at.since) >= TOLD_WITHIN
+        {
+            self.refusal = None;
+            // One that left the queue had passed the hooks when it was sent.
+            if let Some(turn) = self.now.as_ref().filter(|turn| {
+                !turn.stopping
+                    && turn
+                        .left
+                        .as_ref()
+                        .is_none_or(|left| left.what == Queued::SlashCommand)
+            }) {
+                self.refused = turn.whose != Queued::Notification;
+                self.end(at);
+            }
         }
         while let Some(sent) = self.untold.front().copied() {
             if passed(sent.since) < TOLD_WITHIN {
@@ -685,7 +780,7 @@ mod tests {
     const TASK: TurnStep = TurnStep::Queue(QueueStep::Queued(Queued::Notification));
     const TAKEN_IN: TurnStep = TurnStep::Queue(QueueStep::TakenIn(Queued::Message));
     const LEFT: TurnStep = TurnStep::Queue(QueueStep::OwnTurn);
-    use TurnStep::{Began, Blocked, Failed, GoesOn, Interrupted, Over, StopsRan};
+    use TurnStep::{Began, Blocked, Failed, GoesOn, Interrupted, Over, Refused, StopsRan};
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -820,7 +915,7 @@ mod tests {
             told.told(&[Blocked]);
             assert!(told.is_asked());
             told.told(&[StopsRan]);
-            assert!(told.is_asked() && !told.talk.stopping());
+            assert!(told.talk.owes_an_answer());
         }
 
         told.stops();
@@ -926,6 +1021,103 @@ mod tests {
 
         told.stops();
         assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_block_told_before_a_stop_with_no_turn_known_sends_it_on() {
+        let mut told = Told::asked();
+        told.stops();
+        told.told(&[Blocked]);
+        told.stops();
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    // What the repo's own `UserPromptSubmit` hooks refuse (2.1.358).
+
+    #[test]
+    fn a_refused_message_has_no_turn_whichever_is_told_first() {
+        let mut told = Told::asked();
+        told.told(&[Refused]);
+        told.settle(TOLD_WITHIN, None);
+        assert!(told.is_idle() && told.talk.refused());
+
+        told.told(&[Refused]);
+        told.pass(TOLD_WITHIN * 2);
+        assert_eq!(told.hear("user-prompt-submit"), Heard::Message);
+        assert!(told.is_idle() && told.talk.refused());
+
+        told.hear("user-prompt-submit");
+        told.settle(TOLD_WITHIN * 2, None);
+        assert!(told.is_asked() && !told.talk.refused());
+    }
+
+    #[test]
+    fn a_message_refused_during_a_turn_leaves_the_turn_on() {
+        for refused_first in [true, false] {
+            let mut told = Told::asked();
+            if refused_first {
+                told.told(&[Refused]);
+            }
+            told.hear("user-prompt-submit");
+            if !refused_first {
+                told.told(&[Refused]);
+            }
+            told.settle(TOLD_WITHIN * 2, None);
+            assert!(told.is_asked(), "{refused_first}");
+
+            told.stops();
+            assert!(told.is_idle() && !told.talk.refused(), "{refused_first}");
+        }
+    }
+
+    #[test]
+    fn a_refused_queued_command_has_no_turn_whichever_is_told_first() {
+        for refused_first in [true, false] {
+            let mut told = Told::asked();
+            told.told(&[COMMAND]);
+            told.stops();
+            told.told(&[LEFT]);
+            if refused_first {
+                told.told(&[Refused]);
+            }
+            told.said("user-prompt-submit", "/tidy");
+            if !refused_first {
+                told.told(&[Refused]);
+            }
+            told.settle(TOLD_WITHIN, None);
+
+            assert!(told.is_idle(), "{refused_first}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_nobody_was_heard_of_for_is_soon_nobodys() {
+        let mut told = Told::new();
+        told.told(&[Refused]);
+        told.pass(STILL);
+
+        told.hear("user-prompt-submit");
+        told.settle(TOLD_WITHIN * 2, None);
+
+        assert!(told.is_asked());
+    }
+
+    #[test]
+    fn only_a_message_owes_an_answer() {
+        let mut told = Told::asked();
+        assert!(told.talk.owes_an_answer());
+        told.hear("stop");
+        assert!(!told.talk.owes_an_answer());
+
+        // Queued while the `Stop` hooks run, as `/clear`.
+        told.told(&[COMMAND, StopsRan, LEFT]);
+        assert!(told.is_asked() && !told.talk.owes_an_answer());
+
+        told.sent_during();
+        assert!(told.talk.owes_an_answer());
     }
 
     // The orders `claude` was seen to tell things in.
