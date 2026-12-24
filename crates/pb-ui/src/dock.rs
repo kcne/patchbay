@@ -7,14 +7,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled, Task, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AppContext as _, Axis, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, Styled, Task,
+    WeakEntity, Window, div, px,
 };
 use gpui_component::Placement;
 use gpui_component::dock::{
-    BasePanel, DockArea, DockEvent, DockPlacement, DockSkin, InsertTarget, Panel, PanelControl,
-    PanelEvent, PanelId, PanelInfo, PanelState, panel_handle, register_panel,
+    BasePanel, DockArea, DockEvent, DockPlacement, DockSkin, InsertTarget, NodeId, PaneNode,
+    PaneRef, Panel, PanelControl, PanelEvent, PanelId, PanelInfo, PanelState, panel_handle,
+    register_panel,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use pb_proto::PatchId;
@@ -163,6 +164,8 @@ pub(crate) struct Docked {
     path: Option<PathBuf>,
     /// The write waiting for the layout to rest.
     save: Option<Task<()>>,
+    /// An unreadable file sits at `path` with no copy: nothing is written over it.
+    in_the_way: bool,
     pub(crate) notice: Option<String>,
 }
 
@@ -187,6 +190,7 @@ impl Docked {
             rails: HashMap::new(),
             path,
             save: None,
+            in_the_way: false,
             notice: None,
         }
     }
@@ -212,9 +216,125 @@ impl Docked {
             .find(|widget| widget.kind == Kind::PatchPage && widget.scope == Scope::Selected)
     }
 
-    pub(crate) fn shows(&self, id: &str) -> bool {
-        self.widget(id).is_some_and(|widget| !widget.hidden)
+    /// The person can see the instance `id`: it is not hidden, and it is the
+    /// tab in front where it sits.
+    pub(crate) fn in_front(&self, id: &str, cx: &App) -> bool {
+        let Some(panel) = self.panel_id(id) else {
+            return false;
+        };
+        let hidden = |panel: &PanelId| {
+            self.widgets
+                .iter()
+                .any(|widget| widget.hidden && self.panel_id(&widget.id) == Some(*panel))
+        };
+        let area = self.area.read(cx);
+        let Some(node) = area
+            .layout(DockPlacement::Center)
+            .and_then(|tree| tree.find_node(tree.find_panel_node(panel)?))
+        else {
+            return false;
+        };
+        let PaneRef::Tabs { panels, active_ix } = node.kind() else {
+            return false;
+        };
+        // The library shows the first tab left when the one in front is hidden.
+        panels
+            .get(active_ix)
+            .filter(|front| !hidden(front))
+            .or_else(|| panels.iter().find(|panel| !hidden(panel)))
+            == Some(&panel)
     }
+
+    /// The instances of `kind` the person can see.
+    pub(crate) fn in_front_of_kind(&self, kind: Kind, cx: &App) -> Vec<String> {
+        self.widgets
+            .iter()
+            .filter(|widget| widget.kind == kind && self.in_front(&widget.id, cx))
+            .map(|widget| widget.id.clone())
+            .collect()
+    }
+
+    /// The kinds of the instances under `node`, without the panel `but`.
+    fn kinds_in(&self, node: &PaneNode, but: PanelId) -> Vec<Kind> {
+        let mut panels = Vec::new();
+        node.walk(&mut |node| {
+            if let PaneRef::Tabs { panels: held, .. } = node.kind() {
+                panels.extend(held.iter().copied().filter(|panel| *panel != but));
+            }
+        });
+        self.widgets
+            .iter()
+            .filter(|widget| {
+                self.panel_id(&widget.id)
+                    .is_some_and(|panel| panels.contains(&panel))
+            })
+            .map(|widget| widget.kind)
+            .collect()
+    }
+
+    /// The centre when no patch page is there to say where it is: between the
+    /// columns that open on its left and those that open on its right.
+    fn between_columns(&self, panel: PanelId, cx: &App) -> Option<InsertTarget> {
+        let area = self.area.read(cx);
+        let mut node = area.layout(DockPlacement::Center)?.root();
+        // The columns sit in the first row; what is under it is at the bottom.
+        while let PaneRef::Split {
+            axis: Axis::Vertical,
+            children,
+            ..
+        } = node.kind()
+        {
+            node = children
+                .iter()
+                .find(|child| !self.kinds_in(child, panel).is_empty())?;
+        }
+        let columns: Vec<(&PaneNode, Vec<Kind>)> = match node.kind() {
+            PaneRef::Split { children, .. } => children.iter().collect(),
+            PaneRef::Tabs { .. } => vec![node],
+        }
+        .into_iter()
+        .map(|column| (column, self.kinds_in(column, panel)))
+        .filter(|(_, kinds)| !kinds.is_empty())
+        .collect();
+        let opens = |kinds: &[Kind], place| kinds.iter().any(|kind| kind.default_place() == place);
+        let after_left = columns
+            .iter()
+            .rposition(|(_, kinds)| opens(kinds, Place::Left))
+            .map(|ix| ix + 1);
+        let before_right = columns
+            .iter()
+            .position(|(_, kinds)| opens(kinds, Place::Right));
+        let alone = columns.len() == 1;
+        // With the columns swapped by hand, the middle is between them still.
+        let at = after_left
+            .filter(|at| alone || *at < columns.len())
+            .or(before_right.filter(|at| alone || *at > 0))
+            .unwrap_or(columns.len().div_ceil(2));
+        let (node, placement) = match columns.get(at) {
+            Some((column, _)) => (column.id(), Placement::Left),
+            None => (columns.last()?.0.id(), Placement::Right),
+        };
+        let sides = columns.iter().map(|(_, kinds)| width_of(kinds)).sum();
+        Some(InsertTarget::Split {
+            node,
+            placement,
+            size: room_left(area.bounds().size.width, sides),
+        })
+    }
+}
+
+/// The width a column of `kinds` opens at.
+fn width_of(kinds: &[Kind]) -> f32 {
+    kinds
+        .iter()
+        .filter_map(|kind| kind.size())
+        .fold(0.0, f32::max)
+}
+
+/// What `sides` leave of `width` for the patch page; none before the dock is
+/// laid out.
+fn room_left(width: Pixels, sides: f32) -> Option<Pixels> {
+    (width > px(0.0)).then(|| (width - px(sides)).max(width / 3.0))
 }
 
 impl Shell {
@@ -236,16 +356,22 @@ impl Shell {
             None => layout::Read {
                 layout: layout::default_layout(),
                 notice: None,
+                in_the_way: false,
             },
         };
         self.dock.notice = read.notice;
+        self.dock.in_the_way = read.in_the_way;
         self.install(read.layout, window, cx);
     }
 
     fn install(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.dock.widgets = layout.widgets;
         self.dock.panels.clear();
-        self.dock.rails.clear();
+        let dropped: Vec<String> = self.dock.rails.drain().map(|(id, _)| id).collect();
+        for id in &dropped {
+            self.let_go(id, cx);
+        }
+        self.mark_first_rail(cx);
         let built = Rc::new(RefCell::new(Vec::new()));
         let shell = cx.weak_entity();
         for kind in Kind::ALL {
@@ -288,11 +414,102 @@ impl Shell {
         };
         let shell = cx.weak_entity();
         let panel = cx.new(|cx| WidgetPanel::new(id.to_string(), kind, &shell, cx));
+        let fronts: Vec<String> = Kind::ALL
+            .into_iter()
+            .flat_map(|kind| self.dock.in_front_of_kind(kind, cx))
+            .collect();
         self.dock.panels.insert(id.to_string(), panel.clone());
         self.dock.area.update(cx, |area, cx| {
             area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
         });
         self.move_panel(id, place, window, cx);
+        // The library opens a panel in the first tabs, over the one in front
+        // there; once it moved on, that one comes back.
+        let new = self.group_of(id, cx);
+        for front in fronts {
+            if self.group_of(&front, cx) != new {
+                self.select(&front, window, cx);
+            }
+        }
+        if kind == Kind::PatchPage && place == Place::Centre {
+            self.widen_page(id, window, cx);
+        }
+    }
+
+    /// The tabs the instance `id` is in.
+    fn group_of(&self, id: &str, cx: &App) -> Option<NodeId> {
+        let panel = self.dock.panel_id(id)?;
+        let area = self.dock.area.read(cx);
+        area.layout(DockPlacement::Center)?.find_panel_node(panel)
+    }
+
+    /// Brings the instance `id` to the front of its tabs.
+    fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(panel) = self.dock.panel_id(id) {
+            self.dock
+                .area
+                .update(cx, |area, cx| area.select_panel(panel, window, cx));
+        }
+    }
+
+    /// Shows the instance `id`, whatever hid or covered it.
+    pub(crate) fn bring_forward(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.dock.widget(id).is_some_and(|widget| widget.hidden) {
+            self.set_hidden(id, false, cx);
+        }
+        self.select(id, window, cx);
+    }
+
+    /// Gives the page `id`, back in a row that had filled the window without
+    /// it, the room its neighbours open with; in tabs it has its room.
+    fn widen_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(panel) = self.dock.panel_id(id) else {
+            return;
+        };
+        let area = self.dock.area.read(cx);
+        let width = area.bounds().size.width;
+        let mut row = None;
+        if let Some(tree) = area.layout(DockPlacement::Center) {
+            tree.root().walk(&mut |node| {
+                if let PaneRef::Split {
+                    axis: Axis::Horizontal,
+                    children,
+                    ..
+                } = node.kind()
+                {
+                    let alone = |child: &PaneNode| {
+                        matches!(child.kind(), PaneRef::Tabs { panels, .. } if panels == [panel])
+                    };
+                    if let Some(at) = children.iter().position(alone) {
+                        let widths: Vec<f32> = children
+                            .iter()
+                            .map(|child| width_of(&self.dock.kinds_in(child, panel)))
+                            .collect();
+                        row = Some((node.id(), at, widths));
+                    }
+                }
+            });
+        }
+        let Some((row, at, widths)) = row else {
+            return;
+        };
+        let Some(room) = room_left(width, widths.iter().sum()) else {
+            return;
+        };
+        let mut sizes: Vec<Pixels> = widths.into_iter().map(px).collect();
+        // A second page beside it has no width of its own: leave that row be.
+        if sizes.iter().filter(|size| **size == px(0.0)).count() != 1 {
+            return;
+        }
+        sizes[at] = room;
+        self.dock
+            .area
+            .update(cx, |area, cx| area.set_split_sizes(row, sizes, window, cx));
     }
 
     /// Moves the panel of `id` to `place`: beside everything else, or as a tab
@@ -314,6 +531,7 @@ impl Shell {
             .iter()
             .filter(|widget| widget.kind == Kind::PatchPage && widget.id != id)
             .find_map(|widget| self.dock.panel_id(&widget.id));
+        let between = self.dock.between_columns(panel, cx);
         self.dock.area.update(cx, |area, cx| {
             let Some(tree) = area.layout(DockPlacement::Center) else {
                 return;
@@ -327,16 +545,17 @@ impl Shell {
                 Place::Left => beside(Placement::Left, size),
                 Place::Right => beside(Placement::Right, size),
                 Place::Bottom => beside(Placement::Bottom, Some(px(pb_theme::SIZE_ASK_RAIL))),
-                Place::Centre => {
-                    let Some(node) = page.and_then(|page| tree.find_panel_node(page)) else {
-                        return;
-                    };
-                    InsertTarget::Tabs {
+                Place::Centre => match page.and_then(|page| tree.find_panel_node(page)) {
+                    Some(node) => InsertTarget::Tabs {
                         node,
                         ix: None,
                         activate: true,
-                    }
-                }
+                    },
+                    None => match between {
+                        Some(target) => target,
+                        None => return,
+                    },
+                },
             };
             area.move_panel(panel, target, window, cx);
         });
@@ -439,10 +658,6 @@ impl Shell {
             return;
         }
         let hide = of_kind.iter().any(|(_, hidden)| !hidden);
-        if hide {
-            // A hidden panel must not keep the focus, or the menu goes dead.
-            window.focus(&self.focus, cx);
-        }
         for (id, _) in of_kind {
             self.set_hidden(&id, hide, cx);
         }
@@ -476,6 +691,7 @@ impl Shell {
     ) -> String {
         let id = layout::free_id(&self.dock.widgets, kind);
         self.dock.widgets.push(Widget::new(id.clone(), kind));
+        self.mark_first_rail(cx);
         self.place_widget(&id, window, cx);
         self.apply_scope(&id, cx);
         self.changed(cx);
@@ -488,19 +704,45 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        window.focus(&self.focus, cx);
         self.dock.widgets.retain(|widget| widget.id != id);
         if self.dock.rails.remove(id).is_some() {
-            // The card that left holds no draft any more.
-            let answering = self.rail.read(cx).answering();
-            answering.update(cx, |answering, _| answering.hold(id, None));
+            self.let_go(id, cx);
         }
+        self.mark_first_rail(cx);
         if let Some(panel) = self.dock.panels.remove(id) {
             self.dock
                 .area
                 .update(cx, |area, cx| area.remove_panel(panel, window, cx));
         }
         self.changed(cx);
+    }
+
+    /// The card of the rail `id` left: it holds no draft any more.
+    fn let_go(&self, id: &str, cx: &mut Context<'_, Self>) {
+        let answering = self.rail.read(cx).answering();
+        answering.update(cx, |answering, _| answering.hold(id, None));
+    }
+
+    /// The first rail's card outlives its widget: it learns whether it has one.
+    fn mark_first_rail(&self, cx: &mut Context<'_, Self>) {
+        let removed = self.dock.widget(Kind::Rail.name()).is_none();
+        self.rail
+            .update(cx, |rail, cx| rail.set_removed(removed, cx));
+    }
+
+    /// The cards of the rails the person can see.
+    pub(crate) fn rails_in_front(&self, cx: &App) -> Vec<Entity<AskRail>> {
+        self.dock
+            .in_front_of_kind(Kind::Rail, cx)
+            .iter()
+            .filter_map(|id| {
+                if id == Kind::Rail.name() {
+                    Some(self.rail.clone())
+                } else {
+                    self.dock.rails.get(id).cloned()
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn set_scope(&mut self, id: &str, scope: Scope, cx: &mut Context<'_, Self>) {
@@ -559,6 +801,7 @@ impl Shell {
     /// View → Reset layout.
     pub(crate) fn reset_layout(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.dock.notice = None;
+        self.dock.in_the_way = false;
         self.install(layout::default_layout(), window, cx);
         self.changed(cx);
     }
@@ -576,8 +819,11 @@ impl Shell {
     }
 
     /// Writes the layout out at once.
-    pub(crate) fn save_now(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn save_now(&mut self, cx: &App) {
         self.dock.save = None;
+        if self.dock.in_the_way {
+            return;
+        }
         let Some(path) = &self.dock.path else {
             return;
         };
@@ -592,6 +838,13 @@ impl Shell {
         };
         if let Err(error) = layout::write(path, &layout) {
             tracing::warn!(%error, "the layout was not saved");
+        }
+    }
+
+    /// The window closed: a change still resting is written now.
+    pub(crate) fn save_pending(&mut self, cx: &App) {
+        if self.dock.save.is_some() {
+            self.save_now(cx);
         }
     }
 
@@ -639,7 +892,7 @@ mod tests {
     use std::path::Path;
     use std::sync::mpsc;
 
-    use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Entity, TestAppContext, VisualTestContext};
     use pb_proto::{Method, PatchSummary};
 
     use super::*;
@@ -1104,7 +1357,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: Move to the centre does nothing for the only patch page"]
     fn the_only_patch_page_moved_to_a_side_goes_back_to_the_centre(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         do_in(&shell, cx, |shell, window, cx| {
@@ -1121,7 +1373,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: cmd-left focuses the hidden rail; keys and menu go dead"]
     fn the_menu_works_after_home_with_the_rail_hidden(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         cx.dispatch_action(crate::menus::ToggleRail);
@@ -1140,7 +1391,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: Reset layout keeps the focus in a dropped rail; keys and menu go dead"]
     fn the_menu_works_after_a_reset_that_drops_the_focused_rail(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         do_in(&shell, cx, |shell, window, cx| {
@@ -1157,7 +1407,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: the review opens behind another tab and takes the keys"]
     fn a_review_opens_in_front_when_the_patch_page_is_behind_a_tab(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         pick(&shell, cx, 1);
@@ -1202,7 +1451,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a re-added patch page opens as a tab over the patch list"]
     fn a_removed_patch_page_opens_again_between_the_others(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         do_in(&shell, cx, |shell, window, cx| {
@@ -1251,7 +1499,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: Continue again while the answer is in flight also sends patch.continue"]
     fn continue_picked_twice_goes_on_once(cx: &mut TestAppContext) {
         let (shell, sent, cx) = with_commands(cx);
         let (answer, answers) = mpsc::channel();
@@ -1274,7 +1521,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a refused menu answer shows nowhere while the rail is hidden"]
     fn a_menu_answer_refused_with_the_rail_hidden_is_said(cx: &mut TestAppContext) {
         let (shell, _sent, cx) = with_commands(cx);
         let next = crate::store::tests::ask(1, 1, "next");
@@ -1311,7 +1557,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: with the first rail removed the ask keys reach no rail"]
     fn the_ask_keys_reach_the_only_rail_left(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
         let (answer, answers) = mpsc::channel();
@@ -1338,7 +1583,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: closing the window within 500 ms of a change loses it"]
     fn the_layout_saved_is_the_one_shown_when_the_window_closes(cx: &mut TestAppContext) {
         let (_dir, path) = folder();
         let (shell, cx) = open(cx, Some(&path), patches());
@@ -1434,7 +1678,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: the rerun and its note are dropped without a word"]
     fn a_rerun_whose_ask_was_answered_meanwhile_is_not_lost_silently(cx: &mut TestAppContext) {
         let (shell, sent, cx) = with_commands(cx);
         let hear = |shell: &mut Shell, asks, cx: &mut Context<'_, Shell>| {

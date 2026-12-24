@@ -46,6 +46,10 @@ pub(crate) struct Answering {
     /// form its card goes to.
     returns: u64,
     back: Option<(AskId, Option<Form>)>,
+    /// How many answers were refused, the asks that closed meanwhile
+    /// included, and the last one's ask and reason.
+    refusals: u64,
+    last_refusal: Option<(AskId, String)>,
     /// Review asks the person asked the agent about on the Session tab: the
     /// agent is answering until its next stop, so Approve and Changes wait,
     /// on every surface.
@@ -84,6 +88,8 @@ impl Answering {
         for (ask, refusal) in store.take_refusals() {
             self.carrying.remove(&ask);
             if let Some((view, sent)) = self.sent.remove(&ask) {
+                self.refusals += 1;
+                self.last_refusal = Some((ask, refusal.why.clone()));
                 // Closed before the refusal came (answered elsewhere): the
                 // person still hears their answer did not take.
                 if !open.contains(&ask) {
@@ -158,6 +164,14 @@ impl Answering {
     pub(crate) fn returned_since(&self, seen: u64) -> (u64, Option<(AskId, Option<Form>)>) {
         let back = (self.returns != seen).then(|| self.back.clone()).flatten();
         (self.returns, back)
+    }
+
+    /// The last answer refused since `seen` refusals, with why, and the count now.
+    pub(crate) fn refused_since(&self, seen: u64) -> (u64, Option<(AskId, String)>) {
+        let last = (self.refusals != seen)
+            .then(|| self.last_refusal.clone())
+            .flatten();
+        (self.refusals, last)
     }
 
     /// The surface `who` is on `ask`: its draft stays while it is.

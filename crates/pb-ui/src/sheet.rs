@@ -1,5 +1,5 @@
 //! The small dialog a menu item opens when it needs more: a line of text, a
-//! choice, or both. ⏎ takes the first choice, Esc leaves.
+//! choice, or both. ⏎ takes the first choice (⌘⏎ in a guarded one), Esc leaves.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
@@ -41,6 +41,8 @@ pub(crate) struct Sheet {
     choices: Vec<(String, Choice)>,
     /// The patch the choice acts on; none for About.
     pub(crate) patch: Option<PatchId>,
+    /// ⏎ alone does nothing: the dialog opened by itself, over someone typing.
+    guarded: bool,
     focus: FocusHandle,
 }
 
@@ -68,6 +70,7 @@ impl Sheet {
             input: None,
             choices,
             patch,
+            guarded: false,
             focus: cx.focus_handle(),
         }
     }
@@ -75,6 +78,18 @@ impl Sheet {
     pub(crate) fn body(mut self, body: impl Into<String>) -> Self {
         self.body = Some(body.into());
         self
+    }
+
+    /// The first choice takes ⌘⏎ or a click, never ⏎ alone.
+    pub(crate) fn guarded(mut self) -> Self {
+        self.guarded = true;
+        self
+    }
+
+    /// Says why the choice did nothing; what was typed stays.
+    pub(crate) fn say(&mut self, why: impl Into<String>, cx: &mut Context<'_, Self>) {
+        self.body = Some(why.into());
+        cx.notify();
     }
 
     /// Adds a line to type in; ⏎ there takes the first choice.
@@ -115,7 +130,11 @@ impl Render for Sheet {
             div()
                 .id(("sheet-choice", at))
                 .on_click(cx.listener(move |sheet, _, _, cx| sheet.choose(at, cx)))
-                .child(Key::new(label.clone()).filled(at == 0).theme(theme.clone()))
+                .child(if self.guarded && at == 0 {
+                    Key::new(label.clone()).hint("⌘⏎").theme(theme.clone())
+                } else {
+                    Key::new(label.clone()).filled(at == 0).theme(theme.clone())
+                })
         });
         let keys: Vec<AnyElement> = keys.map(IntoElement::into_any_element).collect();
         let panel = div()
@@ -160,6 +179,7 @@ impl Render for Sheet {
             .on_key_down(cx.listener(|sheet, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => cx.emit(SheetEvent::Cancel),
+                    "enter" if sheet.guarded && !event.keystroke.modifiers.platform => {}
                     "enter" if sheet.input.is_none() => sheet.choose(0, cx),
                     _ => return,
                 }
