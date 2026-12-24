@@ -103,6 +103,9 @@ pub(crate) enum SessionEvent {
     Sent,
 }
 
+/// How long a new grid must hold before the daemon is told.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// One terminal on the page.
 pub(crate) struct SessionPane {
     picked: Picked,
@@ -114,6 +117,8 @@ pub(crate) struct SessionPane {
     fitted: Option<GridSize>,
     /// The size last sent to the daemon, in rows and columns.
     sent: Option<(u16, u16)>,
+    /// A new size waiting for the layout to settle.
+    resizing: Option<gpui::Task<()>>,
     /// The daemon said this run has no input: it is headless.
     headless: bool,
     /// The daemon said typing can never reach this terminal: it ended, or it is unknown.
@@ -154,6 +159,7 @@ impl SessionPane {
             calls,
             fitted: None,
             sent: None,
+            resizing: None,
             headless: false,
             closed: None,
             refused: None,
@@ -309,17 +315,32 @@ impl SessionPane {
             pane.terminal_mut().size()
         });
         let now = (size.rows, size.columns);
-        if self.sent != Some(now) && !self.read_only() {
-            self.sent = Some(now);
-            if let Some(calls) = &self.calls {
-                let _ = calls.send(TerminalCall::Resize {
-                    terminal: self.picked.terminal,
-                    rows: now.0,
-                    columns: now.1,
-                });
-            }
+        self.resizing = None;
+        // The size it opens at goes at once. Later ones wait for the layout to
+        // settle: the dock lays a resized window out in two frames.
+        if self.sent.is_none() {
+            self.tell_size(now);
+        } else {
+            self.resizing = Some(cx.spawn(async move |pane, cx| {
+                cx.background_executor().timer(SETTLE).await;
+                let _ = pane.update(cx, |pane, _| pane.tell_size(now));
+            }));
         }
         cx.notify();
+    }
+
+    fn tell_size(&mut self, now: (u16, u16)) {
+        if self.sent == Some(now) || self.read_only() {
+            return;
+        }
+        self.sent = Some(now);
+        if let Some(calls) = &self.calls {
+            let _ = calls.send(TerminalCall::Resize {
+                terminal: self.picked.terminal,
+                rows: now.0,
+                columns: now.1,
+            });
+        }
     }
 }
 
@@ -388,7 +409,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::layout::instrument;
     use crate::shell::{Shell, bind_keys};
     use crate::store::Heard;
     use crate::store::tests::patch;
@@ -481,8 +501,8 @@ mod tests {
         let (call, calls) = mpsc::channel();
         let _ = tell.send(Heard::Patches(vec![patch(1, "running")]));
         let _ = tell.send(Heard::Patch(Box::new(view)));
-        let (shell, cx) = cx.add_window_view(|_, cx| {
-            let mut shell = Shell::with_tree(cx, heard, None, instrument());
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let mut shell = Shell::open_in(window, cx, heard, None);
             shell.terminals = Some(call);
             shell
         });
