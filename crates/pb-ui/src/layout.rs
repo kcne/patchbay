@@ -1,11 +1,22 @@
-//! The window as data: a tree of named panels the shell renders, and the
-//! widget instances of the dock (D55) with the `layout.json` that keeps them.
+//! The widget instances of the dock (D55) and the `layout.json` that keeps them.
+//!
+//! The library's `DockAreaState` holds the geometry; a leaf of it names its
+//! instance by `{"id": …}`. The instances hold what a widget is and shows.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-use gpui_component::dock::DockAreaState;
+use gpui::{Axis, px};
+use gpui_component::dock::{DockAreaState, PanelInfo, PanelState};
 use pb_proto::PatchId;
 use serde::{Deserialize, Serialize};
+
+/// The shape of `layout.json` this build writes and reads.
+const VERSION: u64 = 1;
+
+/// What is shown when the saved file can't be read.
+const UNREADABLE: &str = "Your layout couldn't be read; reset to default";
 
 /// The kind of a widget: its dock panel's stable name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +25,53 @@ pub(crate) enum Kind {
     Patches,
     PatchPage,
     Rail,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Kind; 3] = [Kind::Patches, Kind::PatchPage, Kind::Rail];
+
+    /// The panel's name in the dock and the file. Never change one.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::Patches => "patches",
+            Kind::PatchPage => "patch-page",
+            Kind::Rail => "rail",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Kind::Patches => "Patches",
+            Kind::PatchPage => "Patch page",
+            Kind::Rail => "Rail",
+        }
+    }
+
+    /// Where a new instance opens.
+    pub(crate) fn default_place(self) -> Place {
+        match self {
+            Kind::Patches => Place::Left,
+            Kind::PatchPage => Place::Centre,
+            Kind::Rail => Place::Right,
+        }
+    }
+
+    fn default_scope(self) -> Scope {
+        match self {
+            Kind::Patches => Scope::All { repo: None },
+            Kind::PatchPage | Kind::Rail => Scope::Selected,
+        }
+    }
+
+    /// The width or height an instance takes when it opens beside the rest;
+    /// none for one that takes the room left.
+    pub(crate) fn size(self) -> Option<f32> {
+        match self {
+            Kind::Patches => Some(pb_theme::SIZE_PATCH_LIST),
+            Kind::PatchPage => None,
+            Kind::Rail => Some(pb_theme::SIZE_ASK_RAIL),
+        }
+    }
 }
 
 /// What a widget instance shows.
@@ -55,6 +113,32 @@ pub(crate) struct Widget {
     pub(crate) settings: serde_json::Value,
 }
 
+impl Widget {
+    /// A new instance of `kind`, as View → Add widget makes it.
+    pub(crate) fn new(id: String, kind: Kind) -> Self {
+        Self {
+            id,
+            kind,
+            place: kind.default_place(),
+            scope: kind.default_scope(),
+            hidden: false,
+            settings: serde_json::Value::Null,
+        }
+    }
+}
+
+/// The first instance id of `kind` that none of `widgets` has.
+pub(crate) fn free_id(widgets: &[Widget], kind: Kind) -> String {
+    let taken = |id: &str| widgets.iter().any(|widget| widget.id == id);
+    let mut id = kind.name().to_string();
+    let mut n = 1;
+    while taken(&id) {
+        n += 1;
+        id = format!("{}-{n}", kind.name());
+    }
+    id
+}
+
 /// The dock's layout: the instances, and where the library draws them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Layout {
@@ -70,146 +154,332 @@ pub(crate) struct Read {
     pub(crate) notice: Option<String>,
 }
 
-/// The layout of a first launch, and of View → Reset layout.
+/// The layout of a first launch, and of View → Reset layout: Patches left of
+/// the patch page, the rail right of it.
 pub(crate) fn default_layout() -> Layout {
-    todo!()
+    let widgets: Vec<Widget> = Kind::ALL
+        .into_iter()
+        .map(|kind| Widget::new(kind.name().to_string(), kind))
+        .collect();
+    // One split of the centre, not the library's side docks: a panel alone in
+    // its dock can't be dragged out of it. A size of zero takes the room left.
+    let sizes = widgets
+        .iter()
+        .map(|widget| px(widget.kind.size().unwrap_or(0.0)))
+        .collect();
+    let mut row = PanelState::new("StackPanel");
+    row.info = PanelInfo::stack(sizes, Axis::Horizontal);
+    for widget in &widgets {
+        let mut leaf = PanelState::new(widget.kind.name());
+        leaf.info = PanelInfo::panel(serde_json::json!({ "id": widget.id }));
+        let mut group = PanelState::new("TabPanel");
+        group.info = PanelInfo::tabs(0);
+        group.add_child(leaf);
+        row.add_child(group);
+    }
+    let dock = DockAreaState {
+        center: row,
+        ..DockAreaState::default()
+    };
+    Layout { widgets, dock }
 }
 
-/// The layout saved at `path`, else the default.
+/// The file's shape.
+#[derive(Serialize, Deserialize)]
+struct File {
+    v: u64,
+    /// The kinds the writing build knew: one missing here is new, and opens in
+    /// its default place; one listed with no instance was removed.
+    kinds: Vec<String>,
+    widgets: Vec<serde_json::Value>,
+    dock: DockAreaState,
+}
+
+/// The layout saved at `path`, else the default. A file that can't be read is
+/// kept beside it as `.bak`.
 pub(crate) fn read(path: &Path) -> Read {
-    todo!("{path:?}")
-}
-
-/// Writes `layout` to `path`.
-pub(crate) fn write(path: &Path, layout: &Layout) -> std::io::Result<()> {
-    todo!("{path:?} {layout:?}")
-}
-
-/// How a slot takes room along its parent's axis.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Size {
-    Px(f32),
-    Weight(f32),
-}
-
-/// Which surface a slot's panel paints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Background {
-    Ground,
-    Panel,
-    Well,
-}
-
-/// The named panels the shell knows how to paint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Panel {
-    TitleBar,
-    PatchList,
-    PatchPage,
-    AskRail,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Node {
-    Row(Vec<Slot>),
-    Column(Vec<Slot>),
-    Block(Panel),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Slot {
-    pub(crate) node: Node,
-    pub(crate) size: Size,
-    pub(crate) min: Option<f32>,
-    pub(crate) max: Option<f32>,
-    pub(crate) resizable: bool,
-    pub(crate) background: Background,
-}
-
-impl Node {
-    /// Every panel in the tree, in reading order.
-    #[cfg(test)]
-    pub(crate) fn panels(&self) -> Vec<Panel> {
-        match self {
-            Node::Block(panel) => vec![*panel],
-            Node::Row(slots) | Node::Column(slots) => {
-                slots.iter().flat_map(|slot| slot.node.panels()).collect()
-            }
+    let start = |notice| Read {
+        layout: default_layout(),
+        notice,
+    };
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return start(None),
+        Err(error) => {
+            tracing::warn!(%error, "the layout did not open");
+            keep(path);
+            return start(Some(UNREADABLE.to_string()));
+        }
+    };
+    match parse(&text) {
+        Ok(layout) => Read {
+            layout,
+            notice: None,
+        },
+        Err(why) => {
+            tracing::warn!(why, "the layout can't be read");
+            keep(path);
+            start(Some(UNREADABLE.to_string()))
         }
     }
 }
 
-/// The Instrument layout: title bar over patch list, patch page, ask rail.
-pub(crate) fn instrument() -> Node {
-    let side = |panel, px, background| Slot {
-        node: Node::Block(panel),
-        size: Size::Px(px),
-        min: Some(px * 0.75),
-        max: Some(px * 1.5),
-        resizable: true,
-        background,
+/// Moves an unreadable file aside, so the next save doesn't write over it.
+fn keep(path: &Path) {
+    if let Err(error) = std::fs::rename(path, sibling(path, "bak")) {
+        tracing::warn!(%error, "the unreadable layout was not kept");
+    }
+}
+
+/// `layout.json` → `layout.json.<extension>`.
+fn sibling(path: &Path, extension: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(extension);
+    PathBuf::from(name)
+}
+
+fn parse(text: &[u8]) -> Result<Layout, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(text).map_err(|error| error.to_string())?;
+    // The version first: another shape need not parse as this one.
+    if value.get("v").and_then(serde_json::Value::as_u64) != Some(VERSION) {
+        return Err("another version of the layout".to_string());
+    }
+    let file: File = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let mut widgets: Vec<Widget> = Vec::new();
+    for entry in file.widgets {
+        let kind = entry.get("kind").cloned().unwrap_or_default();
+        // A kind this build doesn't know is dropped, and only it.
+        if serde_json::from_value::<Kind>(kind).is_err() {
+            continue;
+        }
+        let widget: Widget = serde_json::from_value(entry).map_err(|error| error.to_string())?;
+        if widgets.iter().all(|held| held.id != widget.id) {
+            widgets.push(widget);
+        }
+    }
+    for kind in Kind::ALL {
+        let new = !file.kinds.iter().any(|known| known == kind.name());
+        if new && widgets.iter().all(|widget| widget.kind != kind) {
+            widgets.push(Widget::new(free_id(&widgets, kind), kind));
+        }
+    }
+    let mut dock = file.dock;
+    let mut seen = HashSet::new();
+    dock.center = prune(dock.center, &widgets, &mut seen).unwrap_or_default();
+    // Only the centre is ours.
+    dock.left_dock = None;
+    dock.right_dock = None;
+    dock.bottom_dock = None;
+    Ok(Layout { widgets, dock })
+}
+
+/// `state` without the leaves that are no instance of `widgets`, or a second
+/// one; `None` when nothing is left of it.
+fn prune(
+    mut state: PanelState,
+    widgets: &[Widget],
+    seen: &mut HashSet<String>,
+) -> Option<PanelState> {
+    if let PanelInfo::Panel(info) = &state.info {
+        let id = info.get("id")?.as_str()?;
+        let known = widgets
+            .iter()
+            .any(|widget| widget.id == id && widget.kind.name() == state.panel_name);
+        return (known && seen.insert(id.to_string())).then_some(state);
+    }
+    let children = std::mem::take(&mut state.children);
+    let mut kept = Vec::new();
+    for (ix, child) in children.into_iter().enumerate() {
+        if let Some(child) = prune(child, widgets, seen) {
+            kept.push(ix);
+            state.add_child(child);
+        }
+    }
+    match &mut state.info {
+        PanelInfo::Stack { sizes, .. } => {
+            *sizes = kept
+                .iter()
+                .map(|&ix| sizes.get(ix).copied().unwrap_or_default())
+                .collect();
+        }
+        PanelInfo::Tabs { active_index } => {
+            *active_index = (*active_index).min(kept.len().saturating_sub(1));
+        }
+        PanelInfo::Panel(_) => {}
+    }
+    (!state.children.is_empty()).then_some(state)
+}
+
+/// Writes `layout` to `path`, whole or not at all.
+pub(crate) fn write(path: &Path, layout: &Layout) -> std::io::Result<()> {
+    let widgets = layout
+        .widgets
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<_, _>>()?;
+    let file = File {
+        v: VERSION,
+        kinds: Kind::ALL.map(|kind| kind.name().to_string()).to_vec(),
+        widgets,
+        dock: layout.dock.clone(),
     };
-    Node::Column(vec![
-        Slot {
-            node: Node::Block(Panel::TitleBar),
-            size: Size::Px(pb_theme::SIZE_TITLE_BAR),
-            min: None,
-            max: None,
-            resizable: false,
-            background: Background::Well,
-        },
-        Slot {
-            node: Node::Row(vec![
-                side(
-                    Panel::PatchList,
-                    pb_theme::SIZE_PATCH_LIST,
-                    Background::Panel,
-                ),
-                Slot {
-                    node: Node::Block(Panel::PatchPage),
-                    size: Size::Weight(1.0),
-                    min: None,
-                    max: None,
-                    resizable: false,
-                    background: Background::Ground,
-                },
-                side(Panel::AskRail, pb_theme::SIZE_ASK_RAIL, Background::Panel),
-            ]),
-            size: Size::Weight(1.0),
-            min: None,
-            max: None,
-            resizable: false,
-            background: Background::Ground,
-        },
-    ])
+    let text = serde_json::to_vec_pretty(&file)?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let part = sibling(path, "tmp");
+    std::fs::write(&part, text)?;
+    std::fs::rename(part, path)
+}
+
+/// Where each instance in the dock sits from the patch page `page`: the split
+/// that parts the two says. Instances not in the dock, and the page itself,
+/// keep their place.
+pub(crate) fn settle_places(widgets: &mut [Widget], dock: &DockAreaState, page: &str) {
+    let Some(page_path) = path_of(&dock.center, page) else {
+        return;
+    };
+    for widget in widgets.iter_mut().filter(|widget| widget.id != page) {
+        let Some(path) = path_of(&dock.center, &widget.id) else {
+            continue;
+        };
+        if let Some(place) = place_from(&dock.center, &path, &page_path) {
+            widget.place = place;
+        }
+    }
+}
+
+/// The child indices from `state` down to the leaf of instance `id`.
+fn path_of(state: &PanelState, id: &str) -> Option<Vec<usize>> {
+    if let PanelInfo::Panel(info) = &state.info {
+        return (info.get("id")?.as_str()? == id).then(Vec::new);
+    }
+    state.children.iter().enumerate().find_map(|(ix, child)| {
+        let mut path = path_of(child, id)?;
+        path.insert(0, ix);
+        Some(path)
+    })
+}
+
+fn place_from(root: &PanelState, path: &[usize], page: &[usize]) -> Option<Place> {
+    let mut node = root;
+    for (&ix, &page_ix) in path.iter().zip(page) {
+        if ix != page_ix {
+            return Some(match node.info.axis() {
+                None => Place::Centre,
+                Some(Axis::Horizontal) if ix < page_ix => Place::Left,
+                Some(Axis::Horizontal) => Place::Right,
+                Some(Axis::Vertical) if ix > page_ix => Place::Bottom,
+                Some(Axis::Vertical) => Place::Centre,
+            });
+        }
+        node = node.children.get(ix)?;
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_default_layout_is_a_tree_of_named_panels() {
-        let tree = instrument();
+    fn saved(change: impl FnOnce(&mut serde_json::Value)) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("layout.json");
+        write(&path, &default_layout()).expect("write");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        change(&mut file);
+        std::fs::write(&path, file.to_string()).expect("write");
+        (dir, path)
+    }
 
-        assert_eq!(
-            tree.panels(),
-            [
-                Panel::TitleBar,
-                Panel::PatchList,
-                Panel::PatchPage,
-                Panel::AskRail
-            ]
-        );
-        let Node::Column(rows) = &tree else {
-            panic!("the window is a column");
-        };
-        assert_eq!(rows[0].size, Size::Px(pb_theme::SIZE_TITLE_BAR));
-        let Node::Row(columns) = &rows[1].node else {
-            panic!("under the title bar is a row");
-        };
-        assert_eq!(columns[0].size, Size::Px(pb_theme::SIZE_PATCH_LIST));
-        assert_eq!(columns[2].size, Size::Px(pb_theme::SIZE_ASK_RAIL));
-        assert!(columns[0].resizable && columns[2].resizable);
+    #[test]
+    fn a_written_layout_reads_back_the_same() {
+        let (_dir, path) = saved(|_| {});
+
+        let read = read(&path);
+
+        assert_eq!(read.notice, None);
+        assert_eq!(read.layout, default_layout());
+    }
+
+    #[test]
+    fn no_file_is_the_default_and_says_nothing() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+
+        let read = read(&dir.path().join("layout.json"));
+
+        assert_eq!(read.notice, None);
+        assert_eq!(read.layout, default_layout());
+    }
+
+    #[test]
+    fn an_older_or_newer_shape_is_kept_aside() {
+        for v in [0, 2] {
+            let (dir, path) = saved(|file| file["v"] = v.into());
+
+            let read = read(&path);
+
+            assert_eq!(read.notice.as_deref(), Some(UNREADABLE), "v {v}");
+            assert!(dir.path().join("layout.json.bak").is_file());
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn a_kind_this_build_doesnt_know_is_dropped_and_the_rest_stays() {
+        let (_dir, path) = saved(|file| {
+            let mut tree = file["widgets"][0].clone();
+            tree["id"] = "patch-tree".into();
+            tree["kind"] = "patch-tree".into();
+            file["widgets"].as_array_mut().expect("widgets").push(tree);
+            let group = serde_json::json!({
+                "panel_name": "TabPanel",
+                "info": {"tabs": {"active_index": 0}},
+                "children": [{
+                    "panel_name": "patch-tree",
+                    "info": {"panel": {"id": "patch-tree"}},
+                    "children": [],
+                }],
+            });
+            let row = &mut file["dock"]["center"];
+            row["children"]
+                .as_array_mut()
+                .expect("row")
+                .insert(0, group);
+            row["info"]["stack"]["sizes"]
+                .as_array_mut()
+                .expect("sizes")
+                .insert(0, 100.into());
+        });
+
+        let read = read(&path);
+
+        assert_eq!(read.notice, None);
+        assert_eq!(read.layout, default_layout());
+    }
+
+    #[test]
+    fn a_removed_kind_stays_removed() {
+        let (_dir, path) = saved(|file| {
+            file["widgets"].as_array_mut().expect("widgets").pop();
+        });
+
+        let read = read(&path);
+
+        assert_eq!(read.layout.widgets.len(), 2);
+        assert_eq!(read.layout.dock.center.children.len(), 2);
+    }
+
+    #[test]
+    fn a_place_is_told_from_the_patch_page() {
+        let mut layout = default_layout();
+
+        settle_places(&mut layout.widgets, &layout.dock, "patch-page");
+
+        let places: Vec<Place> = layout.widgets.iter().map(|w| w.place).collect();
+        assert_eq!(places, [Place::Left, Place::Centre, Place::Right]);
     }
 }
