@@ -83,6 +83,16 @@ pub(crate) struct Taken<'a> {
     pub(crate) names: &'a [String],
     /// The branches listed patches of this repo have.
     pub(crate) branches: &'a [String],
+    /// The open patches of this repo.
+    pub(crate) open: &'a [OpenPatch],
+}
+
+/// What an open patch holds, to tell a person whose a branch is.
+pub(crate) struct OpenPatch {
+    pub(crate) name: String,
+    /// The branch it opened with; its workdir may be on another by now.
+    pub(crate) branch: String,
+    pub(crate) workdir: PathBuf,
 }
 
 impl Taken<'_> {
@@ -134,6 +144,56 @@ pub(crate) fn free_branch(
         return Err(refused("is taken"));
     }
     Ok(wanted)
+}
+
+/// `wanted`, when it is there to check out: a local branch or one on
+/// `origin`, held by no worktree and no open patch.
+pub(crate) fn existing_branch(
+    repo: &Path,
+    wanted: Branch,
+    taken: Taken<'_>,
+) -> Result<Branch, StartError> {
+    if !branch_name_is_valid(repo, &wanted).map_err(anyhow::Error::from)? {
+        return Err(StartError::Invalid(format!(
+            "branch `{}` is not a name git can give a branch",
+            wanted.as_str()
+        )));
+    }
+    let checked = GitCli.can_check_out(repo, &wanted);
+    if let Err(refused @ GitError::BranchInUse { at, .. }) = &checked {
+        // git names only the worktree; the person knows the patch.
+        let holder = taken.open.iter().find(|p| same_folder(&p.workdir, at));
+        return Err(StartError::Invalid(match holder {
+            Some(patch) => format!(
+                "branch `{}` is checked out by open patch `{}`",
+                wanted.as_str(),
+                patch.name
+            ),
+            None => refused.to_string(),
+        }));
+    }
+    // In no worktree: the patch is still making its workdir, or its agent
+    // switched away and may come back.
+    if let Some(patch) = taken.open.iter().find(|p| p.branch == wanted.as_str()) {
+        return Err(StartError::Invalid(format!(
+            "branch `{}` belongs to open patch `{}`",
+            wanted.as_str(),
+            patch.name
+        )));
+    }
+    match checked {
+        Ok(()) => Ok(wanted),
+        Err(refused @ (GitError::BranchMissing { .. } | GitError::BranchSpelled { .. })) => {
+            Err(StartError::Invalid(refused.to_string()))
+        }
+        Err(error) => Err(StartError::Other(error.into())),
+    }
+}
+
+/// Whether both paths are one folder, one of them maybe through a symlink. A
+/// folder that is gone is compared by its path alone.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// `pb/<name>`.

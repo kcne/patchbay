@@ -73,6 +73,40 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
+    fn checkout_worktree(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+    ) -> Result<Worktree, GitError> {
+        // The fake knows only the branches it made, so any other one is free.
+        self.create_worktree(repo, branch, at)
+    }
+
+    fn can_check_out(&self, _repo: &Path, _branch: &Branch) -> Result<(), GitError> {
+        Ok(())
+    }
+
+    fn unfinished_work_keeping_branch(
+        &self,
+        _repo: &Path,
+        _at: &Path,
+        _branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError> {
+        Ok(None)
+    }
+
+    fn remove_worktree_keeping_branch(
+        &self,
+        _repo: &Path,
+        at: &Path,
+        _workdirs: &Path,
+    ) -> Result<Removed, GitError> {
+        let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
+        created.retain(|w| w.path != at);
+        Ok(Removed::All)
+    }
+
     /// Only the branches it created exist.
     fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);

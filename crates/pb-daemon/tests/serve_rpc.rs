@@ -239,6 +239,7 @@ impl Fixture {
             brief: brief.to_string(),
             name: None,
             branch: None,
+            reuse_branch: false,
             autonomy: None,
         }
     }
@@ -6296,6 +6297,92 @@ fn a_finished_patch_whose_branch_landed_closes_and_forgets_itself() {
     assert_eq!(fixture.worktrees(), 0);
     assert_eq!(fixture.entries("recordings"), 0);
     assert_eq!(fixture.restore_refs(), "");
+}
+
+/// A branch `topic` with a commit no other ref has, and a start that reuses it.
+fn start_on_topic(fixture: &Fixture, params: PatchStart) -> PatchStart {
+    git(&fixture.repo, &["checkout", "-q", "-b", "topic"]);
+    or_panic(fs::write(fixture.repo.join("topic.txt"), "topic"), "file");
+    git(&fixture.repo, &["add", "topic.txt"]);
+    git(&fixture.repo, &["commit", "-q", "-m", "topic"]);
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+    PatchStart {
+        branch: Some("topic".to_string()),
+        reuse_branch: true,
+        ..params
+    }
+}
+
+/// Fails the test when the repo has no local branch `topic`.
+fn assert_topic_kept(fixture: &Fixture) {
+    git(
+        &fixture.repo,
+        &["show-ref", "--verify", "--quiet", "refs/heads/topic"],
+    );
+}
+
+#[test]
+fn patch_close_delete_of_a_reused_branch_loses_nothing_and_keeps_it() {
+    let fixture = Fixture::new();
+    let params = start_on_topic(&fixture, fixture.start_params(&shell_flow("true"), "check"));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(params), "patch.start");
+    client.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+
+    // Its commit is on `topic` alone, which stays: nothing to confirm.
+    let closed = client.close(&patch, Resolution::Done, Cleanup::Delete, false);
+
+    assert_eq!(or_panic(closed, "patch.close").status, PatchStatus::Closed);
+    eventually("the workdir is removed", || {
+        (!Path::new(&workdir).exists()).then_some(())
+    });
+    eventually("the removal is logged", || {
+        fixture
+            .log_types(&patch)
+            .contains(&"WorkdirRemoved".to_string())
+            .then_some(())
+    });
+    assert_topic_kept(&fixture);
+}
+
+#[test]
+fn a_landed_patch_on_a_reused_branch_forgets_itself_and_keeps_the_branch() {
+    let fixture = Fixture::new();
+    let params = start_on_topic(&fixture, fixture.start_session("land it"));
+    fixture.fake_session_that_commits(true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(client.start(params), "patch.start");
+
+    eventually("the patch is forgotten", || {
+        (!fixture.remembers(&mut client, &patch)).then_some(())
+    });
+    assert_eq!(fixture.worktrees(), 0);
+    assert_topic_kept(&fixture);
+}
+
+#[test]
+fn a_finished_patch_on_a_branch_merged_before_it_started_stays() {
+    let fixture = Fixture::new();
+    let params = start_on_topic(&fixture, fixture.start_session("look again"));
+    git(&fixture.repo, &["merge", "-q", "--squash", "topic"]);
+    git(&fixture.repo, &["commit", "-q", "-m", "squashed"]);
+    fixture.fake_session("nothing to do");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let patch = or_panic(client.start(params), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+    assert!(
+        !fixture
+            .log_types(&patch)
+            .contains(&"PatchClosed".to_string())
+    );
 }
 
 #[test]

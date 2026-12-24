@@ -1043,6 +1043,7 @@ impl View {
                     brief,
                     name: None,
                     branch: None,
+                    reuse_branch: false,
                     autonomy: None,
                 });
             }
@@ -4590,6 +4591,17 @@ mod tests {
                 (None, None, None)
             );
             assert_eq!(view.prompt, None);
+        }
+
+        #[test]
+        fn the_tui_never_reuses_a_branch() {
+            let mut view = in_repo();
+            view.key(Key::Char('n'));
+            type_in(&mut view, "fix it");
+
+            let flow = view.key(Key::Enter);
+
+            assert!(matches!(flow, Flow::Start(start) if !start.reuse_branch));
         }
 
         #[test]

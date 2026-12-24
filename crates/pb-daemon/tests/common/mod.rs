@@ -504,10 +504,15 @@ impl Fixture {
             brief: brief.to_string(),
             name: None,
             branch: None,
+            reuse_branch: false,
             autonomy: None,
         };
         let mut args = args.iter().map(|arg| arg.to_string());
         while let Some(arg) = args.next() {
+            if arg == "--reuse-branch" {
+                params.reuse_branch = true;
+                continue;
+            }
             let (flag, value) = match arg.split_once('=') {
                 Some((flag, value)) => (flag.to_string(), value.to_string()),
                 None => (arg, args.next().unwrap_or_default()),

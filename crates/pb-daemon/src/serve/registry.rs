@@ -36,7 +36,7 @@ use super::{diff, opening, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
-use crate::start_checks::Taken;
+use crate::start_checks::{OpenPatch, Taken};
 use crate::stop::{self, Ending};
 use crate::world::RepoRestorePoints;
 
@@ -650,11 +650,22 @@ impl Registry {
             .filter(|p| p.repo == repo)
             .map(|p| p.branch.clone())
             .collect();
+        let open: Vec<OpenPatch> = self
+            .patches
+            .values()
+            .filter(|p| p.repo == repo && p.status != PatchStatus::Closed)
+            .map(|p| OpenPatch {
+                name: p.name.clone(),
+                branch: p.branch.clone(),
+                workdir: PathBuf::from(&p.workdir),
+            })
+            .collect();
         let data = self.tools.data.clone();
         let opened = tokio::task::spawn_blocking(move || {
             let taken = Taken {
                 names: &names,
                 branches: &branches,
+                open: &open,
             };
             opening::open(&data, checked, taken)
         })
@@ -812,14 +823,20 @@ impl Registry {
             _ => return self.close_checked(params, via, reply),
         };
         reap(&mut self.checks);
+        let reused = self
+            .shapes
+            .get(&params.patch)
+            .is_some_and(|shape| shape.reused_branch);
         let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
-                GitCli.unfinished_work(
-                    Path::new(&summary.repo),
-                    &workdir,
-                    &Branch::new(summary.branch),
-                )
+                let repo = Path::new(&summary.repo);
+                let branch = Branch::new(summary.branch);
+                if reused {
+                    GitCli.unfinished_work_keeping_branch(repo, &workdir, &branch)
+                } else {
+                    GitCli.unfinished_work(repo, &workdir, &branch)
+                }
             })
             .await;
             // A stop came meanwhile: the inbox is no longer read.

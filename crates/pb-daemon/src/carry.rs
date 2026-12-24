@@ -368,6 +368,9 @@ pub(crate) enum Carried {
 pub(crate) struct WorkdirPlan {
     pub(crate) repo: PathBuf,
     pub(crate) path: PathBuf,
+    /// The branch was there before the patch: it is checked out as it is, and
+    /// never deleted with the workdir.
+    pub(crate) reused: bool,
 }
 
 /// What carrying a patch needs from the world.
@@ -779,7 +782,14 @@ impl CarriedPatch {
         else {
             return Ok(None);
         };
-        Ok(world.git.unfinished_work(&plan.repo, workdir, branch)?)
+        let work = if plan.reused {
+            world
+                .git
+                .unfinished_work_keeping_branch(&plan.repo, workdir, branch)
+        } else {
+            world.git.unfinished_work(&plan.repo, workdir, branch)
+        };
+        Ok(work?)
     }
 
     /// Whether the patch's work has landed in the repo's default branch and its
@@ -827,10 +837,16 @@ impl CarriedPatch {
         };
         keep_handoffs(workdir, &world.data.join("patches").join(patch.to_string()))?;
         let workdirs = world.data.join("worktrees");
-        let (left, branch_in_use) = match world
-            .git
-            .remove_worktree(&plan.repo, workdir, branch, &workdirs)?
-        {
+        let removed = if plan.reused {
+            world
+                .git
+                .remove_worktree_keeping_branch(&plan.repo, workdir, &workdirs)?
+        } else {
+            world
+                .git
+                .remove_worktree(&plan.repo, workdir, branch, &workdirs)?
+        };
+        let (left, branch_in_use) = match removed {
             Removed::BranchInUse { at } => (None, Some(at)),
             Removed::FolderLeft { at, branch_in_use } => (Some(at), branch_in_use),
             _ => (None, None),
@@ -954,7 +970,11 @@ impl CarriedPatch {
         let branch = self.branch.clone().context("the patch has no branch")?;
         let plan = self.plan.clone().context("the patch has no workdir plan")?;
         world.ending.making_workdir();
-        let made = world.git.create_worktree(&plan.repo, &branch, &plan.path);
+        let made = if plan.reused {
+            world.git.checkout_worktree(&plan.repo, &branch, &plan.path)
+        } else {
+            world.git.create_worktree(&plan.repo, &branch, &plan.path)
+        };
         let stopped = world.ending.workdir_made();
         let now = world.clock.now();
         let cmd = match made {
@@ -1184,12 +1204,17 @@ impl CarriedPatch {
                 self.brief = Some(brief.clone());
                 self.autonomy = Some(*autonomy);
                 self.branch = Some(branch.clone());
-                if let WorkdirSpec::Worktree { repo, path } = workdir {
-                    self.plan = Some(WorkdirPlan {
-                        repo: repo.clone(),
-                        path: path.clone(),
-                    });
-                }
+                let planned = |repo: &PathBuf, path: &PathBuf, reused| WorkdirPlan {
+                    repo: repo.clone(),
+                    path: path.clone(),
+                    reused,
+                };
+                self.plan = match workdir {
+                    WorkdirSpec::Worktree { repo, path } => Some(planned(repo, path, false)),
+                    WorkdirSpec::ReusedBranch { repo, path } => Some(planned(repo, path, true)),
+                    // `WorkdirSpec` is non-exhaustive.
+                    _ => None,
+                };
             }
             PatchEvent::PhaseStarted { driver, .. } => {
                 self.workflow = Some(driver.graph());

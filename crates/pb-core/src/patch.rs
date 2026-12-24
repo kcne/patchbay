@@ -117,6 +117,7 @@ struct Identity {
     repo: PathBuf,
     workdir: PathBuf,
     branch: Branch,
+    reused_branch: bool,
 }
 
 /// A run answered before the workdir was ready: its step, the ask it
@@ -782,6 +783,9 @@ pub enum By {
 pub enum WorkdirSpec {
     /// A git worktree of `repo` at `path`, on the patch's branch; fixed at open (D24).
     Worktree { repo: PathBuf, path: PathBuf },
+    /// The same, on a branch that was there before the patch: Patchbay didn't
+    /// make it, so it is never deleted with the workdir (D24).
+    ReusedBranch { repo: PathBuf, path: PathBuf },
 }
 
 /// What decides a phase's next run (D44). `script` is M2.
@@ -1426,6 +1430,13 @@ impl PatchState {
     /// The edges the current phase took, in order, repeats kept.
     pub fn edges_taken(&self) -> &[EdgeId] {
         &self.edges
+    }
+
+    /// Whether the patch works on a branch that was there before it.
+    pub fn reuses_branch(&self) -> bool {
+        self.identity
+            .as_ref()
+            .is_some_and(|identity| identity.reused_branch)
     }
 
     /// The patch's Patches-list row; None before `PatchOpened`.
@@ -2403,13 +2414,17 @@ impl PatchState {
                 ..
             } => {
                 self.opened = true;
-                let WorkdirSpec::Worktree { repo, path } = workdir;
+                let (repo, path, reused_branch) = match workdir {
+                    WorkdirSpec::Worktree { repo, path } => (repo, path, false),
+                    WorkdirSpec::ReusedBranch { repo, path } => (repo, path, true),
+                };
                 self.identity = Some(Identity {
                     name: name.clone(),
                     brief: brief.clone(),
                     repo: repo.clone(),
                     workdir: path.clone(),
                     branch: branch.clone(),
+                    reused_branch,
                 });
             }
             // The ask it opens holds the want back.

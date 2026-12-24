@@ -29,6 +29,32 @@ pub enum GitError {
         /// What git printed, if git reported it.
         stderr: String,
     },
+    /// The branch to check out is neither a local branch nor on `origin`, as last fetched.
+    #[error("there is no local branch `{}`, nor one last fetched from origin; if it was pushed since, run `git fetch` first", branch.as_str())]
+    BranchMissing {
+        /// The branch asked for.
+        branch: Branch,
+    },
+    /// The branch to check out is there under another spelling: on a disk that
+    /// folds case, git takes both for one branch and would check it out twice.
+    #[error("there is no branch `{}`, only `{}`", branch.as_str(), found.as_str())]
+    BranchSpelled {
+        /// The branch asked for.
+        branch: Branch,
+        /// The branch as the repo has it.
+        found: Branch,
+    },
+    /// Another worktree has the branch checked out, or is rebasing or bisecting it.
+    #[error("branch `{}` is checked out in `{}`{}", branch.as_str(), at.display(), if *prunable { ", which is gone or no longer a worktree; `git worktree prune` in the repo frees the branch" } else { "" })]
+    BranchInUse {
+        /// The branch asked for.
+        branch: Branch,
+        /// The worktree that has it.
+        at: PathBuf,
+        /// Whether its folder is gone or no longer a worktree, so `git worktree prune`
+        /// frees the branch.
+        prunable: bool,
+    },
     /// Something already exists where the worktree should go.
     #[error("`{}` already exists", path.display())]
     PathExists {
