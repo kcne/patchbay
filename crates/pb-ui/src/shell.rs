@@ -74,7 +74,7 @@ pub struct Shell {
     /// The widgets and where they sit.
     pub(crate) dock: Docked,
     /// The dialog a menu item opened, while it is open.
-    sheet: Option<Entity<Sheet>>,
+    pub(crate) sheet: Option<Entity<Sheet>>,
     /// Where the keyboard focus was before the dialog opened.
     sheet_back: Option<FocusHandle>,
     /// Menu calls the daemon refused, not shown yet: the next frame has the

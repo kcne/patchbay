@@ -2287,4 +2287,80 @@ mod tests {
 
         assert_eq!(answers.try_iter().count(), 0);
     }
+
+    #[gpui::test]
+    fn a_note_typed_as_its_patch_leaves_answers_no_other_patchs_ask(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        let two = permission(2, 2);
+        say(&tell, Heard::Asks(vec![permission(1, 1), two.clone()]), cx);
+        pick(&shell, cx, 1);
+        type_in(&shell, cx, "rail");
+
+        say(&tell, Heard::Patches(vec![patch(2, "running")]), cx);
+        say(&tell, Heard::Asks(vec![two]), cx);
+        cx.simulate_input("t yet");
+        cx.simulate_keystrokes("enter d");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+        assert_eq!(draft(&shell, cx, 2, 2), "", "meant for the other patch");
+    }
+
+    #[gpui::test]
+    fn a_follow_up_typed_while_its_ask_is_answered_elsewhere_stays(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "needs-you")]);
+        let answers = answers_of(&shell, cx);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        say(
+            &tell,
+            Heard::Asks(vec![crate::store::tests::ask(1, 1, "next")]),
+            cx,
+        );
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+
+        say(&tell, Heard::Patches(vec![patch(1, "running")]), cx);
+        say(&tell, Heard::Asks(Vec::new()), cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+        assert_eq!(sent.try_iter().count(), 0, "the daemon would refuse it");
+        drawn(cx, "sheet");
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_names_its_patch_and_what_is_lost(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+
+        say(&tell, unfinished_close(), cx);
+
+        let (title, body) = cx.update(|_, cx| {
+            let sheet = shell.read(cx).sheet.clone().expect("a dialog");
+            let sheet = sheet.read(cx);
+            (sheet.title.clone(), sheet.body.clone())
+        });
+        assert_eq!(title, "patch-1 has unfinished work");
+        assert_eq!(
+            body.as_deref(),
+            Some("Deleting the workdir loses that work for good.")
+        );
+    }
+
+    #[gpui::test]
+    fn the_edit_menu_copies_from_and_pastes_into_a_draft(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        type_in(&shell, cx, "rail");
+
+        cx.dispatch_action(gpui_component::input::Copy);
+        cx.dispatch_action(gpui_component::input::Paste);
+        cx.run_until_parked();
+
+        assert_eq!(draft(&shell, cx, 1, 1), "nono");
+    }
 }
