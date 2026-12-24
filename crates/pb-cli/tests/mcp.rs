@@ -77,14 +77,17 @@ impl Fixture {
     fn finishing() -> Self {
         let mut fixture = Self::new();
         let claude = fixture.root.join("claude");
-        // Its hooks say the reply; a run's `claude` then ends, the Conductor stays.
+        // Its hooks say the reply, and its transcript that the turn is over; a
+        // run's `claude` then ends, the Conductor stays.
         let fake = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
-             echo '{{\"last_assistant_message\":\"Added the flag.\"}}' | '{patchbay}' hook stop\n\
+             echo '{{\"last_assistant_message\":\"Added the flag.\",\"transcript_path\":\"{transcript}\"}}' | '{patchbay}' hook stop\n\
+             perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf \"{{\\\"type\\\":\\\"system\\\",\\\"subtype\\\":\\\"stop_hook_summary\\\",\\\"timestamp\\\":\\\"%s.%03dZ\\\"}}\\n\", strftime(\"%Y-%m-%dT%H:%M:%S\", gmtime $t), ($t - int $t) * 1000' >> '{transcript}'\n\
              for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n\
              echo '{{}}' | '{patchbay}' hook session-end\n",
-            patchbay = env!("CARGO_BIN_EXE_patchbay")
+            patchbay = env!("CARGO_BIN_EXE_patchbay"),
+            transcript = fixture.root.join("transcript.jsonl").display()
         );
         executable(&claude, &fake);
         fixture.claude = claude;
