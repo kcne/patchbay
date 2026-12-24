@@ -1100,4 +1100,39 @@ mod tests {
             "no cursor, even when the program shows it again"
         );
     }
+
+    #[gpui::test]
+    #[ignore = "qa: enter focuses a terminal in a hidden page; keys and menu go dead"]
+    fn enter_with_the_patch_page_hidden_leaves_the_keys_with_the_app(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        cx.update(|window, cx| {
+            let focus = rig.shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        settle(cx);
+        assert!(cx.debug_bounds("widget-patch-page").is_none());
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        settle(cx);
+
+        assert!(cx.debug_bounds("widget-patch-page").is_some());
+    }
+
+    #[gpui::test]
+    #[ignore = "qa: a tab over the focused terminal leaves keys and menu dead"]
+    fn the_menu_works_after_a_tab_covers_the_focused_terminal(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+        cx.dispatch_action(crate::menus::AddPatchPage);
+        settle(cx);
+        assert!(cx.debug_bounds("widget-patch-page").is_none(), "covered");
+
+        cx.dispatch_action(crate::menus::ToggleRail);
+        settle(cx);
+
+        assert!(cx.debug_bounds("widget-rail").is_none());
+    }
 }

@@ -482,4 +482,54 @@ mod tests {
         let places: Vec<Place> = layout.widgets.iter().map(|w| w.place).collect();
         assert_eq!(places, [Place::Left, Place::Centre, Place::Right]);
     }
+
+    #[test]
+    #[ignore = "qa: dropping a tab before the active one moves the active tab"]
+    fn the_tab_in_front_stays_in_front_when_one_before_it_is_dropped() {
+        let (_dir, path) = saved(|file| {
+            let tab = |name: &str| {
+                serde_json::json!({
+                    "panel_name": name,
+                    "info": {"panel": {"id": name}},
+                    "children": [],
+                })
+            };
+            file["dock"]["center"] = serde_json::json!({
+                "panel_name": "TabPanel",
+                "info": {"tabs": {"active_index": 1}},
+                "children": [tab("patch-tree"), tab("patches"), tab("patch-page"), tab("rail")],
+            });
+        });
+
+        let read = read(&path);
+
+        assert_eq!(read.notice, None);
+        assert_eq!(read.layout.dock.center.children.len(), 3);
+        assert_eq!(read.layout.dock.center.info.active_index(), Some(0));
+    }
+
+    #[test]
+    fn odd_files_are_read_or_kept_aside_never_a_panic() {
+        for text in [
+            "",
+            "null",
+            "[]",
+            "{}",
+            r#"{"v":1}"#,
+            r#"{"v":"1"}"#,
+            r#"{"v":1,"kinds":[],"widgets":[],"dock":{}}"#,
+            r#"{"v":1,"kinds":[],"widgets":[{"kind":"rail"}],"dock":null}"#,
+        ] {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let path = dir.path().join("layout.json");
+            std::fs::write(&path, text).expect("write");
+
+            let read = read(&path);
+
+            assert_eq!(read.layout, default_layout(), "{text}");
+            assert!(read.notice.is_some(), "{text}");
+            let kept = std::fs::read_to_string(dir.path().join("layout.json.bak"));
+            assert_eq!(kept.expect("a backup"), text);
+        }
+    }
 }
