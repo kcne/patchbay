@@ -390,9 +390,10 @@ enum Source {
 fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
     if is_listed(repo, "refs/heads/", branch)? {
         return match checked_out_elsewhere(repo, branch) {
-            Some(at) => Err(GitError::BranchInUse {
+            Some(holder) => Err(GitError::BranchInUse {
                 branch: branch.clone(),
-                at,
+                at: holder.path,
+                prunable: holder.prunable,
             }),
             None => Ok(Source::Local),
         };
@@ -405,27 +406,38 @@ fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
     })
 }
 
-/// Whether `under` has a ref spelled exactly as `branch`. `show-ref` finds the
-/// ref file of `topic` when asked for `Topic` on a disk that folds case, so
-/// its yes counts only when the listing agrees.
+/// Whether `under` has a ref spelled exactly as `branch`; an error when git
+/// would take one spelled in another case for it.
 fn is_listed(repo: &Path, under: &str, branch: &Branch) -> Result<bool, GitError> {
-    let reference = format!("{under}{}", branch.as_str());
-    if !git(repo, &["show-ref", "--verify", "--quiet", &reference])?.success {
-        return Ok(false);
-    }
     let refs = git_ok(repo, &["for-each-ref", "--format=%(refname)", under])?;
     let names = || refs.lines().filter_map(|name| name.strip_prefix(under));
     if names().any(|name| name == branch.as_str()) {
         return Ok(true);
     }
-    let asked = branch.as_str().to_lowercase();
-    match names().find(|name| name.to_lowercase() == asked) {
-        Some(found) => Err(GitError::BranchSpelled {
+    let Some(found) = names().find(|name| same_but_for_case(name, branch.as_str())) else {
+        return Ok(false);
+    };
+    // `show-ref` finds the ref file of `topic` under `Topic` when the disk folds
+    // case, even if the repo's config doesn't say so. It misses a packed ref.
+    let reference = format!("{under}{}", branch.as_str());
+    if folds_case(repo) || git(repo, &["show-ref", "--verify", "--quiet", &reference])?.success {
+        return Err(GitError::BranchSpelled {
             branch: branch.clone(),
             found: Branch::new(found),
-        }),
-        None => Ok(false),
+        });
     }
+    Ok(false)
+}
+
+/// Whether the repo's disk folds case, as git found when it made the repo: then
+/// `topic` and `Topic` share one ref file.
+fn folds_case(repo: &Path) -> bool {
+    git(repo, &["config", "--type=bool", "--get", "core.ignorecase"])
+        .is_ok_and(|run| run.stdout == "true")
+}
+
+fn same_but_for_case(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// The commit the local branch `branch` points at.
@@ -467,7 +479,7 @@ fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitErr
         return Ok(None);
     }
     if let Some(other) = checked_out_elsewhere(repo, branch) {
-        return Ok(Some(other));
+        return Ok(Some(other.path));
     }
     git_ok(repo, &["branch", "-D", "--", branch.as_str()])?;
     Ok(None)
@@ -597,6 +609,8 @@ struct WorktreeEntry {
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
     locked: Option<String>,
+    /// Whether `git worktree prune` would forget it: its folder is gone, and it isn't locked.
+    prunable: bool,
 }
 
 fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
@@ -613,6 +627,7 @@ fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
                 path: PathBuf::from(path),
                 branch: None,
                 locked: None,
+                prunable: false,
             });
         } else if let Some(entry) = entries.last_mut() {
             if let Some(branch) = line.strip_prefix("branch refs/heads/") {
@@ -621,6 +636,8 @@ fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
                 entry.locked = Some(String::new());
             } else if let Some(reason) = line.strip_prefix("locked ") {
                 entry.locked = Some(reason.to_owned());
+            } else if line.starts_with("prunable") {
+                entry.prunable = true;
             }
         }
     }
@@ -648,26 +665,29 @@ fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
 }
 
 /// The worktree that has `branch` checked out, or is rebasing or bisecting it, if any.
-fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<PathBuf> {
+/// Where the disk folds case, one that has it under another spelling counts too.
+fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+    let folds = folds_case(repo);
+    let is_it =
+        |name: &str| name == branch.as_str() || (folds && same_but_for_case(name, branch.as_str()));
     worktree_entries(repo)
         .into_iter()
         .find(|entry| match &entry.branch {
-            Some(on) => on == branch.as_str(),
-            None => returns_to(&entry.path, branch),
+            Some(on) => is_it(on),
+            None => returns_to(repo, &entry.path, is_it),
         })
-        .map(|entry| entry.path)
 }
 
-/// Whether the detached worktree `at` goes back to `branch` when its rebase or
-/// bisect ends. git lists it with no branch, and refuses to check it out elsewhere.
-fn returns_to(at: &Path, branch: &Branch) -> bool {
-    let Ok(git_dir) = git_ok(at, &["rev-parse", "--absolute-git-dir"]) else {
+/// Whether the detached worktree `at` goes back to the branch `is_it` accepts when its
+/// rebase or bisect ends. git lists it with no branch, and refuses to check it out elsewhere.
+fn returns_to(repo: &Path, at: &Path, is_it: impl Fn(&str) -> bool) -> bool {
+    let Some(git_dir) = git_dir_of(repo, at) else {
         return false;
     };
     let names = |file: &str| {
-        fs::read_to_string(Path::new(&git_dir).join(file)).is_ok_and(|text| {
+        fs::read_to_string(git_dir.join(file)).is_ok_and(|text| {
             let name = text.trim_end();
-            name.strip_prefix("refs/heads/").unwrap_or(name) == branch.as_str()
+            is_it(name.strip_prefix("refs/heads/").unwrap_or(name))
         })
     };
     [
@@ -677,6 +697,22 @@ fn returns_to(at: &Path, branch: &Branch) -> bool {
     ]
     .into_iter()
     .any(names)
+}
+
+/// The git dir of the worktree `at` of `repo`. When the folder is gone, the repo
+/// still has it, and git still holds its branch.
+fn git_dir_of(repo: &Path, at: &Path) -> Option<PathBuf> {
+    if let Ok(git_dir) = git_ok(at, &["rev-parse", "--absolute-git-dir"]) {
+        return Some(PathBuf::from(git_dir));
+    }
+    let admin_dirs = fs::read_dir(common_dir(repo).ok()?.join("worktrees")).ok()?;
+    admin_dirs.flatten().map(|dir| dir.path()).find(|admin| {
+        // A relative path (`worktree.useRelativePaths`) is relative to the admin dir.
+        fs::read_to_string(admin.join("gitdir")).is_ok_and(|text| {
+            let folder = admin.join(text.trim_end());
+            folder.parent().is_some_and(|folder| folder == at)
+        })
+    })
 }
 
 /// What one `git` invocation printed.
@@ -975,6 +1011,8 @@ fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitE
         return GitError::BranchInUse {
             branch: branch.clone(),
             at,
+            // Another process checked it out just now.
+            prunable: false,
         };
     }
     let command = args
