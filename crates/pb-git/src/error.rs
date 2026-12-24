@@ -45,13 +45,14 @@ pub enum GitError {
         found: Branch,
     },
     /// Another worktree has the branch checked out, or is rebasing or bisecting it.
-    #[error("branch `{}` is checked out in `{}`{}", branch.as_str(), at.display(), if *prunable { ", whose folder is gone; `git worktree prune` in the repo frees the branch" } else { "" })]
+    #[error("branch `{}` is checked out in `{}`{}", branch.as_str(), at.display(), if *prunable { ", which is gone or no longer a worktree; `git worktree prune` in the repo frees the branch" } else { "" })]
     BranchInUse {
         /// The branch asked for.
         branch: Branch,
         /// The worktree that has it.
         at: PathBuf,
-        /// Whether its folder is gone, so `git worktree prune` frees the branch.
+        /// Whether its folder is gone or no longer a worktree, so `git worktree prune`
+        /// frees the branch.
         prunable: bool,
     },
     /// Something already exists where the worktree should go.

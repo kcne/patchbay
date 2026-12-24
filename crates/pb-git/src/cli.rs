@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -609,7 +609,8 @@ struct WorktreeEntry {
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
     locked: Option<String>,
-    /// Whether `git worktree prune` would forget it: its folder is gone, and it isn't locked.
+    /// Whether `git worktree prune` would forget it: its folder is gone or no longer a
+    /// worktree, and it isn't locked.
     prunable: bool,
 }
 
@@ -699,20 +700,42 @@ fn returns_to(repo: &Path, at: &Path, is_it: impl Fn(&str) -> bool) -> bool {
     .any(names)
 }
 
-/// The git dir of the worktree `at` of `repo`. When the folder is gone, the repo
-/// still has it, and git still holds its branch.
+/// The git dir of the worktree `at` of `repo`. The repo's own record goes first: it
+/// outlives the folder, and in a plain folder made there since, git answers for whichever
+/// repo is around it.
 fn git_dir_of(repo: &Path, at: &Path) -> Option<PathBuf> {
-    if let Ok(git_dir) = git_ok(at, &["rev-parse", "--absolute-git-dir"]) {
-        return Some(PathBuf::from(git_dir));
-    }
-    let admin_dirs = fs::read_dir(common_dir(repo).ok()?.join("worktrees")).ok()?;
+    admin_dir_of(repo, at).or_else(|| {
+        // The main checkout has no record.
+        git_ok(at, &["rev-parse", "--absolute-git-dir"])
+            .ok()
+            .map(PathBuf::from)
+    })
+}
+
+/// Where `repo` keeps the linked worktree `at`: the `worktrees/<id>` whose `gitdir` names it.
+fn admin_dir_of(repo: &Path, at: &Path) -> Option<PathBuf> {
+    let worktrees = common_dir(repo).ok()?.join("worktrees");
+    let admin_dirs = fs::read_dir(worktrees.canonicalize().ok()?).ok()?;
     admin_dirs.flatten().map(|dir| dir.path()).find(|admin| {
         // A relative path (`worktree.useRelativePaths`) is relative to the admin dir.
         fs::read_to_string(admin.join("gitdir")).is_ok_and(|text| {
-            let folder = admin.join(text.trim_end());
-            folder.parent().is_some_and(|folder| folder == at)
+            let dot_git = without_parent_steps(&admin.join(text.trim_end()));
+            dot_git.parent() == Some(at)
         })
     })
+}
+
+/// `path` with each `..` taken by name: its folder may be gone, so the disk can't resolve it.
+fn without_parent_steps(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    resolved
 }
 
 /// What one `git` invocation printed.
