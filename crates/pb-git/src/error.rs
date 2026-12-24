@@ -29,8 +29,8 @@ pub enum GitError {
         /// What git printed, if git reported it.
         stderr: String,
     },
-    /// The branch to check out is neither a local branch nor on `origin`.
-    #[error("branch `{}` doesn't exist, here or on origin", branch.as_str())]
+    /// The branch to check out is neither a local branch nor on `origin`, as last fetched.
+    #[error("there is no local branch `{}`, nor one last fetched from origin; if it was pushed since, run `git fetch` first", branch.as_str())]
     BranchMissing {
         /// The branch asked for.
         branch: Branch,
@@ -44,7 +44,7 @@ pub enum GitError {
         /// The branch as the repo has it.
         found: Branch,
     },
-    /// Another worktree has the branch checked out.
+    /// Another worktree has the branch checked out, or is rebasing or bisecting it.
     #[error("branch `{}` is checked out in `{}`", branch.as_str(), at.display())]
     BranchInUse {
         /// The branch asked for.

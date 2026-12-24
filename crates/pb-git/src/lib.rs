@@ -48,7 +48,8 @@ pub trait Git {
 
     /// Creates `at` as a worktree of the existing branch `branch`: the local
     /// one, else `origin/<branch>`, which a new local branch tracks. Refuses a
-    /// branch that is in neither ([`GitError::BranchMissing`]) or that another
+    /// branch that is in neither ([`GitError::BranchMissing`]), that is only there
+    /// under another spelling ([`GitError::BranchSpelled`]) or that another
     /// worktree has checked out ([`GitError::BranchInUse`]). The worktree's
     /// base is the branch's tip. Like [`Git::create_worktree`] otherwise.
     fn checkout_worktree(

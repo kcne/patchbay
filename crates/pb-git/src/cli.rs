@@ -40,8 +40,15 @@ impl Git for GitCli {
         exclude_handoffs(&common_dir)?;
         let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
         if branch_exists(repo, branch)? {
-            if let Some(worktree) = made_before(repo, &common_dir, branch, at)? {
-                return Ok(worktree);
+            if made_before(&common_dir, branch, at)? {
+                // Where the branch leaves the repo's HEAD: the HEAD it was made
+                // from, unless that has moved back.
+                let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
+                return Ok(Worktree {
+                    path: at.to_path_buf(),
+                    branch: branch.clone(),
+                    base: CommitSha::new(base),
+                });
             }
             return Err(GitError::BranchExists {
                 branch: branch.clone(),
@@ -92,9 +99,12 @@ impl Git for GitCli {
         let common_dir = common_dir(repo)?;
         exclude_handoffs(&common_dir)?;
         // A call made again (D11): the worktree is there, on the branch.
-        if let Some(made) = made_before(repo, &common_dir, branch, at)? {
-            let base = tip_of(repo, branch)?;
-            return Ok(Worktree { base, ..made });
+        if made_before(&common_dir, branch, at)? {
+            return Ok(Worktree {
+                path: at.to_path_buf(),
+                branch: branch.clone(),
+                base: tip_of(repo, branch)?,
+            });
         }
         let source = source_of(repo, branch)?;
         claim(at)?;
@@ -378,7 +388,7 @@ enum Source {
 
 /// Where `branch` can be checked out from, or why it can't be.
 fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
-    if branch_exists(repo, branch)? {
+    if is_listed(repo, "refs/heads/", branch)? {
         return match checked_out_elsewhere(repo, branch) {
             Some(at) => Err(GitError::BranchInUse {
                 branch: branch.clone(),
@@ -387,13 +397,35 @@ fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
             None => Ok(Source::Local),
         };
     }
-    let remote = format!("refs/remotes/origin/{}", branch.as_str());
-    if git(repo, &["show-ref", "--verify", "--quiet", &remote])?.success {
+    if is_listed(repo, "refs/remotes/origin/", branch)? {
         return Ok(Source::Origin);
     }
     Err(GitError::BranchMissing {
         branch: branch.clone(),
     })
+}
+
+/// Whether `under` has a ref spelled exactly as `branch`. `show-ref` finds the
+/// ref file of `topic` when asked for `Topic` on a disk that folds case, so
+/// its yes counts only when the listing agrees.
+fn is_listed(repo: &Path, under: &str, branch: &Branch) -> Result<bool, GitError> {
+    let reference = format!("{under}{}", branch.as_str());
+    if !git(repo, &["show-ref", "--verify", "--quiet", &reference])?.success {
+        return Ok(false);
+    }
+    let refs = git_ok(repo, &["for-each-ref", "--format=%(refname)", under])?;
+    let names = || refs.lines().filter_map(|name| name.strip_prefix(under));
+    if names().any(|name| name == branch.as_str()) {
+        return Ok(true);
+    }
+    let asked = branch.as_str().to_lowercase();
+    match names().find(|name| name.to_lowercase() == asked) {
+        Some(found) => Err(GitError::BranchSpelled {
+            branch: branch.clone(),
+            found: Branch::new(found),
+        }),
+        None => Ok(false),
+    }
 }
 
 /// The commit the local branch `branch` points at.
@@ -615,12 +647,36 @@ fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
     Ok(worktree_entry(from, at).and_then(|entry| entry.locked))
 }
 
-/// The worktree that has `branch` checked out, if any.
+/// The worktree that has `branch` checked out, or is rebasing or bisecting it, if any.
 fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<PathBuf> {
     worktree_entries(repo)
         .into_iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch.as_str()))
+        .find(|entry| match &entry.branch {
+            Some(on) => on == branch.as_str(),
+            None => returns_to(&entry.path, branch),
+        })
         .map(|entry| entry.path)
+}
+
+/// Whether the detached worktree `at` goes back to `branch` when its rebase or
+/// bisect ends. git lists it with no branch, and refuses to check it out elsewhere.
+fn returns_to(at: &Path, branch: &Branch) -> bool {
+    let Ok(git_dir) = git_ok(at, &["rev-parse", "--absolute-git-dir"]) else {
+        return false;
+    };
+    let names = |file: &str| {
+        fs::read_to_string(Path::new(&git_dir).join(file)).is_ok_and(|text| {
+            let name = text.trim_end();
+            name.strip_prefix("refs/heads/").unwrap_or(name) == branch.as_str()
+        })
+    };
+    [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "BISECT_START",
+    ]
+    .into_iter()
+    .any(names)
 }
 
 /// What one `git` invocation printed.
@@ -760,32 +816,18 @@ fn claim(at: &Path) -> Result<(), GitError> {
     }
 }
 
-/// The worktree an earlier call made at `at` on `branch` of this repo, so a caller that
-/// died before recording it can make it again harmlessly (D11). Its base is where the
-/// branch leaves the repo's HEAD: the HEAD it was made from, unless that has moved back.
-fn made_before(
-    repo: &Path,
-    repo_common_dir: &Path,
-    branch: &Branch,
-    at: &Path,
-) -> Result<Option<Worktree>, GitError> {
+/// Whether an earlier call made the worktree at `at` on `branch` of this repo, so a
+/// caller that died before recording it can make it again harmlessly (D11).
+fn made_before(repo_common_dir: &Path, branch: &Branch, at: &Path) -> Result<bool, GitError> {
     let ours = fs::symlink_metadata(at).is_ok()
         && git(at, &["rev-parse", "--show-toplevel"])
             .is_ok_and(|run| run.success && same_path(Path::new(&run.stdout), at))
         && common_dir(at).is_ok_and(|theirs| same_path(&theirs, repo_common_dir));
     if !ours {
-        return Ok(None);
+        return Ok(false);
     }
     finish_if_half_made(at, branch)?;
-    if !checked_out_on(at, branch) {
-        return Ok(None);
-    }
-    let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
-    Ok(Some(Worktree {
-        path: at.to_path_buf(),
-        branch: branch.clone(),
-        base: CommitSha::new(base),
-    }))
+    Ok(checked_out_on(at, branch))
 }
 
 /// Finishes a worktree whose `git worktree add` was killed mid-way. git keeps it locked
@@ -916,7 +958,7 @@ fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
 }
 
 /// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
-/// this covers a race with another process creating the branch.
+/// this covers a race with another process creating the branch or checking it out.
 fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
     // A racer that made the branch first fails us one of two ways, by how close the race was.
     let locked = format!(
@@ -929,12 +971,28 @@ fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitE
             stderr,
         };
     }
+    if let Some(at) = used_by(&stderr) {
+        return GitError::BranchInUse {
+            branch: branch.clone(),
+            at,
+        };
+    }
     let command = args
         .iter()
         .map(|arg| arg.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
     GitError::Failed { command, stderr }
+}
+
+/// The worktree git says already has the branch: `fatal: 'x' is already used by
+/// worktree at '<path>'`, or `already checked out at` before git 2.42.
+fn used_by(stderr: &str) -> Option<PathBuf> {
+    let said = ["already used by worktree at '", "already checked out at '"];
+    stderr.lines().find_map(|line| {
+        let (_, rest) = said.iter().find_map(|said| line.split_once(said))?;
+        rest.strip_suffix('\'').map(PathBuf::from)
+    })
 }
 
 #[cfg(test)]
