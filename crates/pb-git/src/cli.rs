@@ -165,7 +165,7 @@ impl Git for GitCli {
         workdirs: &Path,
     ) -> Result<Removed, GitError> {
         let left = remove_folder(repo, at, workdirs)?;
-        if is_its_repo(repo, at) || is_repo(repo) {
+        if is_repo(repo) {
             git_ok(repo, &["worktree", "prune"])?;
         }
         Ok(match left {
@@ -326,7 +326,7 @@ fn remove_folder(repo: &Path, at: &Path, workdirs: &Path) -> Result<Option<PathB
         ];
         let run = git(repo, &at_arg)?;
         if !run.success && fs::symlink_metadata(at).is_err() {
-            // The folder is gone and git still knows it: `prune` below.
+            // The folder is gone and git still knows it: the caller prunes.
         } else if !run.success && !is_under(at, workdirs) {
             return Err(GitError::Failed {
                 command: format!("worktree remove -f -f -- {}", at.display()),
@@ -343,7 +343,7 @@ fn remove_folder(repo: &Path, at: &Path, workdirs: &Path) -> Result<Option<PathB
                 source,
             })?;
         } else {
-            // Not Patchbay's to delete; its branch still is, as git no longer ties them.
+            // Not Patchbay's to delete; git no longer ties it to the branch.
             left = Some(at.to_path_buf());
         }
     }
