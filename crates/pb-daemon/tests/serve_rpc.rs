@@ -12537,3 +12537,62 @@ fn a_conductor_that_exits_after_a_stop_hook_sent_it_on_leaves_its_run_exited() {
     assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
     assert_eq!(runs_done(&fixture, &patch), 0);
 }
+
+/// A Follow up sent while the Conductor's `script` goes on gets its turn once
+/// `claude` is idle.
+fn follow_up_goes_after(fixture: &Fixture, script: &str) {
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = conductor_asked(
+        fixture,
+        &mut client,
+        &format!(
+            "{}\n{script}\n{}\nsubmits docs; stops two",
+            queues(fixture),
+            takes_a_paste(fixture)
+        ),
+    );
+
+    follow_up_in_a_session(&mut client, &patch, "docs");
+
+    let handoff = eventually("the run is done", || {
+        client.handoff(&patch, "p2/session#1").ok()
+    });
+    assert_eq!(handoff.text, "two\n");
+}
+
+#[test]
+#[ignore = "qa: a prompt a UserPromptSubmit hook blocks counts as a turn that never ends"]
+fn qa_a_follow_up_goes_after_a_prompt_that_the_repos_own_hook_blocked() {
+    let fixture = Fixture::new();
+    // `claude` puts the prompt back into the input box: no turn, no `Stop`.
+    follow_up_goes_after(
+        &fixture,
+        r#"writes '"type":"system","subtype":"informational","content":"UserPromptSubmit operation blocked by hook:\\n[ups.sh]: no secrets\\n\\n\\nOriginal prompt: check","preventContinuation":true,"promptSubmitEnding":{"ending":{"kind":"blocked_by_hook","reason":"no secrets"},"promptKept":false}'"#,
+    );
+}
+
+#[test]
+#[ignore = "qa: what an old session left queued counts as waiting for ever"]
+fn qa_a_follow_up_goes_after_a_resume_into_a_session_that_left_something_queued() {
+    let fixture = Fixture::new();
+    // That session's `claude` was killed with a message in its queue, which
+    // `/resume` doesn't bring back.
+    follow_up_goes_after(
+        &fixture,
+        r#"stops one; sid=99999999-9999-4999-8999-999999999999; begins
+printf '%s\n' '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-01-01T00:00:00.000Z","content":"left over"}' >> "$HOME/.claude/projects/fake/$sid.jsonl"
+named"#,
+    );
+}
+
+#[test]
+fn qa_a_follow_up_goes_after_a_resume_into_a_session_with_an_empty_queue() {
+    let fixture = Fixture::new();
+    follow_up_goes_after(
+        &fixture,
+        r#"stops one; sid=99999999-9999-4999-8999-999999999999; begins
+printf '%s\n' '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-01-01T00:00:00.000Z","content":"old"}' '{"type":"queue-operation","operation":"dequeue","timestamp":"2026-01-01T00:00:01.000Z"}' '{"type":"user","message":{"content":"old"},"timestamp":"2026-01-01T00:00:01.100Z"}' '{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-01-01T00:00:02.000Z"}' >> "$HOME/.claude/projects/fake/$sid.jsonl"
+named"#,
+    );
+}
