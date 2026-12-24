@@ -35,8 +35,8 @@ pub(crate) enum SheetEvent {
 }
 
 pub(crate) struct Sheet {
-    title: String,
-    body: Option<String>,
+    pub(crate) title: String,
+    pub(crate) body: Option<String>,
     input: Option<Entity<InputState>>,
     choices: Vec<(String, Choice)>,
     /// The patch the choice acts on; none for About.

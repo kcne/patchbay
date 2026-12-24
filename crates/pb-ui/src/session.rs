@@ -1312,7 +1312,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a key typed as the focused terminal is replaced answers the ask on the rail"]
     fn keys_typed_as_the_terminal_gives_way_to_the_next_runs_answer_no_ask(
         cx: &mut TestAppContext,
     ) {
@@ -1345,5 +1344,84 @@ mod tests {
         settle(cx);
 
         assert!(in_terminal(&rig, cx));
+    }
+
+    /// The person types at patch 1's agent, patch 2 has a permission open, and
+    /// patch 1 leaves the list.
+    fn terminals_patch_leaves(
+        cx: &mut TestAppContext,
+    ) -> (Rig, Receiver<pb_proto::AskAnswer>, &mut VisualTestContext) {
+        let (rig, cx) = open(cx, live_run());
+        let (answer, answers) = mpsc::channel();
+        rig.shell
+            .update_in(cx, |shell, _, _| shell.answers = Some(answer));
+        let two = patch(2, "running");
+        let _ = rig
+            .tell
+            .send(Heard::Patches(vec![patch(1, "running"), two.clone()]));
+        let ask = crate::store::tests::ask(2, 2, "permission");
+        let _ = rig.tell.send(Heard::Asks(vec![ask]));
+        settle(cx);
+        focus_pane(&rig, cx);
+        let _ = rig.tell.send(Heard::Patches(vec![two]));
+        settle(cx);
+        assert_eq!(answers.try_iter().count(), 0);
+        (rig, answers, cx)
+    }
+
+    #[gpui::test]
+    fn keys_typed_as_the_terminals_patch_leaves_answer_no_other_patchs_ask(
+        cx: &mut TestAppContext,
+    ) {
+        let (_rig, answers, cx) = terminals_patch_leaves(cx);
+
+        cx.simulate_keystrokes("d a 1 tab enter d");
+        settle(cx);
+
+        assert_eq!(answers.try_iter().count(), 0, "typed at the agent");
+    }
+
+    #[gpui::test]
+    fn the_ask_keys_come_back_once_the_person_moves_the_focus(cx: &mut TestAppContext) {
+        let (_rig, answers, cx) = terminals_patch_leaves(cx);
+
+        cx.simulate_keystrokes("cmd-shift-e d");
+        settle(cx);
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [crate::store::tests::ask(2, 2, "permission").id]);
+    }
+
+    #[gpui::test]
+    fn a_click_gives_the_ask_keys_back(cx: &mut TestAppContext) {
+        let (_rig, answers, cx) = terminals_patch_leaves(cx);
+        let bar = cx.debug_bounds("title-bar").expect("the title bar");
+
+        cx.simulate_click(bar.center(), Modifiers::none());
+        cx.simulate_keystrokes("d");
+        settle(cx);
+
+        assert_eq!(answers.try_iter().count(), 1);
+    }
+
+    #[gpui::test]
+    fn enter_typed_as_the_terminal_gives_way_goes_into_no_other(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+        let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
+        let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
+        let _ = rig
+            .tell
+            .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
+        settle(cx);
+        let _ = typed(&rig);
+
+        cx.simulate_keystrokes("enter y");
+        settle(cx);
+
+        assert!(typed(&rig).is_empty(), "meant for the first agent");
+        cx.simulate_keystrokes("cmd-shift-e enter y");
+        settle(cx);
+        assert_eq!(typed(&rig), b"y");
     }
 }

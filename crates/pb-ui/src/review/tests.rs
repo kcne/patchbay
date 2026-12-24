@@ -1206,3 +1206,63 @@ fn the_session_tabs_wait_ends_on_the_next_revision(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("review-waiting").is_none());
     assert!(cx.debug_bounds("review-key-Approve").is_some());
 }
+
+#[gpui::test]
+fn a_comment_typed_as_its_patch_leaves_answers_no_other_patchs_ask(cx: &mut TestAppContext) {
+    let (rig, cx) = commenting(cx);
+    let two = patch(2, "needs-you");
+    let both = vec![patch(1, "needs-you"), two.clone()];
+    tell(&rig, Heard::Patches(both), cx);
+    let permission = crate::store::tests::ask(2, 2, "permission");
+    tell(
+        &rig,
+        Heard::Asks(vec![review_ask("its diff"), permission]),
+        cx,
+    );
+    click("review-line-new-1", cx);
+    cx.simulate_input("ad");
+    assert_eq!(answers(&rig).len(), 0);
+
+    tell(&rig, Heard::Patches(vec![two]), cx);
+    assert!(page(&rig, cx).is_none(), "the page went with its patch");
+    cx.simulate_keystrokes("d a enter");
+    cx.run_until_parked();
+
+    assert_eq!(answers(&rig).len(), 0);
+}
+
+#[gpui::test]
+fn keys_typed_as_the_session_tab_loses_its_terminal_answer_no_review(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+    let shown = page(&rig, cx).expect("a page");
+    let with = |terminal: Value| {
+        let mut json = serde_json::to_value(view()).expect("json");
+        for step in json["steps"].as_array_mut().expect("steps") {
+            for run in step["runs"].as_array_mut().expect("runs") {
+                run["terminal"] = terminal.clone();
+            }
+        }
+        Heard::Patch(serde_json::from_value(json).expect("a view"))
+    };
+    tell(
+        &rig,
+        with(json!("00000000-0000-7000-8000-000000000009")),
+        cx,
+    );
+    cx.update(|window, cx| {
+        shown.update(cx, |page, cx| page.set_tab(ReviewTab::Session, window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let pane = shown.read(cx).session.clone().expect("a session pane");
+        let focus = pane.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+
+    tell(&rig, with(Value::Null), cx);
+    cx.simulate_keystrokes("a enter");
+    cx.run_until_parked();
+
+    assert_eq!(answers(&rig).len(), 0);
+}
