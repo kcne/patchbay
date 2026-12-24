@@ -2005,6 +2005,62 @@ fn a_branch_held_by_a_deleted_folder_says_how_to_free_it() -> Setup<()> {
 }
 
 #[test]
+fn a_branch_a_deleted_folder_was_rebasing_is_in_use_with_relative_worktree_paths() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    git(&repo, &["config", "worktree.useRelativePaths", "true"])?;
+    // A move writes the paths again, now relative (git 2.48 on; older ones stay absolute).
+    let held = elsewhere.with_file_name("held");
+    move_worktree(&repo, &elsewhere, &held)?;
+    assert!(git(&held, &["rebase", "main"]).is_err(), "no conflict");
+    fs::remove_dir_all(&held)?;
+
+    assert_held_by(&repo, &held);
+    Ok(())
+}
+
+#[test]
+fn a_branch_a_deleted_folder_was_rebasing_is_in_use_after_a_plain_folder_takes_its_place()
+-> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    // Inside the checkout, git run in the plain folder answers for the main checkout.
+    let worktrees = repo.canonicalize()?.join(".worktrees");
+    fs::create_dir(&worktrees)?;
+    let held = worktrees.join("held");
+    move_worktree(&repo, &elsewhere, &held)?;
+    assert!(git(&held, &["rebase", "main"]).is_err(), "no conflict");
+    fs::remove_dir_all(&held)?;
+    fs::create_dir(&held)?;
+
+    assert_held_by(&repo, &held);
+    let refused = refusal(&repo)?;
+    assert!(refused.contains("no longer a worktree"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_branch_the_main_checkout_is_rebasing_is_in_use() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    git(
+        &repo,
+        &["worktree", "remove", &elsewhere.display().to_string()],
+    )?;
+    git(&repo, &["checkout", "-q", "topic"])?;
+    assert!(git(&repo, &["rebase", "main"]).is_err(), "no conflict");
+
+    assert_held_by(&repo, &repo.canonicalize()?);
+    Ok(())
+}
+
+fn move_worktree(repo: &Path, from: &Path, to: &Path) -> Setup<()> {
+    let (from, to) = (from.display().to_string(), to.display().to_string());
+    git(repo, &["worktree", "move", &from, &to])?;
+    Ok(())
+}
+
+#[test]
 fn a_branch_held_by_a_locked_missing_folder_does_not_suggest_a_prune() -> Setup<()> {
     // Locked, e.g. on an unplugged disk: a prune would leave it.
     let dir = TempDir::new()?;
