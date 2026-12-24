@@ -457,6 +457,7 @@ struct StoredHandoff {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredWorkdir {
     Worktree { repo: PathBuf, path: PathBuf },
+    ReusedBranch { repo: PathBuf, path: PathBuf },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -851,6 +852,10 @@ impl From<&PatchEvent> for StoredEvent {
                         repo: repo.clone(),
                         path: path.clone(),
                     },
+                    WorkdirSpec::ReusedBranch { repo, path } => StoredWorkdir::ReusedBranch {
+                        repo: repo.clone(),
+                        path: path.clone(),
+                    },
                 },
                 branch: branch.clone(),
                 autonomy: *autonomy,
@@ -1142,6 +1147,9 @@ impl StoredEvent {
                 brief,
                 workdir: match workdir {
                     StoredWorkdir::Worktree { repo, path } => WorkdirSpec::Worktree { repo, path },
+                    StoredWorkdir::ReusedBranch { repo, path } => {
+                        WorkdirSpec::ReusedBranch { repo, path }
+                    }
                 },
                 branch,
                 autonomy,

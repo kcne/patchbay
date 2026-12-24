@@ -18,7 +18,9 @@ use crate::carry::{Clock, Ids};
 use crate::log::PatchLog;
 use crate::login_env::StepEnvironment;
 use crate::name;
-use crate::start_checks::{self, StartError, Taken, branch, free_branch, free_name};
+use crate::start_checks::{
+    self, StartError, Taken, branch, existing_branch, free_branch, free_name,
+};
 use crate::stop::Ending;
 use crate::workflow_file::{self, WorkflowFileError, parse, warnings};
 use crate::world::{RandomIds, SystemClock};
@@ -36,6 +38,14 @@ impl Checked {
     /// The repo's top level, as patch rows give it.
     pub(super) fn repo(&self) -> String {
         self.repo.display().to_string()
+    }
+
+    /// The existing branch the start asks to work on, if it asks for one.
+    pub(super) fn reused_branch(&self) -> Option<&str> {
+        self.params
+            .branch
+            .as_deref()
+            .filter(|_| self.params.reuse_branch)
     }
 }
 
@@ -63,6 +73,9 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
         }
         None => name::slug(&params.brief),
     };
+    if params.reuse_branch && params.branch.is_none() {
+        return Err(invalid("reuse_branch needs a branch".to_string()));
+    }
     let repo = absolute(&params.repo)?;
     // Not tied to the patch's own run: it only reads the login shell.
     let environment = StepEnvironment::new(stopping);
@@ -118,6 +131,9 @@ pub(super) fn open(
     } = checked;
     let name = free_name(data, &repo, &wanted, taken).map_err(refusal)?;
     let branch = match &params.branch {
+        Some(wanted) if params.reuse_branch => {
+            existing_branch(&repo, Branch::new(wanted)).map_err(refusal)?
+        }
         Some(wanted) => free_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
     };
@@ -152,9 +168,13 @@ fn write(
     let patch = ids.patch();
     let open = PatchCommand::Open {
         patch,
-        workdir: WorkdirSpec::Worktree {
-            repo: repo.to_path_buf(),
-            path: default_worktree_path(data, repo, &name),
+        workdir: {
+            let (repo, path) = (repo.to_path_buf(), default_worktree_path(data, repo, &name));
+            if params.reuse_branch {
+                WorkdirSpec::ReusedBranch { repo, path }
+            } else {
+                WorkdirSpec::Worktree { repo, path }
+            }
         },
         branch,
         name,
@@ -175,7 +195,7 @@ fn write(
     Ok((rows::summary(patch, &folded), shape, log))
 }
 
-fn invalid(message: String) -> RpcError {
+pub(super) fn invalid(message: String) -> RpcError {
     RpcError {
         code: code::INVALID_PARAMS,
         message,
@@ -221,6 +241,7 @@ mod tests {
                 brief: "check".to_string(),
                 name: None,
                 branch: None,
+                reuse_branch: false,
                 autonomy: None,
             },
             wanted: PatchName::new("check").expect("name"),
@@ -268,6 +289,7 @@ mod tests {
                 brief: "chat".to_string(),
                 name: None,
                 branch: None,
+                reuse_branch: false,
                 autonomy: None,
             },
             wanted: PatchName::new("chat").expect("name"),

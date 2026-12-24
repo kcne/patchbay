@@ -39,6 +39,8 @@ pub(super) struct Shape {
     steps: Vec<StepView>,
     edges_taken: Vec<TakenEdge>,
     graph: Option<GraphView>,
+    /// Whether the patch's branch was there before it, so a delete keeps it.
+    pub(super) reused_branch: bool,
     /// The patch's own terminals, oldest first.
     terminals: Vec<PatchTerminalView>,
     /// Every run the patch spawned, in any phase, with where its valid
@@ -125,6 +127,7 @@ pub(super) fn shape(
         steps,
         edges_taken: taken_edges(workflow, state),
         graph: driver.workflow().map(graph),
+        reused_branch: state.reuses_branch(),
         terminals: state
             .patch_terminals()
             .iter()

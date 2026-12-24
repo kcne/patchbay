@@ -643,6 +643,18 @@ impl Registry {
             return Err(shutting_down());
         }
         let repo = checked.repo();
+        // git names only the worktree; the person knows the patch.
+        if let Some(branch) = checked.reused_branch()
+            && let Some(holder) = self
+                .patches
+                .values()
+                .find(|p| p.repo == repo && p.branch == branch && p.status != PatchStatus::Closed)
+        {
+            return Err(opening::invalid(format!(
+                "branch `{branch}` is checked out by open patch `{}`",
+                holder.name
+            )));
+        }
         let names: Vec<String> = self.patches.values().map(|p| p.name.clone()).collect();
         let branches: Vec<String> = self
             .patches
@@ -812,14 +824,20 @@ impl Registry {
             _ => return self.close_checked(params, via, reply),
         };
         reap(&mut self.checks);
+        let reused = self
+            .shapes
+            .get(&params.patch)
+            .is_some_and(|shape| shape.reused_branch);
         let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
-                GitCli.unfinished_work(
-                    Path::new(&summary.repo),
-                    &workdir,
-                    &Branch::new(summary.branch),
-                )
+                let repo = Path::new(&summary.repo);
+                let branch = Branch::new(summary.branch);
+                if reused {
+                    GitCli.unfinished_work_keeping_branch(repo, &workdir, &branch)
+                } else {
+                    GitCli.unfinished_work(repo, &workdir, &branch)
+                }
             })
             .await;
             // A stop came meanwhile: the inbox is no longer read.

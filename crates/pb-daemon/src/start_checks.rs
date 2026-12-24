@@ -136,6 +136,24 @@ pub(crate) fn free_branch(
     Ok(wanted)
 }
 
+/// `wanted`, when it is there to check out: a local branch or one on
+/// `origin`, held by no worktree.
+pub(crate) fn existing_branch(repo: &Path, wanted: Branch) -> Result<Branch, StartError> {
+    if !branch_name_is_valid(repo, &wanted).map_err(anyhow::Error::from)? {
+        return Err(StartError::Invalid(format!(
+            "branch `{}` is not a name git can give a branch",
+            wanted.as_str()
+        )));
+    }
+    match GitCli.can_check_out(repo, &wanted) {
+        Ok(()) => Ok(wanted),
+        Err(refused @ (GitError::BranchMissing { .. } | GitError::BranchInUse { .. })) => {
+            Err(StartError::Invalid(refused.to_string()))
+        }
+        Err(error) => Err(StartError::Other(error.into())),
+    }
+}
+
 /// `pb/<name>`.
 pub(crate) fn branch(name: &PatchName) -> Branch {
     Branch::new(format!("pb/{name}"))

@@ -46,6 +46,38 @@ pub trait Git {
         at: &Path,
     ) -> Result<Worktree, GitError>;
 
+    /// Creates `at` as a worktree of the existing branch `branch`: the local
+    /// one, else `origin/<branch>`, which a new local branch tracks. Refuses a
+    /// branch that is in neither ([`GitError::BranchMissing`]) or that another
+    /// worktree has checked out ([`GitError::BranchInUse`]). The worktree's
+    /// base is the branch's tip. Like [`Git::create_worktree`] otherwise.
+    fn checkout_worktree(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+    ) -> Result<Worktree, GitError>;
+
+    /// Whether [`Git::checkout_worktree`] can check `branch` out, and why not.
+    fn can_check_out(&self, repo: &Path, branch: &Branch) -> Result<(), GitError>;
+
+    /// [`Git::unfinished_work`] when the branch stays: its commits are not lost,
+    /// only files, a lock and commits on a detached HEAD.
+    fn unfinished_work_keeping_branch(
+        &self,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError>;
+
+    /// [`Git::remove_worktree`], leaving `branch` in `repo`.
+    fn remove_worktree_keeping_branch(
+        &self,
+        repo: &Path,
+        at: &Path,
+        workdirs: &Path,
+    ) -> Result<Removed, GitError>;
+
     /// Whether `repo` has a local branch named `branch`; `NotARepo` when
     /// `repo` isn't in a git repository.
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;

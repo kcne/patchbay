@@ -140,6 +140,10 @@ struct StartArgs {
     /// The patch's branch; `pb/<name>` by default.
     #[arg(long)]
     branch: Option<String>,
+    /// Work on `--branch` as it is, a local branch or one on origin, checked
+    /// out in a fresh worktree.
+    #[arg(long, requires = "branch")]
+    reuse_branch: bool,
     /// `manual`, `auto` or `bypass`; the daemon's default otherwise.
     #[arg(long)]
     autonomy: Option<String>,
@@ -301,6 +305,7 @@ fn start_request(args: StartArgs) -> Result<PatchStart, String> {
         brief,
         name: args.name,
         branch: args.branch,
+        reuse_branch: args.reuse_branch,
         autonomy,
     })
 }

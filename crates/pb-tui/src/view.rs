@@ -1043,6 +1043,7 @@ impl View {
                     brief,
                     name: None,
                     branch: None,
+                    reuse_branch: false,
                     autonomy: None,
                 });
             }

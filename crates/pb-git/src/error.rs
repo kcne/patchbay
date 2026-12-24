@@ -29,6 +29,20 @@ pub enum GitError {
         /// What git printed, if git reported it.
         stderr: String,
     },
+    /// The branch to check out is neither a local branch nor on `origin`.
+    #[error("branch `{}` doesn't exist, here or on origin", branch.as_str())]
+    BranchMissing {
+        /// The branch asked for.
+        branch: Branch,
+    },
+    /// Another worktree has the branch checked out.
+    #[error("branch `{}` is checked out in `{}`", branch.as_str(), at.display())]
+    BranchInUse {
+        /// The branch asked for.
+        branch: Branch,
+        /// The worktree that has it.
+        at: PathBuf,
+    },
     /// Something already exists where the worktree should go.
     #[error("`{}` already exists", path.display())]
     PathExists {

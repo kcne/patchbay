@@ -404,6 +404,10 @@ pub struct PatchStart {
     /// Else `pb/<patch-name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Use `branch` as it is, checked out in a fresh worktree, instead of
+    /// making a new one: a local branch, or `origin/<branch>`, which it tracks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_branch: bool,
     /// Else the daemon's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
