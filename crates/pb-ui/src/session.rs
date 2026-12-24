@@ -1310,4 +1310,40 @@ mod tests {
         assert_eq!(answers.try_iter().count(), 1);
         assert!(!in_terminal(&rig, cx));
     }
+
+    #[gpui::test]
+    #[ignore = "qa: a key typed as the focused terminal is replaced answers the ask on the rail"]
+    fn keys_typed_as_the_terminal_gives_way_to_the_next_runs_answer_no_ask(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, cx) = open(cx, live_run());
+        let answers = with_permission(&rig, cx);
+        focus_pane(&rig, cx);
+        cx.simulate_keystrokes("a");
+        settle(cx);
+        assert_eq!(answers.try_iter().count(), 0, "the terminal's key");
+
+        let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
+        let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
+        let _ = rig
+            .tell
+            .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
+        settle(cx);
+        assert_eq!(shown(&rig, cx), Some(term(2)));
+        cx.simulate_keystrokes("d");
+        settle(cx);
+
+        assert_eq!(answers.try_iter().count(), 0, "typed at the agent");
+    }
+
+    #[gpui::test]
+    fn a_widget_added_beside_the_terminal_leaves_it_the_keys(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+
+        cx.dispatch_action(crate::menus::AddRail);
+        settle(cx);
+
+        assert!(in_terminal(&rig, cx));
+    }
 }

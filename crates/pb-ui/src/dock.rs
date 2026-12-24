@@ -2140,4 +2140,151 @@ mod tests {
         drawn(cx, "widget-patch-page");
         drawn(cx, "widget-patch-page-2");
     }
+
+    /// Any run of changes, tabs brought forward included: the keys go by what is
+    /// drawn, the patch page can always be shown, and the menu keeps working.
+    #[gpui::test]
+    fn what_counts_as_in_front_is_what_is_drawn(cx: &mut TestAppContext) {
+        for seed in 1..=20 {
+            fronts_at_random(cx, seed);
+        }
+    }
+
+    fn fronts_at_random(cx: &mut TestAppContext, seed: usize) {
+        let mut state = seed * 6007;
+        let mut next = |below: usize| {
+            state = (state * 1_103_515_245 + 12_345) % (1 << 31);
+            (state >> 8) % below
+        };
+        let (shell, cx) = open(cx, None, patches());
+        for turn in 0..20 {
+            let (act, at) = (next(8), next(64));
+            do_in(&shell, cx, |shell, window, cx| {
+                let kind = Kind::ALL[at % 3];
+                let place = [Place::Left, Place::Right, Place::Bottom, Place::Centre][at % 4];
+                let Some(widget) = shell.dock.widgets.get(at % shell.dock.widgets.len().max(1))
+                else {
+                    shell.add_widget(kind, window, cx);
+                    return;
+                };
+                let id = widget.id.clone();
+                match act {
+                    0 if shell.dock.widgets.len() < 6 => {
+                        shell.add_widget(kind, window, cx);
+                    }
+                    1 => shell.remove_widget(&id, window, cx),
+                    2 => shell.toggle_kind(kind, window, cx),
+                    3 | 4 => shell.bring_forward(&id, window, cx),
+                    _ => shell.move_widget(&id, place, window, cx),
+                }
+            });
+            let widgets = cx.update(|_, cx| shell.read(cx).widgets().to_vec());
+            for widget in &widgets {
+                let name: &'static str = Box::leak(format!("widget-{}", widget.id).into());
+                let front = cx.update(|_, cx| shell.read(cx).dock.in_front(&widget.id, cx));
+                assert_eq!(
+                    front,
+                    bounds(cx, name).is_some(),
+                    "seed {seed}, turn {turn}: {}",
+                    widget.id
+                );
+            }
+        }
+        // Every patch page gone, the menu brings one back where it can be seen.
+        do_in(&shell, cx, |shell, window, cx| {
+            let pages: Vec<String> = shell
+                .dock
+                .widgets
+                .iter()
+                .filter(|widget| widget.kind == Kind::PatchPage)
+                .map(|widget| widget.id.clone())
+                .collect();
+            for id in pages {
+                shell.remove_widget(&id, window, cx);
+            }
+        });
+        cx.dispatch_action(crate::menus::TogglePatchPage);
+        let page = drawn(cx, "widget-patch-page").size;
+        assert!(page.width > px(100.0), "seed {seed}: {page:?}");
+        assert!(page.height > px(50.0), "seed {seed}: {page:?}");
+    }
+
+    #[gpui::test]
+    fn answering_from_the_second_rails_draft_keeps_the_keys_there(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            let id = shell.add_widget(Kind::Rail, window, cx);
+            let two = patch(2, "running").id;
+            shell.set_scope(&id, Scope::Pinned { patch: two }, cx);
+        });
+        pick(&shell, cx, 1);
+        say(
+            &tell,
+            Heard::Asks(vec![permission(1, 1), permission(2, 2), permission(3, 2)]),
+            cx,
+        );
+        type_in(&shell, cx, "rail-2");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let first: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(first, [permission(2, 2).id]);
+
+        cx.simulate_keystrokes("escape d");
+        cx.run_until_parked();
+
+        let then: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(then, [permission(3, 2).id]);
+    }
+
+    #[gpui::test]
+    fn two_refused_deletes_are_asked_one_after_the_other(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        let _ = tell.send(unfinished_close());
+        say(&tell, unfinished_close(), cx);
+
+        for _ in 0..2 {
+            drawn(cx, "sheet");
+            cx.simulate_keystrokes("cmd-enter");
+            cx.run_until_parked();
+            assert_eq!(sent.try_iter().count(), 1);
+        }
+
+        assert_eq!(bounds(cx, "sheet"), None);
+    }
+
+    #[gpui::test]
+    fn no_ask_is_answered_from_behind_a_dialog(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        say(&tell, unfinished_close(), cx);
+        drawn(cx, "sheet");
+
+        cx.simulate_keystrokes("d a enter tab 1");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+        drawn(cx, "sheet");
+    }
+
+    #[gpui::test]
+    fn keys_typed_in_a_draft_whose_ask_closes_answer_no_other_ask(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(
+            &tell,
+            Heard::Asks(vec![permission(1, 1), permission(3, 1)]),
+            cx,
+        );
+        type_in(&shell, cx, "rail");
+
+        say(&tell, Heard::Asks(vec![permission(3, 1)]), cx);
+        cx.simulate_keystrokes("t space d o space i t");
+        cx.run_until_parked();
+
+        assert_eq!(answers.try_iter().count(), 0);
+    }
 }
