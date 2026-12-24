@@ -953,6 +953,22 @@ mod tests {
     }
 
     #[test]
+    fn a_racer_checking_the_branch_out_first_is_branch_in_use() {
+        // The second wording is git's before 2.42.
+        for said in ["already used by worktree at", "already checked out at"] {
+            let stderr = format!(
+                "Preparing worktree (checking out 'topic')\nfatal: 'topic' is {said} '/tmp/it's here'"
+            );
+            let args = [OsStr::new("worktree"), OsStr::new("add")];
+            let err = worktree_add_failed(&Branch::new("topic"), &args, stderr);
+            assert!(
+                matches!(&err, GitError::BranchInUse { at, .. } if at == Path::new("/tmp/it's here")),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_branch_git_can_make_is_valid() {
         let at = std::env::temp_dir();
         for good in ["feature/mine", "pb/x", "taken"] {

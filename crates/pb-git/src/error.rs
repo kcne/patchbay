@@ -35,6 +35,15 @@ pub enum GitError {
         /// The branch asked for.
         branch: Branch,
     },
+    /// The branch to check out is there under another spelling: on a disk that
+    /// folds case, git takes both for one branch and would check it out twice.
+    #[error("there is no branch `{}`, only `{}`", branch.as_str(), found.as_str())]
+    BranchSpelled {
+        /// The branch asked for.
+        branch: Branch,
+        /// The branch as the repo has it.
+        found: Branch,
+    },
     /// Another worktree has the branch checked out.
     #[error("branch `{}` is checked out in `{}`", branch.as_str(), at.display())]
     BranchInUse {

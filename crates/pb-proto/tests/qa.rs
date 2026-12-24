@@ -226,7 +226,7 @@ fn check_version_takes_any_patch_of_its_minor_only() {
     assert!(check_version(&version("0.12.42")).is_ok());
     for client in [
         "0.0.1", "0.0.0", "0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.7.0", "0.8.0", "0.9.0",
-        "0.10.0", "1.1.0",
+        "0.10.0", "0.11.0", "1.1.0",
     ] {
         assert!(check_version(&version(client)).is_err(), "{client}");
     }

@@ -2462,8 +2462,51 @@ fn a_start_reusing_a_missing_branch_is_refused() {
 
     let started = fixture.start(&one_step("test", "true"), "x", REUSE_TOPIC);
 
-    assert_refused(&started, "branch `topic` doesn't exist");
+    assert_refused(&started, "no local branch `topic`");
+    // Nothing is fetched, so one pushed a minute ago is missing too.
+    assert_refused(&started, "git fetch");
     assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_start_reusing_a_branch_in_another_spelling_is_refused() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+
+    let started = fixture.start(
+        &one_step("test", "true"),
+        "x",
+        &["--branch", "Topic", "--reuse-branch"],
+    );
+
+    assert_refused(&started, "`Topic`");
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_start_reusing_a_branch_an_open_patch_switched_to_is_refused_naming_it() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let switches = one_step("test", "git checkout -q topic");
+    assert_waits_on_ask(&fixture.start(&switches, "first one", &[]));
+
+    let second = fixture.start(&one_step("test", "true"), "second", REUSE_TOPIC);
+
+    assert_refused(&second, "`topic` is checked out by open patch `first-one`");
+    assert_eq!(fixture.logs().len(), 1);
+}
+
+#[test]
+fn a_start_reusing_a_branch_an_open_patch_switched_away_from_says_whose_it_is() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let switches = one_step("test", "git checkout -q -b other");
+    assert_waits_on_ask(&fixture.start(&switches, "first one", REUSE_TOPIC));
+
+    let second = fixture.start(&one_step("test", "true"), "second", REUSE_TOPIC);
+
+    assert_refused(&second, "`topic` belongs to open patch `first-one`");
+    assert_eq!(fixture.logs().len(), 1);
 }
 
 #[test]
