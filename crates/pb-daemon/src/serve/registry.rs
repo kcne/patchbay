@@ -36,7 +36,7 @@ use super::{diff, opening, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
-use crate::start_checks::Taken;
+use crate::start_checks::{OpenPatch, Taken};
 use crate::stop::{self, Ending};
 use crate::world::RepoRestorePoints;
 
@@ -643,18 +643,6 @@ impl Registry {
             return Err(shutting_down());
         }
         let repo = checked.repo();
-        // git names only the worktree; the person knows the patch.
-        if let Some(branch) = checked.reused_branch()
-            && let Some(holder) = self
-                .patches
-                .values()
-                .find(|p| p.repo == repo && p.branch == branch && p.status != PatchStatus::Closed)
-        {
-            return Err(opening::invalid(format!(
-                "branch `{branch}` is checked out by open patch `{}`",
-                holder.name
-            )));
-        }
         let names: Vec<String> = self.patches.values().map(|p| p.name.clone()).collect();
         let branches: Vec<String> = self
             .patches
@@ -662,11 +650,22 @@ impl Registry {
             .filter(|p| p.repo == repo)
             .map(|p| p.branch.clone())
             .collect();
+        let open: Vec<OpenPatch> = self
+            .patches
+            .values()
+            .filter(|p| p.repo == repo && p.status != PatchStatus::Closed)
+            .map(|p| OpenPatch {
+                name: p.name.clone(),
+                branch: p.branch.clone(),
+                workdir: PathBuf::from(&p.workdir),
+            })
+            .collect();
         let data = self.tools.data.clone();
         let opened = tokio::task::spawn_blocking(move || {
             let taken = Taken {
                 names: &names,
                 branches: &branches,
+                open: &open,
             };
             opening::open(&data, checked, taken)
         })

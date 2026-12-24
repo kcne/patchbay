@@ -39,14 +39,6 @@ impl Checked {
     pub(super) fn repo(&self) -> String {
         self.repo.display().to_string()
     }
-
-    /// The existing branch the start asks to work on, if it asks for one.
-    pub(super) fn reused_branch(&self) -> Option<&str> {
-        self.params
-            .branch
-            .as_deref()
-            .filter(|_| self.params.reuse_branch)
-    }
 }
 
 /// The slow part of a start, run off the registry's task so `patch.list`
@@ -132,7 +124,7 @@ pub(super) fn open(
     let name = free_name(data, &repo, &wanted, taken).map_err(refusal)?;
     let branch = match &params.branch {
         Some(wanted) if params.reuse_branch => {
-            existing_branch(&repo, Branch::new(wanted)).map_err(refusal)?
+            existing_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?
         }
         Some(wanted) => free_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
@@ -195,7 +187,7 @@ fn write(
     Ok((rows::summary(patch, &folded), shape, log))
 }
 
-pub(super) fn invalid(message: String) -> RpcError {
+fn invalid(message: String) -> RpcError {
     RpcError {
         code: code::INVALID_PARAMS,
         message,
@@ -251,6 +243,7 @@ mod tests {
         let taken = Taken {
             names: &[],
             branches: &[],
+            open: &[],
         };
 
         let (_, _, log) = open(dir.path(), checked, taken).expect("opens");
@@ -299,6 +292,7 @@ mod tests {
         let taken = Taken {
             names: &[],
             branches: &[],
+            open: &[],
         };
 
         let (summary, shape, _log) = open(dir.path(), checked, taken).expect("opens");
