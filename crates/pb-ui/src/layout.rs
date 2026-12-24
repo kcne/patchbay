@@ -1,4 +1,89 @@
-//! The window as data: a tree of named panels the shell renders.
+//! The window as data: a tree of named panels the shell renders, and the
+//! widget instances of the dock (D55) with the `layout.json` that keeps them.
+
+use std::path::Path;
+
+use gpui_component::dock::DockAreaState;
+use pb_proto::PatchId;
+use serde::{Deserialize, Serialize};
+
+/// The kind of a widget: its dock panel's stable name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Kind {
+    Patches,
+    PatchPage,
+    Rail,
+}
+
+/// What a widget instance shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Scope {
+    /// The patch picked in the window.
+    Selected,
+    /// Every patch, or those of one repo.
+    All {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+    },
+    /// One patch, wherever the pick goes.
+    Pinned { patch: PatchId },
+}
+
+/// Where an instance sits, seen from the patch page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Place {
+    Left,
+    Right,
+    Bottom,
+    Centre,
+}
+
+/// One widget instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Widget {
+    pub(crate) id: String,
+    pub(crate) kind: Kind,
+    pub(crate) place: Place,
+    pub(crate) scope: Scope,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hidden: bool,
+    /// The kind's own settings; today's kinds have none.
+    #[serde(default)]
+    pub(crate) settings: serde_json::Value,
+}
+
+/// The dock's layout: the instances, and where the library draws them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Layout {
+    pub(crate) widgets: Vec<Widget>,
+    pub(crate) dock: DockAreaState,
+}
+
+/// What reading `layout.json` gave.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Read {
+    pub(crate) layout: Layout,
+    /// The line to show when the file couldn't be read.
+    pub(crate) notice: Option<String>,
+}
+
+/// The layout of a first launch, and of View → Reset layout.
+pub(crate) fn default_layout() -> Layout {
+    todo!()
+}
+
+/// The layout saved at `path`, else the default.
+pub(crate) fn read(path: &Path) -> Read {
+    todo!("{path:?}")
+}
+
+/// Writes `layout` to `path`.
+pub(crate) fn write(path: &Path, layout: &Layout) -> std::io::Result<()> {
+    todo!("{path:?} {layout:?}")
+}
 
 /// How a slot takes room along its parent's axis.
 #[derive(Debug, Clone, Copy, PartialEq)]

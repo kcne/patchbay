@@ -78,6 +78,8 @@ pub struct Shell {
     pub(crate) review: Option<Entity<ReviewPage>>,
     /// A run the rail asked to review, opened at the next frame, which has the window.
     opening: Option<(PatchId, RunKey)>,
+    /// Carries the Patch menu's calls to the daemon link.
+    pub(crate) commands: Option<Sender<pb_proto::Method>>,
     /// Carries the review page's reads to the daemon link.
     pub(crate) reviews: Option<Sender<ReviewCall>>,
     /// Carries the session panes' watching, typing and resizing to the daemon link.
@@ -213,6 +215,7 @@ impl Shell {
             terminals: None,
             review: None,
             reviews: None,
+            commands: None,
             opening: None,
             panes: HashMap::new(),
             shown: None,

@@ -4,11 +4,13 @@ use pb_term as _;
 
 pub(crate) mod card;
 pub mod components;
+pub(crate) mod dock;
 pub mod gallery;
 pub(crate) mod graph;
 pub(crate) mod layer;
 pub(crate) mod layout;
 pub mod link;
+pub(crate) mod menus;
 pub mod page;
 pub mod rail;
 pub(crate) mod review;
