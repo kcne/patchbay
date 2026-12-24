@@ -1432,7 +1432,6 @@ impl PatchState {
         &self.edges
     }
 
-    /// The patch's Patches-list row; None before `PatchOpened`.
     /// Whether the patch works on a branch that was there before it.
     pub fn reuses_branch(&self) -> bool {
         self.identity
@@ -1440,6 +1439,7 @@ impl PatchState {
             .is_some_and(|identity| identity.reused_branch)
     }
 
+    /// The patch's Patches-list row; None before `PatchOpened`.
     pub fn summary(&self) -> Option<PatchSummary> {
         let identity = self.identity.as_ref()?;
         let current = self.last_run.as_ref().and_then(|key| self.runs.get(key));
