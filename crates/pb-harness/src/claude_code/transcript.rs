@@ -1,5 +1,5 @@
-//! What a session's transcript says: what it used (#382) and where a person
-//! or Patchbay interrupted it (#410).
+//! What a session's transcript says: what it used (#382), where a person or
+//! Patchbay interrupted it (#410), and how its turns begin and end (#450).
 
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -92,36 +92,66 @@ pub fn transcript_interrupts(mut reader: impl BufRead) -> Vec<TranscriptInterrup
     found
 }
 
-/// The interrupt a transcript line tells of: a `user` line whose one text
-/// block is Claude Code's own phrase. A prompt a person typed is a string,
-/// and a sidechain's interrupt is not the run's turn.
+/// The interrupt a transcript line tells of. A sidechain's is not the run's
+/// turn.
 fn interrupt_of(line: &[u8]) -> Option<TranscriptInterrupt> {
     let entry: Value = serde_json::from_slice(line).ok()?;
     if entry["type"] != "user" || entry["isSidechain"] == true {
         return None;
     }
-    let [block] = entry["message"]["content"].as_array()?.as_slice() else {
-        return None;
-    };
-    let for_tool_use = match block["text"].as_str()? {
-        "[Request interrupted by user]" => false,
-        "[Request interrupted by user for tool use]" => true,
-        _ => return None,
-    };
     Some(TranscriptInterrupt {
+        for_tool_use: interrupted_for_tool_use(&entry)?,
         at: entry["timestamp"].as_str()?.parse().ok()?,
-        for_tool_use,
     })
 }
 
-/// A change to the messages that wait while Claude Code is in a turn.
+/// Whether an interrupt cut a tool use off; None when the `user` line `entry`
+/// is no interrupt. One is a single text block with Claude Code's own phrase; a
+/// prompt a person typed is a string.
+fn interrupted_for_tool_use(entry: &Value) -> Option<bool> {
+    let [block] = entry["message"]["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    match block["text"].as_str()? {
+        "[Request interrupted by user]" => Some(false),
+        "[Request interrupted by user for tool use]" => Some(true),
+        _ => None,
+    }
+}
+
+/// A line that tells of the session's turns.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QueueChange {
+pub struct TurnLine {
     /// When Claude Code wrote the line.
     pub at: Timestamp,
-    /// What happened.
-    pub step: QueueStep,
+    /// What it tells.
+    pub step: TurnStep,
+}
+
+/// What a line tells of the session's turns.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStep {
+    /// The messages that wait changed.
+    Queue(QueueStep),
+    /// What a turn answers: it began. The one sign that a message which left
+    /// the queue got its turn.
+    Began,
+    /// A `Stop` hook blocked: the turn goes on once all of them have run.
+    Blocked,
+    /// All `Stop` hooks have run. The turn is over, unless one [`Blocked`].
+    ///
+    /// [`Blocked`]: TurnStep::Blocked
+    StopsRan,
+    /// All `Stop` hooks have run, and one gave the turn more to go on with.
+    GoesOn,
+    /// The turn is over, whatever its hooks said.
+    Over,
+    /// An API error ended the turn.
+    Failed,
+    /// An interrupt ended the turn.
+    Interrupted,
 }
 
 /// What happened to the messages that wait.
@@ -173,35 +203,85 @@ impl Queued {
     }
 }
 
-/// The queue's changes in the whole lines of `reader`, as they stand in it.
-/// Their times tell the order: Claude Code writes a `dequeue` before the line
-/// of the interrupt that came first.
-pub fn transcript_queue(reader: impl BufRead) -> Vec<QueueChange> {
+/// What the whole lines of `reader` tell of the session's turns, in its order.
+///
+/// Go by that order, never by the times. Claude Code writes a turn's lines
+/// one after the other, but the queue's at once: a `dequeue` can stand before
+/// the lines that end the turn before it, with an earlier time or a later one.
+/// Those always stand before the next turn's [`TurnStep::Began`].
+pub fn transcript_turns(reader: impl BufRead) -> Vec<TurnLine> {
     reader
         .split(b'\n')
         .map_while(Result::ok)
-        .filter_map(|line| queue_change_of(&line))
+        .filter_map(|line| turn_line_of(&line))
         .collect()
 }
 
-/// The change a transcript line tells of. A line cut mid-write doesn't parse.
-fn queue_change_of(line: &[u8]) -> Option<QueueChange> {
+/// What a transcript line tells. A line cut mid-write doesn't parse, and a
+/// sidechain's isn't the session's turn.
+fn turn_line_of(line: &[u8]) -> Option<TurnLine> {
     let entry: Value = serde_json::from_slice(line).ok()?;
-    if entry["type"] != "queue-operation" {
+    if entry["isSidechain"] == true {
         return None;
     }
+    let step = match entry["type"].as_str()? {
+        "queue-operation" => TurnStep::Queue(queue_step_of(&entry)?),
+        "user" => user_step_of(&entry)?,
+        "assistant" if entry["isApiErrorMessage"] == true => TurnStep::Failed,
+        "system" => system_step_of(&entry)?,
+        _ => return None,
+    };
+    Some(TurnLine {
+        at: entry["timestamp"].as_str()?.parse().ok()?,
+        step,
+    })
+}
+
+fn queue_step_of(entry: &Value) -> Option<QueueStep> {
     let queued = Queued::of(entry["content"].as_str());
-    let step = match entry["operation"].as_str()? {
+    Some(match entry["operation"].as_str()? {
         "enqueue" => QueueStep::Queued(queued),
         "remove" => QueueStep::TakenIn(queued),
         "dequeue" => QueueStep::OwnTurn,
         // Any other takes messages back out.
         _ => QueueStep::Emptied,
-    };
-    Some(QueueChange {
-        at: entry["timestamp"].as_str()?.parse().ok()?,
-        step,
     })
+}
+
+/// A tool's result is a `user` line too, and tells nothing of the turn.
+fn user_step_of(entry: &Value) -> Option<TurnStep> {
+    if !entry["hookFeedback"].is_null() {
+        return (entry["hookFeedback"]["event"] == "Stop").then_some(TurnStep::Blocked);
+    }
+    if interrupted_for_tool_use(entry).is_some() {
+        return Some(TurnStep::Interrupted);
+    }
+    let result = entry["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"));
+    (!result).then_some(TurnStep::Began)
+}
+
+fn system_step_of(entry: &Value) -> Option<TurnStep> {
+    let more = entry["hookAdditionalContext"]
+        .as_array()
+        .is_some_and(|context| !context.is_empty());
+    match entry["subtype"].as_str()? {
+        "stop_hook_summary" if entry["preventedContinuation"] == true => Some(TurnStep::Over),
+        "stop_hook_summary" if more => Some(TurnStep::GoesOn),
+        "stop_hook_summary" => Some(TurnStep::StopsRan),
+        // Not every turn that is over has one.
+        "turn_duration" => Some(TurnStep::Over),
+        // `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` in a row is all a hook gets.
+        "informational"
+            if entry["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("A hook blocked the turn from ending")) =>
+        {
+            Some(TurnStep::Over)
+        }
+        _ => None,
+    }
 }
 
 /// Whether `prompt` is Claude Code telling itself that a background task
@@ -214,6 +294,7 @@ pub fn is_notification(prompt: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// Lines as 2.1.357 writes them: a message taken into the turn under way,
     /// one that got its own, and a background task's notification.
@@ -233,11 +314,96 @@ mod tests {
         r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-23T10:00:05Z""#,
     );
 
+    fn steps(transcript: &str) -> Vec<TurnStep> {
+        transcript_turns(transcript.as_bytes())
+            .into_iter()
+            .map(|line| line.step)
+            .collect()
+    }
+
+    /// One line with `fields`, as the only line of a transcript.
+    fn step(mut fields: Value) -> Option<TurnStep> {
+        fields["timestamp"] = "2026-12-24T10:00:00Z".into();
+        steps(&format!("{fields}\n")).first().copied()
+    }
+
+    // The lines 2.1.358 writes around the end of a turn.
+
+    #[test]
+    fn a_transcript_tells_whether_the_stop_hooks_let_the_turn_end() {
+        let summary = |errors: Value, context: Value, prevented: bool| {
+            step(
+                json!({"type": "system", "subtype": "stop_hook_summary", "hookCount": 2,
+                "hookErrors": errors, "hookAdditionalContext": context,
+                "preventedContinuation": prevented}),
+            )
+        };
+
+        let blocked = json!({"type": "user", "isMeta": true,
+            "message": {"role": "user", "content": "Stop hook feedback:\ntests fail"},
+            "hookFeedback": {"event": "Stop", "text_at": 20}});
+        assert_eq!(step(blocked), Some(TurnStep::Blocked));
+        // A hook that failed without blocking has an error there too.
+        for errors in [json!([]), json!(["it failed"])] {
+            assert_eq!(summary(errors, json!([]), false), Some(TurnStep::StopsRan));
+        }
+        assert_eq!(
+            summary(json!([]), json!(["note this"]), false),
+            Some(TurnStep::GoesOn)
+        );
+        assert_eq!(
+            summary(json!([]), json!(["note this"]), true),
+            Some(TurnStep::Over)
+        );
+        assert_eq!(
+            step(json!({"type": "system", "subtype": "turn_duration", "durationMs": 9})),
+            Some(TurnStep::Over)
+        );
+        assert_eq!(
+            step(json!({"type": "system", "subtype": "informational",
+                "content": "A hook blocked the turn from ending 9 consecutive times\u{2014}overriding and ending turn."})),
+            Some(TurnStep::Over)
+        );
+        assert_eq!(
+            step(json!({"type": "system", "subtype": "informational", "content": "Hi"})),
+            None
+        );
+    }
+
+    #[test]
+    fn a_transcript_tells_where_a_turn_began_failed_and_was_interrupted() {
+        let user = |content: Value| json!({"type": "user", "message": {"content": content}});
+        let text = |text: &str| json!([{"type": "text", "text": text}]);
+
+        assert_eq!(step(user("do it".into())), Some(TurnStep::Began));
+        assert_eq!(step(user(text("do it"))), Some(TurnStep::Began));
+        assert_eq!(
+            step(user(text("[Request interrupted by user]"))),
+            Some(TurnStep::Interrupted)
+        );
+        assert_eq!(
+            step(user(json!([{"type": "tool_result", "content": "ok"}]))),
+            None
+        );
+        let mut other_hook = user("feedback".into());
+        other_hook["hookFeedback"] = json!({"event": "PostToolUse"});
+        assert_eq!(step(other_hook), None);
+
+        let mut failed = json!({"type": "assistant", "isApiErrorMessage": true});
+        assert_eq!(step(failed.clone()), Some(TurnStep::Failed));
+        failed["isSidechain"] = true.into();
+        assert_eq!(step(failed), None);
+        assert_eq!(step(json!({"type": "assistant"})), None);
+    }
+
     #[test]
     fn a_transcript_tells_what_became_of_queued_messages() {
-        let told: Vec<QueueStep> = transcript_queue(QUEUE.as_bytes())
+        let told: Vec<QueueStep> = steps(QUEUE)
             .into_iter()
-            .map(|change| change.step)
+            .filter_map(|step| match step {
+                TurnStep::Queue(step) => Some(step),
+                _ => None,
+            })
             .collect();
 
         assert_eq!(

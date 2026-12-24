@@ -1,21 +1,28 @@
 //! The turn an open Conductor is in, a run's or not, and when it is over.
 //!
-//! What `claude` 2.1.357 does shapes this. `UserPromptSubmit` begins a turn,
-//! and one of `Stop`, `StopFailure` (an API error) or an interrupt line in the
-//! transcript ends it. A message sent during a turn fires `UserPromptSubmit`
-//! at once and waits in the transcript's queue: the turn takes it in, or it
-//! leaves the queue after the turn's end, which begins the next one. All that
-//! leave it together share that turn and its one `Stop`, so nothing here
-//! counts: what happened last decides. `claude` waits for the `Stop` hook
-//! before it goes on, but not for `StopFailure`, which can come after the next
-//! turn began.
+//! What `claude` 2.1.358 does shapes this. `UserPromptSubmit` begins a turn.
+//! `Stop` doesn't end it: `claude` runs the repo's own `Stop` hooks beside
+//! Patchbay's, for as long as they take, and one that blocks sends the agent
+//! on. The transcript tells once all of them have run, and tells of an
+//! interrupt, which can cut them off. An API error fires `StopFailure`.
 //!
-//! Two things leave no trace. An Esc before any output ends a turn silently,
-//! and a slash command that `claude` runs itself never says that it is over.
-//! There, and where the transcript doesn't tell of a message sent during a
-//! turn, a terminal that fell still says so. Nowhere else: a `claude` at work,
-//! or showing a dialog, can be still for as long as it likes when the person
-//! asked it for less motion.
+//! A message sent during a turn fires `UserPromptSubmit` at once and waits in
+//! the transcript's queue: the turn takes it in, or it leaves the queue after
+//! the turn's end, which begins the next one. All that leave it together share
+//! that turn and its one end, so nothing here counts: what happened last
+//! decides.
+//!
+//! What ended a turn can be told after the message that follows it left the
+//! queue: `claude` writes that line, and doesn't wait for `StopFailure`. The
+//! lines' times don't tell which came first. Their order does: what ended the
+//! turn before stands above the line with which the next one begins.
+//!
+//! Some things leave no trace. An Esc before any output ends a turn silently,
+//! a slash command that `claude` runs itself never says that it is over, and a
+//! message can leave the queue at an Esc and get no turn. There, and where the
+//! transcript doesn't tell of a message sent during a turn, time still says so.
+//! Nowhere else: a `claude` at work, or showing a dialog, can be still for as
+//! long as it likes when the person asked it for less motion.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,16 +31,15 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use pb_core::TerminalId;
-use pb_harness::claude_code::{
-    QueueChange, QueueStep, Queued, TranscriptInterrupt, is_notification,
-};
+use pb_harness::claude_code::{QueueStep, Queued, TurnLine, TurnStep, is_notification};
 use pb_proto::RunHookParams;
 
 /// How long a terminal is still for what no hook or line tells to be over.
 const STILL: Duration = Duration::from_secs(3);
 
 /// How long the transcript may take to tell that a message sent during a turn
-/// waits: `claude` writes that line right after the message's hook.
+/// waits, or that one which left the queue at an interrupt begins its turn:
+/// `claude` writes either line right after.
 const TOLD_WITHIN: Duration = Duration::from_secs(1);
 
 /// What a hook says of whose turn it is.
@@ -70,26 +76,25 @@ pub(super) struct Talk {
 
 /// A moment, as the transcript stamps its lines and as Escs are timed.
 #[derive(Debug, Clone, Copy)]
-struct Moment {
+pub(super) struct Moment {
     at: Timestamp,
     since: Instant,
 }
 
 impl Moment {
-    fn now() -> Self {
+    pub(super) fn now() -> Self {
         Self {
             at: Timestamp::now(),
             since: Instant::now(),
         }
     }
 
-    /// The moment a transcript line was written at.
-    fn of(at: Timestamp) -> Self {
-        let now = Self::now();
-        let ago = Duration::try_from(now.at.duration_since(at)).unwrap_or_default();
+    /// The moment at which a transcript line read by now was written.
+    fn of_line(self, at: Timestamp) -> Self {
+        let ago = Duration::try_from(self.at.duration_since(at)).unwrap_or_default();
         Self {
             at,
-            since: now.since.checked_sub(ago).unwrap_or(now.since),
+            since: self.since.checked_sub(ago).unwrap_or(self.since),
         }
     }
 }
@@ -102,9 +107,32 @@ struct UnderWay {
     whose: Queued,
     /// A permission or a question waits for an answer.
     asking: bool,
-    /// It took a message sent during the turn before it, whose end no hook
-    /// told yet: a `StopFailure` may.
-    follows_untold: bool,
+    /// Its `Stop` came: it is over once all `Stop` hooks ran, unless one of
+    /// them sends it on.
+    stopping: bool,
+    /// A `Stop` hook blocked: it goes on once all of them ran.
+    blocked: bool,
+    /// When an API error ended it, whose `StopFailure` is still to come.
+    failed: Option<Timestamp>,
+    /// How it left the queue, when that is what began it.
+    left: Option<Left>,
+}
+
+/// How a turn began that left the queue.
+#[derive(Debug)]
+struct Left {
+    /// What it left the queue as.
+    what: Queued,
+    /// The transcript has its beginning, so all it tells next is this turn's.
+    begun: bool,
+    /// Whose turn was before it, while the transcript doesn't tell how that
+    /// one ended.
+    before: Option<Queued>,
+    /// Whose turn before it an API error ended, while no `StopFailure` told.
+    failed_before: Option<Queued>,
+    /// An interrupt ended the turn before it, and may have been its own end
+    /// too.
+    cut: Option<Moment>,
 }
 
 impl UnderWay {
@@ -113,7 +141,84 @@ impl UnderWay {
             began,
             whose,
             asking: false,
-            follows_untold: false,
+            stopping: false,
+            blocked: false,
+            failed: None,
+            left: None,
+        }
+    }
+
+    /// One that left the queue as `what`, right after the turn `before`.
+    fn left(what: Queued, began: Moment, before: Option<&Self>) -> Self {
+        let failed = before.is_some_and(|turn| turn.failed.is_some());
+        let whose = before.map(|turn| turn.whose);
+        Self {
+            left: Some(Left {
+                what,
+                begun: false,
+                before: whose.filter(|_| !failed),
+                failed_before: whose.filter(|_| failed),
+                cut: None,
+            }),
+            ..Self::new(what, began)
+        }
+    }
+
+    /// Whether `next`, which left the queue as `what`, is answered in this
+    /// turn: only what leaves it together is.
+    fn shares(&self, next: Option<&Waiting>, what: Queued) -> bool {
+        // What was sent during a turn leaves the queue only once that is over,
+        // as does anything after a command.
+        !self.stopping
+            && self.failed.is_none()
+            && next.is_none_or(|next| next.at <= self.began.at)
+            && what != Queued::SlashCommand
+            && self
+                .left
+                .as_ref()
+                .is_none_or(|left| !left.begun && left.what == what)
+    }
+
+    /// Whether an end that the transcript tells of, at `at`, is an earlier
+    /// turn's.
+    fn is_after(&self, at: Timestamp) -> bool {
+        match &self.left {
+            Some(left) if !left.begun => true,
+            _ => at <= self.began.at,
+        }
+    }
+
+    /// It did something, so it began.
+    fn acts(&mut self) {
+        if let Some(left) = &mut self.left {
+            left.cut = None;
+        }
+    }
+
+    /// The transcript told how the turn before it ended.
+    fn told_of_before(&mut self) -> Option<Queued> {
+        self.left.as_mut().and_then(|left| left.before.take())
+    }
+
+    /// Whose failed turn before this one a `StopFailure` that comes now is of,
+    /// if any.
+    fn failure_before(&mut self) -> Option<Queued> {
+        if self.failed.is_some() {
+            return None;
+        }
+        let left = self.left.as_mut()?;
+        // Its own would come after its beginning.
+        left.failed_before
+            .take()
+            .or_else(|| left.before.take_if(|_| !left.begun))
+    }
+
+    /// The transcript has its beginning.
+    fn begun(&mut self) {
+        if let Some(left) = &mut self.left {
+            left.begun = true;
+            left.before = None;
+            left.cut = None;
         }
     }
 }
@@ -157,66 +262,53 @@ impl Talk {
             && self.untold.is_empty()
     }
 
+    /// Whether the turn under way stopped, and waits for its `Stop` hooks.
+    pub(super) fn stopping(&self) -> bool {
+        self.now.as_ref().is_some_and(|turn| turn.stopping)
+    }
+
     /// Whether the last turn that answered a message was interrupted.
     pub(super) fn interrupted(&self) -> bool {
         self.interrupted
     }
 
-    /// Takes what a hook tells, after what the transcript told so far.
-    pub(super) fn hear(&mut self, hook: &RunHookParams) -> Heard {
+    /// Takes what a hook tells `now`, after what the transcript told so far.
+    pub(super) fn hear(&mut self, hook: &RunHookParams, now: Moment) -> Heard {
         match hook.event.as_str() {
             "user-prompt-submit"
                 if hook.payload["prompt"].as_str().is_some_and(is_notification) =>
             {
-                if self.now.is_none() {
-                    self.begin(Queued::Notification, Moment::now());
+                match &mut self.now {
+                    Some(turn) => turn.acts(),
+                    None => self.begin(UnderWay::new(Queued::Notification, now)),
                 }
                 Heard::Notification
             }
-            "user-prompt-submit" => self.submitted(),
-            "stop-failure" if self.failed_before() => Heard::Other,
-            event @ ("stop" | "stop-failure") => {
-                let notification = self.is_notifications();
-                let mut ended = Moment::now();
-                match &self.now {
-                    // It failed at some time before now, and what waited may
-                    // have left the queue since.
-                    Some(now) if event == "stop-failure" && self.untold.is_empty() => {
-                        ended.at = now.began.at;
-                    }
-                    Some(_) => {}
-                    // The turn of what the transcript never told of.
-                    None => self.untold.clear(),
-                }
-                self.end(ended);
-                if notification {
-                    return Heard::Notification;
-                }
-                self.launching = false;
-                self.interrupted = false;
-                Heard::Turn
-            }
+            "user-prompt-submit" => self.submitted(now),
+            "stop" => self.stops(now),
+            "stop-failure" => self.fails(now),
             "permission-request" | "question" => {
                 let notification = self.is_notifications();
-                let now = self
+                let turn = self
                     .now
-                    .get_or_insert_with(|| UnderWay::new(Queued::Message, Moment::now()));
-                now.asking = true;
+                    .get_or_insert_with(|| UnderWay::new(Queued::Message, now));
+                turn.acts();
+                turn.asking = true;
                 if notification {
                     return Heard::Notification;
                 }
-                now.whose = Queued::Message;
+                turn.whose = Queued::Message;
                 self.launching = false;
                 Heard::Turn
             }
             "post-tool-use" | "post-tool-use-failure" => {
-                if let Some(now) = &mut self.now {
-                    now.asking = false;
+                if let Some(turn) = &mut self.now {
+                    turn.asking = false;
                 }
                 Heard::Other
             }
             "session-end" => {
-                self.end(Moment::now());
+                self.end(now);
                 self.waiting.clear();
                 self.untold.clear();
                 Heard::Other
@@ -226,15 +318,18 @@ impl Talk {
     }
 
     /// A message was submitted: it begins a turn, or was sent during one.
-    fn submitted(&mut self) -> Heard {
+    fn submitted(&mut self, now: Moment) -> Heard {
         let launch = std::mem::take(&mut self.launching);
         match &mut self.now {
-            None => self.begin(Queued::Message, Moment::now()),
+            None => self.begin(UnderWay::new(Queued::Message, now)),
             // In a resumed session it may have left the queue already.
-            Some(now) if launch && now.whose == Queued::Message => {}
+            Some(turn) if launch && turn.whose == Queued::Message => {}
             // The command's own, which comes as its turn begins.
-            Some(now) if now.whose == Queued::SlashCommand => now.whose = Queued::Message,
-            Some(_) => self.untold.push_back(Moment::now()),
+            Some(turn) if turn.whose == Queued::SlashCommand => {
+                turn.acts();
+                turn.whose = Queued::Message;
+            }
+            Some(_) => self.untold.push_back(now),
         }
         if launch {
             Heard::Launch
@@ -243,25 +338,78 @@ impl Talk {
         }
     }
 
+    /// The turn under way stopped: its hooks may still send it on.
+    fn stops(&mut self, now: Moment) -> Heard {
+        let notification = self.is_notifications();
+        if self.now.is_none() {
+            // The turn of what the transcript never told of.
+            self.untold.clear();
+        }
+        let turn = self
+            .now
+            .get_or_insert_with(|| UnderWay::new(Queued::Message, now));
+        // `claude` waits for this hook, so no other turn's can come now.
+        turn.begun();
+        turn.stopping = true;
+        turn.asking = false;
+        turn.failed = None;
+        if notification {
+            return Heard::Notification;
+        }
+        self.launching = false;
+        self.interrupted = false;
+        Heard::Turn
+    }
+
+    /// An API error ended a turn: the one under way, or the one before it.
+    fn fails(&mut self, now: Moment) -> Heard {
+        if let Some(whose) = self.now.as_mut().and_then(UnderWay::failure_before) {
+            if whose == Queued::Notification {
+                return Heard::Other;
+            }
+            self.interrupted = false;
+            // With a message still to answer, that one's turn decides.
+            if !self.answered() {
+                return Heard::Other;
+            }
+            self.launching = false;
+            return Heard::Turn;
+        }
+        let notification = self.is_notifications();
+        let mut ended = now;
+        match &self.now {
+            Some(turn) => {
+                if let Some(at) = turn.failed {
+                    ended = now.of_line(at);
+                } else if self.untold.is_empty() {
+                    // It failed at some time before now, and what waited may
+                    // have left the queue since.
+                    ended.at = turn.began.at;
+                }
+            }
+            // The turn of what the transcript never told of.
+            None => self.untold.clear(),
+        }
+        self.end(ended);
+        if notification {
+            return Heard::Notification;
+        }
+        self.launching = false;
+        self.interrupted = false;
+        Heard::Turn
+    }
+
     /// Whether the turn under way is a notification's alone.
     fn is_notifications(&self) -> bool {
         self.untold.is_empty()
             && self
                 .now
                 .as_ref()
-                .is_some_and(|now| now.whose == Queued::Notification)
+                .is_some_and(|turn| turn.whose == Queued::Notification)
     }
 
-    /// Whether a `StopFailure` that comes now is the turn's before this one.
-    /// Asked once: the next is this turn's.
-    fn failed_before(&mut self) -> bool {
-        self.now.as_mut().is_some_and(|now| {
-            std::mem::take(&mut now.follows_untold) && now.began.since.elapsed() < TOLD_WITHIN
-        })
-    }
-
-    fn begin(&mut self, whose: Queued, began: Moment) {
-        self.now = Some(UnderWay::new(whose, began));
+    fn begin(&mut self, turn: UnderWay) {
+        self.now = Some(turn);
     }
 
     fn end(&mut self, ended: Moment) {
@@ -269,35 +417,88 @@ impl Talk {
         self.ended = Some(ended);
     }
 
-    /// Takes what the transcript tells, by the time of its lines: in the file,
-    /// the `dequeue` stands before the interrupt it follows.
-    pub(super) fn read(&mut self, changes: &[QueueChange], interrupts: &[TranscriptInterrupt]) {
-        let mut interrupts = interrupts.iter().peekable();
-        let mut changes = changes.to_vec();
-        changes.sort_by_key(|change| change.at);
-        for change in changes {
-            while let Some(interrupt) = interrupts.next_if(|line| line.at <= change.at) {
-                self.cut_off(interrupt.at);
+    /// Takes what the transcript, read by `now`, tells, in its order.
+    pub(super) fn read(&mut self, lines: &[TurnLine], now: Moment) {
+        for line in lines {
+            let written = now.of_line(line.at);
+            if let TurnStep::Queue(step) = line.step {
+                self.queue(step, written);
+                continue;
             }
-            self.queue(change);
-        }
-        for interrupt in interrupts {
-            self.cut_off(interrupt.at);
-        }
-    }
-
-    /// An interrupt line written at `at` ends the turn it came in; one from
-    /// before the turn is an earlier one's.
-    fn cut_off(&mut self, at: Timestamp) {
-        if let Some(now) = self.now.as_ref().filter(|now| at > now.began.at) {
-            self.interrupted |= now.whose != Queued::Notification;
-            self.end(Moment::of(at));
+            let Some(turn) = &mut self.now else {
+                continue;
+            };
+            if line.step == TurnStep::Began {
+                turn.begun();
+            } else if turn.is_after(line.at) {
+                self.tells_of_before(line.step, now, written);
+            } else {
+                self.tells(line.step, written);
+            }
         }
     }
 
-    fn queue(&mut self, change: QueueChange) {
-        let at = change.at;
-        match change.step {
+    /// What a line written at `at` tells of the turn under way.
+    fn tells(&mut self, step: TurnStep, at: Moment) {
+        let Some(turn) = &mut self.now else {
+            return;
+        };
+        match step {
+            TurnStep::Blocked => turn.blocked = true,
+            TurnStep::StopsRan if !turn.blocked => self.end(at),
+            TurnStep::StopsRan | TurnStep::GoesOn => {
+                turn.blocked = false;
+                turn.stopping = false;
+            }
+            TurnStep::Over => self.end(at),
+            TurnStep::Failed => turn.failed = Some(at.at),
+            TurnStep::Interrupted => {
+                self.interrupted |= turn.whose != Queued::Notification;
+                self.end(at);
+            }
+            _ => {}
+        }
+    }
+
+    /// What a line written at `at`, and read by `now`, tells of the turn before
+    /// the one under way.
+    fn tells_of_before(&mut self, step: TurnStep, now: Moment, at: Moment) {
+        let Some(turn) = &mut self.now else {
+            return;
+        };
+        match step {
+            TurnStep::StopsRan | TurnStep::Over => {
+                turn.told_of_before();
+            }
+            TurnStep::Failed => {
+                let whose = turn.told_of_before();
+                if let Some(left) = turn.left.as_mut().filter(|_| whose.is_some()) {
+                    left.failed_before = whose;
+                }
+            }
+            TurnStep::Interrupted => match turn.told_of_before() {
+                Some(whose) => {
+                    self.interrupted |= whose != Queued::Notification;
+                    if let Some(left) = &mut turn.left {
+                        left.cut = Some(Moment {
+                            at: at.at,
+                            since: now.since,
+                        });
+                    }
+                }
+                // The one before was over already, so it is this one's.
+                None if turn.left.as_ref().is_some_and(|left| !left.begun) => {
+                    self.tells(step, at);
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn queue(&mut self, step: QueueStep, written: Moment) {
+        let at = written.at;
+        match step {
             QueueStep::Queued(what) => {
                 if what == Queued::Message
                     && self
@@ -312,28 +513,20 @@ impl Talk {
             QueueStep::TakenIn(what) => {
                 let found = self.waiting.iter().position(|one| one.what == what);
                 self.waiting.remove(found.unwrap_or_default());
-                if let Some(now) = &mut self.now {
-                    now.whose = together(now.whose, what);
+                if let Some(turn) = &mut self.now {
+                    turn.whose = together(turn.whose, what);
                 }
             }
             QueueStep::OwnTurn => {
                 let next = self.waiting.pop_front();
                 let what = next.as_ref().map_or(Queued::Message, |next| next.what);
                 match &mut self.now {
-                    // What was sent during a turn, and what follows a command,
-                    // leaves the queue only once that is over.
-                    Some(now)
-                        if now.whose == Queued::SlashCommand
-                            || next.is_some_and(|next| next.at > now.began.at) =>
-                    {
-                        *now = UnderWay {
-                            follows_untold: now.whose != Queued::SlashCommand,
-                            ..UnderWay::new(what, Moment::of(at))
-                        };
+                    Some(turn) if turn.shares(next.as_ref(), what) => {
+                        turn.whose = together(turn.whose, what);
                     }
-                    Some(now) => now.whose = together(now.whose, what),
+                    Some(turn) => *turn = UnderWay::left(what, written, Some(turn)),
                     None if self.ended.is_none_or(|ended| at >= as_stamped(ended.at)) => {
-                        self.begin(what, Moment::of(at));
+                        self.begin(UnderWay::left(what, written, None));
                     }
                     // Its turn is over already.
                     None => {}
@@ -345,17 +538,26 @@ impl Talk {
 
     /// Settles by `now` what no hook or line tells, from when the terminal last
     /// drew and when an Esc was last sent to it.
-    pub(super) fn settle(&mut self, now: Instant, drawn: Instant, escaped: Option<Instant>) {
-        let still_since = |at: Instant| now.saturating_duration_since(at.max(drawn)) >= STILL;
+    pub(super) fn settle(&mut self, now: Moment, drawn: Instant, escaped: Option<Instant>) {
+        let passed = |since: Instant| now.since.saturating_duration_since(since);
+        let still_since = |at: Instant| passed(at.max(drawn)) >= STILL;
+        // It left the queue at an interrupt, and never began.
+        let never_began = self.now.as_ref().and_then(|turn| {
+            let cut = turn.left.as_ref()?.cut?;
+            (passed(cut.since) >= TOLD_WITHIN).then_some((cut, turn.whose))
+        });
+        if let Some((cut, whose)) = never_began {
+            self.interrupted |= whose != Queued::Notification;
+            self.end(cut);
+        }
         while let Some(sent) = self.untold.front().copied() {
-            if now.saturating_duration_since(sent.since) < TOLD_WITHIN {
+            if passed(sent.since) < TOLD_WITHIN {
                 return;
             }
             match (&mut self.now, self.ended) {
                 // The Esc ended the turn, so it didn't wait: it began the next.
                 (Some(turn), _) if escaped.is_some_and(|at| at > turn.began.since) => {
-                    turn.began = sent;
-                    turn.whose = Queued::Message;
+                    *turn = UnderWay::new(Queued::Message, sent);
                 }
                 // The transcript doesn't tell. The turn may still answer it.
                 (Some(_), _) => return,
@@ -365,13 +567,18 @@ impl Talk {
                         return;
                     }
                 }
-                (None, _) => self.begin(Queued::Message, sent),
+                (None, _) => self.begin(UnderWay::new(Queued::Message, sent)),
             }
             self.untold.pop_front();
         }
         // Nothing else says that an Esc before any output ended the turn, or
-        // that a command `claude` ran itself is over. Never while it asks.
-        let Some(turn) = self.now.as_ref().filter(|turn| !turn.asking) else {
+        // that a command `claude` ran itself is over. Never while it asks, nor
+        // while the `Stop` hooks run, where an Esc leaves its line.
+        let Some(turn) = self
+            .now
+            .as_ref()
+            .filter(|turn| !turn.asking && !turn.stopping)
+        else {
             return;
         };
         let since = escaped
@@ -379,7 +586,7 @@ impl Talk {
             .or((turn.whose == Queued::SlashCommand).then_some(turn.began.since));
         if since.is_some_and(still_since) {
             self.interrupted |= turn.whose == Queued::Message;
-            self.end(Moment::now());
+            self.end(now);
         }
     }
 }
@@ -468,493 +675,748 @@ fn interrupts(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::SignedDuration;
     use pb_core::HarnessId;
     use serde_json::json;
 
     const NOTE: &str = "<task-notification>\n<task-id>b</task-id>";
 
-    fn hear(talk: &mut Talk, event: &str) -> Heard {
-        said(talk, event, "do it")
+    const QUEUED: TurnStep = TurnStep::Queue(QueueStep::Queued(Queued::Message));
+    const COMMAND: TurnStep = TurnStep::Queue(QueueStep::Queued(Queued::SlashCommand));
+    const TASK: TurnStep = TurnStep::Queue(QueueStep::Queued(Queued::Notification));
+    const TAKEN_IN: TurnStep = TurnStep::Queue(QueueStep::TakenIn(Queued::Message));
+    const LEFT: TurnStep = TurnStep::Queue(QueueStep::OwnTurn);
+    use TurnStep::{Began, Blocked, Failed, GoesOn, Interrupted, Over, StopsRan};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A `Talk` told things at the times of a clock that only `pass` moves.
+    #[derive(Debug)]
+    struct Told {
+        talk: Talk,
+        now: Moment,
     }
 
-    fn said(talk: &mut Talk, event: &str, prompt: &str) -> Heard {
-        // Lines have whole milliseconds, and a hook is never in the same one.
-        std::thread::sleep(Duration::from_millis(2));
-        let payload = json!({"prompt": prompt});
-        let heard = talk.hear(&RunHookParams::new(HarnessId::ClaudeCode, event, payload));
-        std::thread::sleep(Duration::from_millis(2));
-        heard
-    }
+    impl Told {
+        fn new() -> Self {
+            Self::of(Talk::default())
+        }
 
-    fn line_at(at: Timestamp, step: QueueStep) -> QueueChange {
-        let mut change = pb_harness::claude_code::transcript_queue(
-            br#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-01-01T00:00:00Z"}"#
-                .as_slice(),
-        )[0];
-        change.at = as_stamped(at);
-        change.step = step;
-        change
-    }
+        fn of(talk: Talk) -> Self {
+            let now = Moment {
+                at: "2026-12-24T10:00:00Z".parse().expect("a timestamp"),
+                since: Instant::now(),
+            };
+            Self { talk, now }
+        }
 
-    /// The transcript tells of each of `steps`, now.
-    fn told(talk: &mut Talk, steps: &[QueueStep]) {
-        let now = Timestamp::now();
-        let lines: Vec<_> = steps.iter().map(|step| line_at(now, *step)).collect();
-        talk.read(&lines, &[]);
-    }
+        /// In the turn of a message.
+        fn asked() -> Self {
+            let mut told = Self::new();
+            told.hear("user-prompt-submit");
+            told
+        }
 
-    /// A message sent during a turn, as the hook and then the transcript tell.
-    fn sent_during(talk: &mut Talk) {
-        hear(talk, "user-prompt-submit");
-        told(talk, &[QUEUED]);
-    }
+        fn after(&self, time: Duration) -> Moment {
+            Moment {
+                at: self.now.at + time,
+                since: self.now.since + time,
+            }
+        }
 
-    /// Settles `after` from now, with a terminal that last drew now.
-    fn settle(talk: &mut Talk, after: Duration, escaped: Option<Instant>) {
-        let now = Instant::now();
-        talk.settle(now + after, now, escaped);
-    }
+        fn pass(&mut self, time: Duration) {
+            self.now = self.after(time);
+        }
 
-    const QUEUED: QueueStep = QueueStep::Queued(Queued::Message);
-    const COMMAND: QueueStep = QueueStep::Queued(Queued::SlashCommand);
-    const TASK: QueueStep = QueueStep::Queued(Queued::Notification);
-    const TAKEN_IN: QueueStep = QueueStep::TakenIn(Queued::Message);
-    const LEFT: QueueStep = QueueStep::OwnTurn;
+        fn hear(&mut self, event: &str) -> Heard {
+            self.said(event, "do it")
+        }
 
-    fn interrupt(at: Timestamp) -> TranscriptInterrupt {
-        let line = format!(
-            "{}\n",
-            json!({"type": "user", "timestamp": as_stamped(at).to_string(),
-                "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
-        );
-        pb_harness::claude_code::transcript_interrupts(line.as_bytes())[0]
-    }
+        fn said(&mut self, event: &str, prompt: &str) -> Heard {
+            self.pass(2 * MS);
+            let hook = RunHookParams::new(HarnessId::ClaudeCode, event, json!({"prompt": prompt}));
+            let heard = self.talk.hear(&hook, self.now);
+            self.pass(2 * MS);
+            heard
+        }
 
-    #[test]
-    fn a_turn_ends_at_its_stop_or_its_failure() {
-        for end in ["stop", "stop-failure"] {
-            let mut talk = Talk::launched(true);
-            assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
-            assert!(talk.under_way() && !talk.launching());
+        /// A line written now.
+        fn line(&self, step: TurnStep) -> TurnLine {
+            self.line_at(self.now.at, step)
+        }
 
-            assert_eq!(hear(&mut talk, end), Heard::Turn);
+        fn line_at(&self, at: Timestamp, step: TurnStep) -> TurnLine {
+            let mut line = pb_harness::claude_code::transcript_turns(
+                br#"{"type":"user","timestamp":"2026-01-01T00:00:00Z"}"#.as_slice(),
+            )[0];
+            line.at = as_stamped(at);
+            line.step = step;
+            line
+        }
 
-            assert!(!talk.under_way() && talk.answered(), "{end}");
+        fn read(&mut self, lines: &[TurnLine]) {
+            self.talk.read(lines, self.now);
+        }
+
+        /// The transcript tells `steps`, all written now, in one read.
+        fn told(&mut self, steps: &[TurnStep]) {
+            let lines: Vec<_> = steps.iter().map(|step| self.line(*step)).collect();
+            self.read(&lines);
+            self.pass(MS);
+        }
+
+        /// The turn stops, and its hooks let it.
+        fn stops(&mut self) -> Heard {
+            let heard = self.hear("stop");
+            self.told(&[StopsRan]);
+            heard
+        }
+
+        /// A message sent during a turn, as the hook and then the transcript
+        /// tell.
+        fn sent_during(&mut self) {
+            self.hear("user-prompt-submit");
+            self.told(&[QUEUED]);
+        }
+
+        /// Settles `after` from now, with a terminal that last drew now.
+        fn settle(&mut self, after: Duration, escaped: Option<Instant>) {
+            let drawn = self.now.since;
+            self.talk.settle(self.after(after), drawn, escaped);
+        }
+
+        /// A turn that answers a message is on, or one waits for its own.
+        fn is_asked(&self) -> bool {
+            assert!(self.talk.under_way() || self.talk.answered());
+            !self.talk.answered()
+        }
+
+        fn is_idle(&self) -> bool {
+            !self.talk.under_way()
         }
     }
 
-    // The orders `claude` 2.1.357 was seen to tell things in.
+    #[test]
+    fn a_turn_ends_once_its_stop_hooks_ran_or_at_its_failure() {
+        let mut told = Told::of(Talk::launched(true));
+        assert_eq!(told.hear("user-prompt-submit"), Heard::Launch);
+        assert!(told.is_asked() && !told.talk.launching());
+        assert_eq!(told.hear("stop"), Heard::Turn);
+        assert!(told.is_asked());
+        told.told(&[StopsRan]);
+        assert!(told.is_idle() && !told.talk.interrupted());
+
+        told.hear("user-prompt-submit");
+        assert_eq!(told.hear("stop-failure"), Heard::Turn);
+        assert!(told.is_idle() && !told.talk.interrupted());
+    }
+
+    // What the repo's own `Stop` hooks make of a `Stop` (2.1.358).
+
+    #[test]
+    fn a_turn_whose_stop_a_hook_blocks_goes_on_however_often() {
+        let mut told = Told::asked();
+        for _ in 0..2 {
+            assert_eq!(told.hear("stop"), Heard::Turn);
+            told.told(&[Blocked]);
+            assert!(told.is_asked());
+            told.told(&[StopsRan]);
+            assert!(told.is_asked() && !told.talk.stopping());
+        }
+
+        told.stops();
+
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_block_told_before_the_stop_is_heard_sends_the_turn_on_too() {
+        let mut told = Told::asked();
+        told.told(&[Blocked]);
+        told.stops();
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_turn_a_hook_gives_more_to_go_on_with_goes_on() {
+        let mut told = Told::asked();
+        told.hear("stop");
+        told.told(&[GoesOn]);
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_turn_claude_ends_though_a_hook_blocked_is_over() {
+        let mut told = Told::asked();
+        told.hear("stop");
+
+        told.told(&[Blocked, StopsRan, Over]);
+
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_turn_whose_stop_hooks_run_isnt_over_however_still_it_is() {
+        let mut told = Told::asked();
+        let escaped = Some(told.now.since);
+        told.hear("stop");
+
+        told.settle(Duration::from_secs(900), escaped);
+
+        assert!(told.is_asked());
+    }
+
+    #[test]
+    fn an_esc_while_the_stop_hooks_run_interrupts_the_turn() {
+        let mut told = Told::asked();
+        told.hear("stop");
+
+        told.told(&[Interrupted]);
+
+        assert!(told.is_idle() && told.talk.interrupted());
+    }
+
+    #[test]
+    fn a_message_sent_while_the_stop_hooks_run_gets_its_turn_after_them() {
+        // Whether the line that they ran is read before the `dequeue` or after.
+        for lines in [[StopsRan, LEFT, Began], [LEFT, StopsRan, Began]] {
+            let mut told = Told::asked();
+            told.hear("stop");
+            told.sent_during();
+            assert!(told.is_asked());
+
+            for line in lines {
+                told.told(&[line]);
+            }
+            assert!(told.is_asked());
+
+            told.stops();
+            assert!(told.is_idle() && !told.talk.interrupted());
+        }
+    }
+
+    #[test]
+    fn a_message_sent_as_the_stop_hooks_ended_has_its_own_turn() {
+        let mut told = Told::asked();
+        told.hear("stop");
+        let ran = told.line(StopsRan);
+        told.pass(MS);
+        // It was idle by then, so nothing waits in the queue.
+        told.hear("user-prompt-submit");
+        told.read(&[ran]);
+        told.settle(TOLD_WITHIN, None);
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_stop_with_no_turn_known_is_over_once_its_hooks_ran() {
+        // As after a `!command`, which submits nothing.
+        let mut told = Told::new();
+        told.hear("stop");
+        told.told(&[Blocked, StopsRan]);
+        assert!(told.talk.under_way());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    // The orders `claude` was seen to tell things in.
 
     #[test]
     fn two_queued_messages_answered_together_are_one_turn() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        sent_during(&mut talk);
+        let mut told = Told::asked();
+        told.sent_during();
+        told.sent_during();
 
-        hear(&mut talk, "stop");
-        assert!(talk.under_way() && !talk.answered());
-        told(&mut talk, &[LEFT, LEFT]);
-        assert!(talk.under_way() && !talk.answered());
+        told.stops();
+        assert!(told.is_asked());
+        told.told(&[LEFT, LEFT]);
+        assert!(told.is_asked());
 
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way() && talk.answered());
+        told.stops();
+        assert!(told.is_idle());
     }
 
     #[test]
     fn queued_messages_the_turn_took_in_are_over_with_it() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        sent_during(&mut talk);
-        told(&mut talk, &[TAKEN_IN, TAKEN_IN]);
+        let mut told = Told::asked();
+        told.sent_during();
+        told.sent_during();
+        told.told(&[TAKEN_IN, TAKEN_IN]);
 
-        hear(&mut talk, "stop");
+        told.stops();
 
-        assert!(!talk.under_way());
+        assert!(told.is_idle());
+    }
+
+    /// A queued message's turn after an interrupt, whose line is stamped `cut`
+    /// milliseconds after the `dequeue` that stands before it.
+    fn interrupted_before_a_queued_messages_turn(cut: i64, in_one_read: bool) {
+        let mut told = Told::asked();
+        told.sent_during();
+        told.pass(100 * MS);
+        let at = told.now.at + jiff::SignedDuration::from_millis(cut);
+        let lines = [told.line(LEFT), told.line_at(at, Interrupted)];
+        told.pass(100 * MS);
+        if in_one_read {
+            told.read(&lines);
+        } else {
+            told.read(&lines[..1]);
+            told.read(&lines[1..]);
+        }
+        assert!(told.is_asked() && told.talk.interrupted(), "{cut}");
+        told.told(&[Began]);
+        told.settle(TOLD_WITHIN * 2, None);
+        assert!(told.is_asked(), "{cut}");
+
+        told.stops();
+        assert!(told.is_idle() && !told.talk.interrupted(), "{cut}");
     }
 
     #[test]
-    fn an_esc_with_messages_queued_ends_its_turn_and_begins_theirs() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        sent_during(&mut talk);
-        let cut = Timestamp::now();
-        let left = cut + SignedDuration::from_millis(6);
-
-        // In the file the `dequeue`s stand before the interrupt.
-        talk.read(
-            &[line_at(left, LEFT), line_at(left, LEFT)],
-            &[interrupt(cut)],
-        );
-        assert!(talk.under_way() && !talk.answered());
-
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way() && !talk.interrupted());
+    fn an_esc_with_a_message_queued_ends_its_turn_and_begins_the_messages() {
+        // 2.1.349 and 2.1.353 stamped them in either order.
+        for cut in [-20, 0, 14] {
+            interrupted_before_a_queued_messages_turn(cut, true);
+            interrupted_before_a_queued_messages_turn(cut, false);
+        }
     }
 
     #[test]
-    fn an_interrupt_read_after_the_turn_that_followed_it_ends_nothing() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        let cut = Timestamp::now();
+    fn a_message_that_left_the_queue_at_an_esc_and_got_no_turn_is_over() {
+        // 2.1.352, with the `Stop` hooks running: 84 ms apart.
+        let mut told = Told::asked();
+        told.hear("stop");
+        told.sent_during();
+        told.told(&[LEFT]);
+        told.pass(84 * MS);
+        told.told(&[Interrupted]);
+        told.settle(TOLD_WITHIN / 2, None);
+        assert!(told.is_asked());
 
-        talk.read(&[line_at(cut + SignedDuration::from_millis(6), LEFT)], &[]);
-        talk.read(&[], &[interrupt(cut)]);
+        told.settle(TOLD_WITHIN, None);
 
-        assert!(talk.under_way() && !talk.interrupted());
+        assert!(told.is_idle() && told.talk.interrupted());
+    }
+
+    #[test]
+    fn a_message_sent_right_after_an_esc_that_dropped_another_has_its_turn() {
+        let mut told = Told::asked();
+        told.sent_during();
+        told.told(&[LEFT, Interrupted]);
+        told.pass(TOLD_WITHIN / 2);
+        told.hear("user-prompt-submit");
+        told.settle(TOLD_WITHIN, None);
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle() && !told.talk.interrupted());
     }
 
     #[test]
     fn a_notifications_turn_after_a_queued_messages_is_nobodys() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        told(&mut talk, &[TASK]);
-        hear(&mut talk, "stop");
-        told(&mut talk, &[LEFT]);
-        assert!(!talk.answered());
+        let mut told = Told::asked();
+        told.sent_during();
+        told.told(&[TASK]);
+        told.stops();
+        told.told(&[LEFT]);
+        assert!(told.is_asked());
 
-        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
-        assert!(talk.answered() && talk.under_way());
-        told(&mut talk, &[LEFT]);
-        said(&mut talk, "user-prompt-submit", NOTE);
-        assert!(talk.answered() && talk.under_way());
+        assert_eq!(told.stops(), Heard::Turn);
+        assert!(!told.is_asked() && told.talk.under_way());
+        told.told(&[LEFT]);
+        told.said("user-prompt-submit", NOTE);
+        assert!(!told.is_asked() && told.talk.under_way());
 
-        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
-        assert!(!talk.under_way());
+        assert_eq!(told.stops(), Heard::Notification);
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_queued_slash_command_submits_as_its_turn_begins() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        told(&mut talk, &[COMMAND]);
-        hear(&mut talk, "stop");
-        assert!(talk.under_way() && !talk.answered());
+        let mut told = Told::asked();
+        told.told(&[COMMAND]);
+        told.stops();
+        assert!(told.is_asked());
 
-        told(&mut talk, &[LEFT]);
-        hear(&mut talk, "user-prompt-submit");
-        settle(&mut talk, STILL * 2, None);
-        assert!(talk.under_way() && !talk.answered());
+        told.told(&[LEFT]);
+        told.hear("user-prompt-submit");
+        told.settle(STILL * 2, None);
+        assert!(told.is_asked());
 
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way());
+        told.stops();
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_resumed_session_with_a_task_cut_off_is_in_one_turn() {
-        let mut talk = Talk::launched(true);
-        told(&mut talk, &[TASK]);
-        told(&mut talk, &[LEFT]);
-        std::thread::sleep(Duration::from_millis(2));
-        told(&mut talk, &[QUEUED]);
-        told(&mut talk, &[LEFT]);
+        let mut told = Told::of(Talk::launched(true));
+        told.told(&[TASK]);
+        told.told(&[LEFT]);
+        told.told(&[QUEUED]);
+        told.told(&[LEFT]);
 
-        assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
-        settle(&mut talk, TOLD_WITHIN, None);
-        assert!(talk.under_way() && !talk.answered());
+        assert_eq!(told.hear("user-prompt-submit"), Heard::Launch);
+        told.settle(TOLD_WITHIN, None);
+        assert!(told.is_asked());
 
-        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
-        assert!(!talk.under_way());
-    }
-
-    #[test]
-    fn a_failure_heard_after_the_next_turn_began_is_the_earlier_ones() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        told(&mut talk, &[LEFT]);
-
-        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Other);
-        assert!(talk.under_way() && !talk.answered());
-
-        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Turn);
-        assert!(!talk.under_way());
-    }
-
-    #[test]
-    fn a_turn_that_began_before_the_earlier_failure_was_heard_goes_on() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        let left = Timestamp::now();
-
-        assert_eq!(hear(&mut talk, "stop-failure"), Heard::Turn);
-        talk.read(&[line_at(left, LEFT)], &[]);
-        assert!(talk.under_way() && !talk.answered());
-
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way());
+        assert_eq!(told.stops(), Heard::Turn);
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_command_claude_ran_itself_is_over_once_the_terminal_is_still() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        told(&mut talk, &[COMMAND]);
-        hear(&mut talk, "stop");
-        told(&mut talk, &[LEFT]);
+        let mut told = Told::asked();
+        told.told(&[COMMAND]);
+        told.stops();
+        told.told(&[LEFT]);
 
-        settle(&mut talk, STILL / 2, None);
-        assert!(talk.under_way());
-        settle(&mut talk, STILL, None);
+        told.settle(STILL / 2, None);
+        assert!(told.talk.under_way());
+        told.settle(STILL, None);
 
-        assert!(!talk.under_way() && !talk.interrupted());
+        assert!(told.is_idle() && !told.talk.interrupted());
     }
 
     #[test]
     fn a_message_after_a_command_claude_ran_itself_has_its_own_turn() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        told(&mut talk, &[COMMAND]);
-        sent_during(&mut talk);
-        hear(&mut talk, "stop");
-        told(&mut talk, &[LEFT, LEFT]);
+        let mut told = Told::asked();
+        told.told(&[COMMAND]);
+        told.sent_during();
+        told.stops();
+        told.told(&[LEFT, LEFT]);
 
-        settle(&mut talk, STILL * 2, None);
-        assert!(talk.under_way() && !talk.answered());
+        told.settle(STILL * 2, None);
+        assert!(told.is_asked());
 
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way());
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    // Whose `StopFailure` it is: `claude` doesn't wait for it.
+
+    #[test]
+    fn a_failure_heard_after_the_next_turn_began_is_the_earlier_ones() {
+        // However much of the transcript was read by then.
+        for lines in [&[LEFT][..], &[LEFT, Failed], &[LEFT, Failed, Began]] {
+            let mut told = Told::asked();
+            told.sent_during();
+            told.told(lines);
+            // A slow hook: no time limit decides.
+            told.pass(TOLD_WITHIN * 5);
+
+            assert_eq!(told.hear("stop-failure"), Heard::Other, "{lines:?}");
+            assert!(told.is_asked());
+            if !lines.contains(&Failed) {
+                told.told(&[Failed, Began]);
+            }
+
+            told.told(&[Failed]);
+            assert_eq!(told.hear("stop-failure"), Heard::Turn, "{lines:?}");
+            assert!(told.is_idle());
+        }
+    }
+
+    #[test]
+    fn a_failure_soon_after_an_earlier_turn_that_didnt_fail_is_the_turns_own() {
+        let mut told = Told::asked();
+        told.sent_during();
+        told.stops();
+        told.told(&[LEFT, Began, Failed]);
+
+        assert_eq!(told.hear("stop-failure"), Heard::Turn);
+
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_messages_failure_heard_in_a_notifications_turn_is_the_messages() {
+        let mut told = Told::asked();
+        told.told(&[TASK]);
+        told.told(&[Failed]);
+        told.told(&[LEFT]);
+
+        assert_eq!(told.hear("stop-failure"), Heard::Turn);
+        assert!(!told.is_asked() && told.talk.under_way());
+
+        assert_eq!(told.stops(), Heard::Notification);
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_failed_commands_turn_isnt_shared_by_the_message_behind_it() {
+        let mut told = Told::asked();
+        told.told(&[COMMAND]);
+        told.sent_during();
+        told.stops();
+        told.told(&[LEFT]);
+        told.said("user-prompt-submit", "/tidy");
+        told.told(&[LEFT]);
+
+        assert_eq!(told.hear("stop-failure"), Heard::Other);
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
+    }
+
+    #[test]
+    fn a_turn_that_began_before_the_earlier_failure_was_heard_goes_on() {
+        let mut told = Told::asked();
+        told.sent_during();
+        let lines = [told.line(LEFT), told.line(Failed), told.line(Began)];
+
+        assert_eq!(told.hear("stop-failure"), Heard::Turn);
+        told.read(&lines);
+        assert!(told.is_asked());
+
+        told.stops();
+        assert!(told.is_idle());
     }
 
     // What an Esc does, and what only stillness tells.
 
     #[test]
     fn an_interrupted_turn_stays_so_until_another_answers_a_message() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        hear(&mut talk, "stop");
-        told(&mut talk, &[LEFT]);
-        std::thread::sleep(Duration::from_millis(2));
+        let mut told = Told::asked();
+        told.sent_during();
+        told.stops();
+        told.told(&[LEFT, Began]);
 
-        talk.read(&[], &[interrupt(Timestamp::now())]);
-        assert!(!talk.under_way() && talk.interrupted());
+        told.told(&[Interrupted]);
+        assert!(told.is_idle() && told.talk.interrupted());
 
-        said(&mut talk, "user-prompt-submit", NOTE);
-        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
-        assert!(talk.interrupted());
+        told.said("user-prompt-submit", NOTE);
+        assert_eq!(told.stops(), Heard::Notification);
+        assert!(told.talk.interrupted());
 
-        hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "stop");
-        assert!(!talk.interrupted());
+        told.hear("user-prompt-submit");
+        told.stops();
+        assert!(!told.talk.interrupted());
+    }
+
+    #[test]
+    fn an_interrupt_after_a_turn_known_to_be_over_is_the_next_ones() {
+        let mut told = Told::asked();
+        told.sent_during();
+        told.stops();
+        told.told(&[LEFT]);
+
+        told.told(&[Interrupted]);
+
+        assert!(told.is_idle() && told.talk.interrupted());
     }
 
     #[test]
     fn a_still_terminal_ends_only_a_turn_an_esc_was_sent_in() {
-        let mut talk = Talk::default();
-        let before = Instant::now();
-        hear(&mut talk, "user-prompt-submit");
+        let mut told = Told::new();
+        let before = told.now.since;
+        told.hear("user-prompt-submit");
 
-        settle(&mut talk, STILL * 2, None);
-        settle(&mut talk, STILL * 2, Some(before));
-        settle(&mut talk, STILL / 2, Some(Instant::now()));
-        assert!(talk.under_way());
+        told.settle(STILL * 2, None);
+        told.settle(STILL * 2, Some(before));
+        let escaped = Some(told.now.since);
+        told.settle(STILL / 2, escaped);
+        assert!(told.talk.under_way());
 
-        settle(&mut talk, STILL, Some(Instant::now()));
-        assert!(!talk.under_way() && talk.interrupted());
+        told.settle(STILL, escaped);
+        assert!(told.is_idle() && told.talk.interrupted());
     }
 
     #[test]
     fn an_esc_into_a_terminal_that_was_still_gets_its_time() {
-        let mut talk = Talk::default();
-        let drawn = Instant::now();
-        hear(&mut talk, "user-prompt-submit");
-        let escaped = Instant::now() + STILL * 2;
+        let mut told = Told::new();
+        let drawn = told.now.since;
+        told.hear("user-prompt-submit");
+        told.pass(STILL * 2);
+        let escaped = Some(told.now.since);
 
-        talk.settle(escaped, drawn, Some(escaped));
-        assert!(talk.under_way());
+        told.talk.settle(told.now, drawn, escaped);
+        assert!(told.talk.under_way());
 
-        talk.settle(escaped + STILL, drawn, Some(escaped));
-        assert!(!talk.under_way());
+        told.talk.settle(told.after(STILL), drawn, escaped);
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_turn_that_asks_isnt_over_however_still_it_is() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        let escaped = Some(Instant::now());
-        hear(&mut talk, "permission-request");
+        let mut told = Told::asked();
+        let escaped = Some(told.now.since);
+        told.hear("permission-request");
 
-        settle(&mut talk, STILL * 2, escaped);
-        assert!(talk.under_way());
+        told.settle(STILL * 2, escaped);
+        assert!(told.talk.under_way());
 
-        hear(&mut talk, "post-tool-use");
-        settle(&mut talk, STILL * 2, escaped);
-        assert!(!talk.under_way());
+        told.hear("post-tool-use");
+        told.settle(STILL * 2, escaped);
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_queued_message_waits_however_still_the_terminal_is() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        hear(&mut talk, "stop");
+        let mut told = Told::asked();
+        told.sent_during();
+        told.stops();
 
-        settle(&mut talk, STILL * 2, None);
+        told.settle(STILL * 2, None);
 
-        assert!(talk.under_way() && !talk.answered());
+        assert!(told.is_asked());
     }
 
     #[test]
     fn a_message_queued_after_an_esc_that_ended_nothing_is_part_of_the_turn() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        let escaped = Some(Instant::now());
-        sent_during(&mut talk);
-        settle(&mut talk, TOLD_WITHIN, escaped);
+        let mut told = Told::asked();
+        let escaped = Some(told.now.since);
+        told.sent_during();
+        told.settle(TOLD_WITHIN, escaped);
 
-        hear(&mut talk, "stop");
-        assert!(talk.under_way() && !talk.answered());
+        told.stops();
+        assert!(told.is_asked());
 
-        told(&mut talk, &[LEFT]);
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way());
+        told.told(&[LEFT]);
+        told.stops();
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_message_sent_into_a_turn_wrongly_let_go_still_ends_with_its_own_stop() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
+        let mut told = Told::asked();
         // The Esc closed a dialog, and nothing drew for a while.
-        settle(&mut talk, STILL, Some(Instant::now()));
-        assert!(!talk.under_way());
-        sent_during(&mut talk);
+        told.settle(STILL, Some(told.now.since));
+        assert!(told.is_idle());
+        told.pass(STILL);
+        told.sent_during();
 
-        hear(&mut talk, "stop");
-        assert!(talk.under_way() && !talk.answered());
+        told.stops();
+        assert!(told.is_asked());
 
-        told(&mut talk, &[LEFT]);
-        hear(&mut talk, "stop");
-        assert!(talk.answered() && !talk.interrupted());
+        told.told(&[LEFT]);
+        told.stops();
+        assert!(told.talk.answered() && !told.talk.interrupted());
     }
 
     #[test]
     fn a_message_the_transcript_doesnt_tell_of_began_a_turn() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        let escaped = Some(Instant::now());
-        hear(&mut talk, "user-prompt-submit");
+        let mut told = Told::asked();
+        let escaped = Some(told.now.since);
+        told.hear("user-prompt-submit");
         // The Esc was in the turn before it.
-        settle(&mut talk, STILL * 2, escaped);
-        assert!(talk.under_way());
+        told.settle(STILL * 2, escaped);
+        assert!(told.talk.under_way());
 
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way());
+        told.stops();
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_message_no_line_tells_of_may_get_a_turn_until_the_terminal_is_still() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "user-prompt-submit");
-        settle(&mut talk, STILL * 2, None);
-        hear(&mut talk, "stop");
-        settle(&mut talk, STILL / 2, None);
-        assert!(talk.under_way() && !talk.answered());
+        let mut told = Told::asked();
+        told.hear("user-prompt-submit");
+        told.settle(STILL * 2, None);
+        told.stops();
+        told.settle(STILL / 2, None);
+        assert!(told.is_asked());
 
-        settle(&mut talk, STILL, None);
-        assert!(!talk.under_way() && talk.answered());
+        told.settle(STILL, None);
+        assert!(told.is_idle());
     }
 
     #[test]
-    fn a_message_no_line_tells_of_is_over_at_its_own_stop() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "user-prompt-submit");
-        hear(&mut talk, "stop");
+    fn a_message_no_line_tells_of_is_over_with_its_own_stop() {
+        let mut told = Told::asked();
+        told.hear("user-prompt-submit");
+        told.stops();
+        assert!(told.is_asked());
 
-        hear(&mut talk, "stop");
+        told.stops();
 
-        assert!(!talk.under_way() && talk.answered());
+        assert!(told.is_idle());
     }
 
     #[test]
     fn a_message_sent_before_the_interrupt_was_read_keeps_its_turn() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        let cut = Timestamp::now();
-        hear(&mut talk, "user-prompt-submit");
-        talk.read(&[], &[interrupt(cut)]);
+        let mut told = Told::asked();
+        let cut = told.line(Interrupted);
+        told.hear("user-prompt-submit");
+        told.read(&[cut]);
 
-        settle(&mut talk, TOLD_WITHIN, None);
-        assert!(talk.under_way() && !talk.answered());
+        told.settle(TOLD_WITHIN, None);
+        assert!(told.is_asked());
 
-        hear(&mut talk, "stop");
-        assert!(!talk.under_way() && !talk.interrupted());
+        told.stops();
+        assert!(told.is_idle() && !told.talk.interrupted());
     }
 
     #[test]
-    fn an_earlier_turns_interrupt_ends_nothing() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
+    fn an_earlier_turns_end_ends_nothing() {
+        for step in [Interrupted, StopsRan, Over, Failed] {
+            let mut told = Told::new();
+            let old = told.line(step);
+            told.pass(MS);
+            told.hear("user-prompt-submit");
 
-        talk.read(
-            &[],
-            &[interrupt(Timestamp::now() - SignedDuration::from_secs(9))],
-        );
+            told.read(&[old]);
 
-        assert!(talk.under_way());
+            assert!(told.is_asked() && !told.talk.interrupted(), "{step:?}");
+        }
     }
 
     #[test]
     fn a_line_read_after_its_turn_ended_begins_nothing() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
-        hear(&mut talk, "stop");
-        let left = Timestamp::now();
-        hear(&mut talk, "stop");
+        let mut told = Told::asked();
+        told.sent_during();
+        told.stops();
+        let left = told.line(LEFT);
+        told.hear("stop-failure");
 
-        talk.read(&[line_at(left, LEFT)], &[]);
+        told.read(&[left]);
 
-        assert!(!talk.under_way());
+        assert!(told.is_idle());
     }
 
     // Whose turn it is.
 
     #[test]
     fn a_notifications_turn_before_the_launchs_message_isnt_its() {
-        let mut talk = Talk::launched(true);
+        let mut told = Told::of(Talk::launched(true));
 
-        assert_eq!(
-            said(&mut talk, "user-prompt-submit", NOTE),
-            Heard::Notification
-        );
-        assert_eq!(hear(&mut talk, "permission-request"), Heard::Notification);
-        assert_eq!(hear(&mut talk, "stop"), Heard::Notification);
-        assert!(talk.launching());
+        assert_eq!(told.said("user-prompt-submit", NOTE), Heard::Notification);
+        assert_eq!(told.hear("permission-request"), Heard::Notification);
+        assert_eq!(told.stops(), Heard::Notification);
+        assert!(told.talk.launching());
 
-        assert_eq!(hear(&mut talk, "user-prompt-submit"), Heard::Launch);
-        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
+        assert_eq!(told.hear("user-prompt-submit"), Heard::Launch);
+        assert_eq!(told.stops(), Heard::Turn);
     }
 
     #[test]
     fn a_message_a_notifications_turn_took_in_is_answered_by_it() {
-        let mut talk = Talk::default();
-        said(&mut talk, "user-prompt-submit", NOTE);
-        sent_during(&mut talk);
-        told(&mut talk, &[TAKEN_IN]);
-        assert!(!talk.answered());
+        let mut told = Told::new();
+        told.said("user-prompt-submit", NOTE);
+        told.sent_during();
+        told.told(&[TAKEN_IN]);
+        assert!(told.is_asked());
 
-        assert_eq!(hear(&mut talk, "stop"), Heard::Turn);
-        assert!(talk.answered());
+        assert_eq!(told.stops(), Heard::Turn);
+        assert!(!told.is_asked());
     }
 
     #[test]
     fn a_session_that_ended_leaves_nothing_waiting() {
-        let mut talk = Talk::default();
-        hear(&mut talk, "user-prompt-submit");
-        sent_during(&mut talk);
+        let mut told = Told::asked();
+        told.sent_during();
 
-        hear(&mut talk, "session-end");
+        told.hear("session-end");
 
-        assert!(!talk.under_way() && talk.answered());
+        assert!(told.is_idle());
     }
 
     #[test]
@@ -981,32 +1443,30 @@ mod tests {
 
     // Random orders of what `claude` tells (#450, qa).
 
-    /// A `claude` that tells `talk` of its turns as 2.1.357 was seen to: what
-    /// it writes waits in `file` until something reads it.
+    /// A `claude` that tells `talk` of its turns as 2.1.358 was seen to: what
+    /// it writes waits in `file` until something reads it. A turn's lines get
+    /// there late, after the queue's, but in their order.
     struct Model {
-        talk: Talk,
+        told: Told,
         /// What answers what: the turn under way.
         turn: Option<Queued>,
         queue: VecDeque<Queued>,
-        file: Vec<Written>,
+        /// A turn's lines on their way to the file.
+        late: Vec<TurnLine>,
+        file: Vec<TurnLine>,
         interrupted: bool,
         parted: bool,
         seed: u64,
         did: Vec<&'static str>,
     }
 
-    #[derive(Clone, Copy)]
-    enum Written {
-        Queue(QueueChange),
-        Cut(TranscriptInterrupt),
-    }
-
     impl Model {
         fn new(seed: u64) -> Self {
             Self {
-                talk: Talk::default(),
+                told: Told::new(),
                 turn: None,
                 queue: VecDeque::new(),
+                late: Vec::new(),
                 file: Vec::new(),
                 interrupted: false,
                 parted: false,
@@ -1022,28 +1482,41 @@ mod tests {
             (self.seed >> 11) % of
         }
 
-        fn write(&mut self, step: QueueStep) {
-            self.file
-                .push(Written::Queue(line_at(Timestamp::now(), step)));
+        /// A line of the queue's, in the file at once.
+        fn write(&mut self, step: TurnStep) {
+            let line = self.told.line(step);
+            self.file.push(line);
         }
 
-        /// Reads the first `lines` that wait.
-        fn read(&mut self, lines: usize) {
-            let lines: Vec<_> = self.file.drain(..lines).collect();
-            let (mut changes, mut cuts) = (Vec::new(), Vec::new());
-            for line in lines {
-                match line {
-                    Written::Queue(change) => changes.push(change),
-                    Written::Cut(cut) => cuts.push(cut),
-                }
+        /// A line of the turn's.
+        fn tell(&mut self, step: TurnStep) {
+            let line = self.told.line(step);
+            self.late.push(line);
+            self.may_be_read();
+        }
+
+        /// The daemon may read what is in the file at any time.
+        fn may_be_read(&mut self) {
+            if self.parted && self.pick(2) == 0 {
+                let there = self.late.len() as u64 + 1;
+                let there = usize::try_from(self.pick(there)).unwrap_or(0);
+                self.file.extend(self.late.drain(..there));
+                let lines = std::mem::take(&mut self.file);
+                self.told.read(&lines);
             }
-            self.talk.read(&changes, &cuts);
+        }
+
+        /// The daemon reads all.
+        fn read(&mut self) {
+            self.file.append(&mut self.late);
+            let lines = std::mem::take(&mut self.file);
+            self.told.read(&lines);
         }
 
         /// A turn's hook, before which the daemon reads the transcript.
         fn hook(&mut self, event: &str, prompt: &str) -> Heard {
-            self.read(self.file.len());
-            said(&mut self.talk, event, prompt)
+            self.read();
+            self.told.said(event, prompt)
         }
 
         fn sends(&mut self) {
@@ -1054,6 +1527,7 @@ mod tests {
                 self.write(QUEUED);
             } else {
                 self.turn = Some(Queued::Message);
+                self.tell(Began);
             }
         }
 
@@ -1064,10 +1538,11 @@ mod tests {
                 "command"
             });
             self.queue.push_back(what);
-            self.write(QueueStep::Queued(what));
-            std::thread::sleep(Duration::from_millis(2));
+            self.write(TurnStep::Queue(QueueStep::Queued(what)));
+            self.told.pass(2 * MS);
             if self.turn.is_none() {
                 self.goes_on();
+                self.begins();
             }
         }
 
@@ -1079,14 +1554,14 @@ mod tests {
                 .position(|one| *one != Queued::SlashCommand)
             {
                 let what = self.queue.remove(at).unwrap_or(Queued::Message);
-                self.write(QueueStep::TakenIn(what));
+                self.write(TurnStep::Queue(QueueStep::TakenIn(what)));
                 if what == Queued::Message {
                     self.turn = Some(Queued::Message);
                 }
             }
         }
 
-        /// The turn is over: what waits begins the next.
+        /// The turn is over: what waits leaves the queue for the next.
         fn goes_on(&mut self) {
             self.turn = None;
             let Some(what) = self.queue.pop_front() else {
@@ -1097,12 +1572,16 @@ mod tests {
                 self.queue.pop_front();
                 self.write(LEFT);
             }
-            std::thread::sleep(Duration::from_millis(2));
+            self.told.pass(2 * MS);
             self.turn = Some(what);
+            self.may_be_read();
         }
 
         /// What a turn that left the queue tells as it begins.
         fn begins(&mut self) {
+            if self.turn.is_some() {
+                self.tell(Began);
+            }
             match self.turn {
                 Some(Queued::Notification) => {
                     self.hook("user-prompt-submit", NOTE);
@@ -1115,85 +1594,125 @@ mod tests {
             }
         }
 
+        /// The turn stops, and a `Stop` hook sends it on up to twice.
         fn stops(&mut self) {
+            let own = self.turn != Some(Queued::Notification);
+            for _ in 0..self.pick(3) {
+                self.did.push("is sent on");
+                self.hook("stop", "");
+                if own {
+                    self.interrupted = false;
+                }
+                if self.pick(3) == 0 {
+                    self.tell(GoesOn);
+                } else {
+                    self.tell(Blocked);
+                    self.tell(StopsRan);
+                }
+                self.agrees();
+            }
             self.did.push("stops");
-            let whose = self.turn;
             let heard = self.hook("stop", "");
-            let own = whose != Some(Queued::Notification);
             assert_eq!(heard == Heard::Turn, own, "{:?}", self.did);
             if own {
                 self.interrupted = false;
             }
+            self.tell(StopsRan);
+            if self.pick(4) > 0 {
+                self.tell(Over);
+            }
+            self.told.pass(MS);
             self.goes_on();
             self.begins();
         }
 
         fn fails(&mut self) {
             self.did.push("fails");
-            if self.turn != Some(Queued::Notification) {
+            let own = self.turn != Some(Queued::Notification);
+            if own {
                 self.interrupted = false;
             }
-            let own = self.turn != Some(Queued::Notification);
+            self.tell(Failed);
+            self.told.pass(50 * MS);
             // The hook isn't waited for: the next turn has begun already.
             self.goes_on();
-            let heard = self.hook("stop-failure", "");
-            if own
-                && !self
-                    .turn
-                    .iter()
-                    .chain(&self.queue)
-                    .any(|what| *what != Queued::Notification)
-            {
+            let last = !self
+                .turn
+                .iter()
+                .chain(&self.queue)
+                .any(|what| *what != Queued::Notification);
+            let begun = self.pick(2) == 0;
+            if begun && self.turn.is_some() {
+                self.tell(Began);
+            }
+            self.may_be_read();
+            let heard = self.told.said("stop-failure", "");
+            if own && last {
                 assert_eq!(heard, Heard::Turn, "{:?}", self.did);
+            }
+            if begun && self.turn.is_some() {
+                self.told.pass(MS);
             }
             self.begins();
         }
 
+        /// An Esc, before or while the `Stop` hooks run.
         fn is_cut_off(&mut self) {
+            if self.pick(3) == 0 {
+                self.did.push("stops, still");
+                self.hook("stop", "");
+            }
             self.did.push("cut off");
             if self.turn != Some(Queued::Notification) {
                 self.interrupted = true;
             }
-            let cut = interrupt(Timestamp::now());
-            std::thread::sleep(Duration::from_millis(2));
-            // The `dequeue`s stand before it, and a read may part them.
+            // The `dequeue`s stand before it, with an earlier time or a later.
+            let mut cut = self.told.line(Interrupted);
+            self.told.pass(2 * MS);
             self.goes_on();
-            if self.parted && self.pick(2) == 0 {
-                self.read(self.file.len());
+            if self.pick(2) == 0 {
+                cut.at = as_stamped(self.told.now.at) + 14 * MS;
             }
-            self.file.push(Written::Cut(cut));
+            self.told.pass(20 * MS);
+            self.late.push(cut);
+            self.may_be_read();
+            // What left the queue may get no turn.
+            if self.turn.is_some() && self.queue.is_empty() && self.pick(3) == 0 {
+                self.did.push("and what waited");
+                self.interrupted |= self.turn != Some(Queued::Notification);
+                self.turn = None;
+                self.read();
+                self.told.pass(TOLD_WITHIN);
+                self.told.settle(Duration::ZERO, None);
+            }
             self.begins();
         }
 
         fn agrees(&mut self) {
-            self.read(self.file.len());
+            self.read();
             let own = |what: &Queued| *what != Queued::Notification;
             let busy = self.turn.is_some() || !self.queue.is_empty();
             let answered = !self.turn.iter().chain(&self.queue).any(own);
-            let told = (self.talk.under_way(), self.talk.answered());
-            assert_eq!(told, (busy, answered), "{:?} {:?}", self.did, self.talk);
+            let talk = &self.told.talk;
+            let told = (talk.under_way(), talk.answered());
+            assert_eq!(told, (busy, answered), "{:?} {talk:?}", self.did);
             if answered {
-                assert_eq!(self.talk.interrupted(), self.interrupted, "{:?}", self.did);
+                assert_eq!(talk.interrupted(), self.interrupted, "{:?}", self.did);
             }
         }
     }
 
-    /// 60 random orders of 12 steps each. `fails` lets turns end with an API
-    /// error; `parted` lets a read end between a `dequeue` and the interrupt.
+    /// Random orders of 12 steps each. `fails` lets turns end with an API
+    /// error; `parted` lets the daemon read the transcript at any line.
     fn random_orders(fails: bool, parted: bool) {
-        for seed in 1..=60 {
+        for seed in 1..=2000 {
             let mut model = Model::new(seed);
             model.parted = parted;
             for _ in 0..12 {
                 let on = model.turn.is_some();
                 match model.pick(10) {
                     0..=2 => model.sends(),
-                    3 => {
-                        model.queues(Queued::Notification);
-                        if !on {
-                            model.begins();
-                        }
-                    }
+                    3 => model.queues(Queued::Notification),
                     4 if on => model.queues(Queued::SlashCommand),
                     5 if on => model.takes_in(),
                     6 if on && fails => model.fails(),
@@ -1212,14 +1731,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a late StopFailure is dropped or ends the next turn"]
     fn qa_random_orders_with_api_errors_leave_talk_agreeing_with_claude() {
         random_orders(true, false);
     }
 
     #[test]
-    #[ignore = "qa: an interrupt read after the next dequeue is lost"]
     fn qa_random_orders_read_in_parts_leave_talk_agreeing_with_claude() {
         random_orders(false, true);
+        random_orders(true, true);
     }
 }
