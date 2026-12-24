@@ -165,32 +165,46 @@ impl Fixture {
     }
 
     /// The shell functions `submits <prompt>` and `stops <reply>`, which send
-    /// a session's `UserPromptSubmit` and `Stop` hooks.
+    /// a session's `UserPromptSubmit` and `Stop` hooks. As in `claude`, a turn
+    /// that `stops` is over with the line that all `Stop` hooks ran, which
+    /// `stopping <reply>` leaves out and `hooks_ran` writes.
     fn write_conductor_hooks(&self) -> String {
         let submits = self.write_hook_lines(
             "submit-hook",
             &[(
                 "user-prompt-submit",
-                serde_json::json!({"prompt": "@TEXT@"}),
+                serde_json::json!({"prompt": "@TEXT@", "transcript_path": self.transcript()}),
             )],
         );
-        let stops = self.write_hook_lines(
+        let stopping = self.write_hook_lines(
             "stop-hook",
             &[(
                 "stop",
-                serde_json::json!({"last_assistant_message": "@TEXT@"}),
+                serde_json::json!({
+                    "last_assistant_message": "@TEXT@", "transcript_path": self.transcript(),
+                }),
             )],
         );
+        let ran = r#"writes '"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookErrors":[],"hookAdditionalContext":[],"preventedContinuation":false'"#;
         // `claude` writes a session's transcript once it got a message, and
         // only then can `--resume` find it.
         let begins = "[ \"$sid\" ] || return 0; mkdir -p \"$HOME/.claude/projects/fake\"; : >> \"$HOME/.claude/projects/fake/$sid.jsonl\"";
         format!(
-            "begins() {{ {begins}; }}\nsubmits() {{ begins; {submits}; }}\nstops() {{ begins; {stops}; }}"
+            "begins() {{ {begins}; }}\nsubmits() {{ begins; {submits}; }}\n\
+             {}\nstopping() {{ begins; {stopping}; }}\n\
+             hooks_ran() {{ [ \"$sid\" ] || return 0; {ran}; }}\n\
+             stops() {{ stopping \"$1\"; hooks_ran; }}",
+            writes_lines()
         )
     }
 
+    /// Where a fake Conductor's transcript is, its session as `@SID@`.
+    fn transcript(&self) -> PathBuf {
+        self.root.join("login/.claude/projects/fake/@SID@.jsonl")
+    }
+
     /// Writes the request lines of `hooks`, and returns the command that sends
-    /// them with `$1` in place of `@TEXT@`. Each line waits for its answer.
+    /// them with `$1` in place of `@TEXT@` and `$sid` of `@SID@`. Each line waits for its answer.
     fn write_hook_lines(&self, file: &str, hooks: &[(&str, Value)]) -> String {
         let initialize = Method::Initialize(InitializeParams {
             client: "patchbay-hook".to_string(),
@@ -216,7 +230,7 @@ impl Fixture {
         or_panic(fs::write(&path, lines), "the hook lines");
         let send = "use IO::Socket::UNIX; $s = IO::Socket::UNIX->new(Peer => $ENV{PATCHBAY_SOCKET}) or die; while (<STDIN>) { print $s $_; defined(<$s>) or die }";
         format!(
-            "sed \"s/@TOKEN@/$PATCHBAY_TOKEN/; s/@TEXT@/$1/\" {} | perl -e '{send}'",
+            "sed \"s/@TOKEN@/$PATCHBAY_TOKEN/; s/@TEXT@/$1/; s/@SID@/$sid/\" {} | perl -e '{send}'",
             path.display()
         )
     }
@@ -7715,9 +7729,11 @@ fn qa_a_worker_of_an_ended_terminal_may_still_initialize_and_is_allowed() {
 fn qa_a_session_run_is_never_refused_at_stop() {
     let fixture = Fixture::new();
     let token = fixture.root.join("calls").join("token-1");
+    let stopped = fixture.root.join("stopped");
     fixture.conductor(&format!(
-        "echo \"$PATCHBAY_TOKEN\" > {}\nsubmits chat\nexec cat > /dev/null",
-        token.display()
+        "echo \"$PATCHBAY_TOKEN\" > {}\nsubmits chat\n{}\nhooks_ran\nexec cat > /dev/null",
+        token.display(),
+        until_exists(&stopped)
     ));
     fixture.fake("true");
     let _daemon = fixture.serve();
@@ -7729,6 +7745,7 @@ fn qa_a_session_run_is_never_refused_at_stop() {
     });
 
     let reply = or_panic(hook.hook("stop"), "run.hook stop");
+    or_panic(fs::write(&stopped, ""), "stopped");
 
     assert_eq!(reply, None);
     eventually("the turn is the run", || {
@@ -12338,21 +12355,19 @@ fn writes_lines() -> &'static str {
 }
 
 #[test]
-#[ignore = "qa: a Stop another hook blocks ends the run while the agent goes on"]
 fn qa_a_stop_that_the_repos_own_hook_blocks_doesnt_end_the_run() {
     let fixture = Fixture::new();
     // `claude` runs every `Stop` hook beside Patchbay's. One that blocks sends
     // it on with no `UserPromptSubmit`, and the turn stops a second time.
     fixture.conductor(&format!(
-        "{}\n{}\nsubmits work; named\nstops one\nsleep 0.3\n\
+        "{}\nsubmits work; named\nstopping one\nsleep 0.3\n\
          writes '\"type\":\"user\",\"isMeta\":true,\"message\":{{\"role\":\"user\",\"content\":\"Stop hook feedback:\\\\n[test.sh]: tests fail\"}},\"hookFeedback\":{{\"event\":\"Stop\",\"text_at\":20}}'\n\
          writes '\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":2,\"hookErrors\":[\"[test.sh]: tests fail\"],\"preventedContinuation\":false'\n\
-         echo fixed > fixed.txt\nstops two\n\
+         echo fixed > fixed.txt\nstopping two\n\
          writes '\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":2,\"hookErrors\":[],\"preventedContinuation\":false'\n\
          writes '\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":900'\n\
          exec cat > /dev/null",
-        queues(&fixture),
-        writes_lines()
+        queues(&fixture)
     ));
     fixture.fake("true");
     let _daemon = fixture.serve();
@@ -12377,7 +12392,6 @@ fn fails_with_an_api_error(fixture: &Fixture) -> String {
 }
 
 #[test]
-#[ignore = "qa: the run's failure is dropped and it stays live"]
 fn qa_an_api_error_told_after_a_background_tasks_turn_began_ends_the_run() {
     let fixture = Fixture::new();
     // The task ended during the turn that fails: its own turn is next, and
@@ -12399,7 +12413,6 @@ fn qa_an_api_error_told_after_a_background_tasks_turn_began_ends_the_run() {
 }
 
 #[test]
-#[ignore = "qa: the message's turn is taken for the command's"]
 fn qa_an_api_error_in_a_queued_commands_turn_leaves_the_message_behind_it_to_the_run() {
     let fixture = Fixture::new();
     // The command and the message were both queued in the first turn, and each
@@ -12423,4 +12436,104 @@ fn qa_an_api_error_in_a_queued_commands_turn_leaves_the_message_behind_it_to_the
     assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
     let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
     assert_eq!(handoff.text, "both\n");
+}
+
+// The turn's end is the end of its `Stop` hooks (#450).
+
+#[test]
+fn a_message_waits_while_the_repos_own_stop_hooks_run() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+    let patch = conductor_asked(
+        &fixture,
+        &mut client,
+        &format!(
+            "stopping answered\n{}\nhooks_ran\n{}\nsubmits docs; stops two",
+            until_exists(&release),
+            takes_a_paste(&fixture)
+        ),
+    );
+    follow_up_in_a_session(&mut client, &patch, "docs");
+    message_waits(&mut client, &patch);
+    conductor_fell_still(&fixture, &patch);
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+
+    or_panic(fs::write(&release, ""), "release");
+
+    let handoff = eventually("the run is done", || {
+        client.handoff(&patch, "p2/session#1").ok()
+    });
+    assert_eq!(handoff.text, "two\n");
+}
+
+#[test]
+fn an_esc_while_the_stop_hooks_run_keeps_the_run_live() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "{}\nsubmits work; stopping one; interrupted\nread -r line\nsubmits \"$line\"; stops last\n\
+         exec cat > /dev/null",
+        queues(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    eventually("the interrupt is recorded", || {
+        (events_of(&fixture, &patch, "Interrupted") == 1).then_some(())
+    });
+
+    next_message_ends_the_run(&fixture, &mut client, &patch);
+}
+
+#[test]
+fn a_message_sent_right_after_a_turns_end_is_a_run_of_its_own() {
+    let fixture = Fixture::new();
+    fixture.conductor("submits work; stops one; submits more; stops two\nexec cat > /dev/null");
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+
+    for (run, reply) in [("p1/session#1", "one\n"), ("p1/session#2", "two\n")] {
+        let handoff = or_panic(client.handoff(&patch, run), "patch.handoff");
+        assert_eq!(handoff.text, reply);
+    }
+}
+
+#[test]
+fn a_conductor_that_exits_right_after_a_turns_end_leaves_its_run_done() {
+    let fixture = Fixture::new();
+    fixture.conductor("[ $m = 1 ] && { submits work; stops one; exit 1; }\nexec cat > /dev/null");
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+}
+
+#[test]
+fn a_conductor_that_exits_after_a_stop_hook_sent_it_on_leaves_its_run_exited() {
+    let fixture = Fixture::new();
+    fixture.conductor(
+        "[ $m = 1 ] || exec cat > /dev/null\nsubmits work; stopping one\n\
+         writes '\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"tests fail\"},\"hookFeedback\":{\"event\":\"Stop\"}'\n\
+         hooks_ran\nexit 1",
+    );
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    client.ask_of(&patch);
+
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
+    assert_eq!(runs_done(&fixture, &patch), 0);
 }
