@@ -1765,3 +1765,409 @@ fn qa_a_branch_git_keeps_as_is_stays_valid() {
         assert!(matches!(valid, Ok(true)), "{branch}: {valid:?}");
     }
 }
+
+/// A repo with a branch `topic` one commit ahead of the checked-out one.
+fn repo_with_topic(dir: &Path) -> Setup<(PathBuf, String)> {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"])?;
+    git(&repo, &["checkout", "-q", "-b", "topic"])?;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"])?;
+    let tip = git(&repo, &["rev-parse", "HEAD"])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    Ok((repo, tip))
+}
+
+#[test]
+fn a_checkout_made_again_is_the_same_worktree() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    let at = dir.path().join("wt");
+    let topic = Branch::new("topic");
+
+    let first = GitCli.checkout_worktree(&repo, &topic, &at)?;
+    let again = GitCli.checkout_worktree(&repo, &topic, &at)?;
+
+    assert_eq!(first, again);
+    assert_eq!(first.base.as_str(), tip);
+    Ok(())
+}
+
+#[test]
+fn a_checkout_where_something_is_leaves_the_branch() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    let at = dir.path().join("wt");
+    fs::create_dir(&at)?;
+    let topic = Branch::new("topic");
+
+    let made = GitCli.checkout_worktree(&repo, &topic, &at);
+
+    assert!(matches!(made, Err(GitError::PathExists { .. })), "{made:?}");
+    assert!(GitCli.branch_exists(&repo, &topic)?);
+    Ok(())
+}
+
+#[test]
+fn removing_a_checkout_keeps_its_branch_and_counts_only_detached_commits() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    let workdirs = dir.path().join("workdirs");
+    let at = workdirs.join("wt");
+    let topic = Branch::new("topic");
+    GitCli.checkout_worktree(&repo, &topic, &at)?;
+
+    let clean = GitCli.unfinished_work_keeping_branch(&repo, &at, &topic)?;
+    git(&at, &["checkout", "-q", "--detach"])?;
+    git(&at, &["commit", "-q", "--allow-empty", "-m", "detached"])?;
+    let detached = GitCli.unfinished_work_keeping_branch(&repo, &at, &topic)?;
+    let removed = GitCli.remove_worktree_keeping_branch(&repo, &at, &workdirs)?;
+
+    assert_eq!(clean, None);
+    assert_eq!(detached.map(|work| work.commits), Some(1));
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert_eq!(git(&repo, &["rev-parse", "topic"])?, tip);
+    Ok(())
+}
+
+/// A repo with branches `main` and `topic` that conflict, and `elsewhere`, a
+/// worktree on `topic`.
+fn repo_with_conflicting_topic(dir: &Path) -> Setup<(PathBuf, PathBuf)> {
+    let (repo, _) = repo_with_topic(dir)?;
+    let elsewhere = dir.canonicalize()?.join("elsewhere");
+    let path = elsewhere.display().to_string();
+    git(&repo, &["worktree", "add", "-q", &path, "topic"])?;
+    for at in [&repo, &elsewhere] {
+        fs::write(at.join("both.txt"), at.display().to_string())?;
+        git(at, &["add", "both.txt"])?;
+        git(at, &["commit", "-q", "-m", "both"])?;
+    }
+    Ok((repo, elsewhere))
+}
+
+/// `topic` can't be checked out, because the worktree `at` holds it.
+fn assert_held_by(repo: &Path, at: &Path) {
+    let refused = GitCli.can_check_out(repo, &Branch::new("topic"));
+    assert!(
+        matches!(&refused, Err(GitError::BranchInUse { at: held, .. }) if held == at),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_branch_spelled_in_another_case_is_not_checked_out_twice() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    let topic = Branch::new("topic");
+    GitCli.checkout_worktree(&repo, &topic, &dir.path().join("wt"))?;
+    let at = dir.path().join("second");
+
+    let second = GitCli.checkout_worktree(&repo, &Branch::new("Topic"), &at);
+
+    // A disk that folds case finds `topic` under `Topic`; another finds nothing.
+    match &second {
+        Err(GitError::BranchSpelled { found, .. }) => assert_eq!(found, &topic),
+        Err(GitError::BranchMissing { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(!at.exists());
+    Ok(())
+}
+
+/// Tells git, and so `GitCli`, whether the repo's disk folds case, whatever this one does.
+fn set_folds_case(repo: &Path, folds: bool) -> Setup<()> {
+    git(repo, &["config", "core.ignorecase", &folds.to_string()])?;
+    Ok(())
+}
+
+/// A worktree of `repo` whose HEAD names `branch`, as `git worktree add <path> Topic`
+/// leaves it on a disk that folds case when only `topic` exists.
+fn worktree_naming(repo: &Path, branch: &str) -> Setup<PathBuf> {
+    let parent = repo.parent().ok_or("no parent")?.canonicalize()?;
+    let held = parent.join("held");
+    let path = held.display().to_string();
+    git(repo, &["worktree", "add", "-q", "--detach", &path])?;
+    let head = format!("refs/heads/{branch}");
+    git(&held, &["symbolic-ref", "HEAD", &head])?;
+    Ok(held)
+}
+
+#[test]
+fn a_branch_held_under_another_case_is_in_use() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    set_folds_case(&repo, true)?;
+    let held = worktree_naming(&repo, "Topic")?;
+
+    assert_held_by(&repo, &held);
+    Ok(())
+}
+
+#[test]
+fn a_branch_being_rebased_under_another_case_is_in_use() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    set_folds_case(&repo, true)?;
+    let rebased = git(&elsewhere, &["rebase", "--merge", "main"]);
+    let git_dir = git(&elsewhere, &["rev-parse", "--absolute-git-dir"])?;
+    let head_name = Path::new(&git_dir).join("rebase-merge/head-name");
+    fs::write(head_name, "refs/heads/Topic\n")?;
+
+    assert!(rebased.is_err(), "no conflict");
+    assert_held_by(&repo, &elsewhere);
+    Ok(())
+}
+
+#[test]
+fn a_branch_on_origin_is_not_made_beside_a_local_one_in_another_case() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    set_folds_case(&repo, true)?;
+    git(&repo, &["update-ref", "refs/remotes/origin/Topic", &tip])?;
+    // Packed, `topic` has no ref file for the disk to find under `Topic`.
+    git(&repo, &["pack-refs", "--all"])?;
+    let at = dir.path().join("wt");
+
+    let made = GitCli.checkout_worktree(&repo, &Branch::new("Topic"), &at);
+
+    assert!(
+        matches!(&made, Err(GitError::BranchSpelled { found, .. }) if found.as_str() == "topic"),
+        "{made:?}"
+    );
+    assert!(!at.exists());
+    Ok(())
+}
+
+#[test]
+fn branches_that_differ_in_case_are_two_where_the_disk_keeps_case() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    set_folds_case(&repo, false)?;
+    git(&repo, &["update-ref", "refs/remotes/origin/TOPIC", &tip])?;
+    // Packed one after the other, so both exist on a disk that folds case too.
+    git(&repo, &["pack-refs", "--all"])?;
+    git(&repo, &["branch", "Topic", "main"])?;
+    git(&repo, &["pack-refs", "--all"])?;
+    worktree_naming(&repo, "Topic")?;
+
+    GitCli.can_check_out(&repo, &Branch::new("topic"))?;
+    GitCli.can_check_out(&repo, &Branch::new("TOPIC"))?;
+    Ok(())
+}
+
+#[test]
+fn removing_a_worktree_keeps_its_branch_while_another_holds_it_in_another_case() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    set_folds_case(&repo, true)?;
+    let workdirs = dir.path().canonicalize()?.join("workdirs");
+    let at = workdirs.join("wt");
+    let mine = Branch::new("mine");
+    GitCli.create_worktree(&repo, &mine, &at)?;
+    let held = worktree_naming(&repo, "Mine")?;
+
+    let removed = GitCli.remove_worktree(&repo, &at, &mine, &workdirs)?;
+
+    assert_eq!(removed, Removed::BranchInUse { at: held });
+    assert!(GitCli.branch_exists(&repo, &mine)?);
+    Ok(())
+}
+
+/// Why `topic` can't be checked out.
+fn refusal(repo: &Path) -> Setup<String> {
+    match GitCli.can_check_out(repo, &Branch::new("topic")) {
+        Err(refused @ GitError::BranchInUse { .. }) => Ok(refused.to_string()),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[test]
+fn a_branch_held_by_a_deleted_folder_says_how_to_free_it() -> Setup<()> {
+    for rebasing in [false, true] {
+        let dir = TempDir::new()?;
+        let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+        if rebasing {
+            assert!(git(&elsewhere, &["rebase", "main"]).is_err(), "no conflict");
+        }
+        let there = refusal(&repo)?;
+        fs::remove_dir_all(&elsewhere)?;
+
+        let gone = refusal(&repo)?;
+
+        assert!(!there.contains("git worktree prune"), "{there}");
+        assert!(gone.contains("git worktree prune"), "{gone}");
+        git(&repo, &["worktree", "prune"])?;
+        GitCli.can_check_out(&repo, &Branch::new("topic"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_a_deleted_folder_was_rebasing_is_in_use_with_relative_worktree_paths() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    git(&repo, &["config", "worktree.useRelativePaths", "true"])?;
+    // A move writes the paths again, now relative (git 2.48 on; older ones stay absolute).
+    let held = elsewhere.with_file_name("held");
+    move_worktree(&repo, &elsewhere, &held)?;
+    assert!(git(&held, &["rebase", "main"]).is_err(), "no conflict");
+    fs::remove_dir_all(&held)?;
+
+    assert_held_by(&repo, &held);
+    Ok(())
+}
+
+#[test]
+fn a_branch_a_deleted_folder_was_rebasing_is_in_use_after_a_plain_folder_takes_its_place()
+-> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    // Inside the checkout, git run in the plain folder answers for the main checkout.
+    let worktrees = repo.canonicalize()?.join(".worktrees");
+    fs::create_dir(&worktrees)?;
+    let held = worktrees.join("held");
+    move_worktree(&repo, &elsewhere, &held)?;
+    assert!(git(&held, &["rebase", "main"]).is_err(), "no conflict");
+    fs::remove_dir_all(&held)?;
+    fs::create_dir(&held)?;
+
+    assert_held_by(&repo, &held);
+    let refused = refusal(&repo)?;
+    assert!(refused.contains("no longer a worktree"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_branch_the_main_checkout_is_rebasing_is_in_use() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    git(
+        &repo,
+        &["worktree", "remove", &elsewhere.display().to_string()],
+    )?;
+    git(&repo, &["checkout", "-q", "topic"])?;
+    assert!(git(&repo, &["rebase", "main"]).is_err(), "no conflict");
+
+    assert_held_by(&repo, &repo.canonicalize()?);
+    Ok(())
+}
+
+fn move_worktree(repo: &Path, from: &Path, to: &Path) -> Setup<()> {
+    let (from, to) = (from.display().to_string(), to.display().to_string());
+    git(repo, &["worktree", "move", &from, &to])?;
+    Ok(())
+}
+
+#[test]
+fn a_branch_held_by_a_locked_missing_folder_does_not_suggest_a_prune() -> Setup<()> {
+    // Locked, e.g. on an unplugged disk: a prune would leave it.
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    git(
+        &repo,
+        &["worktree", "lock", &elsewhere.display().to_string()],
+    )?;
+    fs::remove_dir_all(&elsewhere)?;
+
+    let refused = refusal(&repo)?;
+
+    assert!(!refused.contains("git worktree prune"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_branch_being_rebased_in_another_worktree_is_in_use() -> Setup<()> {
+    for backend in ["--merge", "--apply"] {
+        let dir = TempDir::new()?;
+        let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+
+        let rebased = git(&elsewhere, &["rebase", backend, "main"]);
+
+        assert!(rebased.is_err(), "{backend} had no conflict");
+        assert_eq!(git(&elsewhere, &["branch", "--show-current"])?, "");
+        assert_held_by(&repo, &elsewhere);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_being_bisected_in_another_worktree_is_in_use() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+
+    git(&elsewhere, &["bisect", "start", "topic", "topic~2"])?;
+
+    assert_eq!(git(&elsewhere, &["branch", "--show-current"])?, "");
+    assert_held_by(&repo, &elsewhere);
+    Ok(())
+}
+
+#[test]
+fn a_detached_worktree_holds_no_branch() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+
+    git(&elsewhere, &["checkout", "-q", "--detach"])?;
+
+    GitCli.can_check_out(&repo, &Branch::new("topic"))?;
+    Ok(())
+}
+
+#[test]
+fn removing_a_worktree_keeps_its_branch_while_another_rebases_it() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, elsewhere) = repo_with_conflicting_topic(dir.path())?;
+    let workdirs = dir.path().canonicalize()?.join("workdirs");
+    let at = workdirs.join("wt");
+    let mine = Branch::new("mine");
+    GitCli.create_worktree(&repo, &mine, &at)?;
+    // The patch let go of its branch, and the other worktree took it.
+    git(&at, &["checkout", "-q", "--detach"])?;
+    git(&elsewhere, &["checkout", "-q", "-B", "mine", "topic"])?;
+    let rebased = git(&elsewhere, &["rebase", "main"]);
+
+    let removed = GitCli.remove_worktree(&repo, &at, &mine, &workdirs)?;
+
+    assert!(rebased.is_err(), "no conflict");
+    assert_eq!(removed, Removed::BranchInUse { at: elsewhere });
+    assert!(GitCli.branch_exists(&repo, &mine)?);
+    Ok(())
+}
+
+#[test]
+fn a_checkout_of_a_branch_with_its_own_history_can_be_made_again() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    git(&repo, &["checkout", "-q", "--orphan", "gh-pages"])?;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "pages"])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let at = dir.path().join("wt");
+    let pages = Branch::new("gh-pages");
+
+    let first = GitCli.checkout_worktree(&repo, &pages, &at)?;
+    let again = GitCli.checkout_worktree(&repo, &pages, &at)?;
+
+    assert_eq!(first, again);
+    Ok(())
+}
+
+#[test]
+fn a_checked_out_branch_squash_merged_before_has_nothing_new_to_land() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    git(&repo, &["checkout", "-q", "topic"])?;
+    fs::write(repo.join("topic.txt"), "topic")?;
+    git(&repo, &["add", "topic.txt"])?;
+    git(&repo, &["commit", "-q", "-m", "topic"])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    git(&repo, &["merge", "-q", "--squash", "topic"])?;
+    git(&repo, &["commit", "-q", "-m", "squashed"])?;
+    let topic = Branch::new("topic");
+
+    let made = GitCli.checkout_worktree(&repo, &topic, &dir.path().join("wt"))?;
+
+    assert!(!GitCli.merged(&repo, &topic, Some(&made.base))?);
+    Ok(())
+}

@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -40,8 +40,15 @@ impl Git for GitCli {
         exclude_handoffs(&common_dir)?;
         let base = CommitSha::new(git_ok(repo, &["rev-parse", "--verify", "HEAD"])?);
         if branch_exists(repo, branch)? {
-            if let Some(worktree) = made_before(repo, &common_dir, branch, at)? {
-                return Ok(worktree);
+            if made_before(&common_dir, branch, at)? {
+                // Where the branch leaves the repo's HEAD: the HEAD it was made
+                // from, unless that has moved back.
+                let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
+                return Ok(Worktree {
+                    path: at.to_path_buf(),
+                    branch: branch.clone(),
+                    base: CommitSha::new(base),
+                });
             }
             return Err(GitError::BranchExists {
                 branch: branch.clone(),
@@ -62,21 +69,7 @@ impl Git for GitCli {
         let run = git(repo, &args)?;
         if !run.success {
             let err = worktree_add_failed(branch, &args, run.stderr);
-            // `at` is this call's: `claim` made it. A failing `post-checkout` hook
-            // leaves it checked out; other failures leave it empty or let git delete it.
-            // Best effort: the original error is the one to report.
-            if checked_out_on(at, branch) {
-                let remove = [
-                    OsStr::new("worktree"),
-                    OsStr::new("remove"),
-                    OsStr::new("--force"),
-                    OsStr::new("--"),
-                    at.as_os_str(),
-                ];
-                let _ = git(repo, &remove);
-            } else {
-                let _ = fs::remove_dir(at);
-            }
+            roll_back_add(repo, branch, at);
             if !matches!(err, GitError::BranchExists { .. }) {
                 // `worktree add -b` makes the branch before the folder and keeps it
                 // when the folder fails. A racer's branch makes git fail as
@@ -89,6 +82,108 @@ impl Git for GitCli {
             path: at.to_path_buf(),
             branch: branch.clone(),
             base,
+        })
+    }
+
+    fn checkout_worktree(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+    ) -> Result<Worktree, GitError> {
+        if at.is_relative() {
+            return Err(GitError::RelativePath {
+                path: at.to_path_buf(),
+            });
+        }
+        let common_dir = common_dir(repo)?;
+        exclude_handoffs(&common_dir)?;
+        // A call made again (D11): the worktree is there, on the branch.
+        if made_before(&common_dir, branch, at)? {
+            return Ok(Worktree {
+                path: at.to_path_buf(),
+                branch: branch.clone(),
+                base: tip_of(repo, branch)?,
+            });
+        }
+        let source = source_of(repo, branch)?;
+        claim(at)?;
+
+        let mut args = vec![OsStr::new("worktree"), OsStr::new("add")];
+        let upstream = format!("origin/{}", branch.as_str());
+        match source {
+            Source::Local => args.extend([
+                OsStr::new("--"),
+                at.as_os_str(),
+                OsStr::new(branch.as_str()),
+            ]),
+            Source::Origin => args.extend([
+                OsStr::new("--track"),
+                OsStr::new("-b"),
+                OsStr::new(branch.as_str()),
+                OsStr::new("--"),
+                at.as_os_str(),
+                OsStr::new(&upstream),
+            ]),
+        }
+        let run = git(repo, &args)?;
+        if !run.success {
+            let err = worktree_add_failed(branch, &args, run.stderr);
+            roll_back_add(repo, branch, at);
+            // Only a branch this call made goes; a racer's makes git fail as
+            // `BranchExists`.
+            if matches!(source, Source::Origin) && !matches!(err, GitError::BranchExists { .. }) {
+                let _ = git(repo, &["branch", "-D", "--", branch.as_str()]);
+            }
+            return Err(err);
+        }
+        Ok(Worktree {
+            path: at.to_path_buf(),
+            branch: branch.clone(),
+            base: tip_of(repo, branch)?,
+        })
+    }
+
+    fn can_check_out(&self, repo: &Path, branch: &Branch) -> Result<(), GitError> {
+        source_of(repo, branch).map(drop)
+    }
+
+    fn unfinished_work_keeping_branch(
+        &self,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+    ) -> Result<Option<UnfinishedWork>, GitError> {
+        let Some(mut work) = self.unfinished_work(repo, at, branch)? else {
+            return Ok(None);
+        };
+        // Only a detached HEAD can hold commits that go with the worktree.
+        (work.commits, work.tip) = if git(at, &["rev-parse", "--git-dir"]).is_ok_and(|r| r.success)
+        {
+            commits_no_ref_has(at)?
+        } else {
+            (0, None)
+        };
+        let nothing = work.changed.is_empty() && work.commits == 0 && work.locked.is_none();
+        Ok((!nothing).then_some(work))
+    }
+
+    fn remove_worktree_keeping_branch(
+        &self,
+        repo: &Path,
+        at: &Path,
+        workdirs: &Path,
+    ) -> Result<Removed, GitError> {
+        let left = remove_folder(repo, at, workdirs)?;
+        if is_repo(repo) {
+            git_ok(repo, &["worktree", "prune"])?;
+        }
+        Ok(match left {
+            Some(at) => Removed::FolderLeft {
+                at,
+                branch_in_use: None,
+            },
+            None => Removed::All,
         })
     }
 
@@ -210,40 +305,7 @@ impl Git for GitCli {
     ) -> Result<Removed, GitError> {
         // Every step is harmless to repeat, so a call cut short is made again (D11).
         let repo_left = is_its_repo(repo, at);
-        let registered = repo_left && worktree_entry(repo, at).is_some();
-        if registered {
-            // `-f -f` also removes a locked worktree and one with changes.
-            let at_arg = [
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("-f"),
-                OsStr::new("-f"),
-                OsStr::new("--"),
-                at.as_os_str(),
-            ];
-            let run = git(repo, &at_arg)?;
-            if !run.success && fs::symlink_metadata(at).is_err() {
-                // The folder is gone and git still knows it: `prune` below.
-            } else if !run.success && !is_under(at, workdirs) {
-                return Err(GitError::Failed {
-                    command: format!("worktree remove -f -f -- {}", at.display()),
-                    stderr: run.stderr,
-                });
-            }
-        }
-        let mut left = None;
-        if fs::symlink_metadata(at).is_ok() {
-            if is_under(at, workdirs) {
-                // git forgot the folder, or could not finish removing it.
-                fs::remove_dir_all(at).map_err(|source| GitError::RemoveFolder {
-                    path: at.to_path_buf(),
-                    source,
-                })?;
-            } else {
-                // Not Patchbay's to delete; its branch still is, as git no longer ties them.
-                left = Some(at.to_path_buf());
-            }
-        }
+        let left = remove_folder(repo, at, workdirs)?;
         // A repo deleted, or no longer a git repo, has no branch left to delete.
         let branch_in_use = if repo_left {
             delete_branch(repo, branch)?
@@ -258,6 +320,157 @@ impl Git for GitCli {
     }
 }
 
+/// Removes the worktree folder `at`; the folder left behind when it isn't
+/// Patchbay's to delete. Harmless to repeat.
+fn remove_folder(repo: &Path, at: &Path, workdirs: &Path) -> Result<Option<PathBuf>, GitError> {
+    let registered = is_its_repo(repo, at) && worktree_entry(repo, at).is_some();
+    if registered {
+        // `-f -f` also removes a locked worktree and one with changes.
+        let at_arg = [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("-f"),
+            OsStr::new("-f"),
+            OsStr::new("--"),
+            at.as_os_str(),
+        ];
+        let run = git(repo, &at_arg)?;
+        if !run.success && fs::symlink_metadata(at).is_err() {
+            // The folder is gone and git still knows it: the caller prunes.
+        } else if !run.success && !is_under(at, workdirs) {
+            return Err(GitError::Failed {
+                command: format!("worktree remove -f -f -- {}", at.display()),
+                stderr: run.stderr,
+            });
+        }
+    }
+    let mut left = None;
+    if fs::symlink_metadata(at).is_ok() {
+        if is_under(at, workdirs) {
+            // git forgot the folder, or could not finish removing it.
+            fs::remove_dir_all(at).map_err(|source| GitError::RemoveFolder {
+                path: at.to_path_buf(),
+                source,
+            })?;
+        } else {
+            // Not Patchbay's to delete; git no longer ties it to the branch.
+            left = Some(at.to_path_buf());
+        }
+    }
+    Ok(left)
+}
+
+/// Undoes a failed `worktree add` at `at`, which `claim` made for this call. A
+/// failing `post-checkout` hook leaves it checked out; other failures leave it
+/// empty or let git delete it. Best effort: the first error is the one to report.
+fn roll_back_add(repo: &Path, branch: &Branch, at: &Path) {
+    if checked_out_on(at, branch) {
+        let remove = [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+            OsStr::new("--"),
+            at.as_os_str(),
+        ];
+        let _ = git(repo, &remove);
+    } else {
+        let _ = fs::remove_dir(at);
+    }
+}
+
+/// Where a branch to check out comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    Local,
+    /// Only on `origin`: a local branch tracks it.
+    Origin,
+}
+
+/// Where `branch` can be checked out from, or why it can't be.
+fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
+    if is_listed(repo, "refs/heads/", branch)? {
+        return match checked_out_elsewhere(repo, branch) {
+            Some(holder) => Err(GitError::BranchInUse {
+                branch: branch.clone(),
+                at: holder.path,
+                prunable: holder.prunable,
+            }),
+            None => Ok(Source::Local),
+        };
+    }
+    if is_listed(repo, "refs/remotes/origin/", branch)? {
+        return Ok(Source::Origin);
+    }
+    Err(GitError::BranchMissing {
+        branch: branch.clone(),
+    })
+}
+
+/// Whether `under` has a ref spelled exactly as `branch`; an error when git
+/// would take one spelled in another case for it.
+fn is_listed(repo: &Path, under: &str, branch: &Branch) -> Result<bool, GitError> {
+    let refs = git_ok(repo, &["for-each-ref", "--format=%(refname)", under])?;
+    let names = || refs.lines().filter_map(|name| name.strip_prefix(under));
+    if names().any(|name| name == branch.as_str()) {
+        return Ok(true);
+    }
+    let Some(found) = names().find(|name| same_but_for_case(name, branch.as_str())) else {
+        return Ok(false);
+    };
+    // `show-ref` finds the ref file of `topic` under `Topic` when the disk folds
+    // case, even if the repo's config doesn't say so. It misses a packed ref.
+    let reference = format!("{under}{}", branch.as_str());
+    if folds_case(repo) || git(repo, &["show-ref", "--verify", "--quiet", &reference])?.success {
+        return Err(GitError::BranchSpelled {
+            branch: branch.clone(),
+            found: Branch::new(found),
+        });
+    }
+    Ok(false)
+}
+
+/// Whether the repo's disk folds case, as git found when it made the repo: then
+/// `topic` and `Topic` share one ref file.
+fn folds_case(repo: &Path) -> bool {
+    git(repo, &["config", "--type=bool", "--get", "core.ignorecase"])
+        .is_ok_and(|run| run.stdout == "true")
+}
+
+fn same_but_for_case(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The commit the local branch `branch` points at.
+fn tip_of(repo: &Path, branch: &Branch) -> Result<CommitSha, GitError> {
+    let reference = format!("refs/heads/{}", branch.as_str());
+    git_ok(repo, &["rev-parse", "--verify", &reference]).map(CommitSha::new)
+}
+
+/// The commits on `HEAD` of `at` that no branch, tag or remote has.
+fn commits_no_ref_has(at: &Path) -> Result<(u32, Option<CommitSha>), GitError> {
+    let args = [
+        "rev-list",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--remotes",
+        "--tags",
+    ];
+    let run = git(at, &args)?;
+    if !run.success {
+        // An unborn HEAD has no commits to lose.
+        return Ok((0, None));
+    }
+    Ok(counted(&run.stdout))
+}
+
+/// How many commits `rev-list` printed, and the newest.
+fn counted(rev_list: &str) -> (u32, Option<CommitSha>) {
+    let commits: Vec<&str> = rev_list.lines().collect();
+    let tip = commits.first().map(|sha| CommitSha::new(*sha));
+    (u32::try_from(commits.len()).unwrap_or(u32::MAX), tip)
+}
+
 /// Deletes `branch` from `repo` unless another worktree has it checked out: then it is
 /// kept, and that worktree returned.
 fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
@@ -266,7 +479,7 @@ fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitErr
         return Ok(None);
     }
     if let Some(other) = checked_out_elsewhere(repo, branch) {
-        return Ok(Some(other));
+        return Ok(Some(other.path));
     }
     git_ok(repo, &["branch", "-D", "--", branch.as_str()])?;
     Ok(None)
@@ -387,9 +600,7 @@ fn commits_no_other_ref_has(
         // An unborn HEAD has no commits to lose.
         return Ok((0, None));
     }
-    let commits: Vec<&str> = run.stdout.lines().collect();
-    let tip = commits.first().map(|sha| CommitSha::new(*sha));
-    Ok((u32::try_from(commits.len()).unwrap_or(u32::MAX), tip))
+    Ok(counted(&run.stdout))
 }
 
 /// One worktree `git worktree list --porcelain` printed.
@@ -398,6 +609,9 @@ struct WorktreeEntry {
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
     locked: Option<String>,
+    /// Whether `git worktree prune` would forget it: its folder is gone or no longer a
+    /// worktree, and it isn't locked.
+    prunable: bool,
 }
 
 fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
@@ -414,6 +628,7 @@ fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
                 path: PathBuf::from(path),
                 branch: None,
                 locked: None,
+                prunable: false,
             });
         } else if let Some(entry) = entries.last_mut() {
             if let Some(branch) = line.strip_prefix("branch refs/heads/") {
@@ -422,6 +637,8 @@ fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
                 entry.locked = Some(String::new());
             } else if let Some(reason) = line.strip_prefix("locked ") {
                 entry.locked = Some(reason.to_owned());
+            } else if line.starts_with("prunable") {
+                entry.prunable = true;
             }
         }
     }
@@ -448,12 +665,77 @@ fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
     Ok(worktree_entry(from, at).and_then(|entry| entry.locked))
 }
 
-/// The worktree that has `branch` checked out, if any.
-fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<PathBuf> {
+/// The worktree that has `branch` checked out, or is rebasing or bisecting it, if any.
+/// Where the disk folds case, one that has it under another spelling counts too.
+fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+    let folds = folds_case(repo);
+    let is_it =
+        |name: &str| name == branch.as_str() || (folds && same_but_for_case(name, branch.as_str()));
     worktree_entries(repo)
         .into_iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch.as_str()))
-        .map(|entry| entry.path)
+        .find(|entry| match &entry.branch {
+            Some(on) => is_it(on),
+            None => returns_to(repo, &entry.path, is_it),
+        })
+}
+
+/// Whether the detached worktree `at` goes back to the branch `is_it` accepts when its
+/// rebase or bisect ends. git lists it with no branch, and refuses to check it out elsewhere.
+fn returns_to(repo: &Path, at: &Path, is_it: impl Fn(&str) -> bool) -> bool {
+    let Some(git_dir) = git_dir_of(repo, at) else {
+        return false;
+    };
+    let names = |file: &str| {
+        fs::read_to_string(git_dir.join(file)).is_ok_and(|text| {
+            let name = text.trim_end();
+            is_it(name.strip_prefix("refs/heads/").unwrap_or(name))
+        })
+    };
+    [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "BISECT_START",
+    ]
+    .into_iter()
+    .any(names)
+}
+
+/// The git dir of the worktree `at` of `repo`. The repo's own record goes first: it
+/// outlives the folder, and in a plain folder made there since, git answers for whichever
+/// repo is around it.
+fn git_dir_of(repo: &Path, at: &Path) -> Option<PathBuf> {
+    admin_dir_of(repo, at).or_else(|| {
+        // The main checkout has no record.
+        git_ok(at, &["rev-parse", "--absolute-git-dir"])
+            .ok()
+            .map(PathBuf::from)
+    })
+}
+
+/// Where `repo` keeps the linked worktree `at`: the `worktrees/<id>` whose `gitdir` names it.
+fn admin_dir_of(repo: &Path, at: &Path) -> Option<PathBuf> {
+    let worktrees = common_dir(repo).ok()?.join("worktrees");
+    let admin_dirs = fs::read_dir(worktrees.canonicalize().ok()?).ok()?;
+    admin_dirs.flatten().map(|dir| dir.path()).find(|admin| {
+        // A relative path (`worktree.useRelativePaths`) is relative to the admin dir.
+        fs::read_to_string(admin.join("gitdir")).is_ok_and(|text| {
+            let dot_git = without_parent_steps(&admin.join(text.trim_end()));
+            dot_git.parent() == Some(at)
+        })
+    })
+}
+
+/// `path` with each `..` taken by name: its folder may be gone, so the disk can't resolve it.
+fn without_parent_steps(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    resolved
 }
 
 /// What one `git` invocation printed.
@@ -593,32 +875,18 @@ fn claim(at: &Path) -> Result<(), GitError> {
     }
 }
 
-/// The worktree an earlier call made at `at` on `branch` of this repo, so a caller that
-/// died before recording it can make it again harmlessly (D11). Its base is where the
-/// branch leaves the repo's HEAD: the HEAD it was made from, unless that has moved back.
-fn made_before(
-    repo: &Path,
-    repo_common_dir: &Path,
-    branch: &Branch,
-    at: &Path,
-) -> Result<Option<Worktree>, GitError> {
+/// Whether an earlier call made the worktree at `at` on `branch` of this repo, so a
+/// caller that died before recording it can make it again harmlessly (D11).
+fn made_before(repo_common_dir: &Path, branch: &Branch, at: &Path) -> Result<bool, GitError> {
     let ours = fs::symlink_metadata(at).is_ok()
         && git(at, &["rev-parse", "--show-toplevel"])
             .is_ok_and(|run| run.success && same_path(Path::new(&run.stdout), at))
         && common_dir(at).is_ok_and(|theirs| same_path(&theirs, repo_common_dir));
     if !ours {
-        return Ok(None);
+        return Ok(false);
     }
     finish_if_half_made(at, branch)?;
-    if !checked_out_on(at, branch) {
-        return Ok(None);
-    }
-    let base = git_ok(repo, &["merge-base", "HEAD", branch.as_str()])?;
-    Ok(Some(Worktree {
-        path: at.to_path_buf(),
-        branch: branch.clone(),
-        base: CommitSha::new(base),
-    }))
+    Ok(checked_out_on(at, branch))
 }
 
 /// Finishes a worktree whose `git worktree add` was killed mid-way. git keeps it locked
@@ -749,7 +1017,7 @@ fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
 }
 
 /// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
-/// this covers a race with another process creating the branch.
+/// this covers a race with another process creating the branch or checking it out.
 fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
     // A racer that made the branch first fails us one of two ways, by how close the race was.
     let locked = format!(
@@ -762,12 +1030,30 @@ fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitE
             stderr,
         };
     }
+    if let Some(at) = used_by(&stderr) {
+        return GitError::BranchInUse {
+            branch: branch.clone(),
+            at,
+            // Another process checked it out just now.
+            prunable: false,
+        };
+    }
     let command = args
         .iter()
         .map(|arg| arg.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
     GitError::Failed { command, stderr }
+}
+
+/// The worktree git says already has the branch: `fatal: 'x' is already used by
+/// worktree at '<path>'`, or `already checked out at` before git 2.42.
+fn used_by(stderr: &str) -> Option<PathBuf> {
+    let said = ["already used by worktree at '", "already checked out at '"];
+    stderr.lines().find_map(|line| {
+        let (_, rest) = said.iter().find_map(|said| line.split_once(said))?;
+        rest.strip_suffix('\'').map(PathBuf::from)
+    })
 }
 
 #[cfg(test)]
@@ -783,6 +1069,22 @@ mod tests {
         let args = [OsStr::new("worktree"), OsStr::new("add")];
         let err = worktree_add_failed(&Branch::new("pb/x"), &args, stderr.to_string());
         assert!(matches!(err, GitError::BranchExists { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_racer_checking_the_branch_out_first_is_branch_in_use() {
+        // The second wording is git's before 2.42.
+        for said in ["already used by worktree at", "already checked out at"] {
+            let stderr = format!(
+                "Preparing worktree (checking out 'topic')\nfatal: 'topic' is {said} '/tmp/it's here'"
+            );
+            let args = [OsStr::new("worktree"), OsStr::new("add")];
+            let err = worktree_add_failed(&Branch::new("topic"), &args, stderr);
+            assert!(
+                matches!(&err, GitError::BranchInUse { at, .. } if at == Path::new("/tmp/it's here")),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]

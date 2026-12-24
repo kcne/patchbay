@@ -1351,3 +1351,23 @@ fn attach_types_into_a_real_runs_terminal_and_detaches() {
     assert!(seen.contains("detached"), "{seen}");
     assert_eq!(fixture.listed(&patch)["run_state"], "live");
 }
+
+#[test]
+fn start_with_reuse_branch_works_on_the_named_branch() {
+    let fixture = Fixture::new();
+    fixture.workflow("lint", "true");
+    git(&fixture.repo, &["branch", "topic"]);
+
+    let alone = fixture.run(&["start", "lint", "brief", "--reuse-branch"]);
+    let id = fixture.ok(&[
+        "start",
+        "lint",
+        "brief",
+        "--branch",
+        "topic",
+        "--reuse-branch",
+    ]);
+
+    assert_eq!(alone.status.code(), Some(2), "{}", stderr(&alone));
+    assert_eq!(fixture.listed(id.trim())["branch"], "topic");
+}

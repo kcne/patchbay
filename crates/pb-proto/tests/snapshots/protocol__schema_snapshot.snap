@@ -617,6 +617,10 @@ expression: protocol_schema()
             "null"
           ]
         },
+        "reuse_branch": {
+          "description": "Use `branch` as it is, checked out in a fresh worktree, instead of\nmaking a new one: a local branch, or `origin/<branch>`, which it tracks.",
+          "type": "boolean"
+        },
         "autonomy": {
           "description": "Else the daemon's default.",
           "anyOf": [

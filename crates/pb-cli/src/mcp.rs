@@ -377,6 +377,7 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
             brief: input.brief,
             name: input.name,
             branch: None,
+            reuse_branch: false,
             autonomy: None,
         }))
         .map_err(|e| e.to_string())?;

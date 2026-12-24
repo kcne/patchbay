@@ -2375,3 +2375,178 @@ fn a_running_step_ends_with_the_daemon_when_a_test_panics() {
         panic!("the step {} outlived its daemon", pid.trim());
     }
 }
+
+/// A branch `name` one commit ahead of `main`, the main checkout left on `main`.
+fn hand_made_branch(repo: &Path, name: &str) -> String {
+    git(repo, &["checkout", "-q", "-b", name]);
+    or_panic(fs::write(repo.join("hand.txt"), "by hand\n"), "file");
+    git(repo, &["add", "hand.txt"]);
+    git(repo, &["commit", "-q", "-m", "by hand"]);
+    git(repo, &["checkout", "-q", "main"]);
+    git_stdout(repo, &["rev-parse", name])
+}
+
+const REUSE_TOPIC: &[&str] = &["--branch", "topic", "--reuse-branch"];
+
+#[test]
+fn a_start_reusing_a_branch_checks_it_out_in_a_fresh_worktree() {
+    let fixture = Fixture::new();
+    let tip = hand_made_branch(&fixture.repo, "topic");
+
+    let started = fixture.start(&one_step("test", "true"), "x", REUSE_TOPIC);
+
+    assert_waits_on_ask(&started);
+    let log = fixture.log();
+    let at = workdir(&log);
+    assert!(at.starts_with(fixture.home.join("worktrees")), "{at:?}");
+    assert_eq!(git_stdout(&at, &["branch", "--show-current"]), "topic");
+    assert_eq!(git_stdout(&at, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(of_type(&log, "WorkdirReady")[0]["base"], tip.as_str());
+    assert_eq!(git_stdout(&fixture.repo, &["branch", "--list", "pb/*"]), "");
+}
+
+#[test]
+fn a_start_reusing_a_remote_only_branch_tracks_it() {
+    let fixture = Fixture::new();
+    let origin = fixture.repo.with_file_name("origin.git");
+    let origin = or_panic(origin.to_str().ok_or("not utf-8"), "origin");
+    git(&fixture.repo, &["init", "-q", "--bare", origin]);
+    git(&fixture.repo, &["remote", "add", "origin", origin]);
+    let tip = hand_made_branch(&fixture.repo, "topic");
+    git(&fixture.repo, &["push", "-q", "origin", "topic"]);
+    git(&fixture.repo, &["branch", "-q", "-D", "topic"]);
+
+    let started = fixture.start(&one_step("test", "true"), "x", REUSE_TOPIC);
+
+    assert_waits_on_ask(&started);
+    let at = workdir(&fixture.log());
+    assert_eq!(git_stdout(&at, &["branch", "--show-current"]), "topic");
+    assert_eq!(git_stdout(&at, &["rev-parse", "HEAD"]), tip);
+    let upstream = git_stdout(&at, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]);
+    assert_eq!(upstream, "origin/topic");
+}
+
+#[test]
+fn a_start_reusing_a_branch_an_open_patch_holds_is_refused_naming_it() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let first = fixture.start(&one_step("test", "true"), "first one", REUSE_TOPIC);
+    assert_waits_on_ask(&first);
+
+    let second = fixture.start(&one_step("test", "true"), "second", REUSE_TOPIC);
+
+    assert_refused(&second, "open patch `first-one`");
+    assert_eq!(fixture.logs().len(), 1);
+}
+
+#[test]
+fn a_start_reusing_a_branch_another_worktree_holds_is_refused_naming_its_path() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let elsewhere = fixture.repo.with_file_name("elsewhere");
+    let elsewhere = or_panic(elsewhere.to_str().ok_or("not utf-8"), "path");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-q", elsewhere, "topic"],
+    );
+
+    let started = fixture.start(&one_step("test", "true"), "x", REUSE_TOPIC);
+
+    assert_refused(&started, elsewhere);
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_start_reusing_a_missing_branch_is_refused() {
+    let fixture = Fixture::new();
+
+    let started = fixture.start(&one_step("test", "true"), "x", REUSE_TOPIC);
+
+    assert_refused(&started, "no local branch `topic`");
+    // Nothing is fetched, so one pushed a minute ago is missing too.
+    assert_refused(&started, "git fetch");
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_start_reusing_a_branch_in_another_spelling_is_refused() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+
+    let started = fixture.start(
+        &one_step("test", "true"),
+        "x",
+        &["--branch", "Topic", "--reuse-branch"],
+    );
+
+    assert_refused(&started, "`Topic`");
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_start_reusing_a_branch_an_open_patch_switched_to_is_refused_naming_it() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let switches = one_step("test", "git checkout -q topic");
+    assert_waits_on_ask(&fixture.start(&switches, "first one", &[]));
+
+    let second = fixture.start(&one_step("test", "true"), "second", REUSE_TOPIC);
+
+    assert_refused(&second, "`topic` is checked out by open patch `first-one`");
+    assert_eq!(fixture.logs().len(), 1);
+}
+
+#[test]
+fn a_start_reusing_a_branch_an_open_patch_switched_away_from_says_whose_it_is() {
+    let fixture = Fixture::new();
+    hand_made_branch(&fixture.repo, "topic");
+    let switches = one_step("test", "git checkout -q -b other");
+    assert_waits_on_ask(&fixture.start(&switches, "first one", REUSE_TOPIC));
+
+    let second = fixture.start(&one_step("test", "true"), "second", REUSE_TOPIC);
+
+    assert_refused(&second, "`topic` belongs to open patch `first-one`");
+    assert_eq!(fixture.logs().len(), 1);
+}
+
+#[test]
+fn a_start_reusing_a_branch_without_naming_one_is_refused() {
+    let fixture = Fixture::new();
+
+    let started = fixture.start(&one_step("test", "true"), "x", &["--reuse-branch"]);
+
+    assert_refused(&started, "needs a branch");
+    assert!(nothing_written(&fixture));
+}
+
+#[test]
+fn a_named_existing_branch_without_reuse_still_gets_a_free_name() {
+    let fixture = Fixture::new();
+    let tip = hand_made_branch(&fixture.repo, "pb/topic");
+
+    let started = fixture.start(&one_step("test", "true"), "x", &["--name", "topic"]);
+
+    assert_waits_on_ask(&started);
+    let at = workdir(&fixture.log());
+    assert_eq!(git_stdout(&at, &["branch", "--show-current"]), "pb/topic-2");
+    assert_eq!(git_stdout(&fixture.repo, &["rev-parse", "pb/topic"]), tip);
+}
+
+#[test]
+fn close_with_delete_keeps_a_reused_branch() {
+    let fixture = Fixture::new();
+    let tip = hand_made_branch(&fixture.repo, "topic");
+
+    let started = fixture.answer_with_args(
+        &one_step("test", "true"),
+        "x",
+        "close delete\n",
+        REUSE_TOPIC,
+    );
+
+    // Its commit is on no other ref, and nothing is lost by keeping the branch.
+    assert!(started.refusals.is_empty(), "{started:?}");
+    assert_closed(&fixture, &started);
+    assert!(!workdir(&fixture.log()).exists());
+    assert_eq!(git_stdout(&fixture.repo, &["rev-parse", "topic"]), tip);
+}

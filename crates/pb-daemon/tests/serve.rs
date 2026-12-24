@@ -382,6 +382,7 @@ impl Client {
             brief: name.to_string(),
             name: Some(name.to_string()),
             branch: None,
+            reuse_branch: false,
             autonomy: None,
         };
         match self.call(Method::PatchStart(params)) {

@@ -1118,3 +1118,26 @@ fn a_session_bound_with_both_key_and_terminal_is_malformed() {
         "{message}"
     );
 }
+
+#[test]
+fn a_reused_branch_is_stored_in_the_patchs_workdir() {
+    let opened = PatchEvent::PatchOpened {
+        patch: patch_id(),
+        name: PatchName::new("topic").unwrap(),
+        brief: Brief::new("finish it"),
+        workdir: WorkdirSpec::ReusedBranch {
+            repo: "/repo".into(),
+            path: "/wt".into(),
+        },
+        branch: Branch::new("topic"),
+        autonomy: Autonomy::Auto,
+        at: Timestamp::UNIX_EPOCH,
+    };
+
+    let json = opened.to_json();
+    let read = PatchEvent::from_json(json.clone()).unwrap();
+
+    assert_eq!(json["workdir"]["kind"], "reused-branch", "{json}");
+    assert_eq!(read, opened);
+    assert!(Patch::evolve(Patch::initial(), &read).reuses_branch());
+}
