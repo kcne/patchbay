@@ -979,6 +979,28 @@ fn cmd_c_copies_the_selection_to_the_clipboard(cx: &mut gpui::TestAppContext) {
     assert_eq!(copied.as_deref(), Some("beta"));
 }
 
+#[gpui::test]
+fn an_owner_copies_the_selection_and_pastes_the_clipboard(cx: &mut gpui::TestAppContext) {
+    let (out, sent) = output();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| TerminalPane::new(Terminal::new(SIZE, &dark(), out), cx));
+    pane.update(cx, |pane, cx| {
+        pane.copy(cx);
+        assert!(cx.read_from_clipboard().is_none(), "nothing is selected");
+        let terminal = pane.terminal_mut();
+        show(terminal, "alpha beta");
+        terminal.select_start(at(0, 6), SelectionKind::Simple);
+        terminal.select_to(at(0, 9));
+
+        pane.copy(cx);
+        pane.paste(cx);
+    });
+
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("beta"));
+    assert_eq!(replies(&sent).concat(), "beta");
+}
+
 // ---- keys, mouse, paste, focus and IME (#358) ----
 
 fn key(code: KeyCode) -> Key {
