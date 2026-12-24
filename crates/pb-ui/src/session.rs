@@ -9,12 +9,13 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Window, canvas, div, px,
 };
+use gpui_component::input::{Copy, Paste};
 use pb_proto::{Frame, FrameKind, PatchView, RunKey, RunState, RunView, StepId, TerminalId, code};
 use pb_term::{GridSize, OutputReceiver, Terminal, TerminalPane};
 use pb_theme::Appearance;
 
 use crate::page::duration_text;
-use crate::skin::{appearance_of, tokens, typeset};
+use crate::skin::{self, tokens, typeset};
 
 /// What the pane asks of the daemon link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,7 +358,7 @@ impl Render for SessionPane {
         let theme = tokens(cx);
         // Focus moves redraw the window; no event reaches `feed`, which has no window to ask.
         self.focused = self.focus_handle(cx).contains_focused(window, cx);
-        let appearance = appearance_of(window.appearance());
+        let appearance = skin::appearance(cx);
         if self.appearance != Some(appearance) {
             self.appearance = Some(appearance);
             let palette = match appearance {
@@ -386,6 +387,13 @@ impl Render for SessionPane {
         let note = self.note();
         div()
             .debug_selector(|| "session-pane".to_string())
+            // Edit → Copy and Paste; ⌘C and ⌘V are the terminal's own keys.
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                this.pane.update(cx, |pane, cx| pane.copy(cx));
+            }))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| {
+                this.pane.update(cx, |pane, cx| pane.paste(cx));
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1102,7 +1110,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: enter focuses a terminal in a hidden page; keys and menu go dead"]
     fn enter_with_the_patch_page_hidden_leaves_the_keys_with_the_app(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
         cx.update(|window, cx| {
@@ -1122,7 +1129,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a tab over the focused terminal leaves keys and menu dead"]
     fn the_menu_works_after_a_tab_covers_the_focused_terminal(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
         focus_pane(&rig, cx);
@@ -1173,6 +1179,7 @@ mod tests {
     #[gpui::test]
     fn a_page_in_front_draws_the_terminal_the_page_behind_it_has(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
+        focus_shell(&rig, cx);
 
         cx.dispatch_action(crate::menus::AddPatchPage);
         settle(cx);
@@ -1221,6 +1228,7 @@ mod tests {
     #[gpui::test]
     fn the_terminal_wears_the_theme_the_app_is_painted_in(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
+        focus_shell(&rig, cx);
         let pane = pane(&rig, cx);
         for (pick, theme) in [
             (
@@ -1242,7 +1250,7 @@ mod tests {
         let (rig, cx) = open(cx, live_run());
         tell_frame(&rig, live_frame(1, "hello"), cx);
         let area = cx.debug_bounds("session-pane").expect("the pane");
-        let start = area.origin + point(gpui::px(1.0), gpui::px(5.0));
+        let start = area.origin + point(gpui::px(7.0), gpui::px(5.0));
         let end = start + point(gpui::px(300.0), gpui::px(0.0));
         let left = gpui::MouseButton::Left;
         cx.simulate_mouse_down(start, left, Modifiers::none());
@@ -1258,5 +1266,48 @@ mod tests {
         settle(cx);
 
         assert_eq!(String::from_utf8_lossy(&typed(&rig)).trim_end(), "hello");
+    }
+
+    /// A live terminal on the page and an open permission; what the shell answers.
+    fn with_permission(rig: &Rig, cx: &mut VisualTestContext) -> Receiver<pb_proto::AskAnswer> {
+        let (answer, answers) = mpsc::channel();
+        rig.shell
+            .update_in(cx, |shell, _, _| shell.answers = Some(answer));
+        let ask = crate::store::tests::ask(1, 1, "permission");
+        let _ = rig.tell.send(Heard::Asks(vec![ask]));
+        settle(cx);
+        answers
+    }
+
+    #[gpui::test]
+    fn enter_on_a_focused_card_answers_it_and_leaves_the_terminal(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let answers = with_permission(&rig, cx);
+        rig.shell.update_in(cx, |shell, window, cx| {
+            let rail = shell.rail.clone();
+            rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+        });
+        settle(cx);
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+
+        assert_eq!(answers.try_iter().count(), 1);
+        assert!(!in_terminal(&rig, cx));
+    }
+
+    #[gpui::test]
+    fn enter_in_the_ask_queue_answers_there_and_leaves_the_terminal(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let answers = with_permission(&rig, cx);
+        focus_shell(&rig, cx);
+        cx.simulate_keystrokes("cmd-k");
+        settle(cx);
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+
+        assert_eq!(answers.try_iter().count(), 1);
+        assert!(!in_terminal(&rig, cx));
     }
 }
