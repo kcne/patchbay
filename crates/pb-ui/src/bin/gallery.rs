@@ -24,23 +24,26 @@ fn main() {
             std::process::exit(1);
         }
     };
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        skin::set(cx, skin::appearance_of(cx.window_appearance()));
-        let bounds = Bounds::centered(None, window::OPEN_SIZE, cx);
-        let remembered = last_entry_path().unwrap_or_default();
-        let opened = cx.open_window(window::options(bounds, "Patchbay gallery"), |window, cx| {
-            let gallery = cx.new(|cx| Gallery::new(named, remembered, cx));
-            window.focus(&gallery.focus_handle(cx), cx);
-            gallery
+    gpui_platform::application()
+        .with_assets(pb_ui::icons::Icons)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            skin::set(cx, skin::appearance_of(cx.window_appearance()));
+            let bounds = Bounds::centered(None, window::OPEN_SIZE, cx);
+            let remembered = last_entry_path().unwrap_or_default();
+            let opened =
+                cx.open_window(window::options(bounds, "Patchbay gallery"), |window, cx| {
+                    let gallery = cx.new(|cx| Gallery::new(named, remembered, cx));
+                    window.focus(&gallery.focus_handle(cx), cx);
+                    gallery
+                });
+            if let Err(error) = opened {
+                eprintln!("the gallery window did not open: {error}");
+                cx.quit();
+                return;
+            }
+            cx.activate(true);
         });
-        if let Err(error) = opened {
-            eprintln!("the gallery window did not open: {error}");
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
-    });
 }
 
 /// `--shots`: draw the named entries (all if none) in both themes, then exit.

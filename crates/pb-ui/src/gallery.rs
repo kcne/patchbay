@@ -19,6 +19,7 @@ use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, Form};
+use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
 use crate::store::{Counts, GroupKind, Heard, Link, Refusal, Store};
 
@@ -131,6 +132,13 @@ pub(crate) fn entries() -> Vec<Entry> {
         render,
     };
     vec![
+        Entry {
+            group: Group::Shell,
+            slug: "dock",
+            name: "Dock",
+            states: &["default", "bad-layout"],
+            render: dock_specimen,
+        },
         entry(Group::Shell, "title-bar", "Title bar", title_bar_specimen),
         entry(Group::Shell, "led", "Led", led_specimen),
         entry(Group::Shell, "key", "Key", key_specimen),
@@ -1336,6 +1344,43 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
         }]
     });
     serde_json::from_value(view)
+}
+
+/// The window's shell over made-up patches: the three widgets as they open,
+/// and with the notice of a layout that couldn't be read.
+fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = s.state;
+    let key = gpui::SharedString::from(format!("dock-{state}-{:?}", s.appearance));
+    let shell = window.use_keyed_state(key, cx, |window, cx| {
+        let (_, heard) = std::sync::mpsc::channel();
+        let mut shell = Shell::build(window, cx, heard, None, None);
+        let patches = vec![
+            sample(1, "asks-from-hooks", PatchStatus::NeedsYou),
+            sample(3, "the-patch-page", PatchStatus::Running),
+            sample(4, "fix-the-gate", PatchStatus::Finished),
+        ];
+        shell.rail.update(cx, |rail, cx| {
+            rail.set_clock(std::rc::Rc::new(|| RAIL_NOW), cx);
+        });
+        shell.store.update(cx, |store, cx| {
+            store.hear(Heard::Patches(patches));
+            if let Ok(view) = sample_view() {
+                store.hear(Heard::Patch(Box::new(view)));
+            }
+            store.hear(Heard::Back);
+            store.pick = Some(sample(3, "", PatchStatus::Running).id);
+            cx.notify();
+        });
+        if state == "bad-layout" {
+            shell.dock.notice = Some(crate::layout::UNREADABLE.to_string());
+        }
+        shell
+    });
+    div()
+        .w_full()
+        .h(px(pb_theme::SIZE_PATCH_LIST * 2.0))
+        .child(shell.clone())
+        .into_any_element()
 }
 
 /// A session phase: no graph, so the panel says so in one line.

@@ -7,6 +7,7 @@ pub mod components;
 pub(crate) mod dock;
 pub mod gallery;
 pub(crate) mod graph;
+pub mod icons;
 pub(crate) mod layer;
 pub(crate) mod layout;
 pub mod link;
