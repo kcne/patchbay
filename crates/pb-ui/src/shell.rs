@@ -1,6 +1,6 @@
 //! The window: the title bar over the dock of widgets, with the store behind them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, actions, deferred, div, point, px,
 };
 use pb_proto::{
-    AnswerAction, AskAnswer, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
+    AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
     PatchFollowUp, PatchId, PatchInterrupt, PatchSummary, Resolution, RunKey, StepId, TerminalId,
 };
 use pb_theme::{Appearance, Theme};
@@ -75,8 +75,13 @@ pub struct Shell {
     pub(crate) dock: Docked,
     /// The dialog a menu item opened, while it is open.
     sheet: Option<Entity<Sheet>>,
-    /// A menu call the daemon refused, shown at the next frame.
-    refused: Option<(Method, String, bool)>,
+    /// Where the keyboard focus was before the dialog opened.
+    sheet_back: Option<FocusHandle>,
+    /// Menu calls the daemon refused, not shown yet: the next frame has the
+    /// window, and one that asks again waits for what is open to close.
+    refused: VecDeque<(Method, String, bool)>,
+    /// How many refused answers the shell has looked at.
+    refusals_seen: u64,
     /// This shell is the app's, so the menu bar is its to set.
     menu_bar: bool,
     /// What the menu bar was last built from.
@@ -153,6 +158,19 @@ impl Shell {
         let store = cx.new(|_| Store::default());
         let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let answering = rail.read(cx).answering();
+        cx.observe(&answering, |_, _, cx| cx.notify()).detach();
+        // What had the focus is hidden, covered or gone. Keys and menu actions
+        // start from the focus, so without this they would reach nothing.
+        cx.on_focus_lost(window, |shell, window, cx| {
+            // A pane that no longer draws can't see that focus left it.
+            for pane in shell.panes.values() {
+                pane.update(cx, |pane, _| pane.hidden());
+            }
+            window.focus(&shell.home_focus(cx), cx);
+        })
+        .detach();
+        cx.on_release(|shell, cx| shell.save_pending(cx)).detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
         cx.spawn(async move |this, cx| {
             loop {
@@ -192,7 +210,8 @@ impl Shell {
                                 return;
                             }
                             Heard::CommandRefused { call, why } => {
-                                shell.refused = Some((*call, why.why, why.unfinished));
+                                let refused = (*call, why.why, why.unfinished);
+                                shell.refused.push_back(refused);
                                 cx.notify();
                                 return;
                             }
@@ -235,7 +254,9 @@ impl Shell {
             store,
             dock,
             sheet: None,
-            refused: None,
+            sheet_back: None,
+            refused: VecDeque::new(),
+            refusals_seen: 0,
             menu_bar: false,
             menu_shown: None,
             theme_choice: None,
@@ -403,16 +424,72 @@ impl Shell {
         page.update(cx, |page, cx| page.set_session(pane, cx));
     }
 
-    /// ⏎ with nothing else taking it: into the terminal, if there is one.
+    /// ⏎ with nothing else taking it: into the terminal, if the person sees one.
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // The review page hides the terminal.
-        match self.session_pane().filter(|_| self.review.is_none()) {
+        // A card with the focus, a dialog and the queue have ⏎ for themselves.
+        let on_card = self
+            .rails_in_front(cx)
+            .iter()
+            .any(|rail| rail.read(cx).has_focus(window, cx) && rail.read(cx).shown(cx).is_some());
+        let pane = (!on_card && !self.is_covered() && !self.review_in_front(cx))
+            .then(|| {
+                self.pages_in_front(cx)
+                    .iter()
+                    .find_map(|id| self.panes.get(&self.page_terminal(id, cx)?))
+            })
+            .flatten();
+        match pane {
             Some(pane) => {
                 let focus = pane.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }
             None => cx.propagate(),
         }
+    }
+
+    /// A dialog or the ask queue is over the view, and has the keys.
+    fn is_covered(&self) -> bool {
+        self.sheet.is_some() || self.layer.is_some()
+    }
+
+    /// The review page is open where the person can see it.
+    fn review_in_front(&self, cx: &App) -> bool {
+        self.review.is_some()
+            && self
+                .dock
+                .main_page()
+                .is_some_and(|main| self.dock.in_front(&main.id, cx))
+    }
+
+    /// Where the keys go when nothing on the page has them.
+    fn home_focus(&self, cx: &App) -> FocusHandle {
+        if let Some(sheet) = &self.sheet {
+            return sheet.read(cx).focus_handle(cx);
+        }
+        if let Some(layer) = &self.layer {
+            return layer.read(cx).focus_handle(cx);
+        }
+        match &self.review {
+            Some(page) if self.review_in_front(cx) => page.read(cx).focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+
+    /// The patch pages the person can see, the window's own first.
+    fn pages_in_front(&self, cx: &App) -> Vec<String> {
+        let main = self.dock.main_page().map(|main| main.id.clone());
+        let mut pages = self.dock.in_front_of_kind(Kind::PatchPage, cx);
+        pages.sort_by_key(|id| Some(id) != main.as_ref());
+        pages
+    }
+
+    /// The terminal the patch page `id` is about.
+    fn page_terminal(&self, id: &str, cx: &App) -> Option<TerminalId> {
+        if self.dock.main_page().is_some_and(|main| main.id == id) {
+            return self.shown;
+        }
+        let view = self.store.read(cx).view(self.widget_patch(id, cx)?)?;
+        picked_run(view, None, None).map(|picked| picked.terminal)
     }
 
     /// Focus is in a terminal: the patch page's, or the review page's Session tab.
@@ -430,12 +507,15 @@ impl Shell {
 
     /// ⌘⇧E: focus goes back to the shell, and keys are the app's again.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // On the review page, the page's keys come back, not the shell's.
-        let focus = match &self.review {
-            Some(page) => page.read(cx).focus_handle(cx),
-            None => self.focus.clone(),
-        };
-        window.focus(&focus, cx);
+        window.focus(&self.home_focus(cx), cx);
+    }
+
+    /// The keys go to the first rail in front, else to the shell.
+    fn focus_rail(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match self.rails_in_front(cx).first() {
+            Some(rail) => rail.update(cx, |rail, cx| rail.focus_card(window, cx)),
+            None => window.focus(&self.focus, cx),
+        }
     }
 
     fn send(&self, answer: &AskAnswer) {
@@ -457,14 +537,12 @@ impl Shell {
             self.pick(patch, cx);
         }
         self.close_review(cx);
-        // The review takes the patch page's place, so one has to show.
-        match self.dock.main_page() {
-            Some(page) if page.hidden => self.toggle_kind(Kind::PatchPage, window, cx),
-            Some(_) => {}
-            None => {
-                self.add_widget(Kind::PatchPage, window, cx);
-            }
-        }
+        // The review takes the patch page's place, so one has to be in front.
+        let place = match self.dock.main_page() {
+            Some(page) => page.id.clone(),
+            None => self.add_widget(Kind::PatchPage, window, cx),
+        };
+        self.bring_forward(&place, window, cx);
         let store = self.store.clone();
         let answering = self.rail.read(cx).answering();
         let calls = self.reviews.clone();
@@ -511,6 +589,10 @@ impl Shell {
     fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.layer.is_some() {
             self.close_queue(window, cx);
+            return;
+        }
+        // One thing over the view at a time: an open dialog keeps the keys.
+        if self.sheet.is_some() {
             return;
         }
         let back_to = window.focused(cx);
@@ -689,9 +771,7 @@ impl Shell {
             .text_color(if at_home { theme.text_1 } else { theme.text_2 })
             .on_click(cx.listener(|shell, _, window, cx| {
                 shell.go_home(cx);
-                shell
-                    .rail
-                    .update(cx, |rail, cx| rail.focus_card(window, cx));
+                shell.focus_rail(window, cx);
             }))
             .child(div().flex_1().child("Home"))
             .when(total > 0, |row| {
@@ -786,27 +866,14 @@ impl Shell {
                     .theme(theme.clone()),
             );
         }
-        let terminal = view
-            .and_then(|view| picked_run(view, None, None))
-            .map(|picked| picked.terminal);
-        let main_shows = self
-            .dock
-            .main_page()
-            .is_some_and(|main| !main.hidden && Some(main.id.as_str()) != Some(id));
-        // A terminal draws in one place: the first page that shows it.
-        let elsewhere = (main_shows && terminal == self.shown && terminal.is_some())
-            || self
-                .dock
-                .widgets
+        let terminal = self.page_terminal(id, cx);
+        // A terminal draws in one place: the first page in front that has it.
+        let elsewhere = terminal.is_some()
+            && self
+                .pages_in_front(cx)
                 .iter()
-                .take_while(|widget| widget.id != id)
-                .filter(|widget| widget.kind == Kind::PatchPage && !widget.hidden)
-                .filter(|widget| {
-                    self.dock
-                        .main_page()
-                        .is_none_or(|main| main.id != widget.id)
-                })
-                .any(|widget| self.widget_patch(&widget.id, cx) == patch);
+                .take_while(|page| *page != id)
+                .any(|page| self.page_terminal(page, cx) == terminal);
         let pane = terminal.and_then(|terminal| self.panes.get(&terminal));
         page.child(div().flex_1().min_h(px(0.0)).child(match pane {
             _ if elsewhere => empty(theme, "Its terminal is open in another patch page."),
@@ -841,6 +908,64 @@ impl Shell {
             .cloned()
     }
 
+    /// The answer to the `next` ask of `patch` is on its way: the patch is
+    /// already going on.
+    fn next_is_answered(&self, patch: PatchId, cx: &App) -> bool {
+        let answering = self.rail.read(cx).answering();
+        let answering = answering.read(cx);
+        self.store
+            .read(cx)
+            .queue(Some(patch))
+            .into_iter()
+            .any(|ask| ask.kind == AskKind::Next && answering.is_sent(ask.id))
+    }
+
+    /// What applies to the open patch, less what an answer on its way rules out.
+    fn menu_state(&self, cx: &App) -> MenuState {
+        let store = self.store.read(cx);
+        let mut state = menu_state(store);
+        if store
+            .pick
+            .is_some_and(|patch| self.next_is_answered(patch, cx))
+        {
+            state.proceed = false;
+            state.rerun = false;
+            state.go_to_step = false;
+        }
+        state
+    }
+
+    /// Says a refused answer in the notice line when nothing in front shows it.
+    fn say_refusals(&mut self, cx: &mut Context<'_, Self>) {
+        let answering = self.rail.read(cx).answering();
+        let (count, last) = answering.read(cx).refused_since(self.refusals_seen);
+        self.refusals_seen = count;
+        if let Some((ask, why)) = last
+            && !self.shows_ask(ask, cx)
+        {
+            self.dock.notice = Some(why);
+        }
+    }
+
+    /// Whether a card the person sees is on `ask`.
+    fn shows_ask(&self, ask: AskId, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let reviewed = || {
+            let (patch, run) = self.review.as_ref()?.read(cx).target();
+            let open = store.queue(Some(patch));
+            open.into_iter()
+                .find(|open| open.id == ask && open.run.as_ref() == Some(&run))
+        };
+        self.rails_in_front(cx)
+            .iter()
+            .any(|rail| rail.read(cx).shown(cx) == Some(ask))
+            || self
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.read(cx).selected() == Some(ask))
+            || (self.review_in_front(cx) && reviewed().is_some())
+    }
+
     /// Answers the `next` ask as a card does, so a refusal comes back to it.
     fn act_on(&mut self, ask: &AskView, action: AnswerAction, text: String, cx: &mut App) {
         let answer = AskAnswer {
@@ -856,7 +981,7 @@ impl Shell {
     }
 
     fn continue_patch(&mut self, cx: &mut Context<'_, Self>) {
-        if !menu_state(self.store.read(cx)).proceed {
+        if !self.menu_state(cx).proceed {
             return;
         }
         let Some(patch) = self.open_patch(cx) else {
@@ -873,7 +998,7 @@ impl Shell {
 
     fn pause(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(patch) = self.open_patch(cx)
-            && menu_state(self.store.read(cx)).pause
+            && self.menu_state(cx).pause
         {
             self.command(Method::PatchPause { patch: patch.id });
         }
@@ -881,7 +1006,7 @@ impl Shell {
 
     fn resume(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(patch) = self.open_patch(cx)
-            && menu_state(self.store.read(cx)).resume
+            && self.menu_state(cx).resume
         {
             self.command(Method::PatchResume { patch: patch.id });
         }
@@ -889,7 +1014,7 @@ impl Shell {
 
     fn interrupt(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(patch) = self.open_patch(cx)
-            && menu_state(self.store.read(cx)).interrupt
+            && self.menu_state(cx).interrupt
         {
             self.command(Method::PatchInterrupt(PatchInterrupt::new(patch.id, None)));
         }
@@ -902,7 +1027,7 @@ impl Shell {
     }
 
     fn follow_up(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !menu_state(self.store.read(cx)).proceed {
+        if !self.menu_state(cx).proceed {
             return;
         }
         let Some(patch) = self.open_patch(cx) else {
@@ -917,7 +1042,7 @@ impl Shell {
     }
 
     fn rerun(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !menu_state(self.store.read(cx)).rerun {
+        if !self.menu_state(cx).rerun {
             return;
         }
         let Some(patch) = self.open_patch(cx) else {
@@ -960,7 +1085,7 @@ impl Shell {
     }
 
     fn close_patch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !menu_state(self.store.read(cx)).close {
+        if !self.menu_state(cx).close {
             return;
         }
         let Some(patch) = self.open_patch(cx) else {
@@ -1020,6 +1145,11 @@ impl Shell {
             },
         )
         .detach();
+        // One thing over the view at a time.
+        self.close_queue(window, cx);
+        if self.sheet.is_none() {
+            self.sheet_back = window.focused(cx);
+        }
         let focus = sheet.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.sheet = Some(sheet);
@@ -1028,7 +1158,9 @@ impl Shell {
 
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.sheet.take().is_some() {
-            window.focus(&self.focus, cx);
+            // Gone from view meanwhile, `on_focus_lost` moves it on.
+            let back = self.sheet_back.take();
+            window.focus(&back.unwrap_or_else(|| self.home_focus(cx)), cx);
             cx.notify();
         }
     }
@@ -1045,11 +1177,24 @@ impl Shell {
         if choice == Choice::FollowUp && text.is_empty() {
             return;
         }
+        let ask = patch.and_then(|patch| self.next_ask(patch, cx));
+        let answered = match &choice {
+            Choice::Rerun { .. } => ask.is_none(),
+            Choice::GoTo(step) => ask.as_ref().is_none_or(|ask| !ask.steps.contains(step)),
+            Choice::FollowUp => patch.is_some_and(|patch| self.next_is_answered(patch, cx)),
+            _ => false,
+        };
+        // The dialog stays, with what was typed.
+        if answered && let Some(sheet) = &self.sheet {
+            sheet.update(cx, |sheet, cx| {
+                sheet.say("Its ask was answered meanwhile, so nothing was sent.", cx);
+            });
+            return;
+        }
         self.close_sheet(window, cx);
         let Some(patch) = patch else {
             return;
         };
-        let ask = self.next_ask(patch, cx);
         match choice {
             Choice::Dismiss => {}
             Choice::FollowUp => match ask {
@@ -1113,12 +1258,16 @@ impl Shell {
                 )];
                 let patch = Some(close.patch);
                 let sheet = cx.new(|cx| {
-                    Sheet::new("The workdir has unfinished work", patch, choices, cx).body(why)
+                    Sheet::new("The workdir has unfinished work", patch, choices, cx)
+                        .body(why)
+                        .guarded()
                 });
                 self.open_sheet(sheet, window, cx);
             }
             _ => self.dock.notice = Some(why),
         }
+        // The next one waiting shows at the next frame.
+        cx.notify();
     }
 
     fn choose_theme(
@@ -1155,7 +1304,7 @@ impl Shell {
         let state = MenuState {
             shown,
             theme: self.theme_choice,
-            ..menu_state(self.store.read(cx))
+            ..self.menu_state(cx)
         };
         if self.menu_shown.as_ref() != Some(&state) {
             cx.set_menus(menus::menus(&state));
@@ -1163,19 +1312,15 @@ impl Shell {
         }
     }
 
-    /// The card the ask keys go to: the one with the focus, else the shell's
-    /// own while it shows.
+    /// The card the ask keys go to: of those the person sees, the one with the
+    /// focus, else the first.
     fn keyed_rail(&self, window: &Window, cx: &App) -> Option<Entity<AskRail>> {
-        self.dock
-            .rails
-            .values()
+        let rails = self.rails_in_front(cx);
+        rails
+            .iter()
             .find(|rail| rail.read(cx).has_focus(window, cx))
+            .or(rails.first())
             .cloned()
-            .or_else(|| {
-                self.dock
-                    .shows(Kind::Rail.name())
-                    .then(|| self.rail.clone())
-            })
     }
 
     /// The line under the title bar, until it is clicked away.
@@ -1226,7 +1371,14 @@ impl Render for Shell {
                 shell.open_review(patch, run, window, cx);
             });
         }
-        if let Some((call, why, unfinished)) = self.refused.take() {
+        self.say_refusals(cx);
+        let ready = |(_, _, asks): &(_, _, bool)| !asks || !self.is_covered();
+        if let Some((call, why, unfinished)) = self
+            .refused
+            .iter()
+            .position(ready)
+            .and_then(|at| self.refused.remove(at))
+        {
             cx.defer_in(window, move |shell, window, cx| {
                 shell.show_refusal(&call, why, unfinished, window, cx);
             });
@@ -1256,8 +1408,11 @@ impl Render for Shell {
                 cx.listener(|this, _: &LeaveTerminal, window, cx| this.leave_terminal(window, cx)),
             )
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
+                if this.is_covered() {
+                    return;
+                }
                 this.go_home(cx);
-                this.rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+                this.focus_rail(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextAsk, window, cx| {
                 if let Some(rail) = this.keyed_rail(window, cx) {

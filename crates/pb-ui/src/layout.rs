@@ -18,6 +18,10 @@ const VERSION: u64 = 1;
 /// What is shown when the saved file can't be read.
 pub(crate) const UNREADABLE: &str = "Your layout couldn't be read; reset to default";
 
+/// What is shown when the file couldn't be read nor moved aside.
+const NOT_KEPT: &str =
+    "Your layout couldn't be read or backed up; changes won't be saved until View → Reset layout";
+
 /// The kind of a widget: its dock panel's stable name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -152,6 +156,8 @@ pub(crate) struct Read {
     pub(crate) layout: Layout,
     /// The line to show when the file couldn't be read.
     pub(crate) notice: Option<String>,
+    /// The unreadable file is still in its place: a save would destroy it.
+    pub(crate) in_the_way: bool,
 }
 
 /// The layout of a first launch, and of View → Reset layout: Patches left of
@@ -198,37 +204,43 @@ struct File {
 /// The layout saved at `path`, else the default. A file that can't be read is
 /// kept beside it as `.bak`.
 pub(crate) fn read(path: &Path) -> Read {
-    let start = |notice| Read {
-        layout: default_layout(),
-        notice,
+    // The default, with the unreadable file kept beside it.
+    let start_over = || {
+        let kept = keep(path);
+        Read {
+            layout: default_layout(),
+            notice: Some(if kept { UNREADABLE } else { NOT_KEPT }.to_string()),
+            in_the_way: !kept,
+        }
+    };
+    let fine = |layout| Read {
+        layout,
+        notice: None,
+        in_the_way: false,
     };
     let text = match std::fs::read(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return start(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return fine(default_layout()),
         Err(error) => {
             tracing::warn!(%error, "the layout did not open");
-            keep(path);
-            return start(Some(UNREADABLE.to_string()));
+            return start_over();
         }
     };
     match parse(&text) {
-        Ok(layout) => Read {
-            layout,
-            notice: None,
-        },
+        Ok(layout) => fine(layout),
         Err(why) => {
             tracing::warn!(why, "the layout can't be read");
-            keep(path);
-            start(Some(UNREADABLE.to_string()))
+            start_over()
         }
     }
 }
 
-/// Moves an unreadable file aside, so the next save doesn't write over it.
-fn keep(path: &Path) {
-    if let Err(error) = std::fs::rename(path, sibling(path, "bak")) {
-        tracing::warn!(%error, "the unreadable layout was not kept");
-    }
+/// Moves an unreadable file aside, so the next save doesn't write over it;
+/// whether that worked.
+fn keep(path: &Path) -> bool {
+    std::fs::rename(path, sibling(path, "bak"))
+        .inspect_err(|error| tracing::warn!(%error, "the unreadable layout was not kept"))
+        .is_ok()
 }
 
 /// `layout.json` → `layout.json.<extension>`.
@@ -305,7 +317,11 @@ fn prune(
                 .collect();
         }
         PanelInfo::Tabs { active_index } => {
-            *active_index = (*active_index).min(kept.len().saturating_sub(1));
+            // The tab in front stays there; when it went, the one after it.
+            *active_index = kept
+                .iter()
+                .position(|ix| ix >= active_index)
+                .unwrap_or(kept.len().saturating_sub(1));
         }
         PanelInfo::Panel(_) => {}
     }
@@ -484,7 +500,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: dropping a tab before the active one moves the active tab"]
     fn the_tab_in_front_stays_in_front_when_one_before_it_is_dropped() {
         let (_dir, path) = saved(|file| {
             let tab = |name: &str| {

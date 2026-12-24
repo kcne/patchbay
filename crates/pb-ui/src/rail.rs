@@ -386,6 +386,8 @@ pub struct AskRail {
     pin: Option<Option<PatchId>>,
     /// The name this card holds its draft under.
     pub(crate) holds: String,
+    /// Its widget is not in the dock.
+    removed: bool,
     /// The drafts and answers in flight, shared with the ask queue layer.
     answering: Entity<Answering>,
     /// How many refusals this card has seen come back.
@@ -441,6 +443,7 @@ impl AskRail {
             form: Form::Main,
             pin: None,
             holds: "rail".to_string(),
+            removed: false,
             answering,
             seen: 0,
             error: None,
@@ -466,6 +469,15 @@ impl AskRail {
     pub(crate) fn set_pin(&mut self, pin: Option<Option<PatchId>>, cx: &mut Context<'_, Self>) {
         if self.pin != pin {
             self.pin = pin;
+            self.sync(cx);
+        }
+    }
+
+    /// The card's widget left the dock, or came back: a card nobody can bring
+    /// up keeps no draft.
+    pub(crate) fn set_removed(&mut self, removed: bool, cx: &mut Context<'_, Self>) {
+        if self.removed != removed {
+            self.removed = removed;
             self.sync(cx);
         }
     }
@@ -503,8 +515,9 @@ impl AskRail {
         let seen = self.seen;
         let store = self.store.clone();
         let holds = self.holds.clone();
+        let removed = self.removed;
         let (returns, back) = self.answering.update(cx, |answering, cx| {
-            answering.hold(&holds, kept);
+            answering.hold(&holds, kept.filter(|_| !removed));
             store.update(cx, |store, _| answering.intake(store, &open));
             if answering.settle(store.read(cx)) {
                 cx.notify();
