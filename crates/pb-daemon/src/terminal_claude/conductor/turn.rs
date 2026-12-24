@@ -29,7 +29,7 @@ const BEFORE_ENTER: Duration = Duration::from_millis(100);
 /// another is sent.
 const ENTER_AGAIN: Duration = Duration::from_secs(2);
 
-/// How long after a `Stop` its status line, with the turn's cost, may come.
+/// How long after a turn's end its status line, with the turn's cost, may come.
 const COST_WITHIN: Duration = Duration::from_secs(1);
 
 /// How far the run's message is.
@@ -79,8 +79,10 @@ impl Start {
     }
 }
 
-/// How the turn under way ended, once a hook told.
+/// How the turn under way ends, once a hook told.
 enum Ended {
+    /// It stopped. Until [`Talk`](super::talk::Talk) says that it is over, a
+    /// `Stop` hook of the repo's may send it on.
     Stop,
     /// An API error, as `claude` words it.
     Failure(String),
@@ -145,7 +147,21 @@ impl Conductor<'_> {
                     None => {}
                 }
             }
-            match open.next_event(HOOK_POLL) {
+            let event = open.next_event(HOOK_POLL);
+            // What comes after the turn's end isn't the run's, though the
+            // transcript told of that end only since the last look.
+            if ended.is_some() && event.as_ref().is_some_and(Event::may_follow_the_end) {
+                open.read_transcript();
+                if open.talk.answered() && !open.talk.interrupted() {
+                    open.kept = event;
+                    continue;
+                }
+                // The turn went on after its `Stop`, and is cut off now.
+                if !event.as_ref().is_some_and(Event::submits) && !open.talk.stopping() {
+                    ended = None;
+                }
+            }
+            match event {
                 Some(Event::Hook(call)) => {
                     let heard = note(open, &call.params);
                     if message.begins(heard) {
@@ -288,6 +304,21 @@ impl Conductor<'_> {
     }
 }
 
+impl Event {
+    /// Whether it is a message's `UserPromptSubmit`.
+    fn submits(&self) -> bool {
+        matches!(self, Self::Hook(call) if call.params.event == "user-prompt-submit")
+    }
+
+    /// Whether it can be the first thing after a turn's end.
+    fn may_follow_the_end(&self) -> bool {
+        match self {
+            Self::Hook(call) => self.submits() || call.params.event == "session-end",
+            Self::Exited(_) => true,
+        }
+    }
+}
+
 impl Open {
     /// Tells `on` that the run's turn began.
     fn begins(&self, on: &mut dyn FnMut(AgentSignal)) {
@@ -305,8 +336,8 @@ impl Open {
         told(briefed, &turn.brief, &turn.message)
     }
 
-    /// Waits for the status line that follows a `Stop`: the session's cost with
-    /// the turn in it. Where no status line ever told a cost, none will.
+    /// Waits for the status line that follows a turn's end: the session's cost
+    /// with the turn in it. Where no status line ever told a cost, none will.
     fn hear_the_cost(&mut self) {
         let until = Instant::now() + COST_WITHIN;
         while self.cost_usd.is_some() && Instant::now() < until {

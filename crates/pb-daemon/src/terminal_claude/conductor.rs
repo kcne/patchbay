@@ -19,7 +19,7 @@ use pb_core::{
 };
 use pb_harness::claude_code::{
     ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings,
-    transcript_interrupts, transcript_queue,
+    transcript_interrupts, transcript_turns,
 };
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
@@ -27,7 +27,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 pub(crate) use self::talk::Escapes;
-use self::talk::{Drawn, Heard, Talk};
+use self::talk::{Drawn, Heard, Moment, Talk};
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
 use crate::carry::{Clock, Ledger};
@@ -153,7 +153,7 @@ impl Open {
             self.read_transcript();
         }
         self.talk.settle(
-            Instant::now(),
+            Moment::now(),
             self.drawn.last(),
             self.escapes.last(self.terminal),
         );
@@ -183,10 +183,10 @@ impl Open {
         let lines = self
             .tail
             .appended(&path, &mut |text| tracing::warn!("{text}"));
-        let interrupts = transcript_interrupts(lines.as_slice());
         self.talk
-            .read(&transcript_queue(lines.as_slice()), &interrupts);
-        self.interrupts.extend(interrupts);
+            .read(&transcript_turns(lines.as_slice()), Moment::now());
+        self.interrupts
+            .extend(transcript_interrupts(lines.as_slice()));
     }
 }
 
@@ -740,9 +740,9 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
     }
 }
 
-/// Keeps what any hook of the Conductor's tells of its session and its turn.
-/// What the transcript told before a turn's hook is taken first.
-/// What it told of the turn.
+/// Keeps what any hook of the Conductor's tells of its session and its turn,
+/// after what the transcript told before a turn's hook. What it told of the
+/// turn.
 fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
     let payload = &hook.payload;
     if let Some(path) = payload["transcript_path"].as_str() {
@@ -774,5 +774,5 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
         "session-end" => open.session_ended = true,
         _ => {}
     }
-    open.talk.hear(hook)
+    open.talk.hear(hook, Moment::now())
 }
