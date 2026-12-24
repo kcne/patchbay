@@ -96,7 +96,7 @@ pub fn draw(names: &[String], out: &Path, height: f32) -> Result<Vec<Shot>, Shot
     let shots = shot_names(names)?;
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
-        Arc::new(()),
+        Arc::new(crate::icons::Icons),
         gpui_platform::current_headless_renderer,
     );
     cx.update(gpui_component::init);

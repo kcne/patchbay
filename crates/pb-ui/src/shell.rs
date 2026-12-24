@@ -77,6 +77,8 @@ pub struct Shell {
     sheet: Option<Entity<Sheet>>,
     /// A menu call the daemon refused, shown at the next frame.
     refused: Option<(Method, String, bool)>,
+    /// This shell is the app's, so the menu bar is its to set.
+    menu_bar: bool,
     /// What the menu bar was last built from.
     menu_shown: Option<MenuState>,
     /// The theme picked from View; `None` follows macOS.
@@ -133,6 +135,10 @@ impl Shell {
         shell.terminals = Some(terminals);
         shell.reviews = Some(reviews);
         shell.commands = Some(commands);
+        shell.menu_bar = true;
+        // Follow macOS when it switches between dark and light.
+        cx.observe_window_appearance(window, |shell, window, cx| shell.paint(window, cx))
+            .detach();
         shell
     }
 
@@ -219,14 +225,6 @@ impl Shell {
             }
         })
         .detach();
-        window
-            .observe_window_appearance({
-                let shell = cx.weak_entity();
-                move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.paint(window, cx));
-                }
-            })
-            .detach();
         cx.on_app_quit(|shell, cx| {
             shell.save_now(cx);
             std::future::ready(())
@@ -238,6 +236,7 @@ impl Shell {
             dock,
             sheet: None,
             refused: None,
+            menu_bar: false,
             menu_shown: None,
             theme_choice: None,
             focus: cx.focus_handle(),
@@ -1092,7 +1091,7 @@ impl Shell {
 
     /// A refused menu call: a close that would lose work asks again, anything
     /// else is said in the notice line.
-    fn show_refusal(
+    pub(crate) fn show_refusal(
         &mut self,
         call: &Method,
         why: String,
@@ -1226,7 +1225,9 @@ impl Render for Shell {
                 shell.show_refusal(&call, why, unfinished, window, cx);
             });
         }
-        self.sync_menus(cx);
+        if self.menu_bar {
+            self.sync_menus(cx);
+        }
         let theme = tokens(cx);
         // A terminal with focus gets every key, ⏎ included; so does a dialog.
         let inside = self.in_terminal(window, cx) || self.sheet.is_some();

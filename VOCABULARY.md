@@ -330,6 +330,20 @@ Code: `Autonomy`. _Avoid:_ ask, guarded, safe and full as level names.
 One rule that answers a permission on the person's behalf, with a **verdict**: `allow`, `ask` (raises an ask) or `deny`. A step's rules are written in the harness's own syntax and compiled into its per-run settings, so the harness applies them.
 Code: `permissions = { allow = [...], ask = [...], deny = [...] }`, `Permissions`, `PermissionRule`, `Verdict`. _Avoid:_ autonomy rule, policy.
 
+## App window
+
+**Dock**
+The app window under its title bar: the widgets, resized and dragged beside, under and into each other, saved as `layout.json` (D55).
+Code: `Docked`, `DockArea`. _Avoid:_ workspace, pane grid.
+
+**Widget**
+One panel of the dock: Patches, the patch page or the rail. The layout holds instances of them, so a kind can show twice with its own scope and settings.
+Code: `Widget`, `Kind`. _Avoid:_ plugin, view, tool window.
+
+**Widget scope**
+What a widget instance shows: it follows the selected patch, covers all patches (or one repo), or is pinned to one patch.
+Code: `Scope`. _Avoid:_ filter, binding.
+
 ## Agents and harnesses
 
 **Harness**

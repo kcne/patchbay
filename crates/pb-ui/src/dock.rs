@@ -22,7 +22,7 @@ use pb_proto::PatchId;
 use crate::layout::{self, Kind, Layout, Place, Scope, Widget};
 use crate::rail::AskRail;
 use crate::shell::Shell;
-use crate::skin::tokens;
+use crate::skin::{tokens, typeset};
 
 /// How long the layout rests before it is written.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
@@ -97,8 +97,10 @@ impl BasePanel for WidgetPanel {
 }
 
 impl Panel for WidgetPanel {
-    fn title(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
-        self.kind.title()
+    fn title(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        typeset(div(), pb_theme::LABEL)
+            .text_color(tokens(cx).text_2)
+            .child(self.kind.title())
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
@@ -437,6 +439,10 @@ impl Shell {
             return;
         }
         let hide = of_kind.iter().any(|(_, hidden)| !hidden);
+        if hide {
+            // A hidden panel must not keep the focus, or the menu goes dead.
+            window.focus(&self.focus, cx);
+        }
         for (id, _) in of_kind {
             self.set_hidden(&id, hide, cx);
         }
@@ -482,8 +488,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        window.focus(&self.focus, cx);
         self.dock.widgets.retain(|widget| widget.id != id);
-        self.dock.rails.remove(id);
+        if self.dock.rails.remove(id).is_some() {
+            // The card that left holds no draft any more.
+            let answering = self.rail.read(cx).answering();
+            answering.update(cx, |answering, _| answering.hold(id, None));
+        }
         if let Some(panel) = self.dock.panels.remove(id) {
             self.dock
                 .area
@@ -960,5 +971,133 @@ mod tests {
         };
         assert_eq!(params.patch, patch(1, "finished").id);
         assert!(!params.text.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_widget_dragged_by_its_title_docks_where_it_is_dropped(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx, None, patches());
+        let list = drawn(cx, "widget-patches");
+        let page = drawn(cx, "widget-patch-page");
+        // The title sits above the panel's content.
+        let title = gpui::point(list.left() + gpui::px(20.), list.top() - gpui::px(15.));
+        let bottom = gpui::point(page.center().x, page.bottom() - gpui::px(20.));
+
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(title, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(
+            title + gpui::point(gpui::px(40.), gpui::px(0.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(bottom, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(bottom, gpui::MouseButton::Left, none);
+
+        let page = drawn(cx, "widget-patch-page");
+        let list = drawn(cx, "widget-patches");
+        assert!(page.bottom() <= list.top(), "{page:?} {list:?}");
+    }
+
+    #[gpui::test]
+    fn a_removed_widget_stays_removed_until_reset(cx: &mut TestAppContext) {
+        let (_dir, path) = folder();
+        let (shell, cx) = open(cx, Some(&path), patches());
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.remove_widget("rail", window, cx);
+            shell.save_now(cx);
+        });
+
+        let (again, cx) = open(cx, Some(&path), patches());
+        assert_eq!(bounds(cx, "widget-rail"), None);
+
+        do_in(&again, cx, |shell, window, cx| {
+            shell.reset_layout(window, cx)
+        });
+        assert_default(cx);
+    }
+
+    #[gpui::test]
+    fn a_patch_page_pinned_beside_the_windows_own_shows_both(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx, None, patches());
+        let one = patch(1, "running").id;
+        do_in(&shell, cx, |shell, window, cx| {
+            let id = shell.add_widget(Kind::PatchPage, window, cx);
+            shell.set_scope(&id, Scope::Pinned { patch: one }, cx);
+            shell.move_widget(&id, Place::Bottom, window, cx);
+        });
+
+        pick(&shell, cx, 2);
+
+        assert_eq!(shown(&shell, cx, "patch-page-2"), Some(one));
+        let main = drawn(cx, "widget-patch-page");
+        assert!(main.bottom() <= drawn(cx, "widget-patch-page-2").top());
+    }
+
+    /// A shell with the finished patch 1 open and its menu calls read.
+    fn with_commands<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Shell>, mpsc::Receiver<Method>, Cx<'a>) {
+        let (shell, cx) = open(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        (shell, sent, cx)
+    }
+
+    #[gpui::test]
+    fn follow_up_sends_what_was_typed(cx: &mut TestAppContext) {
+        let (_shell, sent, cx) = with_commands(cx);
+
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.try_iter().count(), 0, "nothing typed, nothing sent");
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+
+        let sent: Vec<Method> = sent.try_iter().collect();
+        let [Method::PatchFollowUp(params)] = sent.as_slice() else {
+            panic!("one patch.follow_up: {sent:?}");
+        };
+        assert_eq!(params.text, "add a test");
+        assert_eq!(bounds(cx, "sheet"), None);
+    }
+
+    #[gpui::test]
+    fn escape_leaves_the_dialog_without_a_call(cx: &mut TestAppContext) {
+        let (_shell, sent, cx) = with_commands(cx);
+
+        cx.dispatch_action(crate::menus::ClosePatch);
+        drawn(cx, "sheet");
+        cx.simulate_keystrokes("escape");
+
+        assert_eq!(bounds(cx, "sheet"), None);
+        assert_eq!(sent.try_iter().count(), 0);
+    }
+
+    #[gpui::test]
+    fn a_close_that_would_lose_work_asks_before_deleting_anyway(cx: &mut TestAppContext) {
+        let (shell, sent, cx) = with_commands(cx);
+        cx.dispatch_action(crate::menus::ClosePatch);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let first: Vec<Method> = sent.try_iter().collect();
+        assert!(matches!(first.as_slice(), [Method::PatchClose(close)] if !close.confirm));
+
+        let call = Method::PatchClose(pb_proto::PatchClose {
+            patch: patch(1, "finished").id,
+            resolution: pb_proto::Resolution::Done,
+            cleanup: pb_proto::Cleanup::Delete,
+            confirm: false,
+        });
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.show_refusal(&call, "2 files changed".into(), true, window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+
+        let again: Vec<Method> = sent.try_iter().collect();
+        assert!(
+            matches!(again.as_slice(), [Method::PatchClose(close)] if close.confirm),
+            "{again:?}"
+        );
     }
 }

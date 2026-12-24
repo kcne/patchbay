@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 const VERSION: u64 = 1;
 
 /// What is shown when the saved file can't be read.
-const UNREADABLE: &str = "Your layout couldn't be read; reset to default";
+pub(crate) const UNREADABLE: &str = "Your layout couldn't be read; reset to default";
 
 /// The kind of a widget: its dock panel's stable name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
