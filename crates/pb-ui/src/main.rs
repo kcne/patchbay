@@ -18,6 +18,7 @@ fn main() {
         let (answer, answers) = std::sync::mpsc::channel();
         let (terminal, terminals) = std::sync::mpsc::channel();
         let (review, reviews) = std::sync::mpsc::channel();
+        let (command, commands) = std::sync::mpsc::channel();
         link::spawn(
             tell,
             link::Calls {
@@ -25,18 +26,21 @@ fn main() {
                 answers,
                 terminals,
                 reviews,
+                commands,
             },
         );
 
         let bounds = Bounds::centered(None, window::OPEN_SIZE, cx);
         let opened = cx.open_window(window::options(bounds, "Patchbay"), |window, cx| {
-            // Follow macOS when it switches between dark and light.
-            window
-                .observe_window_appearance(|window, cx| {
-                    skin::set(cx, skin::appearance_of(window.appearance()));
-                })
-                .detach();
-            let shell = cx.new(|cx| shell::Shell::new(cx, heard, watch, answer, terminal, review));
+            // No data folder: the layout lasts as long as the window.
+            let layout = pb_client::data_dir()
+                .ok()
+                .map(|folder| folder.join("layout.json"));
+            let shell = cx.new(|cx| {
+                shell::Shell::new(
+                    window, cx, heard, watch, answer, terminal, review, command, layout,
+                )
+            });
             let focus = gpui::Focusable::focus_handle(shell.read(cx), cx);
             window.focus(&focus, cx);
             shell

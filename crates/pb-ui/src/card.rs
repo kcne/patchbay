@@ -35,7 +35,7 @@ pub(crate) struct Answering {
     /// for a surface to say so.
     lost: Vec<AskView>,
     /// The ask each surface is on, whose draft stays even if the ask closes.
-    held: HashMap<&'static str, AskId>,
+    held: HashMap<String, AskId>,
     /// The line comments of each review, by patch and reviewed run. They
     /// outlive the page: only a discard, or an answer the daemon took that
     /// carried them, removes one.
@@ -161,9 +161,9 @@ impl Answering {
     }
 
     /// The surface `who` is on `ask`: its draft stays while it is.
-    pub(crate) fn hold(&mut self, who: &'static str, ask: Option<AskId>) {
+    pub(crate) fn hold(&mut self, who: &str, ask: Option<AskId>) {
         match ask {
-            Some(ask) => self.held.insert(who, ask),
+            Some(ask) => self.held.insert(who.to_string(), ask),
             None => self.held.remove(who),
         };
     }

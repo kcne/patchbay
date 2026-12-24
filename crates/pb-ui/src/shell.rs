@@ -1,28 +1,34 @@
-//! The window: renders any layout tree, with the store behind the panels.
+//! The window: the title bar over the dock of widgets, with the store behind them.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
-    Styled, Window, actions, deferred, div, point, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window, actions, deferred, div, point, px,
 };
-use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
-use pb_proto::{AskAnswer, PatchId, RunKey, StepId, TerminalId};
-use pb_theme::Theme;
+use pb_proto::{
+    AnswerAction, AskAnswer, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
+    PatchFollowUp, PatchId, PatchInterrupt, PatchSummary, Resolution, RunKey, StepId, TerminalId,
+};
+use pb_theme::{Appearance, Theme};
 
 use crate::components::{GroupHead, PatchRow, TitleBar};
+use crate::dock::Docked;
 use crate::graph::page_graph;
 use crate::layer::{AskLayer, LayerEvent};
-use crate::layout::{Background, Node, Panel, Size, Slot, instrument};
+use crate::layout::{Kind, Scope};
+use crate::menus::{self, MenuState, menu_state};
 use crate::page::{PatchHeader, WorkflowGraph};
-use crate::rail::{AskRail, RailEvent};
+use crate::rail::{AskRail, RailEvent, answer, epoch_second};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
-use crate::skin::{tokens, typeset};
+use crate::sheet::{Choice, Sheet, SheetEvent};
+use crate::skin::{self, tokens, typeset};
 use crate::store::{Heard, Step, Store};
 
 actions!(
@@ -42,7 +48,9 @@ actions!(
 
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
+    cx.on_action(|_: &menus::Quit, cx| cx.quit());
     cx.bind_keys([
+        gpui::KeyBinding::new("cmd-q", menus::Quit, None),
         // A terminal with focus takes the arrows for its program.
         gpui::KeyBinding::new("down", SelectNext, Some("Shell && !terminal")),
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell && !terminal")),
@@ -63,7 +71,16 @@ pub fn bind_keys(cx: &mut App) {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
-    tree: Node,
+    /// The widgets and where they sit.
+    pub(crate) dock: Docked,
+    /// The dialog a menu item opened, while it is open.
+    sheet: Option<Entity<Sheet>>,
+    /// A menu call the daemon refused, shown at the next frame.
+    refused: Option<(Method, String, bool)>,
+    /// What the menu bar was last built from.
+    menu_shown: Option<MenuState>,
+    /// The theme picked from View; `None` follows macOS.
+    theme_choice: Option<Appearance>,
     pub(crate) focus: FocusHandle,
     pub(crate) rail: Entity<AskRail>,
     /// The ask queue layer (⌘K), while it is open.
@@ -99,43 +116,37 @@ pub struct Shell {
 }
 
 impl Shell {
+    #[expect(clippy::too_many_arguments, reason = "one channel per job of the link")]
     pub fn new(
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
         heard: Receiver<Heard>,
         watch: Sender<PatchId>,
         answers: Sender<AskAnswer>,
         terminals: Sender<TerminalCall>,
         reviews: Sender<ReviewCall>,
+        commands: Sender<Method>,
+        layout: Option<PathBuf>,
     ) -> Self {
-        let mut shell = Self::with_tree(cx, heard, Some(watch), instrument());
+        let mut shell = Self::build(window, cx, heard, Some(watch), layout);
         shell.answers = Some(answers);
         shell.terminals = Some(terminals);
         shell.reviews = Some(reviews);
+        shell.commands = Some(commands);
         shell
     }
 
-    /// The shell over any layout tree; `new` uses the Instrument layout.
-    pub(crate) fn with_tree(
+    /// The shell and its dock; `open_in` is this with no link to follow patches.
+    pub(crate) fn build(
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
         heard: Receiver<Heard>,
         watch: Option<Sender<PatchId>>,
-        tree: Node,
+        layout: Option<PathBuf>,
     ) -> Self {
         let store = cx.new(|_| Store::default());
         let rail = cx.new(|cx| AskRail::new(store.clone(), cx));
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
-        // Opening the review page needs a window, which there is none of here:
-        // the next frame does it.
-        cx.subscribe(&rail, |shell, _, event: &RailEvent, cx| match event {
-            RailEvent::Answer(answer) => shell.send(answer),
-            RailEvent::Home => shell.go_home(cx),
-            RailEvent::PickStep(step) => shell.pick_step(step.clone(), cx),
-            RailEvent::Review(patch, run) => {
-                shell.opening = Some((*patch, run.clone()));
-                cx.notify();
-            }
-        })
-        .detach();
         // The link thread is not gpui's: poll its channel on the foreground executor.
         cx.spawn(async move |this, cx| {
             loop {
@@ -174,6 +185,11 @@ impl Shell {
                                 }
                                 return;
                             }
+                            Heard::CommandRefused { call, why } => {
+                                shell.refused = Some((*call, why.why, why.unfinished));
+                                cx.notify();
+                                return;
+                            }
                             item => item,
                         };
                         // Reads made while the daemon was away are lost.
@@ -203,9 +219,27 @@ impl Shell {
             }
         })
         .detach();
-        Self {
+        window
+            .observe_window_appearance({
+                let shell = cx.weak_entity();
+                move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.paint(window, cx));
+                }
+            })
+            .detach();
+        cx.on_app_quit(|shell, cx| {
+            shell.save_now(cx);
+            std::future::ready(())
+        })
+        .detach();
+        let dock = Docked::new(layout, window, cx);
+        let mut shell = Self {
             store,
-            tree,
+            dock,
+            sheet: None,
+            refused: None,
+            menu_shown: None,
+            theme_choice: None,
             focus: cx.focus_handle(),
             rail,
             layer: None,
@@ -223,6 +257,38 @@ impl Shell {
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
+        };
+        let rail = shell.rail.clone();
+        shell.hear_rail(&rail, cx);
+        shell.load_layout(window, cx);
+        shell
+    }
+
+    /// Takes what a rail card asks of the shell.
+    pub(crate) fn hear_rail(&mut self, rail: &Entity<AskRail>, cx: &mut Context<'_, Self>) {
+        // Opening the review page needs a window, which there is none of here:
+        // the next frame does it.
+        cx.subscribe(rail, |shell, rail, event: &RailEvent, cx| match event {
+            RailEvent::Answer(answer) => shell.send(answer),
+            RailEvent::Home => shell.go_home(cx),
+            RailEvent::PickStep(step) => {
+                // A card pinned elsewhere doesn't move the picked patch's page.
+                if rail.read(cx).filter(cx) == shell.store.read(cx).pick {
+                    shell.pick_step(step.clone(), cx);
+                }
+            }
+            RailEvent::Review(patch, run) => {
+                shell.opening = Some((*patch, run.clone()));
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the link to subscribe a patch a widget shows.
+    pub(crate) fn follow(&self, patch: PatchId) {
+        if let Some(watch) = &self.watch {
+            let _ = watch.send(patch);
         }
     }
 
@@ -248,10 +314,12 @@ impl Shell {
     }
 
     /// The page shows the terminal of the picked run, step or patch, with a pane of its own.
-    fn sync_pane(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn sync_pane(&mut self, cx: &mut Context<'_, Self>) {
         let before = self.shown;
         self.show_picked_pane(cx);
+        let others = self.sync_other_pages(cx);
         if before != self.shown
+            && before.is_none_or(|terminal| !others.contains(&terminal))
             && let Some(pane) = before.and_then(|terminal| self.panes.get(&terminal))
         {
             pane.update(cx, |pane, _| pane.hidden());
@@ -272,6 +340,33 @@ impl Shell {
         self.pane_for(picked, cx);
         self.shown = Some(terminal);
         cx.notify();
+    }
+
+    /// Gives every patch page instance past the window's own a pane for its
+    /// patch's terminal; answers the terminals they show.
+    fn sync_other_pages(&mut self, cx: &mut Context<'_, Self>) -> Vec<TerminalId> {
+        let main = self.dock.main_page().map(|widget| widget.id.clone());
+        let ids: Vec<String> = self
+            .dock
+            .widgets
+            .iter()
+            .filter(|w| w.kind == Kind::PatchPage && Some(&w.id) != main.as_ref())
+            .map(|w| w.id.clone())
+            .collect();
+        let mut terminals = Vec::new();
+        for id in ids {
+            let patch = self.widget_patch(&id, cx);
+            let picked = patch
+                .and_then(|patch| self.store.read(cx).view(patch))
+                .and_then(|view| picked_run(view, None, None));
+            if let Some(picked) = picked {
+                terminals.push(picked.terminal);
+                if Some(picked.terminal) != self.shown {
+                    self.pane_for(picked, cx);
+                }
+            }
+        }
+        terminals
     }
 
     /// The session pane of `picked`'s terminal: the one the page has, else a new one.
@@ -319,6 +414,10 @@ impl Shell {
     fn in_terminal(&self, window: &Window, cx: &App) -> bool {
         self.terminal_focus.contains_focused(window, cx)
             || self
+                .panes
+                .values()
+                .any(|pane| pane.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self
                 .review
                 .as_ref()
                 .is_some_and(|page| page.read(cx).session_focused(window, cx))
@@ -353,6 +452,14 @@ impl Shell {
             self.pick(patch, cx);
         }
         self.close_review(cx);
+        // The review takes the patch page's place, so one has to show.
+        match self.dock.main_page() {
+            Some(page) if page.hidden => self.toggle_kind(Kind::PatchPage, window, cx),
+            Some(_) => {}
+            None => {
+                self.add_widget(Kind::PatchPage, window, cx);
+            }
+        }
         let store = self.store.clone();
         let answering = self.rail.read(cx).answering();
         let calls = self.reviews.clone();
@@ -505,135 +612,25 @@ impl Shell {
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
-
-    /// `path` is the slot indices from the root: it names each resizable group.
-    fn node(
-        &self,
-        node: &Node,
-        path: &[usize],
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        match node {
-            Node::Block(panel) => div()
-                .size_full()
-                .debug_selector(|| format!("panel-{panel:?}"))
-                .child(self.panel(*panel, theme, cx))
-                .into_any_element(),
-            Node::Row(slots) => self.slots(slots, true, path, theme, cx),
-            Node::Column(slots) => self.slots(slots, false, path, theme, cx),
-        }
-    }
-
-    fn slots(
-        &self,
-        slots: &[Slot],
-        row: bool,
-        path: &[usize],
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let child_path = |index: usize| [path, &[index]].concat();
-        if slots.iter().any(|slot| slot.resizable) {
-            let id = group_id(path);
-            let mut group = if row {
-                h_resizable(id)
-            } else {
-                v_resizable(id)
-            };
-            for (index, slot) in slots.iter().enumerate() {
-                let mut panel = resizable_panel();
-                if let Size::Px(px_size) = slot.size {
-                    panel = panel.size(px(px_size));
-                }
-                if slot.min.is_some() || slot.max.is_some() {
-                    let min = px(slot.min.unwrap_or(0.0));
-                    let max = px(slot.max.unwrap_or(f32::MAX / 4.0));
-                    panel = panel.size_range(min..max);
-                }
-                group = group.child(panel.child(self.slot(slot, &child_path(index), theme, cx)));
-            }
-            return group.into_any_element();
-        }
-        let mut flex = div().size_full().flex();
-        if !row {
-            flex = flex.flex_col();
-        }
-        for (index, slot) in slots.iter().enumerate() {
-            let cell = self.slot(slot, &child_path(index), theme, cx);
-            let mut cell = match slot.size {
-                Size::Px(size) if row => div().w(px(size)).h_full().flex_none().child(cell),
-                Size::Px(size) => div().h(px(size)).w_full().flex_none().child(cell),
-                // Zero minimums let a weighted cell shrink, so a long list
-                // scrolls inside it instead of growing it.
-                Size::Weight(weight) => div()
-                    .flex_grow(weight)
-                    .flex_basis(px(0.0))
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .size_full()
-                    .child(cell),
-            };
-            if let Some(min) = slot.min {
-                cell = if row {
-                    cell.min_w(px(min))
-                } else {
-                    cell.min_h(px(min))
-                };
-            }
-            if let Some(max) = slot.max {
-                cell = if row {
-                    cell.max_w(px(max))
-                } else {
-                    cell.max_h(px(max))
-                };
-            }
-            flex = flex.child(cell);
-        }
-        flex.into_any_element()
-    }
-
-    fn slot(
-        &self,
-        slot: &Slot,
-        path: &[usize],
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let ground = match slot.background {
-            Background::Ground => theme.bg_ground,
-            Background::Panel => theme.bg_panel,
-            Background::Well => theme.bg_well,
-        };
-        div()
-            .size_full()
-            .bg(ground)
-            .child(self.node(&slot.node, path, theme, cx))
-            .into_any_element()
-    }
-
-    fn panel(&self, panel: Panel, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
-        if panel == Panel::PatchList {
-            return self.patch_list(theme, cx);
-        }
-        let store = self.store.read(cx);
-        match panel {
-            Panel::TitleBar => {
-                TitleBar::new(store.counts(), store.repo_label(), store.link.clone())
-                    .theme(theme.clone())
-                    .into_any_element()
-            }
-            Panel::PatchList => unreachable!("handled above"),
-            Panel::PatchPage => self.page(theme, cx),
-            Panel::AskRail => self.rail.clone().into_any_element(),
-        }
-    }
 }
 
 impl Shell {
-    fn patch_list(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
-        let groups = self.store.read(cx).groups();
+    pub(crate) fn patch_list(
+        &self,
+        scope: &Scope,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let pick = self.store.read(cx).pick;
+        let mut groups = self.store.read(cx).groups();
+        for group in &mut groups {
+            group.patches.retain(|patch| match scope {
+                Scope::Selected => Some(patch.id) == pick,
+                Scope::All { repo } => repo.as_ref().is_none_or(|repo| patch.repo == *repo),
+                Scope::Pinned { patch: pinned } => patch.id == *pinned,
+            });
+        }
+        groups.retain(|group| !group.patches.is_empty());
         let mut list = div()
             .id("patch-list")
             .flex_1()
@@ -704,7 +701,7 @@ impl Shell {
 
     /// The picked patch's page: header, workflow graph, and an empty state
     /// where the terminal goes.
-    fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(crate) fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
         if let Some(review) = &self.review {
             return review.clone().into_any_element();
         }
@@ -715,11 +712,7 @@ impl Shell {
         else {
             return empty(theme, "Pick a patch to see it here.");
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-            });
+        let now = epoch_second();
         let mut page = div()
             .size_full()
             .flex()
@@ -756,10 +749,452 @@ impl Shell {
     }
 }
 
-/// The id of a resizable group.
-fn group_id(path: &[usize]) -> String {
-    let path: Vec<String> = path.iter().map(ToString::to_string).collect();
-    format!("slots-{}", path.join("."))
+/// The patch page instances past the window's own, and what the menu bar does.
+impl Shell {
+    /// A patch page of its own: header, graph and terminal of its patch. The
+    /// review page and the step picks belong to the window's page.
+    pub(crate) fn other_page(
+        &self,
+        id: &str,
+        scroll: &ScrollHandle,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let patch = self.widget_patch(id, cx);
+        let store = self.store.read(cx);
+        let Some(summary) =
+            patch.and_then(|patch| store.patches.iter().find(|summary| summary.id == patch))
+        else {
+            return empty(theme, "Pick a patch to see it here.");
+        };
+        let mut page = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(PatchHeader::new(summary, epoch_second()).theme(theme.clone()));
+        let view = store.view(summary.id);
+        if let Some(view) = view {
+            page = page.child(
+                WorkflowGraph::new(page_graph(view))
+                    .scroll(scroll)
+                    .fitted(true)
+                    .theme(theme.clone()),
+            );
+        }
+        let terminal = view
+            .and_then(|view| picked_run(view, None, None))
+            .map(|picked| picked.terminal);
+        let main_shows = self
+            .dock
+            .main_page()
+            .is_some_and(|main| !main.hidden && Some(main.id.as_str()) != Some(id));
+        // A terminal draws in one place: the first page that shows it.
+        let elsewhere = (main_shows && terminal == self.shown && terminal.is_some())
+            || self
+                .dock
+                .widgets
+                .iter()
+                .take_while(|widget| widget.id != id)
+                .filter(|widget| widget.kind == Kind::PatchPage && !widget.hidden)
+                .filter(|widget| {
+                    self.dock
+                        .main_page()
+                        .is_none_or(|main| main.id != widget.id)
+                })
+                .any(|widget| self.widget_patch(&widget.id, cx) == patch);
+        let pane = terminal.and_then(|terminal| self.panes.get(&terminal));
+        page.child(div().flex_1().min_h(px(0.0)).child(match pane {
+            _ if elsewhere => empty(theme, "Its terminal is open in another patch page."),
+            Some(pane) => div().size_full().child(pane.clone()).into_any_element(),
+            None => empty(theme, "The terminal opens here."),
+        }))
+        .into_any_element()
+    }
+
+    /// The open patch, and its row.
+    fn open_patch(&self, cx: &App) -> Option<PatchSummary> {
+        let store = self.store.read(cx);
+        let pick = store.pick?;
+        store.patches.iter().find(|patch| patch.id == pick).cloned()
+    }
+
+    fn command(&self, call: Method) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(call);
+        }
+    }
+
+    /// The open `next` ask of `patch` that no card has answered yet.
+    fn next_ask(&self, patch: PatchId, cx: &App) -> Option<AskView> {
+        let answering = self.rail.read(cx).answering();
+        let answering = answering.read(cx);
+        self.store
+            .read(cx)
+            .queue(Some(patch))
+            .into_iter()
+            .find(|ask| ask.kind == AskKind::Next && !answering.is_sent(ask.id))
+            .cloned()
+    }
+
+    /// Answers the `next` ask as a card does, so a refusal comes back to it.
+    fn act_on(&mut self, ask: &AskView, action: AnswerAction, text: String, cx: &mut App) {
+        let answer = AskAnswer {
+            action: Some(action),
+            text: (!text.is_empty()).then_some(text),
+            ..answer(ask)
+        };
+        self.rail.read(cx).answering().update(cx, |answering, cx| {
+            answering.send(ask, &answer);
+            cx.notify();
+        });
+        self.send(&answer);
+    }
+
+    fn continue_patch(&mut self, cx: &mut Context<'_, Self>) {
+        if !menu_state(self.store.read(cx)).proceed {
+            return;
+        }
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        match self.next_ask(patch.id, cx) {
+            Some(ask) => self.act_on(&ask, AnswerAction::Continue, String::new(), cx),
+            None => self.command(Method::PatchContinue(PatchContinue {
+                patch: patch.id,
+                text: "Continue.".to_string(),
+            })),
+        }
+    }
+
+    fn pause(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.open_patch(cx)
+            && menu_state(self.store.read(cx)).pause
+        {
+            self.command(Method::PatchPause { patch: patch.id });
+        }
+    }
+
+    fn resume(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.open_patch(cx)
+            && menu_state(self.store.read(cx)).resume
+        {
+            self.command(Method::PatchResume { patch: patch.id });
+        }
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.open_patch(cx)
+            && menu_state(self.store.read(cx)).interrupt
+        {
+            self.command(Method::PatchInterrupt(PatchInterrupt::new(patch.id, None)));
+        }
+    }
+
+    fn copy(&mut self, text: impl Fn(&PatchSummary) -> &String, cx: &mut Context<'_, Self>) {
+        if let Some(patch) = self.open_patch(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text(&patch).clone()));
+        }
+    }
+
+    fn follow_up(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !menu_state(self.store.read(cx)).proceed {
+            return;
+        }
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        let choices = vec![("Follow up".to_string(), Choice::FollowUp)];
+        let title = format!("Follow up {}", patch.name);
+        let sheet = cx.new(|cx| {
+            Sheet::new(title, Some(patch.id), choices, cx).input("What next?", window, cx)
+        });
+        self.open_sheet(sheet, window, cx);
+    }
+
+    fn rerun(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !menu_state(self.store.read(cx)).rerun {
+            return;
+        }
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        let choices = vec![
+            ("Rerun".to_string(), Choice::Rerun { from_start: false }),
+            (
+                "Rerun from start".to_string(),
+                Choice::Rerun { from_start: true },
+            ),
+        ];
+        let title = format!("Rerun {}", patch.name);
+        let sheet = cx.new(|cx| {
+            Sheet::new(title, Some(patch.id), choices, cx).input("A note (optional)", window, cx)
+        });
+        self.open_sheet(sheet, window, cx);
+    }
+
+    fn go_to_step(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        let Some(ask) = self
+            .next_ask(patch.id, cx)
+            .filter(|ask| !ask.steps.is_empty())
+        else {
+            return;
+        };
+        let choices = ask
+            .steps
+            .iter()
+            .map(|step| (step.to_string(), Choice::GoTo(step.clone())))
+            .collect();
+        let title = format!("Go to step in {}", patch.name);
+        let sheet = cx.new(|cx| {
+            Sheet::new(title, Some(patch.id), choices, cx).input("A note (optional)", window, cx)
+        });
+        self.open_sheet(sheet, window, cx);
+    }
+
+    fn close_patch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !menu_state(self.store.read(cx)).close {
+            return;
+        }
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        let choices = [
+            ("Done, keep the workdir", Resolution::Done, Cleanup::Keep),
+            (
+                "Done, delete the workdir",
+                Resolution::Done,
+                Cleanup::Delete,
+            ),
+            (
+                "Dropped, keep the workdir",
+                Resolution::Dropped,
+                Cleanup::Keep,
+            ),
+            (
+                "Dropped, delete the workdir",
+                Resolution::Dropped,
+                Cleanup::Delete,
+            ),
+        ]
+        .map(|(label, how, then)| (label.to_string(), Choice::Close(how, then)))
+        .to_vec();
+        let title = format!("Close {}", patch.name);
+        let sheet = cx.new(|cx| Sheet::new(title, Some(patch.id), choices, cx));
+        self.open_sheet(sheet, window, cx);
+    }
+
+    fn about(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let choices = vec![("OK".to_string(), Choice::Dismiss)];
+        let sheet = cx.new(|cx| {
+            Sheet::new("Patchbay", None, choices, cx)
+                .body(concat!("Version ", env!("CARGO_PKG_VERSION")))
+        });
+        self.open_sheet(sheet, window, cx);
+    }
+
+    fn open_sheet(
+        &mut self,
+        sheet: Entity<Sheet>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.subscribe_in(
+            &sheet,
+            window,
+            |shell, sheet, event: &SheetEvent, window, cx| {
+                let patch = sheet.read(cx).patch;
+                match event {
+                    SheetEvent::Cancel => shell.close_sheet(window, cx),
+                    SheetEvent::Chose(choice, text) => {
+                        shell.chose(patch, choice.clone(), text.clone(), window, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        let focus = sheet.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.sheet = Some(sheet);
+        cx.notify();
+    }
+
+    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sheet.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn chose(
+        &mut self,
+        patch: Option<PatchId>,
+        choice: Choice,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A follow-up is its text: the dialog waits for one.
+        if choice == Choice::FollowUp && text.is_empty() {
+            return;
+        }
+        self.close_sheet(window, cx);
+        let Some(patch) = patch else {
+            return;
+        };
+        let ask = self.next_ask(patch, cx);
+        match choice {
+            Choice::Dismiss => {}
+            Choice::FollowUp => match ask {
+                Some(ask) => {
+                    self.act_on(&ask, AnswerAction::FollowUp { workflow: None }, text, cx);
+                }
+                None => self.command(Method::PatchFollowUp(PatchFollowUp {
+                    patch,
+                    workflow: None,
+                    text,
+                })),
+            },
+            Choice::Rerun { from_start } => {
+                if let Some(ask) = ask {
+                    self.act_on(&ask, AnswerAction::Rerun { from_start }, text, cx);
+                }
+            }
+            Choice::GoTo(step) => {
+                if let Some(ask) = ask {
+                    self.act_on(&ask, AnswerAction::GoToStep { step }, text, cx);
+                }
+            }
+            Choice::Close(how, Cleanup::Delete) => {
+                let choices = vec![("Delete and close".to_string(), Choice::CloseAndDelete(how))];
+                let sheet = cx.new(|cx| {
+                    Sheet::new("Delete the workdir?", Some(patch), choices, cx)
+                        .body("This is final: the patch can't be reopened.")
+                });
+                self.open_sheet(sheet, window, cx);
+            }
+            Choice::Close(how, then) => self.send_close(patch, how, then, false),
+            Choice::CloseAndDelete(how) => self.send_close(patch, how, Cleanup::Delete, false),
+            Choice::DeleteAnyway(how) => self.send_close(patch, how, Cleanup::Delete, true),
+        }
+    }
+
+    fn send_close(&self, patch: PatchId, resolution: Resolution, cleanup: Cleanup, confirm: bool) {
+        self.command(Method::PatchClose(PatchClose {
+            patch,
+            resolution,
+            cleanup,
+            confirm,
+        }));
+    }
+
+    /// A refused menu call: a close that would lose work asks again, anything
+    /// else is said in the notice line.
+    fn show_refusal(
+        &mut self,
+        call: &Method,
+        why: String,
+        unfinished: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match call {
+            Method::PatchClose(close) if unfinished => {
+                let choices = vec![(
+                    "Delete anyway".to_string(),
+                    Choice::DeleteAnyway(close.resolution),
+                )];
+                let patch = Some(close.patch);
+                let sheet = cx.new(|cx| {
+                    Sheet::new("The workdir has unfinished work", patch, choices, cx).body(why)
+                });
+                self.open_sheet(sheet, window, cx);
+            }
+            _ => self.dock.notice = Some(why),
+        }
+    }
+
+    fn choose_theme(
+        &mut self,
+        theme: Option<Appearance>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.theme_choice = theme;
+        self.paint(window, cx);
+    }
+
+    /// Applies the picked theme, or the one macOS shows.
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let appearance = self
+            .theme_choice
+            .unwrap_or_else(|| skin::appearance_of(window.appearance()));
+        skin::set(cx, appearance);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Rebuilds the menu bar when what it shows changed.
+    fn sync_menus(&mut self, cx: &mut Context<'_, Self>) {
+        let shown = Kind::ALL
+            .into_iter()
+            .filter(|kind| {
+                self.dock
+                    .widgets
+                    .iter()
+                    .any(|w| w.kind == *kind && !w.hidden)
+            })
+            .collect();
+        let state = MenuState {
+            shown,
+            theme: self.theme_choice,
+            ..menu_state(self.store.read(cx))
+        };
+        if self.menu_shown.as_ref() != Some(&state) {
+            cx.set_menus(menus::menus(&state));
+            self.menu_shown = Some(state);
+        }
+    }
+
+    /// The card the ask keys go to: the one with the focus, else the shell's
+    /// own while it shows.
+    fn keyed_rail(&self, window: &Window, cx: &App) -> Option<Entity<AskRail>> {
+        self.dock
+            .rails
+            .values()
+            .find(|rail| rail.read(cx).has_focus(window, cx))
+            .cloned()
+            .or_else(|| {
+                self.dock
+                    .shows(Kind::Rail.name())
+                    .then(|| self.rail.clone())
+            })
+    }
+
+    /// The line under the title bar, until it is clicked away.
+    fn notice_line(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let text = self.dock.notice.clone()?;
+        Some(
+            typeset(div(), pb_theme::SMALL)
+                .id("notice")
+                .debug_selector(|| "notice".to_string())
+                .flex_none()
+                .px(px(pb_theme::SPACE_3))
+                .py(px(pb_theme::SPACE_1))
+                .bg(theme.bg_raised)
+                .border_b_1()
+                .border_color(theme.line)
+                .text_color(theme.text_1)
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.dock.notice = None;
+                    cx.notify();
+                }))
+                .child(text)
+                .into_any_element(),
+        )
+    }
 }
 
 fn empty(theme: &Theme, text: &str) -> AnyElement {
@@ -786,10 +1221,18 @@ impl Render for Shell {
                 shell.open_review(patch, run, window, cx);
             });
         }
+        if let Some((call, why, unfinished)) = self.refused.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.show_refusal(&call, why, unfinished, window, cx);
+            });
+        }
+        self.sync_menus(cx);
         let theme = tokens(cx);
-        let tree = self.tree.clone();
-        // A terminal with focus gets every key, ⏎ included.
-        let inside = self.in_terminal(window, cx);
+        // A terminal with focus gets every key, ⏎ included; so does a dialog.
+        let inside = self.in_terminal(window, cx) || self.sheet.is_some();
+        let store = self.store.read(cx);
+        let title_bar = TitleBar::new(store.counts(), store.repo_label(), store.link.clone())
+            .theme(theme.clone());
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
             .track_focus(&self.focus)
@@ -809,24 +1252,103 @@ impl Render for Shell {
                 this.go_home(cx);
                 this.rail.update(cx, |rail, cx| rail.focus_card(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &NextAsk, _, cx| {
-                this.rail.update(cx, |rail, cx| rail.step(Step::Down, cx));
+            .on_action(cx.listener(|this, _: &NextAsk, window, cx| {
+                if let Some(rail) = this.keyed_rail(window, cx) {
+                    rail.update(cx, |rail, cx| rail.step(Step::Down, cx));
+                }
             }))
-            .on_action(cx.listener(|this, _: &PreviousAsk, _, cx| {
-                this.rail.update(cx, |rail, cx| rail.step(Step::Up, cx));
+            .on_action(cx.listener(|this, _: &PreviousAsk, window, cx| {
+                if let Some(rail) = this.keyed_rail(window, cx) {
+                    rail.update(cx, |rail, cx| rail.step(Step::Up, cx));
+                }
             }))
+            .on_action(cx.listener(|this, _: &menus::ContinuePatch, _, cx| this.continue_patch(cx)))
+            .on_action(cx.listener(|this, _: &menus::FollowUpPatch, window, cx| {
+                this.follow_up(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::PausePatch, _, cx| this.pause(cx)))
+            .on_action(cx.listener(|this, _: &menus::ResumePatch, _, cx| this.resume(cx)))
+            .on_action(cx.listener(|this, _: &menus::InterruptPatch, _, cx| this.interrupt(cx)))
+            .on_action(
+                cx.listener(|this, _: &menus::RerunPatch, window, cx| this.rerun(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &menus::GoToStepPatch, window, cx| {
+                this.go_to_step(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ClosePatch, window, cx| {
+                this.close_patch(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::CopyBranch, _, cx| {
+                this.copy(|patch| &patch.branch, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::CopyPath, _, cx| {
+                this.copy(|patch| &patch.workdir, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::TogglePatches, window, cx| {
+                this.toggle_kind(Kind::Patches, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::TogglePatchPage, window, cx| {
+                this.toggle_kind(Kind::PatchPage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ToggleRail, window, cx| {
+                this.toggle_kind(Kind::Rail, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::AddPatches, window, cx| {
+                this.add_widget(Kind::Patches, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::AddPatchPage, window, cx| {
+                this.add_widget(Kind::PatchPage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::AddRail, window, cx| {
+                this.add_widget(Kind::Rail, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ResetLayout, window, cx| {
+                this.reset_layout(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ThemeDark, window, cx| {
+                this.choose_theme(Some(Appearance::Dark), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ThemeLight, window, cx| {
+                this.choose_theme(Some(Appearance::Light), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ThemeSystem, window, cx| {
+                this.choose_theme(None, window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &menus::MinimizeWindow, window, _| {
+                window.minimize_window();
+            }))
+            .on_action(cx.listener(|_, _: &menus::ZoomWindow, window, _| window.zoom_window()))
+            .on_action(cx.listener(|_, _: &menus::ReportIssue, _, cx| {
+                cx.open_url("https://github.com/kcne/patchbay/issues/new");
+            }))
+            .on_action(cx.listener(|this, _: &menus::About, window, cx| this.about(window, cx)))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.layer.is_none() && !this.in_terminal(window, cx) {
-                    this.rail
-                        .update(cx, |rail, cx| rail.key_down(event, window, cx));
+                if this.layer.is_none()
+                    && this.sheet.is_none()
+                    && !this.in_terminal(window, cx)
+                    && let Some(rail) = this.keyed_rail(window, cx)
+                {
+                    rail.update(cx, |rail, cx| rail.key_down(event, window, cx));
                 }
             }))
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(theme.bg_ground)
-            .child(self.node(&tree, &[], &theme, cx))
+            .child(
+                div()
+                    .debug_selector(|| "title-bar".to_string())
+                    .flex_none()
+                    .h(px(pb_theme::SIZE_TITLE_BAR))
+                    .bg(theme.bg_well)
+                    .child(title_bar),
+            )
+            .children(self.notice_line(&theme, cx))
+            .child(div().flex_1().min_h(px(0.0)).child(self.dock.area.clone()))
             .children(self.layer.clone().map(deferred))
+            .children(self.sheet.clone().map(deferred))
     }
 }
 
@@ -840,21 +1362,9 @@ mod tests {
     use super::*;
     use crate::store::tests::patch;
 
-    fn slot(node: Node, size: Size) -> Slot {
-        Slot {
-            node,
-            size,
-            min: None,
-            max: None,
-            resizable: false,
-            background: Background::Ground,
-        }
-    }
-
-    /// A shell in a test window over `tree`, after the store heard `patches`.
+    /// A shell in a test window, after the store heard `patches`.
     fn open(
         cx: &mut TestAppContext,
-        tree: Node,
         patches: Vec<PatchSummary>,
     ) -> (Entity<Shell>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -864,7 +1374,7 @@ mod tests {
         });
         let (tell, heard) = mpsc::channel();
         let _ = tell.send(Heard::Patches(patches));
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, tree));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -884,41 +1394,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn another_tree_renders_with_no_shell_change(cx: &mut TestAppContext) {
-        let tree = Node::Row(vec![
-            slot(Node::Block(Panel::AskRail), Size::Weight(1.0)),
-            slot(
-                Node::Column(vec![
-                    slot(Node::Block(Panel::PatchList), Size::Weight(1.0)),
-                    slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
-                ]),
-                Size::Weight(2.0),
-            ),
-        ]);
-
-        let (_shell, cx) = open(cx, tree, vec![patch(1, "running"), patch(2, "needs-you")]);
-
-        let rail = cx
-            .debug_bounds("panel-AskRail")
-            .expect("the ask rail is drawn");
-        let list = cx
-            .debug_bounds("panel-PatchList")
-            .expect("the list is drawn");
-        let bar = cx
-            .debug_bounds("panel-TitleBar")
-            .expect("the title bar is drawn");
-        let row = cx
-            .debug_bounds("patch-row-patch-1")
-            .expect("a row is drawn");
-        assert!(rail.right() <= list.left(), "the rail is left of the list");
-        assert!(
-            list.bottom() <= bar.top(),
-            "the title bar is under the list"
-        );
-        assert!(list.contains(&row.center()), "the row is in the list");
-    }
-
-    #[gpui::test]
     fn a_picked_patch_shows_its_header_and_graph(cx: &mut TestAppContext) {
         let (tell, heard) = mpsc::channel();
         let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
@@ -930,8 +1405,7 @@ mod tests {
             crate::skin::set(cx, pb_theme::Appearance::Dark);
             bind_keys(cx);
         });
-        let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -958,8 +1432,7 @@ mod tests {
             crate::skin::set(cx, pb_theme::Appearance::Dark);
             bind_keys(cx);
         });
-        let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -995,8 +1468,7 @@ mod tests {
             crate::skin::set(cx, pb_theme::Appearance::Dark);
             bind_keys(cx);
         });
-        let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -1041,7 +1513,7 @@ mod tests {
             patch(3, "finished"),
             patch(6, "needs-you"),
         ];
-        let (shell, cx) = open(cx, instrument(), patches);
+        let (shell, cx) = open(cx, patches);
         assert_eq!(picked(&shell, cx), None);
 
         let mut walked = Vec::new();
@@ -1066,11 +1538,7 @@ mod tests {
 
     #[gpui::test]
     fn a_click_on_a_row_picks_it(cx: &mut TestAppContext) {
-        let (shell, cx) = open(
-            cx,
-            instrument(),
-            vec![patch(1, "running"), patch(2, "running")],
-        );
+        let (shell, cx) = open(cx, vec![patch(1, "running"), patch(2, "running")]);
 
         let row = cx
             .debug_bounds("patch-row-patch-2")
@@ -1083,10 +1551,10 @@ mod tests {
     #[gpui::test]
     fn the_home_row_stays_pinned_while_the_list_scrolls(cx: &mut TestAppContext) {
         let patches = (1..=60).map(|n| patch(n, "running")).collect();
-        let (_shell, cx) = open(cx, instrument(), patches);
+        let (_shell, cx) = open(cx, patches);
         let before = cx.debug_bounds("home-row").expect("the Home row is drawn");
         let list = cx
-            .debug_bounds("panel-PatchList")
+            .debug_bounds("widget-patches")
             .expect("the list is drawn");
 
         cx.simulate_event(gpui::ScrollWheelEvent {
@@ -1106,68 +1574,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn two_resizable_groups_of_one_size_render_side_by_side(cx: &mut TestAppContext) {
-        let resizable = |panel| Slot {
-            resizable: true,
-            ..slot(Node::Block(panel), Size::Px(200.0))
-        };
-        let tree = Node::Column(vec![
-            slot(
-                Node::Row(vec![
-                    resizable(Panel::PatchList),
-                    resizable(Panel::PatchPage),
-                ]),
-                Size::Weight(1.0),
-            ),
-            slot(
-                Node::Row(vec![resizable(Panel::AskRail), resizable(Panel::TitleBar)]),
-                Size::Weight(1.0),
-            ),
-        ]);
-
-        let ids = [vec![0usize], vec![1]].map(|path| group_id(&path));
-
-        assert_ne!(ids[0], ids[1]);
-        let (_shell, cx) = open(cx, tree, vec![]);
-        assert!(cx.debug_bounds("panel-AskRail").is_some());
-    }
-
-    #[gpui::test]
-    fn a_weighted_list_in_a_column_scrolls_inside_its_cell(cx: &mut TestAppContext) {
-        let tree = Node::Column(vec![
-            slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
-            Slot {
-                max: Some(200.0),
-                ..slot(Node::Block(Panel::PatchList), Size::Weight(1.0))
-            },
-        ]);
-        let many: Vec<_> = (1..=60).map(|n| patch(n, "running")).collect();
-
-        let (_shell, cx) = open(cx, tree, many);
-
-        let list = cx
-            .debug_bounds("panel-PatchList")
-            .expect("the list is drawn");
-        assert!(
-            list.size.height <= px(200.0),
-            "the list keeps its max height, got {:?}",
-            list.size.height
-        );
-    }
-
-    #[gpui::test]
-    fn a_long_list_in_a_weighted_cell_stays_in_the_window(cx: &mut TestAppContext) {
-        let tree = Node::Column(vec![
-            slot(Node::Block(Panel::TitleBar), Size::Px(40.0)),
-            slot(Node::Block(Panel::PatchList), Size::Weight(1.0)),
-        ]);
+    fn a_long_list_in_its_widget_stays_in_the_window(cx: &mut TestAppContext) {
         let many: Vec<_> = (1..=120).map(|n| patch(n, "running")).collect();
 
-        let (_shell, cx) = open(cx, tree, many);
+        let (_shell, cx) = open(cx, many);
 
         let window = cx.update(|window, _| window.viewport_size());
         let list = cx
-            .debug_bounds("panel-PatchList")
+            .debug_bounds("widget-patches")
             .expect("the list is drawn");
         assert!(
             list.bottom() <= px(0.0) + window.height,
@@ -1193,7 +1607,7 @@ mod tests {
             bind_keys(cx);
         });
         let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, Some(watch), instrument()));
+            cx.add_window_view(|window, cx| Shell::build(window, cx, heard, Some(watch), None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -1226,7 +1640,6 @@ mod qa_tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::layout::instrument;
     use crate::store::tests::patch;
 
     /// qa: ⌘0 pressed on a session's page (no graph drawn yet), then a
@@ -1257,8 +1670,7 @@ mod qa_tests {
             crate::skin::set(cx, pb_theme::Appearance::Dark);
             bind_keys(cx);
         });
-        let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -1295,8 +1707,7 @@ mod qa_tests {
             crate::skin::set(cx, pb_theme::Appearance::Dark);
             bind_keys(cx);
         });
-        let (shell, cx) =
-            cx.add_window_view(|_, cx| Shell::with_tree(cx, heard, None, instrument()));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
         cx.update(|window, cx| {
             let focus = shell.read(cx).focus.clone();
             window.focus(&focus, cx);

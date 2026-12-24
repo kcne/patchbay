@@ -15,6 +15,7 @@ pub mod page;
 pub mod rail;
 pub(crate) mod review;
 pub(crate) mod session;
+pub(crate) mod sheet;
 pub mod shell;
 #[cfg(target_os = "macos")]
 pub mod shots;

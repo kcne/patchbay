@@ -1,33 +1,404 @@
 //! The dock: each widget instance is a panel, moved, hidden and saved (D55).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::rc::Rc;
+use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled, Task, WeakEntity,
+    Window, div, px,
+};
+use gpui_component::Placement;
+use gpui_component::dock::{
+    BasePanel, DockArea, DockEvent, DockPlacement, DockSkin, InsertTarget, Panel, PanelControl,
+    PanelEvent, PanelId, PanelInfo, PanelState, panel_handle, register_panel,
+};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use pb_proto::PatchId;
 
-use crate::layout::{Kind, Place, Scope, Widget};
+use crate::layout::{self, Kind, Layout, Place, Scope, Widget};
+use crate::rail::AskRail;
 use crate::shell::Shell;
-use crate::store::Heard;
+use crate::skin::tokens;
+
+/// How long the layout rests before it is written.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
+/// The dock panel of one widget instance. The shell draws what is in it.
+pub(crate) struct WidgetPanel {
+    id: String,
+    kind: Kind,
+    shell: WeakEntity<Shell>,
+    focus: FocusHandle,
+    hidden: bool,
+    /// The graph's place, for a patch page instance of its own.
+    scroll: ScrollHandle,
+}
+
+impl WidgetPanel {
+    fn new(id: String, kind: Kind, shell: &WeakEntity<Shell>, cx: &mut Context<'_, Self>) -> Self {
+        if let Some(shell) = shell.upgrade() {
+            cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+        }
+        Self {
+            id,
+            kind,
+            shell: shell.clone(),
+            focus: cx.focus_handle(),
+            hidden: false,
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+impl EventEmitter<PanelEvent> for WidgetPanel {}
+
+impl Focusable for WidgetPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for WidgetPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let id = self.id.clone();
+        let content = self
+            .shell
+            .update(cx, |shell, cx| shell.widget(&id, &self.scroll, window, cx))
+            .ok();
+        div()
+            .size_full()
+            .debug_selector(|| format!("widget-{id}"))
+            .children(content)
+    }
+}
+
+impl BasePanel for WidgetPanel {
+    fn panel_name(&self) -> &'static str {
+        self.kind.name()
+    }
+
+    fn visible(&self, _: &App) -> bool {
+        !self.hidden
+    }
+
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+
+    fn dump(&self, _: &App) -> PanelState {
+        let mut state = PanelState::new(self.kind.name());
+        state.info = PanelInfo::panel(serde_json::json!({ "id": self.id }));
+        state
+    }
+}
+
+impl Panel for WidgetPanel {
+    fn title(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        self.kind.title()
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+        None
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+
+    /// The instance's ⋯: its settings, where it sits, and Remove.
+    fn dropdown_menu(
+        &mut self,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenu {
+        let Some(shell) = self.shell.upgrade() else {
+            return menu;
+        };
+        let mut menu = menu;
+        for (label, scope, on) in shell.read(cx).scopes(&self.id, cx) {
+            let (shell, id) = (self.shell.clone(), self.id.clone());
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .checked(on)
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            shell.update(cx, |shell, cx| shell.set_scope(&id, scope.clone(), cx));
+                    }),
+            );
+        }
+        menu = menu.separator();
+        for (label, place) in [
+            ("Move to the centre", Place::Centre),
+            ("Move left", Place::Left),
+            ("Move right", Place::Right),
+            ("Move to the bottom", Place::Bottom),
+        ] {
+            let (shell, id) = (self.shell.clone(), self.id.clone());
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.move_widget(&id, place, window, cx));
+            }));
+        }
+        let (shell, id) = (self.shell.clone(), self.id.clone());
+        menu.separator()
+            .item(PopupMenuItem::new("Remove").on_click(move |_, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.remove_widget(&id, window, cx));
+            }))
+    }
+}
+
+/// The shell's dock: the library's area, the instances in it, and their file.
+pub(crate) struct Docked {
+    pub(crate) area: Entity<DockArea>,
+    pub(crate) widgets: Vec<Widget>,
+    panels: HashMap<String, Entity<WidgetPanel>>,
+    /// The cards of the rail instances past the first, which is the shell's own.
+    pub(crate) rails: HashMap<String, Entity<AskRail>>,
+    path: Option<PathBuf>,
+    /// The write waiting for the layout to rest.
+    save: Option<Task<()>>,
+    pub(crate) notice: Option<String>,
+}
+
+impl Docked {
+    /// An empty dock whose layout lives at `path`, or in memory with none.
+    pub(crate) fn new(
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<'_, Shell>,
+    ) -> Self {
+        let (area, _) = DockSkin::dock_area("patchbay", None, window, cx);
+        cx.subscribe(&area, |shell, _, event: &DockEvent, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                shell.changed(cx);
+            }
+        })
+        .detach();
+        Self {
+            area,
+            widgets: Vec::new(),
+            panels: HashMap::new(),
+            rails: HashMap::new(),
+            path,
+            save: None,
+            notice: None,
+        }
+    }
+
+    fn widget(&self, id: &str) -> Option<&Widget> {
+        self.widgets.iter().find(|widget| widget.id == id)
+    }
+
+    fn widget_mut(&mut self, id: &str) -> Option<&mut Widget> {
+        self.widgets.iter_mut().find(|widget| widget.id == id)
+    }
+
+    fn panel_id(&self, id: &str) -> Option<PanelId> {
+        self.panels
+            .get(id)
+            .map(|panel| PanelId::from(panel.entity_id()))
+    }
+
+    /// The patch page that is the window's own: the first that follows the pick.
+    pub(crate) fn main_page(&self) -> Option<&Widget> {
+        self.widgets
+            .iter()
+            .find(|widget| widget.kind == Kind::PatchPage && widget.scope == Scope::Selected)
+    }
+
+    pub(crate) fn shows(&self, id: &str) -> bool {
+        self.widget(id).is_some_and(|widget| !widget.hidden)
+    }
+}
 
 impl Shell {
     /// A shell whose layout lives at `path`, or in memory with no path.
+    #[cfg(test)]
     pub(crate) fn open_in(
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-        heard: Receiver<Heard>,
+        heard: std::sync::mpsc::Receiver<crate::store::Heard>,
         path: Option<PathBuf>,
     ) -> Self {
-        todo!("{path:?}")
+        Self::build(window, cx, heard, None, path)
     }
 
+    /// Reads the layout and fills the dock with it.
+    pub(crate) fn load_layout(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let read = match &self.dock.path {
+            Some(path) => layout::read(path),
+            None => layout::Read {
+                layout: layout::default_layout(),
+                notice: None,
+            },
+        };
+        self.dock.notice = read.notice;
+        self.install(read.layout, window, cx);
+    }
+
+    fn install(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.dock.widgets = layout.widgets;
+        self.dock.panels.clear();
+        self.dock.rails.clear();
+        let built = Rc::new(RefCell::new(Vec::new()));
+        let shell = cx.weak_entity();
+        for kind in Kind::ALL {
+            let (built, shell) = (built.clone(), shell.clone());
+            register_panel(cx, kind.name(), move |context, _, cx| {
+                let id = match context.info() {
+                    PanelInfo::Panel(info) => info["id"].as_str().unwrap_or_default().to_string(),
+                    _ => String::new(),
+                };
+                let panel = cx.new(|cx| WidgetPanel::new(id.clone(), kind, &shell, cx));
+                built.borrow_mut().push((id, panel.clone()));
+                panel_handle(panel)
+            });
+        }
+        let loaded = self
+            .dock
+            .area
+            .update(cx, |area, cx| area.load(layout.dock, window, cx));
+        if let Err(error) = loaded {
+            tracing::warn!(%error, "the dock did not take the layout");
+        }
+        self.dock.panels.extend(built.borrow_mut().drain(..));
+        let ids: Vec<String> = self.dock.widgets.iter().map(|w| w.id.clone()).collect();
+        for id in &ids {
+            if !self.dock.panels.contains_key(id) {
+                self.place_widget(id, window, cx);
+            }
+            if let Some(hidden) = self.dock.widget(id).map(|widget| widget.hidden) {
+                self.draw_hidden(id, hidden, cx);
+            }
+            self.apply_scope(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Gives the instance `id` a panel, where its place says.
+    fn place_widget(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some((kind, place)) = self.dock.widget(id).map(|w| (w.kind, w.place)) else {
+            return;
+        };
+        let shell = cx.weak_entity();
+        let panel = cx.new(|cx| WidgetPanel::new(id.to_string(), kind, &shell, cx));
+        self.dock.panels.insert(id.to_string(), panel.clone());
+        self.dock.area.update(cx, |area, cx| {
+            area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
+        });
+        self.move_panel(id, place, window, cx);
+    }
+
+    /// Moves the panel of `id` to `place`: beside everything else, or as a tab
+    /// of the patch page.
+    fn move_panel(
+        &mut self,
+        id: &str,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(panel) = self.dock.panel_id(id) else {
+            return;
+        };
+        let size = self.dock.widget(id).and_then(|w| w.kind.size()).map(px);
+        let page = self
+            .dock
+            .widgets
+            .iter()
+            .filter(|widget| widget.kind == Kind::PatchPage && widget.id != id)
+            .find_map(|widget| self.dock.panel_id(&widget.id));
+        self.dock.area.update(cx, |area, cx| {
+            let Some(tree) = area.layout(DockPlacement::Center) else {
+                return;
+            };
+            let beside = |placement, size| InsertTarget::Split {
+                node: tree.root().id(),
+                placement,
+                size,
+            };
+            let target = match place {
+                Place::Left => beside(Placement::Left, size),
+                Place::Right => beside(Placement::Right, size),
+                Place::Bottom => beside(Placement::Bottom, Some(px(pb_theme::SIZE_ASK_RAIL))),
+                Place::Centre => {
+                    let Some(node) = page.and_then(|page| tree.find_panel_node(page)) else {
+                        return;
+                    };
+                    InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: true,
+                    }
+                }
+            };
+            area.move_panel(panel, target, window, cx);
+        });
+    }
+
+    #[cfg(test)]
     pub(crate) fn widgets(&self) -> &[Widget] {
-        todo!()
+        &self.dock.widgets
     }
 
-    /// The patch the instance `id` shows.
-    pub(crate) fn widget_patch(&self, id: &str, cx: &gpui::App) -> Option<PatchId> {
-        todo!("{id}")
+    /// The patch the instance `id` shows; none when it shows all of them.
+    pub(crate) fn widget_patch(&self, id: &str, cx: &App) -> Option<PatchId> {
+        match self.dock.widget(id)?.scope {
+            Scope::Selected => self.store.read(cx).pick,
+            Scope::All { .. } => None,
+            Scope::Pinned { patch } => Some(patch),
+        }
+    }
+
+    /// The scopes the instance `id` can take, each with its label and whether
+    /// it is the one it has.
+    pub(crate) fn scopes(&self, id: &str, cx: &App) -> Vec<(String, Scope, bool)> {
+        let Some(widget) = self.dock.widget(id) else {
+            return Vec::new();
+        };
+        let store = self.store.read(cx);
+        let follow = ("Follow the selected patch".to_string(), Scope::Selected);
+        let all = ("All patches".to_string(), Scope::All { repo: None });
+        let mut scopes = match widget.kind {
+            Kind::Patches => {
+                let mut repos: Vec<&String> = store.patches.iter().map(|p| &p.repo).collect();
+                repos.sort();
+                repos.dedup();
+                let only = repos.into_iter().map(|repo| {
+                    let name = repo.rsplit('/').next().unwrap_or(repo);
+                    let repo = Some(repo.clone());
+                    (format!("Only {name}"), Scope::All { repo })
+                });
+                std::iter::once(all).chain(only).collect()
+            }
+            Kind::PatchPage => vec![follow],
+            Kind::Rail => vec![follow, all],
+        };
+        if widget.kind != Kind::Patches {
+            let pinned = match widget.scope {
+                Scope::Pinned { patch } => Some(patch),
+                _ => store.pick,
+            };
+            if let Some(patch) = pinned {
+                let name = store
+                    .patches
+                    .iter()
+                    .find(|summary| summary.id == patch)
+                    .map_or("this patch", |summary| summary.name.as_str());
+                scopes.push((format!("Pin to {name}"), Scope::Pinned { patch }));
+            }
+        }
+        scopes
+            .into_iter()
+            .map(|(label, scope)| {
+                let on = scope == widget.scope;
+                (label, scope, on)
+            })
+            .collect()
     }
 
     pub(crate) fn move_widget(
@@ -37,17 +408,57 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        todo!("{id} {place:?}")
+        let Some(widget) = self.dock.widget_mut(id) else {
+            return;
+        };
+        widget.place = place;
+        self.set_hidden(id, false, cx);
+        self.move_panel(id, place, window, cx);
+        self.changed(cx);
     }
 
-    /// The View menu's show/hide of a kind.
+    /// The View menu's show/hide of a kind: every instance of it, or a new one
+    /// when there is none.
     pub(crate) fn toggle_kind(
         &mut self,
         kind: Kind,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        todo!("{kind:?}")
+        let of_kind: Vec<(String, bool)> = self
+            .dock
+            .widgets
+            .iter()
+            .filter(|widget| widget.kind == kind)
+            .map(|widget| (widget.id.clone(), widget.hidden))
+            .collect();
+        if of_kind.is_empty() {
+            self.add_widget(kind, window, cx);
+            return;
+        }
+        let hide = of_kind.iter().any(|(_, hidden)| !hidden);
+        for (id, _) in of_kind {
+            self.set_hidden(&id, hide, cx);
+        }
+    }
+
+    fn set_hidden(&mut self, id: &str, hidden: bool, cx: &mut Context<'_, Self>) {
+        let Some(widget) = self.dock.widget_mut(id) else {
+            return;
+        };
+        widget.hidden = hidden;
+        self.draw_hidden(id, hidden, cx);
+        self.changed(cx);
+    }
+
+    fn draw_hidden(&mut self, id: &str, hidden: bool, cx: &mut Context<'_, Self>) {
+        if let Some(panel) = self.dock.panels.get(id) {
+            panel.update(cx, |panel, cx| {
+                panel.hidden = hidden;
+                cx.notify();
+            });
+        }
+        self.dock.area.update(cx, |_, cx| cx.notify());
     }
 
     /// Another instance of `kind`; its id.
@@ -57,29 +468,163 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> String {
-        todo!("{kind:?}")
+        let id = layout::free_id(&self.dock.widgets, kind);
+        self.dock.widgets.push(Widget::new(id.clone(), kind));
+        self.place_widget(&id, window, cx);
+        self.apply_scope(&id, cx);
+        self.changed(cx);
+        id
+    }
+
+    pub(crate) fn remove_widget(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.dock.widgets.retain(|widget| widget.id != id);
+        self.dock.rails.remove(id);
+        if let Some(panel) = self.dock.panels.remove(id) {
+            self.dock
+                .area
+                .update(cx, |area, cx| area.remove_panel(panel, window, cx));
+        }
+        self.changed(cx);
     }
 
     pub(crate) fn set_scope(&mut self, id: &str, scope: Scope, cx: &mut Context<'_, Self>) {
-        todo!("{id} {scope:?}")
+        let Some(widget) = self.dock.widget_mut(id) else {
+            return;
+        };
+        widget.scope = scope;
+        self.apply_scope(id, cx);
+        self.changed(cx);
     }
 
+    /// Makes the instance `id` show what its scope says.
+    fn apply_scope(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some((kind, scope)) = self.dock.widget(id).map(|w| (w.kind, w.scope.clone())) else {
+            return;
+        };
+        if let Scope::Pinned { patch } = scope {
+            self.follow(patch);
+        }
+        match kind {
+            Kind::Patches => {}
+            Kind::PatchPage => self.sync_pane(cx),
+            Kind::Rail => {
+                let pin = match scope {
+                    Scope::Selected => None,
+                    Scope::All { .. } => Some(None),
+                    Scope::Pinned { patch } => Some(Some(patch)),
+                };
+                let rail = self.rail_of(id, cx);
+                rail.update(cx, |rail, cx| rail.set_pin(pin, cx));
+            }
+        }
+    }
+
+    /// The card of the rail instance `id`: the first has the shell's own.
+    pub(crate) fn rail_of(&mut self, id: &str, cx: &mut Context<'_, Self>) -> Entity<AskRail> {
+        if id == Kind::Rail.name() {
+            return self.rail.clone();
+        }
+        if let Some(rail) = self.dock.rails.get(id) {
+            return rail.clone();
+        }
+        let store = self.store.clone();
+        let answering = self.rail.read(cx).answering();
+        let holds = id.to_string();
+        let rail = cx.new(|cx| {
+            let mut rail = AskRail::with_answering(store, answering, cx);
+            rail.holds = holds;
+            rail
+        });
+        self.hear_rail(&rail, cx);
+        self.dock.rails.insert(id.to_string(), rail.clone());
+        rail
+    }
+
+    /// View → Reset layout.
     pub(crate) fn reset_layout(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        todo!()
+        self.dock.notice = None;
+        self.install(layout::default_layout(), window, cx);
+        self.changed(cx);
+    }
+
+    /// The layout changed: redraw, and write it once it rests.
+    pub(crate) fn changed(&mut self, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        if self.dock.path.is_none() {
+            return;
+        }
+        self.dock.save = Some(cx.spawn(async move |shell, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = shell.update(cx, |shell, cx| shell.save_now(cx));
+        }));
     }
 
     /// Writes the layout out at once.
     pub(crate) fn save_now(&mut self, cx: &mut Context<'_, Self>) {
-        todo!()
+        self.dock.save = None;
+        let Some(path) = &self.dock.path else {
+            return;
+        };
+        let dock = self.dock.area.read(cx).dump(cx);
+        if let Some(page) = self.dock.widgets.iter().find(|w| w.kind == Kind::PatchPage) {
+            let page = page.id.clone();
+            layout::settle_places(&mut self.dock.widgets, &dock, &page);
+        }
+        let layout = Layout {
+            widgets: self.dock.widgets.clone(),
+            dock,
+        };
+        if let Err(error) = layout::write(path, &layout) {
+            tracing::warn!(%error, "the layout was not saved");
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn notice(&self) -> Option<&str> {
-        todo!()
+        self.dock.notice.as_deref()
+    }
+
+    /// What the panel of instance `id` draws; `scroll` is its graph's place.
+    pub(crate) fn widget(
+        &mut self,
+        id: &str,
+        scroll: &ScrollHandle,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = tokens(cx);
+        let Some(widget) = self.dock.widget(id).cloned() else {
+            return div().into_any_element();
+        };
+        let (ground, content) = match widget.kind {
+            Kind::Patches => (theme.bg_panel, self.patch_list(&widget.scope, &theme, cx)),
+            Kind::PatchPage => {
+                let main = self.dock.main_page().is_some_and(|main| main.id == id);
+                let page = if main {
+                    self.page(&theme, cx)
+                } else {
+                    self.other_page(id, scroll, &theme, cx)
+                };
+                (theme.bg_ground, page)
+            }
+            Kind::Rail => (theme.bg_panel, self.rail_of(id, cx).into_any_element()),
+        };
+        div()
+            .size_full()
+            .bg(ground)
+            .child(content)
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::store::Heard;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -279,7 +824,7 @@ mod tests {
         let (shell, cx) = open(cx, Some(&path), patches());
 
         assert_default(cx);
-        assert_eq!(cx.update(|_, cx| shell.read(cx).notice().is_none()), true);
+        assert!(cx.update(|_, cx| shell.read(cx).notice().is_none()));
     }
 
     #[gpui::test]
