@@ -760,22 +760,32 @@ impl TerminalPane {
         }));
     }
 
+    /// Puts the selection on the clipboard, if there is one.
+    pub fn copy(&self, cx: &mut Context<'_, Self>) {
+        if let Some(text) = self.terminal.selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Types the clipboard's text into the program.
+    pub fn paste(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.terminal.paste(&text);
+            cx.notify();
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform {
             // ⌘C and ⌘V are the pane's; every other ⌘ shortcut is the app's.
             match keystroke.key.as_str() {
                 "c" => {
-                    if let Some(text) = self.terminal.selection_text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
+                    self.copy(cx);
                     cx.stop_propagation();
                 }
                 "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.terminal.paste(&text);
-                        cx.notify();
-                    }
+                    self.paste(cx);
                     cx.stop_propagation();
                 }
                 _ => {}
