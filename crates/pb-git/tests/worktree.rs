@@ -1765,3 +1765,69 @@ fn qa_a_branch_git_keeps_as_is_stays_valid() {
         assert!(matches!(valid, Ok(true)), "{branch}: {valid:?}");
     }
 }
+
+/// A repo with a branch `topic` one commit ahead of the checked-out one.
+fn repo_with_topic(dir: &Path) -> Setup<(PathBuf, String)> {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"])?;
+    git(&repo, &["checkout", "-q", "-b", "topic"])?;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"])?;
+    let tip = git(&repo, &["rev-parse", "HEAD"])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    Ok((repo, tip))
+}
+
+#[test]
+fn a_checkout_made_again_is_the_same_worktree() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    let at = dir.path().join("wt");
+    let topic = Branch::new("topic");
+
+    let first = GitCli.checkout_worktree(&repo, &topic, &at)?;
+    let again = GitCli.checkout_worktree(&repo, &topic, &at)?;
+
+    assert_eq!(first, again);
+    assert_eq!(first.base.as_str(), tip);
+    Ok(())
+}
+
+#[test]
+fn a_checkout_where_something_is_leaves_the_branch() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, _) = repo_with_topic(dir.path())?;
+    let at = dir.path().join("wt");
+    fs::create_dir(&at)?;
+    let topic = Branch::new("topic");
+
+    let made = GitCli.checkout_worktree(&repo, &topic, &at);
+
+    assert!(matches!(made, Err(GitError::PathExists { .. })), "{made:?}");
+    assert!(GitCli.branch_exists(&repo, &topic)?);
+    Ok(())
+}
+
+#[test]
+fn removing_a_checkout_keeps_its_branch_and_counts_only_detached_commits() -> Setup<()> {
+    let dir = TempDir::new()?;
+    let (repo, tip) = repo_with_topic(dir.path())?;
+    let workdirs = dir.path().join("workdirs");
+    let at = workdirs.join("wt");
+    let topic = Branch::new("topic");
+    GitCli.checkout_worktree(&repo, &topic, &at)?;
+
+    let clean = GitCli.unfinished_work_keeping_branch(&repo, &at, &topic)?;
+    git(&at, &["checkout", "-q", "--detach"])?;
+    git(&at, &["commit", "-q", "--allow-empty", "-m", "detached"])?;
+    let detached = GitCli.unfinished_work_keeping_branch(&repo, &at, &topic)?;
+    let removed = GitCli.remove_worktree_keeping_branch(&repo, &at, &workdirs)?;
+
+    assert_eq!(clean, None);
+    assert_eq!(detached.map(|work| work.commits), Some(1));
+    assert_eq!(removed, Removed::All);
+    assert!(!at.exists());
+    assert_eq!(git(&repo, &["rev-parse", "topic"])?, tip);
+    Ok(())
+}

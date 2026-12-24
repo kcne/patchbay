@@ -4593,6 +4593,17 @@ mod tests {
         }
 
         #[test]
+        fn the_tui_never_reuses_a_branch() {
+            let mut view = in_repo();
+            view.key(Key::Char('n'));
+            type_in(&mut view, "fix it");
+
+            let flow = view.key(Key::Enter);
+
+            assert!(matches!(flow, Flow::Start(start) if !start.reuse_branch));
+        }
+
+        #[test]
         fn the_new_patch_prompt_takes_q_and_keys_as_text() {
             let mut view = in_repo();
             view.key(Key::Char('n'));

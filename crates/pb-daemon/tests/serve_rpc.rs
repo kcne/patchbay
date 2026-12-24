@@ -239,6 +239,7 @@ impl Fixture {
             brief: brief.to_string(),
             name: None,
             branch: None,
+            reuse_branch: false,
             autonomy: None,
         }
     }
