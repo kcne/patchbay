@@ -100,7 +100,7 @@ pub(crate) fn button(label: impl Into<String>, hint: impl Into<String>, press: P
     }
 }
 
-fn answer(ask: &AskView) -> AskAnswer {
+pub(crate) fn answer(ask: &AskView) -> AskAnswer {
     AskAnswer {
         ask: ask.id,
         choice: None,
@@ -381,6 +381,11 @@ pub struct AskRail {
     /// it leaves takes its place.
     place: usize,
     pub(crate) form: Form,
+    /// The patch this card is for, when not the picked one: `Some(None)` is
+    /// every patch.
+    pin: Option<Option<PatchId>>,
+    /// The name this card holds its draft under.
+    pub(crate) holds: String,
     /// The drafts and answers in flight, shared with the ask queue layer.
     answering: Entity<Answering>,
     /// How many refusals this card has seen come back.
@@ -434,6 +439,8 @@ impl AskRail {
             gone: None,
             place: 0,
             form: Form::Main,
+            pin: None,
+            holds: "rail".to_string(),
             answering,
             seen: 0,
             error: None,
@@ -451,8 +458,21 @@ impl AskRail {
         self.answering.clone()
     }
 
-    fn filter(&self, cx: &App) -> Option<PatchId> {
-        self.store.read(cx).pick
+    /// The patch the card is about; none for every patch.
+    pub(crate) fn filter(&self, cx: &App) -> Option<PatchId> {
+        self.pin.unwrap_or_else(|| self.store.read(cx).pick)
+    }
+
+    pub(crate) fn set_pin(&mut self, pin: Option<Option<PatchId>>, cx: &mut Context<'_, Self>) {
+        if self.pin != pin {
+            self.pin = pin;
+            self.sync(cx);
+        }
+    }
+
+    /// The keys go to this card.
+    pub(crate) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) || self.draft_focus.contains_focused(window, cx)
     }
 
     /// The asks the card steps through: the filtered queue less the ones answered.
@@ -460,7 +480,7 @@ impl AskRail {
         let store = self.store.read(cx);
         let answering = self.answering.read(cx);
         store
-            .queue(store.pick)
+            .queue(self.filter(cx))
             .into_iter()
             .filter(|ask| !answering.is_sent(ask.id))
             .cloned()
@@ -482,8 +502,9 @@ impl AskRail {
         let kept = self.gone.as_ref().map(|gone| gone.ask.id).or(self.at);
         let seen = self.seen;
         let store = self.store.clone();
+        let holds = self.holds.clone();
         let (returns, back) = self.answering.update(cx, |answering, cx| {
-            answering.hold("rail", kept);
+            answering.hold(&holds, kept);
             store.update(cx, |store, _| answering.intake(store, &open));
             if answering.settle(store.read(cx)) {
                 cx.notify();
@@ -542,19 +563,19 @@ impl AskRail {
 
     /// The rows of the Runs section of the picked patch, at the rail's clock.
     pub(crate) fn run_lines(&self, cx: &App) -> Vec<runs::RunLine> {
-        self.store
-            .read(cx)
-            .page()
+        let store = self.store.read(cx);
+        self.filter(cx)
+            .and_then(|patch| store.view(patch))
             .map(|view| runs::run_lines(view, self.now))
             .unwrap_or_default()
     }
 
     /// The Patch section's facts of the picked patch.
     pub(crate) fn patch_facts(&self, cx: &App) -> Option<runs::PatchFacts> {
+        let pick = self.filter(cx)?;
         let store = self.store.read(cx);
-        let pick = store.pick?;
         // The patch's own view is the freshest; the list row stands in until it arrives.
-        let summary = match store.page() {
+        let summary = match store.view(pick) {
             Some(view) => &view.summary,
             None => store.patches.iter().find(|patch| patch.id == pick)?,
         };
@@ -565,7 +586,11 @@ impl AskRail {
     /// when none is. Each tick reads the clock rather than counting, so ticks
     /// a throttled or sleeping app missed don't leave the time behind.
     fn keep_clock(&mut self, cx: &mut Context<'_, Self>) {
-        let live = self.store.read(cx).page().is_some_and(runs::has_live_clock);
+        let store = self.store.read(cx);
+        let live = self
+            .filter(cx)
+            .and_then(|patch| store.view(patch))
+            .is_some_and(runs::has_live_clock);
         if !live {
             self.ticker = None;
         } else if self.ticker.is_none() {
@@ -1006,7 +1031,6 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::layout::instrument;
     use crate::shell::{Shell, bind_keys};
     use crate::store::tests::{ask, ask_with, patch};
     use crate::store::{Heard, Refusal};
@@ -1035,8 +1059,8 @@ pub(crate) mod tests {
         let (answer, answers) = mpsc::channel();
         let (review, reviews) = mpsc::channel();
         let (terminal, terminals) = mpsc::channel();
-        let (shell, cx) = cx.add_window_view(|_, cx| {
-            let mut shell = Shell::with_tree(cx, heard, None, instrument());
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let mut shell = Shell::open_in(window, cx, heard, None);
             shell.answers = Some(answer);
             shell.reviews = Some(review);
             shell.terminals = Some(terminal);
@@ -1630,7 +1654,7 @@ pub(crate) mod tests {
         let one = ask_with(1, 1, "permission", json!({"text": long.join("\n")}));
         let (_rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one]);
 
-        let panel = cx.debug_bounds("panel-AskRail").expect("the rail is drawn");
+        let panel = cx.debug_bounds("widget-rail").expect("the rail is drawn");
         let text = cx.debug_bounds("ask-text").expect("the code box is drawn");
         let allow = cx
             .debug_bounds("ask-key-Allow")

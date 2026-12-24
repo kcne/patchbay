@@ -53,6 +53,11 @@ pub enum Heard {
     },
     Lost(String),
     Back,
+    /// The daemon refused a Patch menu call.
+    CommandRefused {
+        call: Box<pb_proto::Method>,
+        why: Refusal,
+    },
 }
 
 /// The connection as the title bar shows it.
@@ -150,7 +155,8 @@ impl Store {
             Heard::Terminal { .. }
             | Heard::Refused { .. }
             | Heard::Diff { .. }
-            | Heard::Handoff { .. } => {}
+            | Heard::Handoff { .. }
+            | Heard::CommandRefused { .. } => {}
             Heard::Back => self.link = Link::Connected,
         }
     }

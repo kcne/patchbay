@@ -27,11 +27,13 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// `Heard::Answered`. `terminals` carries the session pane's watching, typing
 /// and resizing; frames come back as `Heard::Terminal`. `reviews` carries the
 /// review page's reads; they come back as `Heard::Diff` and `Heard::Handoff`.
+/// `commands` carries the Patch menu's calls; only a refusal comes back.
 pub struct Calls {
     pub watch: Receiver<PatchId>,
     pub answers: Receiver<AskAnswer>,
     pub terminals: Receiver<TerminalCall>,
     pub reviews: Receiver<ReviewCall>,
+    pub commands: Receiver<Method>,
 }
 
 /// Starts the link thread. It ends when `tell` has no listener left.
@@ -145,6 +147,22 @@ fn listen(
             }
             if broke {
                 return tell.send(Heard::Lost(why.unwrap_or_default())).is_ok();
+            }
+        }
+        while let Ok(command) = calls.commands.try_recv() {
+            let result = client.call::<serde_json::Value>(command.clone());
+            let Err(error) = result else {
+                continue;
+            };
+            let broke = matches!(error, CallError::Broken(_));
+            let why = refusal(error);
+            let call = Box::new(command);
+            let message = why.why.clone();
+            if tell.send(Heard::CommandRefused { call, why }).is_err() {
+                return false;
+            }
+            if broke {
+                return tell.send(Heard::Lost(message)).is_ok();
             }
         }
         while let Ok(call) = calls.reviews.try_recv() {
@@ -352,6 +370,7 @@ mod tests {
             answers,
             terminals,
             reviews: mpsc::channel().1,
+            commands: mpsc::channel().1,
         }
     }
 
