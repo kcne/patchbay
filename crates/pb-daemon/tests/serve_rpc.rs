@@ -12328,3 +12328,99 @@ fn a_queued_command_claude_runs_itself_ends_the_run_with_the_last_reply() {
     let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
     assert_eq!(handoff.text, "one\n");
 }
+
+// Orders of the real `claude` 2.1.358 (#450, qa).
+
+/// A shell function for a Conductor's script: `writes <json>` appends a line
+/// with those fields and the time to the session's transcript.
+fn writes_lines() -> &'static str {
+    r#"writes() { perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf "{\"timestamp\":\"%s.%03dZ\",%s}\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $t), ($t - int $t) * 1000, $ARGV[0]' "$1" >> "$HOME/.claude/projects/fake/$sid.jsonl"; }"#
+}
+
+#[test]
+#[ignore = "qa: a Stop another hook blocks ends the run while the agent goes on"]
+fn qa_a_stop_that_the_repos_own_hook_blocks_doesnt_end_the_run() {
+    let fixture = Fixture::new();
+    // `claude` runs every `Stop` hook beside Patchbay's. One that blocks sends
+    // it on with no `UserPromptSubmit`, and the turn stops a second time.
+    fixture.conductor(&format!(
+        "{}\n{}\nsubmits work; named\nstops one\nsleep 0.3\n\
+         writes '\"type\":\"user\",\"isMeta\":true,\"message\":{{\"role\":\"user\",\"content\":\"Stop hook feedback:\\\\n[test.sh]: tests fail\"}},\"hookFeedback\":{{\"event\":\"Stop\",\"text_at\":20}}'\n\
+         writes '\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":2,\"hookErrors\":[\"[test.sh]: tests fail\"],\"preventedContinuation\":false'\n\
+         echo fixed > fixed.txt\nstops two\n\
+         writes '\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":2,\"hookErrors\":[],\"preventedContinuation\":false'\n\
+         writes '\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":900'\n\
+         exec cat > /dev/null",
+        queues(&fixture),
+        writes_lines()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "two\n");
+}
+
+/// The command that sends a `StopFailure`.
+fn fails_with_an_api_error(fixture: &Fixture) -> String {
+    fixture.write_hook_lines(
+        "failed",
+        &[(
+            "stop-failure",
+            serde_json::json!({"last_assistant_message": "API Error: 529"}),
+        )],
+    )
+}
+
+#[test]
+#[ignore = "qa: the run's failure is dropped and it stays live"]
+fn qa_an_api_error_told_after_a_background_tasks_turn_began_ends_the_run() {
+    let fixture = Fixture::new();
+    // The task ended during the turn that fails: its own turn is next, and
+    // `claude` doesn't wait for the `StopFailure` hook.
+    fixture.conductor(&format!(
+        "{}\nsubmits work; named\nqueue enqueue '<task-notification>'\n\
+         queue dequeue; {}\nsubmits '<task-notification>'; stops noted\nexec cat > /dev/null",
+        queues(&fixture),
+        fails_with_an_api_error(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    client.ask_of(&patch);
+
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
+}
+
+#[test]
+#[ignore = "qa: the message's turn is taken for the command's"]
+fn qa_an_api_error_in_a_queued_commands_turn_leaves_the_message_behind_it_to_the_run() {
+    let fixture = Fixture::new();
+    // The command and the message were both queued in the first turn, and each
+    // gets a turn of its own.
+    fixture.conductor(&format!(
+        "{}\nsubmits work; named\nqueue enqueue /tidy\nsubmits second; queue enqueue second\n\
+         stops one\nqueue dequeue; submits /tidy\nqueue dequeue; {}\nsleep 0.5\nstops both\n\
+         exec cat > /dev/null",
+        queues(&fixture),
+        fails_with_an_api_error(&fixture)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+
+    eventually("the run ended", || {
+        (runs_done(&fixture, &patch) + events_of(&fixture, &patch, "RunExited") > 0).then_some(())
+    });
+
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+    let handoff = or_panic(client.handoff(&patch, "p1/session#1"), "patch.handoff");
+    assert_eq!(handoff.text, "both\n");
+}

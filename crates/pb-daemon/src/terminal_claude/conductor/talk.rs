@@ -978,4 +978,248 @@ mod tests {
             assert!(!interrupts(key), "{key:?}");
         }
     }
+
+    // Random orders of what `claude` tells (#450, qa).
+
+    /// A `claude` that tells `talk` of its turns as 2.1.357 was seen to: what
+    /// it writes waits in `file` until something reads it.
+    struct Model {
+        talk: Talk,
+        /// What answers what: the turn under way.
+        turn: Option<Queued>,
+        queue: VecDeque<Queued>,
+        file: Vec<Written>,
+        interrupted: bool,
+        parted: bool,
+        seed: u64,
+        did: Vec<&'static str>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Written {
+        Queue(QueueChange),
+        Cut(TranscriptInterrupt),
+    }
+
+    impl Model {
+        fn new(seed: u64) -> Self {
+            Self {
+                talk: Talk::default(),
+                turn: None,
+                queue: VecDeque::new(),
+                file: Vec::new(),
+                interrupted: false,
+                parted: false,
+                seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+                did: Vec::new(),
+            }
+        }
+
+        fn pick(&mut self, of: u64) -> u64 {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 7;
+            self.seed ^= self.seed << 17;
+            (self.seed >> 11) % of
+        }
+
+        fn write(&mut self, step: QueueStep) {
+            self.file
+                .push(Written::Queue(line_at(Timestamp::now(), step)));
+        }
+
+        /// Reads the first `lines` that wait.
+        fn read(&mut self, lines: usize) {
+            let lines: Vec<_> = self.file.drain(..lines).collect();
+            let (mut changes, mut cuts) = (Vec::new(), Vec::new());
+            for line in lines {
+                match line {
+                    Written::Queue(change) => changes.push(change),
+                    Written::Cut(cut) => cuts.push(cut),
+                }
+            }
+            self.talk.read(&changes, &cuts);
+        }
+
+        /// A turn's hook, before which the daemon reads the transcript.
+        fn hook(&mut self, event: &str, prompt: &str) -> Heard {
+            self.read(self.file.len());
+            said(&mut self.talk, event, prompt)
+        }
+
+        fn sends(&mut self) {
+            self.did.push("sends");
+            self.hook("user-prompt-submit", "do it");
+            if self.turn.is_some() {
+                self.queue.push_back(Queued::Message);
+                self.write(QUEUED);
+            } else {
+                self.turn = Some(Queued::Message);
+            }
+        }
+
+        fn queues(&mut self, what: Queued) {
+            self.did.push(if what == Queued::Notification {
+                "task"
+            } else {
+                "command"
+            });
+            self.queue.push_back(what);
+            self.write(QueueStep::Queued(what));
+            std::thread::sleep(Duration::from_millis(2));
+            if self.turn.is_none() {
+                self.goes_on();
+            }
+        }
+
+        fn takes_in(&mut self) {
+            self.did.push("takes in");
+            while let Some(at) = self
+                .queue
+                .iter()
+                .position(|one| *one != Queued::SlashCommand)
+            {
+                let what = self.queue.remove(at).unwrap_or(Queued::Message);
+                self.write(QueueStep::TakenIn(what));
+                if what == Queued::Message {
+                    self.turn = Some(Queued::Message);
+                }
+            }
+        }
+
+        /// The turn is over: what waits begins the next.
+        fn goes_on(&mut self) {
+            self.turn = None;
+            let Some(what) = self.queue.pop_front() else {
+                return;
+            };
+            self.write(LEFT);
+            while what != Queued::SlashCommand && self.queue.front() == Some(&what) {
+                self.queue.pop_front();
+                self.write(LEFT);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            self.turn = Some(what);
+        }
+
+        /// What a turn that left the queue tells as it begins.
+        fn begins(&mut self) {
+            match self.turn {
+                Some(Queued::Notification) => {
+                    self.hook("user-prompt-submit", NOTE);
+                }
+                Some(Queued::SlashCommand) => {
+                    self.hook("user-prompt-submit", "/tidy");
+                    self.turn = Some(Queued::Message);
+                }
+                _ => {}
+            }
+        }
+
+        fn stops(&mut self) {
+            self.did.push("stops");
+            let whose = self.turn;
+            let heard = self.hook("stop", "");
+            let own = whose != Some(Queued::Notification);
+            assert_eq!(heard == Heard::Turn, own, "{:?}", self.did);
+            if own {
+                self.interrupted = false;
+            }
+            self.goes_on();
+            self.begins();
+        }
+
+        fn fails(&mut self) {
+            self.did.push("fails");
+            if self.turn != Some(Queued::Notification) {
+                self.interrupted = false;
+            }
+            let own = self.turn != Some(Queued::Notification);
+            // The hook isn't waited for: the next turn has begun already.
+            self.goes_on();
+            let heard = self.hook("stop-failure", "");
+            if own
+                && !self
+                    .turn
+                    .iter()
+                    .chain(&self.queue)
+                    .any(|what| *what != Queued::Notification)
+            {
+                assert_eq!(heard, Heard::Turn, "{:?}", self.did);
+            }
+            self.begins();
+        }
+
+        fn is_cut_off(&mut self) {
+            self.did.push("cut off");
+            if self.turn != Some(Queued::Notification) {
+                self.interrupted = true;
+            }
+            let cut = interrupt(Timestamp::now());
+            std::thread::sleep(Duration::from_millis(2));
+            // The `dequeue`s stand before it, and a read may part them.
+            self.goes_on();
+            if self.parted && self.pick(2) == 0 {
+                self.read(self.file.len());
+            }
+            self.file.push(Written::Cut(cut));
+            self.begins();
+        }
+
+        fn agrees(&mut self) {
+            self.read(self.file.len());
+            let own = |what: &Queued| *what != Queued::Notification;
+            let busy = self.turn.is_some() || !self.queue.is_empty();
+            let answered = !self.turn.iter().chain(&self.queue).any(own);
+            let told = (self.talk.under_way(), self.talk.answered());
+            assert_eq!(told, (busy, answered), "{:?} {:?}", self.did, self.talk);
+            if answered {
+                assert_eq!(self.talk.interrupted(), self.interrupted, "{:?}", self.did);
+            }
+        }
+    }
+
+    /// 60 random orders of 12 steps each. `fails` lets turns end with an API
+    /// error; `parted` lets a read end between a `dequeue` and the interrupt.
+    fn random_orders(fails: bool, parted: bool) {
+        for seed in 1..=60 {
+            let mut model = Model::new(seed);
+            model.parted = parted;
+            for _ in 0..12 {
+                let on = model.turn.is_some();
+                match model.pick(10) {
+                    0..=2 => model.sends(),
+                    3 => {
+                        model.queues(Queued::Notification);
+                        if !on {
+                            model.begins();
+                        }
+                    }
+                    4 if on => model.queues(Queued::SlashCommand),
+                    5 if on => model.takes_in(),
+                    6 if on && fails => model.fails(),
+                    7 if on => model.is_cut_off(),
+                    _ if on => model.stops(),
+                    _ => {}
+                }
+                model.agrees();
+            }
+        }
+    }
+
+    #[test]
+    fn qa_random_orders_leave_talk_agreeing_with_claude() {
+        random_orders(false, false);
+    }
+
+    #[test]
+    #[ignore = "qa: a late StopFailure is dropped or ends the next turn"]
+    fn qa_random_orders_with_api_errors_leave_talk_agreeing_with_claude() {
+        random_orders(true, false);
+    }
+
+    #[test]
+    #[ignore = "qa: an interrupt read after the next dequeue is lost"]
+    fn qa_random_orders_read_in_parts_leave_talk_agreeing_with_claude() {
+        random_orders(false, true);
+    }
 }
