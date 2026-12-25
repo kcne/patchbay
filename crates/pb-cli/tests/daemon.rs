@@ -71,6 +71,7 @@ impl Fixture {
             .env("HOME", self.root.join("login"))
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
+            .env_remove("PATCHBAY_CONDUCTOR")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
             .env("PATCHBAY_CLAUDE", &self.claude)
@@ -468,6 +469,7 @@ fn restart_succeeds_when_another_client_starts_the_daemon_first() {
                         .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
                         .env("HOME", root.join("login"))
                         .env_remove("PATCHBAY_SOCKET")
+                        .env_remove("PATCHBAY_CONDUCTOR")
                         .stdin(Stdio::null())
                         .output();
                 }
