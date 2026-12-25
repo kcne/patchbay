@@ -2865,4 +2865,58 @@ mod tests {
         let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
         assert_eq!(answered, [permission(2, 1).id]);
     }
+
+    #[gpui::test]
+    fn a_delete_declined_on_another_rail_is_not_armed_where_it_was_sent(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.add_widget(Kind::Rail, window, cx);
+        });
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone()]), cx);
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the delete went out");
+        focus_rail(&shell, cx, "rail-2");
+        say(&tell, refused_answer(&next, "unfinished work", true), cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0);
+
+        cx.simulate_keystrokes("3 enter");
+        cx.run_until_parked();
+        say(&tell, refused_answer(&next, "unfinished work", true), cx);
+        cx.simulate_keystrokes("enter");
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 1, "a delete sent again asks again");
+    }
+
+    #[gpui::test]
+    fn a_refused_follow_up_that_is_part_of_the_note_is_kept(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        pick(&shell, cx, 1);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone()]), cx);
+        type_in(&shell, cx, "rail");
+
+        // Refused twice, it is there once.
+        for _ in 0..2 {
+            cx.dispatch_action(crate::menus::FollowUpPatch);
+            cx.run_until_parked();
+            cx.simulate_input("n");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(answers.try_iter().count(), 1, "the follow-up went out");
+            say(&tell, refused_answer(&next, "a live run", false), cx);
+            assert_eq!(draft(&shell, cx, 1, 1), "no\nn");
+        }
+    }
 }
