@@ -16,7 +16,7 @@ use pb_theme::Theme;
 
 mod runs;
 
-use crate::card::{Answering, CardHost, CardView, card};
+use crate::card::{Answering, CardHost, CardView, Returns, card};
 use crate::components::identity_color;
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -390,8 +390,8 @@ pub struct AskRail {
     removed: bool,
     /// The drafts and answers in flight, shared with the ask queue layer.
     answering: Entity<Answering>,
-    /// How many refusals this card has seen come back.
-    seen: u64,
+    /// The refusals this card has taken in.
+    returns: Returns,
     /// The card's own hint, under the text.
     error: Option<String>,
     /// The tokens to paint with; the app's own theme when `None` (the gallery sets it).
@@ -445,7 +445,7 @@ impl AskRail {
             holds: "rail".to_string(),
             removed: false,
             answering,
-            seen: 0,
+            returns: Returns::default(),
             error: None,
             theme: None,
             now: epoch_second(),
@@ -512,19 +512,16 @@ impl AskRail {
             .collect();
         // The card's own ask keeps its draft: it may be leaving for the notice.
         let kept = self.gone.as_ref().map(|gone| gone.ask.id).or(self.at);
-        let seen = self.seen;
         let store = self.store.clone();
         let holds = self.holds.clone();
         let removed = self.removed;
-        let (returns, back) = self.answering.update(cx, |answering, cx| {
+        self.answering.update(cx, |answering, cx| {
             answering.hold(&holds, kept.filter(|_| !removed));
             store.update(cx, |store, _| answering.intake(store, &open));
             if answering.settle(store.read(cx)) {
                 cx.notify();
             }
-            answering.returned_since(seen)
         });
-        self.seen = returns;
         let gone = self.gone.as_ref().map(|gone| gone.ask.id);
         if gone.is_some() {
             cx.notify();
@@ -543,18 +540,22 @@ impl AskRail {
             return;
         }
         let queue = self.queue(cx);
-        if self.answering.read(cx).has_lost() {
-            // A refused ask still open is where the card goes after the notice.
-            if let Some((ask, _)) = back
-                && let Some(place) = queue.iter().position(|open| open.id == ask)
-            {
-                self.place = place;
-            }
+        let lost = self.answering.read(cx).has_lost();
+        if self
+            .returns
+            .wait(self.answering.read(cx), &queue, self.at, lost)
+        {
+            self.land(&queue);
+            cx.notify();
+            return;
+        }
+        if lost {
+            // Another refused ask comes up when the notice is dismissed.
             self.raise_lost(cx);
             cx.notify();
             return;
         }
-        match back {
+        match self.returns.take(self.answering.read(cx), self.at) {
             // A refused answer: the card goes back to its ask, with the reason.
             Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
                 self.move_to(Some(ask), cx);
@@ -680,6 +681,10 @@ impl AskRail {
                 .read(cx)
                 .refusal(id)
                 .map(|refusal| refusal.why.clone())
+                .or_else(|| {
+                    self.returns
+                        .said(self.answering.read(cx), self.store.read(cx))
+                })
         })
     }
 
@@ -756,9 +761,33 @@ impl AskRail {
         })
     }
 
-    /// Moves the keyboard focus into the draft box.
-    pub(crate) fn focus_draft(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        window.focus(&self.draft_focus, cx);
+    /// Moves the keyboard focus into the draft box, if the card has one.
+    pub(crate) fn focus_draft(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.has_draft_box() {
+            self.returns.typing = true;
+            window.focus(&self.draft_focus, cx);
+        }
+    }
+
+    fn has_draft_box(&self) -> bool {
+        let gone = self.gone.as_ref().map(|gone| &gone.ask);
+        gone.or(self.shown.as_ref())
+            .is_some_and(|ask| takes_text(ask, &self.form))
+    }
+
+    /// After the person's own key in the draft box: the card takes the keys
+    /// if the box went away. Only then: when it goes by itself, a key typed
+    /// for the note must not answer anything.
+    fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.draft_focus.is_focused(window) && !self.has_draft_box() {
+            self.focus_card(window, cx);
+        }
+    }
+
+    /// ↑ / ↓ on the keyboard.
+    pub(crate) fn step_key(&mut self, step: Step, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.step(step, cx);
+        self.keep_keys(window, cx);
     }
 
     /// Moves the keyboard focus to the card, so ↑ and ↓ step through the queue.
@@ -782,8 +811,12 @@ impl AskRail {
             Step::Down => (at + 1).min(queue.len() - 1),
             Step::Up => at.saturating_sub(1),
         };
+        let left = self.at != Some(queue[to].id);
         self.move_to(Some(queue[to].id), cx);
         self.land(&queue);
+        if left && self.returns.leave() {
+            self.sync(cx);
+        }
     }
 
     /// The ask at `place` in the queue, or the last one: what comes up after
@@ -803,6 +836,8 @@ impl AskRail {
             return;
         }
         self.take_place(gone.place, cx);
+        self.returns.dismissed();
+        self.sync(cx);
     }
 
     /// Puts up the notice for the next refused ask that closed meanwhile.
@@ -846,6 +881,9 @@ impl AskRail {
                 });
                 cx.emit(RailEvent::Answer(answer));
                 self.take_place(self.place, cx);
+                if self.returns.leave() {
+                    self.sync(cx);
+                }
             }
             Did::Open(form) => {
                 self.form = form;
@@ -881,10 +919,10 @@ impl AskRail {
             self.focus_draft(window, cx);
             return;
         }
-        let Some(press) = key_press(keystroke) else {
-            return;
-        };
-        self.press(press, cx);
+        // A key held down answers once, not the ask that comes up next too.
+        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held) {
+            self.press(press, cx);
+        }
     }
 
     /// Changes `ask`'s draft, for every surface that shows it.
@@ -907,7 +945,11 @@ impl AskRail {
         let Some(id) = self.shown(cx) else { return };
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
-            "enter" => self.press(Press::DraftEnter, cx),
+            "enter" if event.is_held => {}
+            "enter" => {
+                self.press(Press::DraftEnter, cx);
+                self.keep_keys(window, cx);
+            }
             "escape" => self.focus_card(window, cx),
             "backspace" => {
                 self.type_into(id, cx, |draft| {
@@ -938,6 +980,7 @@ impl Focusable for AskRail {
 
 impl Render for AskRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.returns.typing = self.draft_focus.is_focused(window);
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let body = if let Some(gone) = &self.gone {
             self.card(&gone.ask, Some(&gone.notice), &theme, window, cx)

@@ -12,10 +12,12 @@ use gpui::{
 use pb_proto::{AskAnswer, AskId, AskView, PatchId};
 use pb_theme::Theme;
 
-use crate::card::{Answering, CardHost, CardView, card};
+use crate::card::{Answering, CardHost, CardView, Returns, card};
 use crate::components::{Led, Tone, identity_color};
 use crate::page::duration_text;
-use crate::rail::{AGENT_ANSWERING, Did, Form, Press, epoch_second, key_press, pressed};
+use crate::rail::{
+    AGENT_ANSWERING, Did, Form, Press, epoch_second, key_press, pressed, takes_text,
+};
 use crate::shell::{NextAsk, PreviousAsk};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
@@ -52,7 +54,8 @@ pub(crate) struct AskLayer {
     gone: Option<Gone>,
     form: Form,
     error: Option<String>,
-    seen: u64,
+    /// The refusals this card has taken in.
+    returns: Returns,
     focus: FocusHandle,
     draft_focus: FocusHandle,
     /// Where the keyboard focus was before the layer opened.
@@ -121,7 +124,7 @@ impl AskLayer {
         cx.observe(&store, |layer, _, cx| layer.sync(cx)).detach();
         cx.observe(&answering, |layer, _, cx| layer.sync(cx))
             .detach();
-        let seen = answering.read(cx).returned_since(u64::MAX).0;
+        let returns = Returns::from_now(answering.read(cx));
         let mut layer = Self {
             store,
             answering,
@@ -131,7 +134,7 @@ impl AskLayer {
             gone: None,
             form: Form::Main,
             error: None,
-            seen,
+            returns,
             focus: cx.focus_handle(),
             draft_focus: cx.focus_handle(),
             back_to,
@@ -202,13 +205,10 @@ impl AskLayer {
         self.keep_clock(!open.is_empty(), cx);
         let kept = self.selected();
         let store = self.store.clone();
-        let seen = self.seen;
-        let (returns, back) = self.answering.update(cx, |answering, cx| {
+        self.answering.update(cx, |answering, cx| {
             answering.hold("layer", kept);
             store.update(cx, |store, _| answering.intake(store, &open));
-            answering.returned_since(seen)
         });
-        self.seen = returns;
         if self.gone.is_some() {
             cx.notify();
             return;
@@ -225,7 +225,16 @@ impl AskLayer {
             return;
         }
         let queue = self.queue(cx);
-        match back {
+        // The rail says it when a refused ask closed meanwhile.
+        if self
+            .returns
+            .wait(self.answering.read(cx), &queue, self.at, false)
+        {
+            self.land(&queue);
+            cx.notify();
+            return;
+        }
+        match self.returns.take(self.answering.read(cx), self.at) {
             // A refused answer: back to its ask, with the reason.
             Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
                 self.move_to(Some(ask));
@@ -322,9 +331,10 @@ impl AskLayer {
         }
         let queue = self.queue(cx);
         if queue.iter().any(|open| open.id == ask) {
+            self.returns.picked(ask);
             self.move_to(Some(ask));
             self.land(&queue);
-            cx.notify();
+            self.sync(cx);
         }
     }
 
@@ -336,6 +346,10 @@ impl AskLayer {
                 .read(cx)
                 .refusal(id)
                 .map(|refusal| refusal.why.clone())
+                .or_else(|| {
+                    self.returns
+                        .said(self.answering.read(cx), self.store.read(cx))
+                })
         })
     }
 
@@ -348,7 +362,8 @@ impl AskLayer {
         let to = queue.get(gone.place).or(queue.last()).map(|ask| ask.id);
         self.move_to(to);
         self.land(&queue);
-        cx.notify();
+        self.returns.dismissed();
+        self.sync(cx);
     }
 
     fn copy_draft(&self, cx: &mut Context<'_, Self>) {
@@ -384,10 +399,18 @@ impl AskLayer {
             return;
         }
         if keystroke.key == "tab" {
-            window.focus(&self.draft_focus, cx);
+            let shown = self.gone.as_ref().map(|gone| &gone.ask);
+            if shown
+                .or(self.shown.as_ref())
+                .is_some_and(|ask| takes_text(ask, &self.form))
+            {
+                self.returns.typing = true;
+                window.focus(&self.draft_focus, cx);
+            }
             return;
         }
-        if let Some(press) = key_press(keystroke) {
+        // A key held down answers once, not the ask that comes up next too.
+        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held) {
             self.press(press, cx);
         }
     }
@@ -425,6 +448,9 @@ impl CardHost for AskLayer {
                 let to = queue.get(self.place).or(queue.last()).map(|ask| ask.id);
                 self.move_to(to);
                 self.land(&queue);
+                if self.returns.leave() {
+                    self.sync(cx);
+                }
             }
             Did::Open(form) => {
                 self.form = form;
@@ -447,6 +473,7 @@ impl CardHost for AskLayer {
         let Some(id) = self.selected() else { return };
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
+            "enter" if event.is_held => {}
             "enter" => self.press(Press::DraftEnter, cx),
             "escape" => window.focus(&self.focus, cx),
             "backspace" => self.type_into(id, cx, |draft| {
@@ -483,8 +510,12 @@ impl CardHost for AskLayer {
             Step::Down => (at + 1).min(queue.len() - 1),
             Step::Up => at.saturating_sub(1),
         };
+        let left = self.at != Some(queue[to].id);
         self.move_to(Some(queue[to].id));
         self.land(&queue);
+        if left && self.returns.leave() {
+            self.sync(cx);
+        }
         cx.notify();
     }
 }
@@ -497,6 +528,7 @@ impl Focusable for AskLayer {
 
 impl Render for AskLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.returns.typing = self.draft_focus.is_focused(window);
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let queue = self.queue(cx);
         let panel = div()
