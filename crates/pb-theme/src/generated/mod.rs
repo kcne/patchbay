@@ -12,7 +12,7 @@ const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
 pub struct Theme {
     /// Deepest surface: code boxes, the terminal ground where it sits under panels.
     pub bg_well: Hsla,
-    /// Panels docked to the window edge: title bar, patch list, right rail. Separated from the ground by a line, not a shadow.
+    /// Panels docked to the window edge: toolbar, patch list, right rail. Separated from the ground by a line, not a shadow.
     pub bg_panel: Hsla,
     /// The centre: patch page, workflow graph, terminal. The default app background.
     pub bg_ground: Hsla,
@@ -273,7 +273,7 @@ pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
 /// Panel inner padding; gap between groups inside a panel.
 pub const SPACE_3: f32 = 12.0;
-/// Region edges: title bar padding, panel insets, aligned with neighbours.
+/// Region edges: toolbar padding, panel insets, aligned with neighbours.
 pub const SPACE_4: f32 = 16.0;
 /// Separation between unrelated regions inside a dialog.
 pub const SPACE_6: f32 = 24.0;
@@ -299,9 +299,9 @@ pub const SIZE_CONTROL: f32 = 26.0;
 pub const SIZE_CONTROL_SM: f32 = 22.0;
 /// Patch row height in the patch list.
 pub const SIZE_ROW: f32 = 32.0;
-/// Title bar height.
+/// Toolbar height.
 pub const SIZE_TITLE_BAR: f32 = 40.0;
-/// Room the title bar leaves on its left for the macOS window buttons.
+/// Room the toolbar leaves on its left for the macOS window buttons.
 pub const SIZE_TRAFFIC_LIGHTS: f32 = 80.0;
 /// Panel head height (patch header, rail head).
 pub const SIZE_PANEL_HEAD: f32 = 44.0;
