@@ -582,6 +582,7 @@ fn type_name(event: &PatchEvent) -> &'static str {
         PatchEvent::PhaseEnded { .. } => "PhaseEnded",
         PatchEvent::PatchClosed { .. } => "PatchClosed",
         PatchEvent::PatchReopened { .. } => "PatchReopened",
+        PatchEvent::PatchTitled { .. } => "PatchTitled",
         PatchEvent::PatchPaused { .. } => "PatchPaused",
         PatchEvent::PatchResumed { .. } => "PatchResumed",
         PatchEvent::WorkdirRemoved { .. } => "WorkdirRemoved",
@@ -1140,4 +1141,24 @@ fn a_reused_branch_is_stored_in_the_patchs_workdir() {
     assert_eq!(json["workdir"]["kind"], "reused-branch", "{json}");
     assert_eq!(read, opened);
     assert!(Patch::evolve(Patch::initial(), &read).reuses_branch());
+}
+
+#[test]
+fn by_conductor_round_trips_through_the_log() {
+    let paused = PatchEvent::PatchPaused {
+        by: By::Conductor,
+        at: at(9),
+    };
+    let titled = PatchEvent::PatchTitled {
+        title: pb_core::PatchTitle::new("Rate limit the API").unwrap(),
+        by: By::Conductor,
+        at: at(9),
+    };
+
+    for event in [paused, titled] {
+        let json = event.to_json();
+
+        assert_eq!(json["by"]["kind"], "conductor", "in {json}");
+        assert_eq!(read(json.clone()), event, "in {json}");
+    }
 }

@@ -34,6 +34,8 @@ pub struct ConductorRun<'a> {
     pub settings: &'a Path,
     /// The daemon's socket, `PATCHBAY_SOCKET`.
     pub socket: Option<&'a Path>,
+    /// The `patchbay` program whose `mcp` server gives it Patchbay's tools.
+    pub patchbay: Option<&'a Path>,
 }
 
 /// What the Conductor is told it is, on every launch. One launch outlives the
@@ -64,6 +66,9 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
         "--settings",
         &run.settings.to_string_lossy(),
     ]));
+    if run.patchbay.is_some() {
+        todo!();
+    }
     args.extend(strings(&["--append-system-prompt", ABOUT]));
     if !run.message.trim().is_empty() {
         args.extend(strings(&["--", run.message]));

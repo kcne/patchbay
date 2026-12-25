@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use pb_core::{AskId, RunKey, TerminalId};
+use pb_core::{AskId, PatchId, RunKey, TerminalId};
 
 use crate::subscribe::Topic;
 use crate::version::ProtocolVersion;
@@ -39,6 +39,8 @@ pub mod code {
     pub const HEADLESS_TERMINAL: i64 = -32008;
     /// No live run to interrupt: the one named, or the patch has none.
     pub const RUN_NOT_LIVE: i64 = -32009;
+    /// A Conductor named a patch that isn't its own.
+    pub const OTHER_PATCH: i64 = -32010;
 }
 
 /// Every code with its name, for the generated protocol doc.
@@ -58,6 +60,7 @@ pub fn error_codes() -> Vec<(&'static str, i64)> {
         ("unknown_terminal", code::UNKNOWN_TERMINAL),
         ("headless_terminal", code::HEADLESS_TERMINAL),
         ("run_not_live", code::RUN_NOT_LIVE),
+        ("other_patch", code::OTHER_PATCH),
     ]
 }
 
@@ -129,6 +132,8 @@ pub enum ErrorData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<RunKey>,
     },
+    /// A Conductor acted on `patch`, which isn't its own.
+    OtherPatch { patch: PatchId },
     /// A name this build doesn't know, sent by a newer compatible peer; the
     /// code and message still tell the client what failed.
     #[serde(other)]

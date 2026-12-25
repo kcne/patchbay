@@ -818,3 +818,164 @@ fn a_follow_up_into_a_session_runs_on_the_conductors_session() {
         message: Some("Fix the docs".to_string()),
     }));
 }
+
+// Patch titles and the Conductor's own actions (#442, D53).
+
+fn rename(title: &str, by: By, second: i64) -> PatchCommand {
+    PatchCommand::Rename {
+        title: title.to_string(),
+        by,
+        now: at(second),
+    }
+}
+
+fn title_of(state: &PatchState) -> Option<String> {
+    state.summary().and_then(|summary| summary.title)
+}
+
+#[test]
+fn a_rename_records_patch_titled() {
+    let (state, _) = drive(&[open(claude()), workdir_ready()]);
+
+    let events = ok(Patch::decide(
+        &state,
+        &rename("  Rate limit the API  ", By::Conductor, 7),
+    ));
+
+    assert!(
+        matches!(
+            events.as_slice(),
+            [PatchEvent::PatchTitled { title, by: By::Conductor, at: when }]
+                if title.as_str() == "Rate limit the API" && *when == at(7)
+        ),
+        "{events:?}"
+    );
+    let renamed = events.iter().fold(state.clone(), Patch::evolve);
+    assert_eq!(title_of(&state), None);
+    assert_eq!(title_of(&renamed).as_deref(), Some("Rate limit the API"));
+}
+
+#[test]
+fn a_conductor_title_never_overwrites_a_persons() {
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        rename("The person's words", By::Person, 7),
+    ]);
+
+    for by in [By::Conductor, By::Patchbay] {
+        let refused = Patch::decide(&state, &rename("The Conductor's words", by, 8));
+
+        assert_eq!(refused, Err(PatchError::TitledByPerson));
+    }
+}
+
+#[test]
+fn a_person_may_rename_over_the_conductors_title() {
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        rename("First words", By::Conductor, 7),
+        rename("Second words", By::Conductor, 8),
+        rename("The person's words", By::Person, 9),
+        rename("The person's newer words", By::Person, 10),
+    ]);
+
+    assert_eq!(
+        title_of(&state).as_deref(),
+        Some("The person's newer words")
+    );
+}
+
+#[test]
+fn a_title_must_be_one_line_of_at_most_80_characters() {
+    let (state, _) = drive(&[open(claude()), workdir_ready()]);
+    let long = "č".repeat(81);
+
+    for title in ["", "   ", "two\nlines", "a\ttab", "a\u{2028}break", &long] {
+        let refused = Patch::decide(&state, &rename(title, By::Person, 7));
+
+        assert_eq!(refused, Err(PatchError::InvalidTitle), "{title:?}");
+    }
+    for title in [
+        "x".to_string(),
+        "č".repeat(80),
+        "trailing line\n".to_string(),
+    ] {
+        let events = ok(Patch::decide(&state, &rename(&title, By::Person, 7)));
+
+        assert_eq!(events.len(), 1, "{title:?}");
+    }
+}
+
+#[test]
+fn a_closed_patch_takes_no_rename() {
+    let (state, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        PatchCommand::Close {
+            resolution: pb_core::Resolution::Done,
+            cleanup: pb_core::Cleanup::Keep,
+            by: By::Person,
+            reason: pb_core::CloseReason::Asked,
+            now: at(5),
+        },
+    ]);
+
+    let refused = Patch::decide(&state, &rename("Too late", By::Person, 7));
+
+    assert_eq!(refused, Err(PatchError::PatchClosed));
+}
+
+#[test]
+fn the_conductor_never_answers_its_own_session_runs_ask() {
+    let run = key("session", 1);
+    let (live, _) = drive(&[
+        open(claude()),
+        workdir_ready(),
+        open_conductor(),
+        started(run.clone(), 90),
+    ]);
+    let permission = PatchCommand::PermissionRequested {
+        key: run.clone(),
+        terminal: conductor_terminal(),
+        text: "Bash: cargo publish".to_string(),
+        ask: ask(7),
+        now: at(3),
+    };
+    let exited = PatchCommand::TerminalExited {
+        exit: None,
+        key: run.clone(),
+        terminal: conductor_terminal(),
+        outcome: None,
+        handoff: None,
+        restore_point: None,
+        ask: ask(9),
+        now: at(3),
+    };
+    let answer = |asked, choice: Option<&str>, action| PatchCommand::Answer {
+        ask: asked,
+        choice: choice.map(str::to_string),
+        text: None,
+        action,
+        review: None,
+        next: ask(10),
+        by: By::Conductor,
+        via: Via::Mcp,
+        now: at(4),
+    };
+
+    let cases = [
+        (permission, answer(ask(7), Some("allow"), None)),
+        (exited, answer(ask(9), None, Some(Action::Continue))),
+    ];
+
+    for (asked, answered) in cases {
+        let events = ok(Patch::decide(&live, &asked));
+        let state = events.iter().fold(live.clone(), Patch::evolve);
+
+        let refused = Patch::decide(&state, &answered);
+
+        assert_eq!(refused, Err(PatchError::OwnRunsAsk(run.clone())));
+    }
+}

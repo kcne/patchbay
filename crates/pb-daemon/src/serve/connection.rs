@@ -406,6 +406,7 @@ async fn call(
             receive.await.map_err(|_| internal())??;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
+        Method::PatchRename(_) => todo!(),
         Method::PatchInterrupt(params) => {
             let (send, receive) = oneshot::channel();
             let via = via(session.client.as_deref());

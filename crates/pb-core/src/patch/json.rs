@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use super::{
     ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Driver, DriverKind, Effort, HandoffRef,
-    Origin, PatchEvent, PatchName, Resolution, ReviewAnswer, SessionOf, SpawnedBy, Via, WantKind,
-    Why, WorkdirSpec,
+    Origin, PatchEvent, PatchName, PatchTitle, Resolution, ReviewAnswer, SessionOf, SpawnedBy, Via,
+    WantKind, Why, WorkdirSpec,
 };
 use crate::{
     AskId, AskKind, Autonomy, CommitSha, Diagnostic, EdgeId, HandoffSha, HarnessId, Outcome,
@@ -26,7 +26,7 @@ const VERSION: u64 = 1;
 
 /// Every patch event `type`, so an unknown one is told apart from a
 /// malformed known one before `v` is checked.
-const TYPES: [&str; 26] = [
+const TYPES: [&str; 27] = [
     "PatchOpened",
     "PhaseStarted",
     "WorkdirReady",
@@ -53,6 +53,7 @@ const TYPES: [&str; 26] = [
     "EffectFailed",
     "TerminalOpened",
     "TerminalClosed",
+    "PatchTitled",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -356,6 +357,11 @@ enum StoredEvent {
         by: StoredBy,
         at: Timestamp,
     },
+    PatchTitled {
+        title: PatchTitle,
+        by: StoredBy,
+        at: Timestamp,
+    },
     PatchPaused {
         by: StoredBy,
         at: Timestamp,
@@ -513,6 +519,7 @@ enum StoredWhy {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredBy {
     Person {},
+    Conductor {},
     Patchbay {},
 }
 
@@ -520,6 +527,7 @@ impl From<By> for StoredBy {
     fn from(by: By) -> Self {
         match by {
             By::Person => Self::Person {},
+            By::Conductor => todo!(),
             By::Patchbay => Self::Patchbay {},
         }
     }
@@ -529,6 +537,7 @@ impl From<StoredBy> for By {
     fn from(by: StoredBy) -> Self {
         match by {
             StoredBy::Person {} => Self::Person,
+            StoredBy::Conductor {} => todo!(),
             StoredBy::Patchbay {} => Self::Patchbay,
         }
     }
@@ -1083,6 +1092,7 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
+            PatchEvent::PatchTitled { .. } => todo!(),
             PatchEvent::PatchPaused { by, at } => Self::PatchPaused {
                 by: (*by).into(),
                 at: *at,
@@ -1391,6 +1401,7 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
+            Self::PatchTitled { .. } => todo!(),
             Self::PatchPaused { by, at } => PatchEvent::PatchPaused { by: by.into(), at },
             Self::PatchResumed { by, at } => PatchEvent::PatchResumed { by: by.into(), at },
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },

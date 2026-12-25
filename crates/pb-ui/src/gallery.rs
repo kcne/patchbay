@@ -1431,6 +1431,7 @@ fn sample(n: u128, name: &str, status: PatchStatus) -> PatchSummary {
         repo: "/work/patchbay".into(),
         workdir: format!("/work/patchbay/.worktrees/{name}"),
         branch: format!("pb/{name}"),
+        title: None,
         step: None,
         run_state: Some(RunState::Live),
         open_asks: u32::from(status == PatchStatus::NeedsYou),

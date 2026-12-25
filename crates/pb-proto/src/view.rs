@@ -36,6 +36,10 @@ pub struct PatchSummary {
     /// Where the workdir is, on the daemon's disk.
     pub workdir: String,
     pub branch: String,
+    /// The patch title (D53), once someone gave one; until then a client
+    /// shows the brief's first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The step the patch is in.
     pub step: Option<StepId>,
     pub run_state: Option<RunState>,

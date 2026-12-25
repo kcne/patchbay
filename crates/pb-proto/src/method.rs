@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 24] = [
+pub(crate) const METHOD_NAMES: [&str; 25] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -25,6 +25,7 @@ pub(crate) const METHOD_NAMES: [&str; 24] = [
     "patch.continue",
     "patch.follow_up",
     "patch.interrupt",
+    "patch.rename",
     "ask.list",
     "ask.answer",
     "subscribe",
@@ -101,6 +102,9 @@ pub enum Method {
     /// Result: `Empty`.
     #[serde(rename = "patch.interrupt")]
     PatchInterrupt(PatchInterrupt),
+    /// Gives the patch its title (D53). Result: `PatchSummary`.
+    #[serde(rename = "patch.rename")]
+    PatchRename(PatchRename),
     /// The open asks. Result: `AskList`.
     #[serde(rename = "ask.list")]
     AskList,
@@ -421,6 +425,14 @@ pub struct PatchStart {
 pub struct PatchContinue {
     pub patch: PatchId,
     pub text: String,
+}
+
+/// `patch.rename` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchRename {
+    pub patch: PatchId,
+    /// One line of 1 to 80 characters, trimmed.
+    pub title: String,
 }
 
 /// `patch.follow_up` params.
