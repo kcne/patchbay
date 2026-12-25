@@ -2334,6 +2334,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_refused_follow_up_is_there_the_next_time(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let call = sent.try_recv().expect("the follow-up went out");
+
+        let refused = Heard::CommandRefused {
+            call: Box::new(call.clone()),
+            why: crate::store::Refusal {
+                why: "patch-1 is running".into(),
+                unfinished: false,
+            },
+        };
+        say(&tell, refused, cx);
+
+        let notice = cx.update(|_, cx| shell.read(cx).dock.notice.clone());
+        assert_eq!(
+            notice.as_deref(),
+            Some("patch-1 is running. Follow up… still has your text.")
+        );
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(sent.try_recv().ok(), Some(call));
+    }
+
+    #[gpui::test]
     fn a_refused_delete_names_its_patch_and_what_is_lost(cx: &mut TestAppContext) {
         let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
 
