@@ -48,7 +48,11 @@ pub(crate) fn ask<'a>(
             .find(|patch| patch.id == ask.patch)
             .map_or_else(|| ask.patch.to_string(), |patch| patch.name.clone())
     };
-    let of_patch: Vec<&AskView> = asks.iter().filter(|ask| name_of(ask) == word).collect();
+    // A patch goes by its name or its whole id, as `patch` reads it.
+    let of_patch: Vec<&AskView> = asks
+        .iter()
+        .filter(|ask| name_of(ask) == word || ask.patch.to_string() == word)
+        .collect();
     let matches = if of_patch.is_empty() {
         asks.iter()
             .filter(|ask| !word.is_empty() && ask.id.to_string().starts_with(word))

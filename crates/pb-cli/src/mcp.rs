@@ -489,7 +489,8 @@ fn call(
             patch_action(client, patch, method)
         }
         other => Err(format!(
-            "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen, diff, recording, interrupt, follow_up"
+            "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen, diff, recording, interrupt, follow_up{}",
+            if conductor.is_some() { ", title" } else { "" }
         )),
     }
 }
@@ -696,8 +697,11 @@ fn follow_up(
     });
     let summary: PatchSummary = client.call(method).map_err(|error| {
         // Some refusals are only the Conductor's: its own turn, a phase cap.
+        // Text on a shell step is refused to the person too.
         let theirs = by_conductor
-            && matches!(&error, CallError::Rpc(error) if error.code == code::INVALID_PARAMS);
+            && matches!(&error, CallError::Rpc(error)
+                if error.code == code::INVALID_PARAMS && !error.message.contains("takes no text"))
+            && person_can_follow_up(client, patch);
         let reason = refusal(error, patch);
         if theirs {
             format!(
@@ -709,6 +713,24 @@ fn follow_up(
         }
     })?;
     summary_answer(&summary)
+}
+
+/// Whether `patchbay answer <patch> followup` has something to answer: a
+/// finished patch, or an open `next` ask.
+fn person_can_follow_up(client: &mut Client, patch: PatchId) -> bool {
+    let finished = client
+        .call::<PatchList>(Method::PatchList)
+        .is_ok_and(|list| {
+            list.patches
+                .iter()
+                .any(|row| row.id == patch && row.status == PatchStatus::Finished)
+        });
+    finished
+        || client.call::<AskList>(Method::AskList).is_ok_and(|list| {
+            list.asks
+                .iter()
+                .any(|ask| ask.patch == patch && ask.kind == AskKind::Next)
+        })
 }
 
 fn interrupt(client: &mut Client, patch: PatchId, run: Option<RunKey>) -> Result<Answer, String> {
