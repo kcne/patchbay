@@ -1,6 +1,8 @@
 //! The Claude Code plugin (#304): `plugin/` in the repo, `just install` putting
 //! it in place, and `patchbay statusline` showing open asks.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,6 +106,7 @@ fn the_statusline_shows_open_asks() {
         "workflow",
     );
     let login = root.join("login");
+    common::stand_in_claude(&login);
     let patchbay = |args: &[&str], stdin: &str| run_patchbay(&repo, &home, &login, args, stdin);
     // No daemon yet: nothing to show, and the statusline starts none.
     assert_eq!(patchbay(&["statusline"], "{}").trim(), "");
@@ -167,7 +170,9 @@ fn the_statusline_then_runs_the_users_own() {
 }
 
 /// `patchbay` in `repo`, with its own data dir and login home, `stdin` piped in.
+/// Its `claude` is the one a test puts in `login`.
 fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &str) -> String {
+    let claude = login.join("stand-in-claude");
     let mut child = or_panic(
         Command::new(env!("CARGO_BIN_EXE_patchbay"))
             .args(args)
@@ -178,6 +183,7 @@ fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &s
             .env("PATCHBAY_EXIT_WITH", std::process::id().to_string())
             .env("HOME", login)
             .env("SHELL", "/bin/sh")
+            .env("PATCHBAY_CLAUDE", claude)
             .env_remove("PATCHBAY_SOCKET")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

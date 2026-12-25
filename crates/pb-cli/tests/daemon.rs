@@ -1,6 +1,8 @@
 //! `patchbay daemon restart` (#232): the real `patchbay` replacing a real
 //! `patchbayd` on a temp `PATCHBAY_HOME`, with patches open across it.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,6 +22,7 @@ struct Fixture {
     root: PathBuf,
     repo: PathBuf,
     home: PathBuf,
+    claude: PathBuf,
 }
 
 impl Fixture {
@@ -32,11 +35,13 @@ impl Fixture {
         or_panic(fs::create_dir(root.join("login")), "login dir");
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let claude = common::stand_in_claude(&root);
         Self {
             _tmp: tmp,
             root,
             repo,
             home,
+            claude,
         }
     }
 
@@ -68,6 +73,7 @@ impl Fixture {
             .env_remove("PATCHBAY_SOCKET")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
+            .env("PATCHBAY_CLAUDE", &self.claude)
             .envs(env.iter().copied())
             .stdin(Stdio::null());
         command
