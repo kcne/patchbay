@@ -106,5 +106,5 @@ Every turn re-reads the whole conversation, so what you read stays a cost until 
 
 - Edit generated files: `crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`. Change the input and run `just gen`.
 - Edit `~/.claude` or anything outside the repo and its worktrees.
-- Add markdown files beyond `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` and `plugin/commands/*.md` (D26). Document code with rustdoc, formats with JSON Schema.
+- Add markdown files beyond `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ARCHITECTURE.md`, `VOCABULARY.md`, `CLAUDE.md` and `.claude/skills/*/SKILL.md` and `plugin/commands/*.md` (D26). Document code with rustdoc, formats with JSON Schema.
 - Skip or weaken a test, a lint or a hook to get green.
