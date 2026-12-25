@@ -314,6 +314,7 @@ impl Pty {
         let mut child = or_panic(
             script
                 .env("PATCHBAY_HOME", daemon.home.path())
+                .env_remove("PATCHBAY_CONDUCTOR")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
