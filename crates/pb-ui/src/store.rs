@@ -91,13 +91,6 @@ pub struct Group {
     pub patches: Vec<PatchSummary>,
 }
 
-/// The two numbers of the title bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Counts {
-    pub needs_you: usize,
-    pub running: usize,
-}
-
 /// Which way an arrow key moves the pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -217,42 +210,6 @@ impl Store {
             })
             .filter(|group| !group.patches.is_empty())
             .collect()
-    }
-
-    /// Counts follow the groups: a stuck patch counts in neither.
-    pub fn counts(&self) -> Counts {
-        let in_group = |kind| {
-            self.patches
-                .iter()
-                .filter(|patch| group_of(patch) == Some(kind))
-                .count()
-        };
-        Counts {
-            needs_you: in_group(GroupKind::NeedsYou),
-            running: in_group(GroupKind::Running),
-        }
-    }
-
-    /// The repo's name when every open patch shares one, `N repos` otherwise.
-    pub fn repo_label(&self) -> Option<String> {
-        let mut repos: Vec<&str> = self
-            .patches
-            .iter()
-            .filter(|patch| patch.status != PatchStatus::Closed)
-            .map(|patch| patch.repo.as_str())
-            .collect();
-        repos.sort_unstable();
-        repos.dedup();
-        match repos.as_slice() {
-            [] => None,
-            [only] => Some(
-                only.rsplit('/')
-                    .find(|part| !part.is_empty())
-                    .unwrap_or(only)
-                    .to_string(),
-            ),
-            many => Some(format!("{} repos", many.len())),
-        }
     }
 
     /// Moves the pick one row in display order; it stops at the ends.
@@ -456,20 +413,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_title_bar_counts_needs_you_and_running() {
-        let store = stored(vec![
-            patch(1, "needs-you"),
-            patch(2, "needs-you"),
-            patch(3, "running"),
-            patch(4, "finished"),
-        ]);
-
-        let counts = store.counts();
-
-        assert_eq!((counts.needs_you, counts.running), (2, 1));
-    }
-
-    #[test]
     fn the_patch_list_groups_by_status_in_order() {
         let store = stored(vec![
             patch(1, "finished"),
@@ -516,8 +459,6 @@ pub(crate) mod tests {
         assert_eq!(names(&groups[0]), ["patch-1"]);
         assert_eq!(groups[0].kind, GroupKind::Stuck);
         assert_eq!(names(&groups[1]), ["patch-2"]);
-        let counts = store.counts();
-        assert_eq!((counts.needs_you, counts.running), (0, 1));
     }
 
     #[test]
@@ -564,22 +505,6 @@ pub(crate) mod tests {
                 why: "the daemon hung up".into()
             }
         );
-    }
-
-    #[test]
-    fn title_bar_names_the_repo_or_counts_repos() {
-        let none = stored(vec![]);
-        let one = stored(vec![patch(1, "running"), patch(2, "finished")]);
-        let two = stored(vec![
-            patch_in(1, "running", "/work/a"),
-            patch_in(2, "running", "/work/b"),
-        ]);
-        let closed_elsewhere = stored(vec![patch(1, "running"), patch_in(2, "closed", "/work/b")]);
-
-        assert_eq!(none.repo_label(), None);
-        assert_eq!(one.repo_label().as_deref(), Some("patchbay"));
-        assert_eq!(two.repo_label().as_deref(), Some("2 repos"));
-        assert_eq!(closed_elsewhere.repo_label().as_deref(), Some("patchbay"));
     }
 
     #[test]
@@ -631,16 +556,6 @@ pub(crate) mod tests {
             .collect();
 
         insta::assert_debug_snapshot!(rows);
-    }
-
-    #[test]
-    fn the_title_bar_snapshot() {
-        let mut store = stored(vec![patch(1, "needs-you"), patch(2, "running")]);
-        store.hear(Heard::Lost("gone".into()));
-
-        let bar = (store.counts(), store.repo_label(), store.link.clone());
-
-        insta::assert_debug_snapshot!(bar);
     }
 
     #[test]

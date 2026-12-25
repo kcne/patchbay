@@ -1,4 +1,4 @@
-//! The window: the title bar over the dock of widgets, with the store behind them.
+//! The window: the toolbar over the dock of widgets, with the store behind them.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, actions, deferred, div, point, px,
+    StatefulInteractiveElement, Styled, Task, Window, actions, deferred, div, point, px,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
@@ -18,7 +18,7 @@ use pb_proto::{
 };
 use pb_theme::{Appearance, Theme};
 
-use crate::components::{GroupHead, PatchRow, TitleBar};
+use crate::components::{GroupHead, PatchRow};
 use crate::dock::Docked;
 use crate::graph::page_graph;
 use crate::layer::{AskLayer, LayerEvent};
@@ -31,6 +31,7 @@ use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
 use crate::sheet::{Choice, Sheet, SheetEvent};
 use crate::skin::{self, tokens, typeset};
 use crate::store::{Heard, Step, Store};
+use crate::toolbar::Toolbar;
 
 actions!(
     patchbay,
@@ -46,6 +47,9 @@ actions!(
         ToggleQueue
     ]
 );
+
+/// How long the toolbar says a branch was copied.
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
@@ -83,6 +87,8 @@ pub struct Shell {
     refused: VecDeque<(Method, String, bool)>,
     /// Follow-ups the daemon refused, by patch: the dialog opens with them.
     unsent: HashMap<PatchId, String>,
+    /// The patch whose branch was just copied, until the note goes.
+    copied: Option<(PatchId, Task<()>)>,
     /// How many refused answers the shell has looked at.
     refusals_seen: u64,
     /// This shell is the app's, so the menu bar is its to set.
@@ -269,6 +275,7 @@ impl Shell {
             sheet_back: None,
             refused: VecDeque::new(),
             unsent: HashMap::new(),
+            copied: None,
             refusals_seen: 0,
             menu_bar: false,
             menu_shown: None,
@@ -1392,7 +1399,45 @@ impl Shell {
             .cloned()
     }
 
-    /// The line under the title bar, until it is clicked away.
+    /// The toolbar for the open patch. It offers Asks only while the person
+    /// can see no Asks widget.
+    fn toolbar(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Toolbar {
+        let store = self.store.read(cx);
+        let mut toolbar = Toolbar::new(store.link.clone()).theme(theme.clone());
+        let open = store.open_total();
+        if let Some(patch) = self.open_patch(cx) {
+            let copied = self.copied.as_ref().is_some_and(|(id, _)| *id == patch.id);
+            toolbar = toolbar
+                .patch(&patch.repo, &patch.name, &patch.branch)
+                .copied(copied)
+                .on_copy(cx.listener(|shell, _, _, cx| shell.copy_branch(cx)));
+        }
+        if self.rails_in_front(cx).is_empty() {
+            toolbar = toolbar
+                .asks(open)
+                .on_asks(cx.listener(|shell, _, window, cx| shell.toggle_queue(window, cx)));
+        }
+        toolbar
+    }
+
+    /// Copies the open patch's branch and says so for a moment.
+    fn copy_branch(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(patch) = self.open_patch(cx) else {
+            return;
+        };
+        self.copy(|patch| &patch.branch, cx);
+        let gone = cx.spawn(async move |shell, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((patch.id, gone));
+        cx.notify();
+    }
+
+    /// The line under the toolbar, until it is clicked away.
     fn notice_line(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let text = self.dock.notice.clone()?;
         Some(
@@ -1458,9 +1503,7 @@ impl Render for Shell {
         let theme = tokens(cx);
         // A terminal with focus gets every key, ⏎ included; so does a dialog.
         let inside = self.in_terminal(window, cx) || self.sheet.is_some();
-        let store = self.store.read(cx);
-        let title_bar = TitleBar::new(store.counts(), store.repo_label(), store.link.clone())
-            .theme(theme.clone());
+        let toolbar = self.toolbar(&theme, cx);
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
             .track_focus(&self.focus)
@@ -1573,11 +1616,10 @@ impl Render for Shell {
             .bg(theme.bg_ground)
             .child(
                 div()
-                    .debug_selector(|| "title-bar".to_string())
+                    .debug_selector(|| "toolbar".to_string())
                     .flex_none()
                     .h(px(pb_theme::SIZE_TITLE_BAR))
-                    .bg(theme.bg_well)
-                    .child(title_bar),
+                    .child(toolbar),
             )
             .children(self.notice_line(&theme, cx))
             .child(div().flex_1().min_h(px(0.0)).child(self.dock.area.clone()))

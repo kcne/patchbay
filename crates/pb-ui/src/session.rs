@@ -1395,7 +1395,7 @@ mod tests {
     #[gpui::test]
     fn a_click_gives_the_ask_keys_back(cx: &mut TestAppContext) {
         let (_rig, answers, cx) = terminals_patch_leaves(cx);
-        let bar = cx.debug_bounds("title-bar").expect("the title bar");
+        let bar = cx.debug_bounds("toolbar").expect("the toolbar");
 
         cx.simulate_click(bar.center(), Modifiers::none());
         cx.simulate_keystrokes("d");

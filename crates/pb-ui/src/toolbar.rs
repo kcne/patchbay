@@ -1,12 +1,245 @@
 //! The window's toolbar (D55): the open patch and Asks, in the row of the
 //! traffic lights.
 
-/// The strip in the row of the traffic lights.
-pub struct Toolbar;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, ClickEvent, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
+
+use crate::skin::{tokens, typeset};
+use crate::store::Link;
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The patch the toolbar names.
+struct Named {
+    repo: SharedString,
+    title: SharedString,
+    branch: SharedString,
+}
+
+/// The strip in the row of the traffic lights: the open patch, or the app's
+/// name; the link's state while it is down; and Asks.
+#[derive(IntoElement)]
+pub struct Toolbar {
+    patch: Option<Named>,
+    copied: bool,
+    asks: Option<usize>,
+    link: Link,
+    theme: Option<Theme>,
+    on_copy: Option<Click>,
+    on_asks: Option<Click>,
+}
 
 impl Toolbar {
-    pub fn draw() {
-        todo!()
+    pub fn new(link: Link) -> Self {
+        Self {
+            patch: None,
+            copied: false,
+            asks: None,
+            link,
+            theme: None,
+            on_copy: None,
+            on_asks: None,
+        }
+    }
+
+    /// Names the open patch: `repo` is its repo's path, `branch` may be empty.
+    pub fn patch(mut self, repo: &str, title: &str, branch: &str) -> Self {
+        self.patch = Some(Named {
+            repo: repo_name(repo).to_string().into(),
+            title: title.to_string().into(),
+            branch: branch.to_string().into(),
+        });
+        self
+    }
+
+    /// Says the branch was just copied.
+    pub fn copied(mut self, copied: bool) -> Self {
+        self.copied = copied;
+        self
+    }
+
+    /// Shows the Asks button with `open` asks.
+    pub fn asks(mut self, open: usize) -> Self {
+        self.asks = Some(open);
+        self
+    }
+
+    pub fn on_copy(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_copy = Some(Box::new(click));
+        self
+    }
+
+    pub fn on_asks(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_asks = Some(Box::new(click));
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+/// The last part of a repo's path.
+fn repo_name(path: &str) -> &str {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+}
+
+/// What the toolbar says about the link; nothing while connected.
+fn link_text(link: &Link) -> Option<String> {
+    match link {
+        Link::Connecting { why: None } => Some("connecting…".to_string()),
+        Link::Connecting { why: Some(why) } => Some(format!("can't reach the daemon: {why}")),
+        Link::Reconnecting { why } => Some(format!("reconnecting… {why}")),
+        Link::Connected => None,
+    }
+}
+
+/// Something in the toolbar that takes a click and leaves the keys where
+/// they are, so a terminal goes on getting them.
+fn clickable(id: &'static str, theme: &Theme, click: Option<Click>) -> Stateful<Div> {
+    let hover = theme.bg_raised;
+    div()
+        .id(id)
+        .debug_selector(|| id.to_string())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(SPACE_2))
+        .h(px(pb_theme::SIZE_CONTROL))
+        .px(px(SPACE_2))
+        .rounded(px(pb_theme::RADIUS_1))
+        .hover(|style| style.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .when_some(click, |element, click| element.on_click(click))
+}
+
+fn branch(theme: &Theme, name: SharedString, click: Option<Click>) -> Stateful<Div> {
+    let selector = format!("toolbar-branch-{name}");
+    clickable("toolbar-branch", theme, click)
+        .child(
+            svg()
+                .path("icons/branch.svg")
+                .size(px(pb_theme::SMALL.size))
+                .text_color(theme.text_2),
+        )
+        .child(
+            typeset(div(), pb_theme::MONO)
+                .debug_selector(|| selector)
+                .text_color(theme.text_2)
+                .child(name),
+        )
+}
+
+/// `Asks`, amber with their count while any is open.
+fn asks_button(theme: &Theme, open: usize, click: Option<Click>) -> Stateful<Div> {
+    let border = if open > 0 {
+        theme.needs_you
+    } else {
+        theme.line_strong
+    };
+    clickable("toolbar-asks", theme, click)
+        .border_1()
+        .border_color(border)
+        .child(
+            typeset(div(), pb_theme::LABEL)
+                .text_color(theme.text_1)
+                .child("Asks"),
+        )
+        .when(open > 0, |button| {
+            button.child(
+                typeset(div(), pb_theme::MONO)
+                    .debug_selector(|| format!("toolbar-asks-count-{open}"))
+                    .px(px(SPACE_1))
+                    .rounded(px(pb_theme::RADIUS_1))
+                    .bg(theme.needs_you)
+                    .text_color(theme.bg_panel)
+                    .child(open.to_string()),
+            )
+        })
+        .child(
+            typeset(div(), pb_theme::MONO)
+                .text_color(theme.text_3)
+                .child("⌘K"),
+        )
+}
+
+impl RenderOnce for Toolbar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let link_color = match self.link {
+            Link::Connecting { why: None } => theme.text_3,
+            _ => theme.failed,
+        };
+        let link = link_text(&self.link);
+        let bar = typeset(div(), pb_theme::BODY_STRONG)
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(SPACE_2))
+            // Room for the traffic lights over the transparent title bar.
+            .pl(px(pb_theme::SIZE_TRAFFIC_LIGHTS))
+            .pr(px(SPACE_3))
+            .bg(theme.bg_panel)
+            .border_b_1()
+            .border_color(theme.line)
+            .text_color(theme.text_1);
+        let bar = match self.patch {
+            None => bar.child(
+                div()
+                    .debug_selector(|| "toolbar-app-name".to_string())
+                    .child("Patchbay"),
+            ),
+            Some(patch) => {
+                let repo = format!("toolbar-repo-{}", patch.repo);
+                let title = format!("toolbar-title-{}", patch.title);
+                bar.child(
+                    typeset(div(), pb_theme::SMALL)
+                        .debug_selector(|| repo)
+                        .flex_none()
+                        .text_color(theme.text_3)
+                        .child(format!("{} /", patch.repo)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| title)
+                        .min_w_0()
+                        .truncate()
+                        .child(patch.title),
+                )
+                .when(!patch.branch.is_empty(), |bar| {
+                    bar.child(branch(&theme, patch.branch, self.on_copy))
+                })
+                .when(self.copied, |bar| {
+                    bar.child(
+                        typeset(div(), pb_theme::SMALL)
+                            .debug_selector(|| "toolbar-copied".to_string())
+                            .flex_none()
+                            .text_color(theme.text_2)
+                            .child("Copied"),
+                    )
+                })
+            }
+        };
+        bar.child(div().flex_1())
+            .when_some(link, |bar, text| {
+                bar.child(
+                    typeset(div(), pb_theme::SMALL)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(link_color)
+                        .child(text),
+                )
+            })
+            .when_some(self.asks, |bar, open| {
+                bar.child(asks_button(&theme, open, self.on_asks))
+            })
     }
 }
 
@@ -18,8 +251,10 @@ mod tests {
     use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
     use pb_proto::PatchSummary;
 
+    use super::link_text;
     use crate::shell::Shell;
     use crate::store::Heard;
+    use crate::store::Link;
     use crate::store::tests::{ask, patch};
 
     type Cx<'a> = &'a mut VisualTestContext;
@@ -69,6 +304,29 @@ mod tests {
 
     fn patches() -> Vec<PatchSummary> {
         vec![patch(1, "running"), patch(2, "running")]
+    }
+
+    #[test]
+    fn before_the_first_connect_the_toolbar_says_why() {
+        assert_eq!(link_text(&Link::Connected), None);
+        assert_eq!(
+            link_text(&Link::Connecting { why: None }).as_deref(),
+            Some("connecting…")
+        );
+        assert_eq!(
+            link_text(&Link::Connecting {
+                why: Some("no daemon socket".into())
+            })
+            .as_deref(),
+            Some("can't reach the daemon: no daemon socket")
+        );
+        assert_eq!(
+            link_text(&Link::Reconnecting {
+                why: "hung up".into()
+            })
+            .as_deref(),
+            Some("reconnecting… hung up")
+        );
     }
 
     #[gpui::test]
@@ -156,5 +414,22 @@ mod tests {
         cx.dispatch_action(crate::menus::ToggleRail);
 
         assert_eq!(bounds(cx, "toolbar-asks"), None);
+    }
+
+    #[gpui::test]
+    fn a_long_title_leaves_the_branch_and_asks_whole(cx: &mut TestAppContext) {
+        let mut long = patch(1, "running");
+        long.name = "long ".repeat(100);
+        let (shell, _tell, cx) = open(cx, vec![long]);
+        cx.dispatch_action(crate::menus::ToggleRail);
+
+        pick(&shell, cx, 1);
+
+        let branch = bounds(cx, "toolbar-branch").expect("the branch");
+        let bar = bounds(cx, "toolbar").expect("the toolbar");
+        let asks = bounds(cx, "toolbar-asks").expect("asks");
+
+        assert!(branch.right() <= asks.left(), "{branch:?} {asks:?}");
+        assert!(asks.right() <= bar.right(), "{asks:?} {bar:?}");
     }
 }
