@@ -97,4 +97,11 @@ mod tests {
             assert_ne!(text, "onetwo", "{raw:?}");
         }
     }
+
+    #[test]
+    fn a_redraw_from_the_start_of_the_line_is_its_own_line() {
+        let (text, _) = plain_tail(b"one\rtwo\r\nthree\x1b[5;1fend\r");
+
+        assert_eq!(text, "one\ntwo\nthree\nend\n");
+    }
 }
