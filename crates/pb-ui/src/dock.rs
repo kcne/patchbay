@@ -2512,7 +2512,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a menu answer sent while the draft box has the focus leaves the keys dead"]
     fn a_menu_answer_sent_from_the_draft_box_leaves_the_keys_alive(cx: &mut TestAppContext) {
         for dialog in [false, true] {
             let (shell, tell, cx) = open_told(cx, None, patches());
@@ -2604,5 +2603,216 @@ mod tests {
         let sent: Vec<_> = answers.try_iter().collect();
         assert!(sent.iter().all(|answer| !answer.confirm), "{sent:?}");
         assert_eq!(draft(&shell, cx, 2, 2), "no");
+    }
+
+    fn refused_answer(ask: &pb_proto::AskView, why: &str, unfinished: bool) -> Heard {
+        Heard::Answered {
+            ask: ask.id,
+            result: Err(crate::store::Refusal {
+                why: why.into(),
+                unfinished,
+            }),
+        }
+    }
+
+    fn focus_rail(shell: &Entity<Shell>, cx: Cx<'_>, id: &str) {
+        do_in(shell, cx, |shell, window, cx| {
+            let rail = shell.rail_of(id, cx);
+            rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_is_armed_only_on_the_rail_that_sent_it(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.add_widget(Kind::Rail, window, cx);
+        });
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone()]), cx);
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the delete went out");
+        say(&tell, refused_answer(&next, "unfinished work", true), cx);
+        cx.simulate_keystrokes("escape escape");
+
+        focus_rail(&shell, cx, "rail-2");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0, "the other rail deletes nothing");
+
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        say(&tell, refused_answer(&next, "unfinished work", true), cx);
+        cx.simulate_keystrokes("enter");
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 1, "the rail that sent it still confirms");
+    }
+
+    #[gpui::test]
+    fn a_rail_added_after_a_declined_delete_is_not_armed(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        let add = |shell: &mut Shell, window: &mut Window, cx: &mut Context<'_, Shell>| {
+            shell.add_widget(Kind::Rail, window, cx);
+        };
+        do_in(&shell, cx, add);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone()]), cx);
+        focus_rail(&shell, cx, "rail-2");
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        say(&tell, refused_answer(&next, "unfinished work", true), cx);
+        cx.simulate_keystrokes("escape escape");
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.remove_widget("rail-2", window, cx);
+        });
+
+        do_in(&shell, cx, add);
+        focus_rail(&shell, cx, "rail-2");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0);
+    }
+
+    #[gpui::test]
+    fn a_rerun_from_the_draft_box_leaves_the_keys_alive(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        pick(&shell, cx, 1);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next]), cx);
+        type_in(&shell, cx, "rail");
+        cx.dispatch_action(crate::menus::RerunPatch);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the rerun went out");
+
+        say(&tell, Heard::Asks(vec![permission(2, 1)]), cx);
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [permission(2, 1).id]);
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_that_waited_is_not_armed_by_a_menu_answer(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        let one = crate::store::tests::ask(1, 1, "next");
+        let two = crate::store::tests::ask(2, 2, "next");
+        do_in(&shell, cx, |shell, _, cx| {
+            shell.set_scope("rail", Scope::All { repo: None }, cx);
+        });
+        pick(&shell, cx, 2);
+        say(&tell, Heard::Asks(vec![one.clone(), two]), cx);
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the delete went out");
+        type_in(&shell, cx, "rail");
+        say(&tell, refused_answer(&one, "unfinished work", true), cx);
+        cx.dispatch_action(ContinuePatch);
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the menu's answer went out");
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let confirmed = answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0);
+    }
+
+    #[gpui::test]
+    fn escape_on_the_reopened_follow_up_keeps_its_text(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let call = sent.try_recv().expect("the follow-up went out");
+        let refused = Heard::CommandRefused {
+            call: Box::new(call.clone()),
+            why: crate::store::Refusal {
+                why: "patch-1 is running".into(),
+                unfinished: false,
+            },
+        };
+        say(&tell, refused, cx);
+
+        for keys in ["escape", "enter"] {
+            cx.dispatch_action(crate::menus::FollowUpPatch);
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [call]);
+
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.try_iter().count(), 0, "once sent, the text is gone");
+    }
+
+    /// Follows up patch 1 through its `next` ask, with `note` in the ask's draft.
+    fn follow_up_through_the_ask(
+        shell: &Entity<Shell>,
+        tell: &mpsc::Sender<Heard>,
+        cx: Cx<'_>,
+        note: bool,
+    ) -> pb_proto::AskView {
+        let answers = answers_of(shell, cx);
+        pick(shell, cx, 1);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(tell, Heard::Asks(vec![next.clone()]), cx);
+        if note {
+            type_in(shell, cx, "rail");
+        }
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = answers.try_recv().expect("the follow-up went out");
+        assert_eq!(sent.text.as_deref(), Some("add a test"));
+        next
+    }
+
+    #[gpui::test]
+    fn a_follow_up_refused_through_its_ask_comes_back_as_the_draft(cx: &mut TestAppContext) {
+        for (note, kept) in [(false, "add a test"), (true, "no\nadd a test")] {
+            let (shell, tell, cx) = open_told(cx, None, patches());
+            let next = follow_up_through_the_ask(&shell, &tell, cx, note);
+
+            say(&tell, refused_answer(&next, "a live run", false), cx);
+
+            assert_eq!(draft(&shell, cx, 1, 1), kept);
+        }
+    }
+
+    #[gpui::test]
+    fn a_follow_up_refused_after_its_ask_closed_can_be_copied(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let next = follow_up_through_the_ask(&shell, &tell, cx, false);
+        say(&tell, Heard::Asks(Vec::new()), cx);
+
+        say(&tell, refused_answer(&next, "already answered", false), cx);
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("cmd-c");
+
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("add a test"));
     }
 }

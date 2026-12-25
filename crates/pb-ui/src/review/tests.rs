@@ -1281,3 +1281,32 @@ fn the_page_keeps_its_keys_after_changes_are_sent_from_the_draft(cx: &mut TestAp
 
     assert!(page(&rig, cx).is_none(), "Esc closes the page");
 }
+
+#[gpui::test]
+fn a_delete_refused_on_the_page_is_armed_there_and_not_on_the_rail(cx: &mut TestAppContext) {
+    for on_page in [true, false] {
+        let (rig, cx) = judging(cx);
+        cx.simulate_keystrokes("c 3 enter");
+        assert_eq!(answers(&rig).len(), 1, "the delete went out");
+        let refused = Heard::Answered {
+            ask: next_ask().id,
+            result: Err(crate::store::Refusal {
+                why: "unfinished work".into(),
+                unfinished: true,
+            }),
+        };
+        tell(&rig, refused, cx);
+        if !on_page {
+            cx.simulate_keystrokes("escape escape");
+            cx.update(|window, cx| {
+                let rail = rig.shell.read(cx).rail.clone();
+                rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+            });
+        }
+
+        cx.simulate_keystrokes("enter");
+
+        let confirmed = answers(&rig).iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, usize::from(on_page));
+    }
+}

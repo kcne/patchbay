@@ -1358,7 +1358,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a refused delete declined in the ask queue stays armed on the rail"]
     fn a_refused_delete_declined_in_the_layer_is_not_armed_on_the_rail(cx: &mut TestAppContext) {
         // Without a note, and with one on the other ask that made the refusal wait.
         for (before, after) in [("cmd-k", "escape"), ("tab n o escape cmd-k", "d")] {
