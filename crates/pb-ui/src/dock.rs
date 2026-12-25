@@ -2365,7 +2365,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: the ask keys are dead after a note sent from the draft box empties the rail"]
     fn after_a_note_empties_the_rail_the_next_ask_takes_its_keys(cx: &mut TestAppContext) {
         let (shell, tell, cx) = open_told(cx, None, patches());
         let answers = answers_of(&shell, cx);
@@ -2384,7 +2383,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: a refused answer pulls the card away and the note goes to the refused ask"]
     fn a_note_typed_as_another_answer_is_refused_stays_with_its_ask(cx: &mut TestAppContext) {
         let (shell, tell, cx) = open_told(cx, None, patches());
         let answers = answers_of(&shell, cx);

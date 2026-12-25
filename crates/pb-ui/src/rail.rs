@@ -1678,6 +1678,224 @@ pub(crate) mod tests {
         );
     }
 
+    /// The daemon refuses the answer to `ask`.
+    pub(crate) fn refuse(rig: &Rig, ask: AskId, unfinished: bool, cx: &mut VisualTestContext) {
+        let _ = rig.tell.send(Heard::Answered {
+            ask,
+            result: Err(Refusal {
+                why: "the run has ended".into(),
+                unfinished,
+            }),
+        });
+        settle(cx);
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
+    /// ⏎ still down from the press before.
+    pub(crate) fn hold_enter(cx: &mut VisualTestContext) {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    }
+
+    pub(crate) fn noted(id: AskId, note: &str) -> AskAnswer {
+        AskAnswer {
+            choice: Some("deny".into()),
+            text: Some(note.into()),
+            ..base(id)
+        }
+    }
+
+    fn said(rig: &Rig, cx: &mut VisualTestContext) -> Option<String> {
+        let rail = rail(rig, cx);
+        cx.update(|_, cx| rail.read(cx).said(cx))
+    }
+
+    fn two_patches<'a>(
+        cx: &'a mut TestAppContext,
+        asks: &[AskView],
+    ) -> (Rig, &'a mut VisualTestContext) {
+        let patches = vec![patch(1, "needs-you"), patch(2, "needs-you")];
+        open(cx, patches, asks.to_vec())
+    }
+
+    #[gpui::test]
+    fn a_refusal_waits_until_the_note_being_typed_is_sent(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "permission"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("d tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        refuse(&rig, asks[0].id, false, cx);
+
+        assert_eq!(shown(&rig, cx), Some(asks[1].id));
+        assert_eq!(
+            said(&rig, cx).as_deref(),
+            Some("Your answer to patch-1 was refused. It comes up after this ask.")
+        );
+        cx.simulate_keystrokes("t enter");
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(asks[1].id, "not")]);
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+        assert_eq!(said(&rig, cx).as_deref(), Some("the run has ended"));
+    }
+
+    #[gpui::test]
+    fn a_note_sent_with_another_key_after_a_refusal_goes_to_its_ask(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "next"), ask(2, 2, "next")];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("enter tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        refuse(&rig, asks[0].id, false, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("r");
+
+        let sent: Vec<_> = rig
+            .answers
+            .try_iter()
+            .map(|one| (one.ask, one.text))
+            .collect();
+        assert_eq!(sent, [(asks[1].id, Some("no".to_string()))]);
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_is_not_confirmed_from_a_note(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "next"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("c 3 enter tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        refuse(&rig, asks[0].id, true, cx);
+        cx.simulate_keystrokes("t enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(asks[1].id, "not")]);
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+        assert!(cx.debug_bounds("ask-key-Delete anyway").is_none());
+        cx.simulate_keystrokes("3 enter");
+        let again: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(again.len(), 1, "the keys work on the card");
+        assert!(!again[0].confirm);
+    }
+
+    #[gpui::test]
+    fn a_waiting_refusal_comes_up_on_a_step_away(cx: &mut TestAppContext) {
+        let asks = [
+            ask(1, 1, "permission"),
+            ask(2, 2, "permission"),
+            ask(3, 2, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("d tab n o");
+        refuse(&rig, asks[0].id, false, cx);
+
+        cx.simulate_keystrokes("down");
+
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+    }
+
+    #[gpui::test]
+    fn a_refusal_for_a_closed_ask_waits_for_the_note_too(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "permission"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("d tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        let _ = rig.tell.send(Heard::Asks(vec![asks[1].clone()]));
+        refuse(&rig, asks[0].id, false, cx);
+        cx.simulate_keystrokes("t enter");
+
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(asks[1].id, "not")]);
+        let rail = rail(&rig, cx);
+        assert_eq!(
+            cx.update(|_, cx| rail.read(cx).notice()).as_deref(),
+            Some("Answered elsewhere")
+        );
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+    }
+
+    #[gpui::test]
+    fn a_refusal_heard_during_a_notice_comes_up_after_it(cx: &mut TestAppContext) {
+        let asks = [
+            ask(1, 1, "next"),
+            ask(2, 2, "permission"),
+            ask(3, 2, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, &asks);
+        cx.simulate_keystrokes("c 3 enter");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+        let left = vec![asks[0].clone(), asks[2].clone()];
+        let _ = rig.tell.send(Heard::Asks(left));
+        settle(cx);
+        refuse(&rig, asks[0].id, true, cx);
+        assert_eq!(shown(&rig, cx), Some(asks[1].id), "the notice stays");
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+        cx.simulate_keystrokes("enter");
+
+        assert_eq!(rig.answers.try_iter().count(), 0);
+    }
+
+    #[gpui::test]
+    fn the_arrows_go_on_from_the_draft_box_past_an_ask_without_one(cx: &mut TestAppContext) {
+        let asks = [
+            ask(1, 1, "permission"),
+            ask(2, 1, "limit"),
+            ask(3, 2, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, &asks);
+
+        cx.simulate_keystrokes("tab down");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(shown(&rig, cx), Some(asks[2].id));
+
+        cx.simulate_keystrokes("tab up");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up");
+        assert_eq!(shown(&rig, cx), Some(asks[0].id));
+    }
+
+    #[gpui::test]
+    fn tab_on_an_ask_without_a_draft_box_keeps_the_keys(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "limit"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, &asks);
+
+        cx.simulate_keystrokes("cmd-left tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down d");
+
+        let sent: Vec<_> = rig.answers.try_iter().map(|one| one.ask).collect();
+        assert_eq!(sent, [asks[1].id]);
+    }
+
+    #[gpui::test]
+    fn a_held_enter_answers_one_ask(cx: &mut TestAppContext) {
+        let asks = [ask(1, 1, "permission"), ask(2, 2, "permission")];
+        for keys in ["enter", "tab n o enter"] {
+            let (rig, cx) = two_patches(cx, &asks);
+            cx.simulate_keystrokes(keys);
+            hold_enter(cx);
+            assert_eq!(rig.answers.try_iter().count(), 1, "{keys}");
+        }
+    }
+
     #[gpui::test]
     fn a_long_text_scrolls_in_its_box_and_keeps_the_keys_in_the_rail(cx: &mut TestAppContext) {
         let long: Vec<String> = (1..=120).map(|n| format!("line {n}")).collect();

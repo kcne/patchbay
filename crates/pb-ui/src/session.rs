@@ -1426,7 +1426,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "qa: ⏎ is dead after a note sent from the draft box empties the rail"]
     fn enter_goes_into_the_terminal_after_a_note_empties_the_rail(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
         let (answer, answers) = mpsc::channel();
