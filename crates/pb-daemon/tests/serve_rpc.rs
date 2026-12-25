@@ -13166,7 +13166,7 @@ fn qa_the_conductor_titles_the_patch_during_its_first_session_turn() {
 }
 
 #[test]
-#[ignore = "qa: on a session phase the Conductor's own turn is a live run, so it can never start a phase"]
+#[ignore = "#431: the owner decides how a follow-up asked during a session turn starts"]
 fn qa_the_conductor_starts_a_workflow_from_a_turn_of_its_session() {
     let fixture = fixture_in_a_turn();
     let _daemon = fixture.serve();
