@@ -1040,3 +1040,25 @@ fn a_refused_follow_up_says_the_person_can_start_it() {
     let theirs = format!("patchbay answer {patch} followup");
     assert!(text.contains(&theirs), "{text}");
 }
+
+#[test]
+fn a_conductor_asked_to_run_a_workflow_is_pointed_at_follow_up() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let listed = host.call("tools/list", json!({}));
+    let refused = host.tool_result("start", json!({"brief": "run ship-light"}));
+
+    let follow_up = listed["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["name"] == "follow_up")
+        .cloned()
+        .unwrap_or_default();
+    let described = follow_up["description"].as_str().unwrap_or_default();
+    assert!(described.contains("workflow"), "{described}");
+    let text = error_text(&refused);
+    assert!(text.contains("`follow_up`"), "{text}");
+}
