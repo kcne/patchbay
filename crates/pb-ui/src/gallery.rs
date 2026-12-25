@@ -775,6 +775,7 @@ fn layer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) ->
             // The answer went out, then came back refused.
             answering.update(cx, |answering, _| {
                 answering.send(
+                    "layer",
                     last,
                     &pb_proto::AskAnswer {
                         ask: last.id,

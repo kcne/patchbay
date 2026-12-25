@@ -994,20 +994,34 @@ impl Shell {
     }
 
     /// Answers the `next` ask as a card does, so a refusal comes back to it.
-    fn act_on(&mut self, ask: &AskView, action: AnswerAction, text: String, cx: &mut App) {
+    fn act_on(
+        &mut self,
+        ask: &AskView,
+        action: AnswerAction,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let answer = AskAnswer {
             action: Some(action),
             text: (!text.is_empty()).then_some(text),
             ..answer(ask)
         };
         self.rail.read(cx).answering().update(cx, |answering, cx| {
-            answering.send(ask, &answer);
+            answering.send("menu", ask, &answer);
             cx.notify();
         });
         self.send(&answer);
+        // The draft box that had the focus may go away with the ask, once the
+        // rail has heard that it was answered.
+        cx.defer_in(window, |shell, window, cx| {
+            for rail in shell.rails_in_front(cx) {
+                rail.update(cx, |rail, cx| rail.keep_keys(window, cx));
+            }
+        });
     }
 
-    fn continue_patch(&mut self, cx: &mut Context<'_, Self>) {
+    fn continue_patch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.menu_state(cx).proceed {
             return;
         }
@@ -1015,7 +1029,7 @@ impl Shell {
             return;
         };
         match self.next_ask(patch.id, cx) {
-            Some(ask) => self.act_on(&ask, AnswerAction::Continue, String::new(), cx),
+            Some(ask) => self.act_on(&ask, AnswerAction::Continue, String::new(), window, cx),
             None => self.command(Method::PatchContinue(PatchContinue {
                 patch: patch.id,
                 text: "Continue.".to_string(),
@@ -1065,7 +1079,7 @@ impl Shell {
         let sheet = cx.new(|cx| {
             Sheet::new(title, Some(patch.id), choices, cx).input("What next?", window, cx)
         });
-        if let Some(text) = self.unsent.remove(&patch.id) {
+        if let Some(text) = self.unsent.get(&patch.id).cloned() {
             sheet.update(cx, |sheet, cx| sheet.type_in(text, window, cx));
         }
         self.open_sheet(sheet, window, cx);
@@ -1227,24 +1241,33 @@ impl Shell {
         };
         match choice {
             Choice::Dismiss => {}
-            Choice::FollowUp => match ask {
-                Some(ask) => {
-                    self.act_on(&ask, AnswerAction::FollowUp { workflow: None }, text, cx);
+            Choice::FollowUp => {
+                self.unsent.remove(&patch);
+                match ask {
+                    Some(ask) => {
+                        self.act_on(
+                            &ask,
+                            AnswerAction::FollowUp { workflow: None },
+                            text,
+                            window,
+                            cx,
+                        );
+                    }
+                    None => self.command(Method::PatchFollowUp(PatchFollowUp {
+                        patch,
+                        workflow: None,
+                        text,
+                    })),
                 }
-                None => self.command(Method::PatchFollowUp(PatchFollowUp {
-                    patch,
-                    workflow: None,
-                    text,
-                })),
-            },
+            }
             Choice::Rerun { from_start } => {
                 if let Some(ask) = ask {
-                    self.act_on(&ask, AnswerAction::Rerun { from_start }, text, cx);
+                    self.act_on(&ask, AnswerAction::Rerun { from_start }, text, window, cx);
                 }
             }
             Choice::GoTo(step) => {
                 if let Some(ask) = ask {
-                    self.act_on(&ask, AnswerAction::GoToStep { step }, text, cx);
+                    self.act_on(&ask, AnswerAction::GoToStep { step }, text, window, cx);
                 }
             }
             Choice::Close(how, Cleanup::Delete) => {
@@ -1466,7 +1489,9 @@ impl Render for Shell {
                     rail.update(cx, |rail, cx| rail.step_key(Step::Up, window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &menus::ContinuePatch, _, cx| this.continue_patch(cx)))
+            .on_action(cx.listener(|this, _: &menus::ContinuePatch, window, cx| {
+                this.continue_patch(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &menus::FollowUpPatch, window, cx| {
                 this.follow_up(window, cx);
             }))

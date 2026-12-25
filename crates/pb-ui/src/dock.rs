@@ -787,12 +787,7 @@ impl Shell {
         }
         let store = self.store.clone();
         let answering = self.rail.read(cx).answering();
-        let holds = id.to_string();
-        let rail = cx.new(|cx| {
-            let mut rail = AskRail::with_answering(store, answering, cx);
-            rail.holds = holds;
-            rail
-        });
+        let rail = cx.new(|cx| AskRail::with_answering(store, answering, id, cx));
         self.hear_rail(&rail, cx);
         self.dock.rails.insert(id.to_string(), rail.clone());
         rail
