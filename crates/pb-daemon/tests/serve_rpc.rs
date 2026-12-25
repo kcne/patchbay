@@ -13123,3 +13123,138 @@ fn a_rename_is_recorded_while_a_run_is_live() {
         Some("While it runs")
     );
 }
+
+// qa (#442)
+
+/// A session whose Conductor's first turn never ends: where its MCP calls
+/// come from.
+fn session_in_its_first_turn(fixture: &Fixture, client: &mut Client) -> String {
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+    eventually("the first turn is live", || {
+        (events_of(fixture, &patch, "TerminalStarted") == 1).then_some(())
+    });
+    patch
+}
+
+fn fixture_in_a_turn() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.conductor(
+        "message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         submits \"$message\"\n\
+         exec cat > /dev/null",
+    );
+    fixture.fake("true");
+    fixture.noting_tokens();
+    fixture
+}
+
+#[test]
+fn qa_the_conductor_titles_the_patch_during_its_first_session_turn() {
+    let fixture = fixture_in_a_turn();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = session_in_its_first_turn(&fixture, &mut client);
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let summary = or_panic(conductor.rename(&patch, "Add a JSON flag"), "rename");
+
+    assert_eq!(summary.title.as_deref(), Some("Add a JSON flag"));
+}
+
+#[test]
+#[ignore = "qa: on a session phase the Conductor's own turn is a live run, so it can never start a phase"]
+fn qa_the_conductor_starts_a_workflow_from_a_turn_of_its_session() {
+    let fixture = fixture_in_a_turn();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = session_in_its_first_turn(&fixture, &mut client);
+    let mut conductor = fixture.as_conductor(&patch);
+    let flow = WorkflowSource {
+        text: shell_flow("true"),
+        path: "flow.toml".to_string(),
+    };
+
+    // The person typed "run that workflow": this call is inside that turn.
+    let started = conductor.follow_up(&patch, Some(flow), "run it");
+
+    assert!(started.is_ok(), "{started:?}");
+}
+
+#[test]
+fn qa_a_rename_does_not_wait_for_a_shell_step() {
+    let fixture = waiting_fixture();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let flow = shell_flow(&until_exists(&release));
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "one")),
+        "patch.start",
+    );
+    eventually("the step runs", || {
+        (events_of(&fixture, &patch, "TerminalStarted") == 1).then_some(())
+    });
+
+    let summary = or_panic(client.rename(&patch, "While it runs"), "rename");
+
+    assert_eq!(summary.title.as_deref(), Some("While it runs"));
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn qa_the_conductor_answers_a_live_steps_permission_by_conductor() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let hook = request_permission(worker(&fixture, 1));
+    let ask = client.ask_of(&patch);
+    let mut conductor = fixture.as_conductor(&patch);
+
+    or_panic(
+        answer_permission(&mut conductor, ask.id, "allow", None),
+        "ask.answer",
+    );
+
+    let reply = hook_reply(hook).expect("a decision");
+    assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [by_conductor_via_mcp()]
+    );
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn qa_a_rename_leaves_a_paused_patch_paused_and_a_resume_still_works() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let id = patch_id(&patch);
+    or_panic(
+        client.summary(Method::PatchPause { patch: id }),
+        "patch.pause",
+    );
+
+    let renamed = or_panic(client.rename(&patch, "While paused"), "rename");
+    let resumed = or_panic(
+        client.summary(Method::PatchResume { patch: id }),
+        "patch.resume",
+    );
+
+    assert_eq!(renamed.status, pb_proto::PatchStatus::Paused);
+    assert_ne!(resumed.status, pb_proto::PatchStatus::Paused);
+    assert_eq!(resumed.title.as_deref(), Some("While paused"));
+}

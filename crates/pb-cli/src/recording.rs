@@ -87,4 +87,14 @@ mod tests {
         assert!(cut);
         assert!(text.len() <= KEPT && text.chars().all(|c| c == 'č'));
     }
+
+    #[test]
+    #[ignore = "qa: a column or row cursor move joins the words around it"]
+    fn qa_cursor_moves_to_a_column_or_row_keep_words_apart() {
+        for raw in [&b"one\x1b[10Gtwo"[..], b"one\x1b[3dtwo", b"one\x1b[Btwo"] {
+            let (text, _) = plain_tail(raw);
+
+            assert_ne!(text, "onetwo", "{raw:?}");
+        }
+    }
 }

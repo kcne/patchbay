@@ -928,3 +928,64 @@ fn rename_renames_from_the_cli() {
         "The person's words"
     );
 }
+
+/// qa (#442): the Conductor's shell must not close or answer as the person.
+#[test]
+#[ignore = "qa: in a Conductor's shell `patchbay close` still closes, recorded as the person's"]
+fn qa_a_conductors_shell_cannot_close_as_the_person() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    fixture.conductor(&patch);
+    let token = or_panic(
+        fs::read_to_string(fixture.root.join(format!("token-{patch}"))),
+        "token",
+    );
+
+    let output = or_panic(
+        fixture
+            .command(&["close", "check", "done", "keep"])
+            .env("PATCHBAY_CONDUCTOR", &patch)
+            .env("PATCHBAY_TOKEN", token)
+            .stdin(Stdio::null())
+            .output(),
+        "patchbay close",
+    );
+
+    assert!(!output.status.success(), "a Conductor closed its patch");
+}
+
+#[test]
+fn qa_a_conductor_follows_up_into_a_named_workflow_and_reads_a_recording() {
+    let fixture = Fixture::new();
+    let first = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::write(
+            &first,
+            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'echo ok'\n",
+        ),
+        "workflow file",
+    );
+    let first = first.to_str().unwrap_or_default();
+    let patch = fixture
+        .ok(&["start", first, "check", "--name", "check"])
+        .trim()
+        .to_string();
+    eventually("it finishes", || {
+        (row_of(&mut fixture.host(), &patch)["status"] == "finished").then_some(())
+    });
+    let next = fixture.repo.join(".patchbay/workflows/again.toml");
+    or_panic(
+        fs::write(
+            next,
+            "name = \"Again\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'echo again; exit 1'\n",
+        ),
+        "workflow file",
+    );
+    let mut host = fixture.conductor(&patch);
+
+    let (recording, _) = host.tool("recording", json!({"run": "p1/work#1"}));
+    let result = host.tool_result("follow_up", json!({"workflow": "again", "text": ""}));
+
+    assert_eq!(recording["cut"], false, "{recording}");
+    done(&result);
+}
