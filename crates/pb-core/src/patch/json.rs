@@ -46,6 +46,7 @@ const TYPES: [&str; 27] = [
     "PhaseEnded",
     "PatchClosed",
     "PatchReopened",
+    "PatchTitled",
     "PatchPaused",
     "PatchResumed",
     "WorkdirRemoved",
@@ -53,7 +54,6 @@ const TYPES: [&str; 27] = [
     "EffectFailed",
     "TerminalOpened",
     "TerminalClosed",
-    "PatchTitled",
 ];
 
 /// Why a stored patch event couldn't be read.
@@ -527,7 +527,7 @@ impl From<By> for StoredBy {
     fn from(by: By) -> Self {
         match by {
             By::Person => Self::Person {},
-            By::Conductor => todo!(),
+            By::Conductor => Self::Conductor {},
             By::Patchbay => Self::Patchbay {},
         }
     }
@@ -537,7 +537,7 @@ impl From<StoredBy> for By {
     fn from(by: StoredBy) -> Self {
         match by {
             StoredBy::Person {} => Self::Person,
-            StoredBy::Conductor {} => todo!(),
+            StoredBy::Conductor {} => Self::Conductor,
             StoredBy::Patchbay {} => Self::Patchbay,
         }
     }
@@ -1092,7 +1092,11 @@ impl From<&PatchEvent> for StoredEvent {
                 by: (*by).into(),
                 at: *at,
             },
-            PatchEvent::PatchTitled { .. } => todo!(),
+            PatchEvent::PatchTitled { title, by, at } => Self::PatchTitled {
+                title: title.clone(),
+                by: (*by).into(),
+                at: *at,
+            },
             PatchEvent::PatchPaused { by, at } => Self::PatchPaused {
                 by: (*by).into(),
                 at: *at,
@@ -1401,7 +1405,11 @@ impl StoredEvent {
                 by: by.into(),
                 at,
             },
-            Self::PatchTitled { .. } => todo!(),
+            Self::PatchTitled { title, by, at } => PatchEvent::PatchTitled {
+                title,
+                by: by.into(),
+                at,
+            },
             Self::PatchPaused { by, at } => PatchEvent::PatchPaused { by: by.into(), at },
             Self::PatchResumed { by, at } => PatchEvent::PatchResumed { by: by.into(), at },
             Self::WorkdirRemoved { at } => PatchEvent::WorkdirRemoved { at },

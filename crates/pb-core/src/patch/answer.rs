@@ -190,6 +190,14 @@ impl PatchState {
             .iter()
             .find(|open| open.ask == ask)
             .ok_or(PatchError::AskNotOpen(ask))?;
+        // A session phase's runs are the Conductor's own turns (D53): it never
+        // allows its own tool, or decides what becomes of its own run.
+        if reply.by == By::Conductor
+            && self.in_session_phase()
+            && let Some(run) = &open.run
+        {
+            return Err(PatchError::OwnRunsAsk(run.clone()));
+        }
         let said_nothing = reply.choice.is_none() && reply.text.is_none();
         if open.kind == AskKind::Review {
             return self.answer_review(open, reply, next, now);

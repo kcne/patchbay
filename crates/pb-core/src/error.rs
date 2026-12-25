@@ -22,6 +22,9 @@ pub enum ParseError {
         /// The text that was given.
         key: String,
     },
+    /// Not a patch title: one line of 1 to 80 characters.
+    #[error("invalid patch title: use one line of 1 to 80 characters")]
+    InvalidPatchTitle,
     /// Run numbers start at 1.
     #[error("run number must be at least 1")]
     ZeroRunNumber,
